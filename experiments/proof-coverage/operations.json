@@ -657,5 +657,113 @@
   },
   "prover/util:contains_window": {
     "Expr::Function": "Detect OVER independently of the aggregate vocabulary."
+  },
+  "prover/admission:query_has_no_float::<Check as Visitor>::visit_query": {
+    "PipeOperator::Call": "Reject unknown output even for a reviewed function name.",
+    "PipeOperator::Unpivot": "Descend into each present label expression, including nested queries."
+  },
+  "sql/ast:walk_pipe": {
+    "PipeOperator::Aggregate": "Visit aggregate and grouping expressions.",
+    "PipeOperator::Align": "Include period, origin, partitions and metrics.",
+    "PipeOperator::As": "No expression children.",
+    "PipeOperator::Distinct": "No expression children.",
+    "PipeOperator::Drop": "No expression children.",
+    "PipeOperator::Rename": "No expression children.",
+    "PipeOperator::Assert": "Visit condition and every payload expression.",
+    "PipeOperator::Call": "Visit function children. The query callback separately rejects CALL.",
+    "PipeOperator::Extend": "Visit every item including wildcard replacements.",
+    "PipeOperator::Select": "Visit every item including wildcard replacements.",
+    "PipeOperator::Window": "Visit every item including wildcard replacements.",
+    "PipeOperator::Join": "Include relation and ON predicate.",
+    "PipeOperator::Limit": "Include count and offset.",
+    "PipeOperator::MatchRecognize": "Include pattern inputs, collations, measures, definitions and options.",
+    "PipeOperator::OrderBy": "Include keys and their collations.",
+    "PipeOperator::Pivot": "Visit aggregates, pivot values and the value column.",
+    "PipeOperator::Set": "Visit assignment values.",
+    "PipeOperator::SetOperation": "Visit each input query.",
+    "PipeOperator::TableSample": "Visit the sample size.",
+    "PipeOperator::Unpivot": "Label expressions belong to the FLOAT64 query callback.",
+    "PipeOperator::Where": "Visit the predicate."
+  },
+  "sql/ast:walk_set_expr": {
+    "SetExpr::From": "Include each source with joins.",
+    "SetExpr::Select": "Visit the select.",
+    "SetExpr::Query": "Recurse through query clauses.",
+    "SetExpr::SetOperation": "Visit both operands."
+  },
+  "sql/ast:walk_select_item": {
+    "SelectItem::Expr": "Visit the value.",
+    "SelectItem::QualifiedWildcard": "Include qualifier and replacements.",
+    "SelectItem::Wildcard": "Visit every replacement."
+  },
+  "sql/ast:walk_select": {
+    "GroupBy::Items": "Visit every grouping item."
+  },
+  "sql/ast:walk_group_by_item": {
+    "GroupByItem::Cube": "Include every expression.",
+    "GroupByItem::Rollup": "Include every expression.",
+    "GroupByItem::Empty": "No children.",
+    "GroupByItem::Expr": "Visit the expression.",
+    "GroupByItem::GroupingSets": "Visit nested items."
+  },
+  "sql/ast:walk_window_spec": {
+    "FrameBound::Following": "Visit the bound expression at either end.",
+    "FrameBound::Preceding": "Visit the bound expression at either end."
+  },
+  "sql/ast:walk_join": {
+    "JoinConstraint::On": "Include the condition after the relation."
+  },
+  "sql/ast:walk_table_factor": {
+    "TableFactor::Align": "Block the factor regardless of its underlying relation.",
+    "TableFactor::MatchRecognize": "Block the factor regardless of its underlying relation.",
+    "TableFactor::Pivot": "Block the factor regardless of its underlying relation.",
+    "TableFactor::Unpivot": "Block the factor regardless of its underlying relation.",
+    "TableFactor::Derived": "Check the subquery and any sample size.",
+    "TableFactor::NestedJoin": "Visit the entire joined source.",
+    "TableFactor::Table": "Visit system time and sample size. Declarations come from a separate lookup.",
+    "TableFactor::TableFunction": "Block the factor regardless of arguments.",
+    "TableFactor::Unnest": "Block the factor regardless of arguments."
+  },
+  "sql/ast:walk_function": {
+    "FunctionArg::Expr": "Visit each expression argument.",
+    "WindowType::Spec": "Visit window keys, collations and frame bounds."
+  },
+  "sql/ast:walk_expr": {
+    "Expr::Array": "Check element annotation and descend into all elements.",
+    "Expr::ArraySubquery": "Recurse into the nested query.",
+    "Expr::Exists": "Recurse into the nested query.",
+    "Expr::Subquery": "Recurse into the nested query.",
+    "Expr::Between": "Include the operand and both bounds.",
+    "Expr::BinaryOp": "Check for division and include both operands.",
+    "Expr::Case": "Visit operand, branch conditions, results and fallback.",
+    "Expr::Cast": "Check the target type and visit operand, format and time zone.",
+    "Expr::CompoundIdentifier": "No child callbacks. Name resolution remains open.",
+    "Expr::Default": "No child callbacks. Name resolution remains open.",
+    "Expr::Identifier": "No child callbacks. Name resolution remains open.",
+    "Expr::Extract": "Include part, input and time zone.",
+    "Expr::FieldAccess": "Include the operand.",
+    "Expr::IsBool": "Include the operand.",
+    "Expr::IsNull": "Include the operand.",
+    "Expr::Nested": "Include the operand.",
+    "Expr::UnaryOp": "Include the operand.",
+    "Expr::Function": "Check the name and include arguments and call modifiers.",
+    "Expr::InList": "Visit the subject and every child of the collection or subquery.",
+    "Expr::InSubquery": "Visit the subject and every child of the collection or subquery.",
+    "Expr::InUnnest": "Visit the subject and every child of the collection or subquery.",
+    "Expr::IsDistinctFrom": "Include both operands.",
+    "Expr::Lambda": "Visit the body.",
+    "Expr::Like": "Visit the value and pattern inputs.",
+    "Expr::LikeQuantified": "Visit the value and pattern inputs.",
+    "Expr::Literal": "Block floating literals. Include the value of an interval.",
+    "Expr::NamedArg": "Visit the value.",
+    "Expr::Parameter": "Block all parameters.",
+    "Expr::ScalarWith": "Visit the bindings and body.",
+    "Expr::Struct": "Check declared fields and include field expressions.",
+    "Expr::Subscript": "Include receiver and index.",
+    "Expr::Tuple": "Visit each item.",
+    "LikePatterns::List": "Include each pattern.",
+    "LikePatterns::Subquery": "Include the query.",
+    "LikePatterns::Unnest": "Include the unnest expression.",
+    "Literal::Interval": "Include the interval value."
   }
 }

@@ -25,6 +25,7 @@ WAREHOUSE_LEX = BEHAVIOR / "RustWarehouse.lean"
 READONLY = BEHAVIOR / "RustReadonly.lean"
 FILTER = BEHAVIOR / "RustFilter.lean"
 VERDICT = BEHAVIOR / "RustVerdict.lean"
+FLOAT_WALK = BEHAVIOR / "RustFloatWalk.lean"
 FLOAT = BEHAVIOR / "RustFloat.lean"
 REGISTRY = BEHAVIOR / "RustRegistry.lean"
 SCHEMA_OUTPUT = BEHAVIOR / "RustSchema.lean"
@@ -41,6 +42,7 @@ SMT = "crates/kumosql-prover/src/smt.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
+            FLOAT_WALK: "--float-walk",
             REGISTRY: "--registry", SCHEMA_OUTPUT: "--schema", BINDING: "--schema-binding",
             READS: "--physical-reads", IDENTITY: "--identity", VOLATILITY: "--volatility",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
@@ -156,6 +158,7 @@ def challenge(lean, compiled):
     challenge_filters(lean, compiled)
     challenge_verdict(lean, compiled)
     challenge_float(lean, compiled)
+    challenge_float_walk(lean, compiled)
     challenge_registry(lean, compiled)
     challenge_schema(lean, compiled)
     challenge_binding(lean, compiled)
@@ -279,6 +282,42 @@ def challenge_registry(lean, compiled):
         mutations.append((ADMISSION, site, site.replace("DeclaredFact", "DeclaredType"), "schema_kinds"))
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "RegistryProof.lean", REGISTRY)
     print("Registry controls rejected eight translated mutations")
+
+
+def challenge_float_walk(lean, compiled):
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (ADMISSION, AST)}
+    mutations = [
+        (AST, "walk_query(&cte.query, v);",
+         "let _ = &cte.query;", "walk_step"),
+        (AST, "walk_set_expr(right, v);",
+         "let _ = right;", "walk_step"),
+        (AST, "select.having.iter().chain(select.qualify.iter())",
+         "select.having.iter().chain(select.qualify.iter().take(0))", "walk_step"),
+        (AST, "walk_expr(qualifier, v);",
+         "let _ = qualifier;", "walk_step"),
+        (AST, "std::iter::once(&frame.start).chain(frame.end.iter())",
+         "std::iter::once(&frame.start).chain(frame.end.iter().take(0))", "walk_step"),
+        (AST, "walk_expr(&sample.size, v);",
+         "let _ = &sample.size;", "walk_step"),
+        (AST, "out.extend(order.collate.iter());",
+         "out.extend(order.collate.iter().take(0));", "walk_step"),
+        (AST, "walk_expr(right, v);",
+         "let _ = right;", "walk_step"),
+        (AST, "walk_expr(&b.result, v);",
+         "let _ = &b.result;", "walk_step"),
+        (AST, "format.iter().chain(time_zone.iter())",
+         "format.iter().chain(time_zone.iter().take(0))", "walk_step"),
+        (ADMISSION, "PipeOperator::Call { .. } => self.0 = false,",
+         "PipeOperator::Call { .. } => {},", "walk_step"),
+        (ADMISSION, "walk_expr(key, self);",
+         "let _ = key;", "walk_step"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "FloatWalkProof.lean",
+                     FLOAT_WALK)
+    verify_mutations(lean, compiled, sources, [
+        (AST, "v.visit_query(query);", "", None),
+    ], BEHAVIOR / "FloatWalkProof.lean", FLOAT_WALK, "unsupported Rust in float walk walk_query")
+    print(f"Float traversal rejected {len(mutations)} translated mutations and a callback bypass")
 
 
 def challenge_float(lean, compiled):

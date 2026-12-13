@@ -517,3 +517,26 @@ fn malformed_match_recognize_and_align_do_not_parse() {
     // the words stay ordinary aliases and names elsewhere
     round_trip("SELECT align, match_recognize FROM t AS align");
 }
+
+#[test]
+fn both_walkers_visit_sample_sizes_and_pattern_collations_once() {
+    for sql in [
+        "SELECT * FROM t TABLESAMPLE SYSTEM (@p PERCENT)",
+        "SELECT * FROM (SELECT 1) TABLESAMPLE SYSTEM (@p PERCENT)",
+        "FROM t |> MATCH_RECOGNIZE (ORDER BY a COLLATE @p MEASURES COUNT(*) AS n PATTERN (x))",
+    ] {
+        let mut q = parse_query(sql).unwrap();
+        let mut count = 0;
+        q.walk_exprs(|e| count += usize::from(matches!(e, Expr::Parameter(_))));
+        assert_eq!(count, 1, "{sql}");
+        let mut changed = 0;
+        walk_query_exprs_mut(&mut q, &mut |e| {
+            if matches!(e, Expr::Parameter(_)) {
+                changed += 1;
+                *e = parse_expr("1").unwrap();
+            }
+        });
+        assert_eq!(changed, 1, "{sql}");
+        assert_eq!(q, parse_query(&sql.replace("@p", "1")).unwrap());
+    }
+}

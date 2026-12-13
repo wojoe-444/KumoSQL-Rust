@@ -996,6 +996,84 @@
       ]
     },
     {
+      "id": "proof.float_walk",
+      "entry": [
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_query",
+        "sql/ast:walk_query",
+        "sql/ast:walk_order_by",
+        "sql/ast:walk_pipe",
+        "sql/ast:walk_set_expr",
+        "sql/ast:walk_select_item",
+        "sql/ast:walk_select",
+        "sql/ast:walk_group_by_item",
+        "sql/ast:walk_window_spec",
+        "sql/ast:walk_table_with_joins",
+        "sql/ast:walk_join",
+        "sql/ast:walk_table_factor",
+        "sql/ast:MatchRecognize::exprs",
+        "sql/ast:Align::exprs",
+        "sql/ast:walk_function",
+        "sql/ast:walk_expr"
+      ],
+      "rule": "On projected query trees the FLOAT64 check succeeds exactly when a schema is supplied, every supplied table passes and every reachable event passes. A hazardous path on either side blocks authorization for a differing projection or a containment report with the recognized NaN premise on distinct queries.",
+      "trust": "The translator matches visitor bodies and groups equivalent recursive fields. The query callback reorder is proved for the projected guard. Rust AST projection, expression tags, normalized names, schema lookup and completeness of referenced_tables remain trusted. This does not establish absence of NaN under implicit coercions or implementation correspondence. Mutable walks are outside the proof.",
+      "requires": [
+        "proof.float",
+        "proof.registry"
+      ],
+      "model": [
+        "FloatWalkProof.walk_step",
+        "FloatWalkProof.visited",
+        "FloatWalkProof.child_smaller",
+        "FloatWalkProof.reached",
+        "FloatWalkProof.hazard",
+        "FloatWalkProof.clear_paths",
+        "FloatWalkProof.either_side",
+        "FloatWalkProof.pipe_split",
+        "FloatWalkProof.pipe_callbacks",
+        "FloatWalkProof.query_callbacks",
+        "FloatWalkProof.clear_iff",
+        "FloatWalkProof.projection_refused",
+        "FloatWalkProof.direction_refused"
+      ],
+      "replay": [
+        "float_walk"
+      ],
+      "certificate": [],
+      "implementation": [],
+      "translated": [
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_query",
+        "sql/ast:walk_query",
+        "sql/ast:walk_order_by",
+        "sql/ast:walk_pipe",
+        "sql/ast:walk_set_expr",
+        "sql/ast:walk_select_item",
+        "sql/ast:walk_select",
+        "sql/ast:walk_group_by_item",
+        "sql/ast:walk_window_spec",
+        "sql/ast:walk_table_with_joins",
+        "sql/ast:walk_join",
+        "sql/ast:walk_table_factor",
+        "sql/ast:MatchRecognize::exprs",
+        "sql/ast:Align::exprs",
+        "sql/ast:walk_function",
+        "sql/ast:walk_expr"
+      ],
+      "reviewed_dispatch": [
+        "prover/admission:query_has_no_float::<Check as Visitor>::visit_query",
+        "sql/ast:walk_pipe",
+        "sql/ast:walk_set_expr",
+        "sql/ast:walk_select_item",
+        "sql/ast:walk_select",
+        "sql/ast:walk_group_by_item",
+        "sql/ast:walk_window_spec",
+        "sql/ast:walk_join",
+        "sql/ast:walk_table_factor",
+        "sql/ast:walk_function",
+        "sql/ast:walk_expr"
+      ]
+    },
+    {
       "id": "proof.assess",
       "entry": [
         "prover/admission:assess",
@@ -1017,7 +1095,8 @@
         "proof.backend",
         "sqlx.registry",
         "sqlx.binding",
-        "sqlx.reads"
+        "sqlx.reads",
+        "proof.float_walk"
       ],
       "model": [
         "AdmissionClassification.discharge_agrees",
