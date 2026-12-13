@@ -37,6 +37,7 @@ SCHEMA = FIXTURES / "schema.json"
 BAD_SCHEMA = FIXTURES / "bad_schema.json"
 PROFILES = FIXTURES / "profiles.json"
 RUNS = FIXTURES / "serve" / "runs.malloy"
+WORKBOOK = FIXTURES / "to_sqlx" / "workbook.sql"
 LOCAL = FIXTURES / "local"
 PROOFS = FIXTURES / "proofs"
 GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
@@ -282,6 +283,16 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "containment-not-contained",
         lambda: kumosql.containment(PROFILES, "sales.country", "regions.code"),
         ["containment", PROFILES, "sales.country", "regions.code"],
+    ),
+    (
+        "to-sqlx-file",
+        lambda: kumosql.to_sqlx(WORKBOOK),
+        ["to-sqlx", WORKBOOK],
+    ),
+    (
+        "to-sqlx-text",
+        lambda: kumosql.to_sqlx(sql=WORKBOOK.read_bytes().decode("utf-8")),
+        ["to-sqlx", WORKBOOK],
     ),
 ]
 
@@ -623,6 +634,7 @@ def test_json_schema_returns_dicts() -> None:
         "transforms",
         "serve",
         "containment",
+        "to-sqlx",
         "format",
         "rewrite",
         "prove",
@@ -754,3 +766,40 @@ def test_versions_match_the_workspace() -> None:
     assert bindings == workspace, "bump bindings/python/Cargo.toml with the workspace version"
     assert kumosql.__version__ == workspace
     assert importlib.metadata.version("kumosql") == workspace
+
+
+# ---------------------------------------------------------------------------- to_sqlx
+
+
+def test_to_sqlx_returns_sqlx_files_with_config_blocks() -> None:
+    doc = kumosql.to_sqlx(WORKBOOK)
+    assert list(doc)[:4] == ["schema", "kumosql_version", "files", "warnings"]
+    assert doc["schema"] == "kumosql/to-sqlx/v1"
+    assert doc["files"]
+    for file in doc["files"]:
+        assert file["path"].startswith("definitions/") and file["path"].endswith(".sqlx")
+        assert "config" in file["contents"]
+    assert kumosql.to_sqlx(sql=WORKBOOK.read_bytes().decode("utf-8")) == doc
+
+
+def test_to_sqlx_writes_no_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    kumosql.to_sqlx(WORKBOOK)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_to_sqlx_needs_exactly_one_input() -> None:
+    with pytest.raises(TypeError):
+        kumosql.to_sqlx()
+    with pytest.raises(TypeError):
+        kumosql.to_sqlx(WORKBOOK, sql="SELECT 1")
+
+
+def test_to_sqlx_errors() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.to_sqlx(FIXTURES / "to_sqlx" / "no_such.sql")
+    assert caught.value.kind == "not_found"
+    assert "no_such.sql" in caught.value.message
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.to_sqlx(FIXTURES / "to_sqlx" / "not_utf8.bin")
+    assert caught.value.kind == "bad_input"

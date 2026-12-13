@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
-use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Request};
+use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Request, SqlInput};
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
@@ -200,6 +200,20 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Convert SQL (a workbook, a job's script, DDL and DML) to Dataform SQLX files, returned in
+    /// the JSON document; nothing is written to disk.
+    #[command(name = "to-sqlx")]
+    ToSqlx {
+        /// The SQL file; `-` or nothing reads standard input.
+        #[arg(value_name = "SQL_FILE")]
+        input: Option<PathBuf>,
+        /// Read local files only (the default and the only mode).
+        #[arg(long)]
+        offline: bool,
+        /// Indent the JSON (default: one compact line).
+        #[arg(long)]
+        pretty: bool,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -331,6 +345,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Rewrite { .. }
         | Cmd::Check(_)
         | Cmd::QueryContainment { .. }
+        | Cmd::ToSqlx { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -590,6 +605,15 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             },
             common.pretty,
         ),
+        Cmd::ToSqlx { input, pretty, .. } => {
+            let input = match input {
+                Some(path) if path.as_os_str() != "-" => SqlInput::File(path),
+                _ => SqlInput::Text(std::io::read_to_string(std::io::stdin().lock()).map_err(
+                    |_| CliError::new(ErrorKind::BadInput, "standard input is not UTF-8 text"),
+                )?),
+            };
+            (Request::ToSqlx { input }, pretty)
+        }
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }

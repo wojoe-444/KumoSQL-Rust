@@ -32,6 +32,7 @@ pub mod profile;
 pub mod project_checks;
 pub mod reconcile;
 pub mod rows;
+pub mod to_sqlx;
 pub mod trace;
 
 /// Most items one call hands to the size bound.
@@ -52,6 +53,7 @@ pub fn all() -> Vec<Tool> {
         clean::tool(),
         clean::rewrite_tool(),
         clean::format_tool(),
+        to_sqlx::tool(),
         project_checks::tool(),
         join_profile::tool(),
         rows::tool(),
