@@ -424,6 +424,7 @@ impl ProofNotes {
 fn verify_sql(
     before: &str,
     after: &str,
+    sqlx_source: Option<(&str, &str)>,
     options: &ProveOptions,
     policy: &AdmissionPolicy,
     notes: &mut ProofNotes,
@@ -474,8 +475,6 @@ fn verify_sql(
         if old_query == new_query {
             continue;
         }
-        let old_sql = kumosql_sql::printer::query_to_sql(&old_query);
-        let new_sql = kumosql_sql::printer::query_to_sql(&new_query);
         if let Some(t) = unknown_type(&old_query).or_else(|| unknown_type(&new_query)) {
             problems.push(format!(
                 "statement {index}: the query would not run on BigQuery: unknown type {t}"
@@ -487,8 +486,28 @@ fn verify_sql(
             problems.push(format!("statement {index}: final ORDER BY changed"));
             continue;
         }
-        let proof = prove_equivalent(&old_sql, &new_sql, options);
-        let assessment = kumosql_prover::admission::assess(&old_sql, &new_sql, &proof, options);
+        // The masked AST still guards statement shape and ordering. Preserve
+        // static table references for schema lookup and proof evidence.
+        let printed;
+        let (old_sql, new_sql) = match sqlx_source {
+            Some(pair)
+                if left.len() == 1
+                    && !left_script
+                    && !right_script
+                    && matches!((old, new), (Statement::Query(_), Statement::Query(_))) =>
+            {
+                pair
+            }
+            _ => {
+                printed = (
+                    kumosql_sql::printer::query_to_sql(&old_query),
+                    kumosql_sql::printer::query_to_sql(&new_query),
+                );
+                (printed.0.as_str(), printed.1.as_str())
+            }
+        };
+        let proof = prove_equivalent(old_sql, new_sql, options);
+        let assessment = kumosql_prover::admission::assess(old_sql, new_sql, &proof, options);
         let mut admission = kumosql_prover::admission::decide(&assessment, policy);
         for reason in &mut admission.reasons {
             reason.detail = format!("statement {index}: {}", reason.detail);
@@ -602,7 +621,9 @@ fn verify_sqlx(
             );
             continue;
         }
-        if let Err(p) = verify_sql(&l, &r, options, policy, notes) {
+        let source =
+            (l != old.text || r != new.text).then_some((old.text.as_str(), new.text.as_str()));
+        if let Err(p) = verify_sql(&l, &r, source, options, policy, notes) {
             problems.extend(p);
         }
     }
@@ -767,7 +788,7 @@ fn verify_inner(
         {
             verify_sqlx(before, after, options, policy, &mut notes)
         } else {
-            verify_sql(before, after, options, policy, &mut notes)
+            verify_sql(before, after, None, options, policy, &mut notes)
         };
         if let Err(p) = outcome {
             problems.extend(p);

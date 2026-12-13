@@ -194,6 +194,46 @@ def sentinels(tmp):
     print(f"Lean checked {len(examples)} SQLX masks and {len(rewrites)} strict restorations")
 
 
+def ordered(tmp):
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "logic::lean::ordered::replay_ordered", "--", "--ignored", "--exact",
+         "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    formulas = re.findall(r"\bFORMULA (example : Encodes .+)", result.stdout)
+    floats = re.findall(r"\bFLOAT (example : observed .+)", result.stdout)
+    if len(formulas) != 16 or len(set(formulas)) != 16:
+        sys.exit("Incomplete predicate formula replay")
+    if len(floats) != 16**2 or len({row.partition(" = ")[0] for row in floats}) != 16**2:
+        sys.exit("Incomplete FLOAT64 comparison replay")
+    src = tmp / "OrderedExamples.lean"
+    src.write_text(
+        "import OrderedFormula\nopen OrderedSQL\n" + "\n".join(formulas + floats) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print("Lean checked 16 predicate encodings and 256 nullable FLOAT64 pairs")
+    result = subprocess.run(
+        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "lean_ordered",
+         "replay_evidence", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
+        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
+    )
+    examples = []
+    for tag in ("NANSQL", "NANX"):
+        cases = re.findall(rf"\b{tag} (example : plan .+)", result.stdout)
+        if len(cases) != 6 * 4**2 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
+            sys.exit(f"Incomplete comparison evidence replay for {tag}")
+        examples.extend(cases)
+    src = tmp / "EvidenceExamples.lean"
+    src.write_text(
+        "import OrderedEvidence\nopen OrderedSQL\n" + "\n".join(examples) + "\n",
+        encoding="utf-8",
+    )
+    compile_module(src, tmp, [tmp])
+    print(f"Lean checked {len(examples)} SQL and SQLX comparison evidence records")
+
+
 def containment(tmp):
     result = subprocess.run(
         ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
@@ -375,6 +415,7 @@ def check(tmp):
     verification(tmp)
     arithmetic(tmp)
     containment(tmp)
+    ordered(tmp)
     predicates(tmp)
     partitions(tmp)
     targets(tmp)
