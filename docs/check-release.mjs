@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
-const version = "0.3.0";
+const version = "0.3.2";
 const root = resolve("target/release-check");
 const read = name => readFileSync(`docs/${name}.md`, "utf8").replaceAll("\r\n", "\n");
 const cargo = (...args) => execFileSync("cargo", args, {
@@ -16,7 +16,7 @@ const cargo = (...args) => execFileSync("cargo", args, {
 cargo("install", "kumosql-cli", "--version", `=${version}`, "--locked", "--debug", "--root", root);
 const cli = join(root, "bin", process.platform === "win32" ? "kumosql.exe" : "kumosql");
 const help = execFileSync(cli, ["--help"], { encoding: "utf8" });
-const published = read("cli").split("### Unreleased commands")[0];
+const published = read("cli");
 const commands = [...published.matchAll(/^\| `kumosql ([\w-]+)/gm)].map(m => m[1]);
 const actual = [...help.matchAll(/^  ([a-z][\w-]+) +/gm)].map(m => m[1]);
 assert.deepEqual(new Set(commands), new Set(actual));

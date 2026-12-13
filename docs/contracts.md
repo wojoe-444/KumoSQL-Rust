@@ -19,7 +19,7 @@ manifest or builders ──▶ ContractSet (FactGraph + EvidenceTable)
 
 ## Trying a proof with inline assumptions
 
-With `kumosql = "=0.3.0"` from crates.io, declare each assumption on a
+With `kumosql = "=0.3.2"` from crates.io, declare each assumption on a
 `TableSchema`. This program checks two rewrites independently. The first needs
 a unique key and the second needs a non-null column.
 
@@ -45,12 +45,11 @@ fn main() {
 }
 ```
 
-**Unreleased shorthand on `main`** (since [e73a2e7](https://github.com/wojoe-444/KumoSQL-Rust/commit/e73a2e7)).
-With a source checkout you can replace the two `options(...)` calls with
+In 0.3.2 you can replace the two `options(...)` calls with
 `ProveOptions::default().with_unique_key("orders", ["id"])` and
 `ProveOptions::default().with_not_null("orders", ["id"])`, respectively.
 These chainable methods also work on `ProverSchema::new()` and leave the
-full column list unspecified. Neither shorthand is in 0.3.0.
+full column list unspecified.
 
 A key such as `["tenant", "id"]` is unique as a tuple, with NULLs compared
 as equal. Declare non-nullness separately.

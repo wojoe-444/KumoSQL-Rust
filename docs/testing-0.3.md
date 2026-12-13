@@ -1,6 +1,6 @@
-# Try KumoSQL 0.3.0 offline
+# Try KumoSQL 0.3.2 offline
 
-Install the [published CLI](cli.md#published-cli-030) and use a repository checkout for the fixtures. From the repository root, run
+Install the [published CLI](cli.md#published-cli-032) and use a repository checkout for the fixtures. From the repository root, run
 
 ```sh
 kumosql --version
@@ -11,7 +11,7 @@ kumosql containment profiles.json sales.region_code regions.code
 kumosql containment profiles.json sales.country regions.code
 ```
 
-These commands read local fixtures and print results. They need no credentials, warehouse access, or project of your own. Check that the version is `0.3.0` and compare the reports:
+These commands read local fixtures and print results. They need no credentials, warehouse access, or project of your own. Check that the version is `0.3.2` and compare the reports:
 
 - **Dataform:** `orphans` has an unresolved reference to `missing_table`. The intentionally broken `definitions/broken.sqlx` appears in `unknown` with code `sqlx_parse_error`. Exit status 0 means the report was produced, not that every file parsed.
 - **Malloy:** the joined field and nested city resolve as `ok`; `customer.zip` is `missing`.
@@ -22,7 +22,7 @@ For an intentional input error, stay in the fixtures directory and run `kumosql 
 ## Check the published guides
 
 From the repository root, run `node docs/check-release.mjs` with Node.js and
-Cargo installed. This downloads crates as needed, installs the 0.3.0 CLI under
+Cargo installed. This downloads crates as needed, installs the 0.3.2 CLI under
 `target/release-check` and compares its help with the published command table.
 It also builds the Rust examples in an independent project there and runs the
 self-contained examples, including the assertion round trip.

@@ -1032,7 +1032,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "indexmap",
  "kumosql-analysis",
@@ -1058,7 +1058,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-analysis"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "csv",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-assets"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "crc32fast",
@@ -1112,7 +1112,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-bq"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "hex",
  "indexmap",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-checks"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "kumosql-facts",
  "kumosql-prover",
@@ -1143,7 +1143,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-cli"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "clap",
  "jsonschema",
@@ -1165,7 +1165,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-contracts"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "kumosql-facts",
  "kumosql-prover",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-core"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "dirs",
  "hex",
@@ -1189,7 +1189,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-duckdb"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "kumosql-googlesql-fixtures",
  "kumosql-sql",
@@ -1199,7 +1199,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-eval"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-facts"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "hex",
  "serde",
@@ -1234,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-googlesql-fixtures"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-mcp"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "hex",
@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-pipeline"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "csv",
@@ -1300,7 +1300,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-prover"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "hex",
@@ -1320,7 +1320,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-refactor"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "csv",
@@ -1345,7 +1345,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-regression-bench"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "kumosql-eval",
  "kumosql-pipeline",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-rewrite"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "indexmap",
@@ -1376,7 +1376,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-sql"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "encoding_rs",
  "hex",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-types"
-version = "0.3.0"
+version = "0.3.2"
 dependencies = [
  "chrono",
  "csv",
