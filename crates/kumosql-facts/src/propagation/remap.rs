@@ -13,13 +13,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::fact::{
-    Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, NotNullFact,
+    Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, Matching, NotNullFact,
     RowPredicateFact, Scope, UniqueFact,
 };
 use crate::ident::{Column, FactId, Relation};
 use crate::predicate::{Predicate, Term};
 use crate::propagation::rule::{DropReason, Outcome};
-use crate::propagation::step::{ColumnBinding, ColumnSource};
+use crate::propagation::step::{ColumnBinding, ColumnSource, TransferGuarantee, ValueTransform};
 
 /// A fact needs a column the map does not have.
 #[derive(Clone, Debug)]
@@ -31,11 +31,50 @@ pub(crate) struct Miss {
 /// How many alias combinations a multi-column fact fans out to at most.
 const MAX_ALIAS_COMBINATIONS: usize = 8;
 
+/// What a fact needs from a column it reads through a [`ValueTransform`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Need {
+    /// The column is part of a key or determinant compared with this matching.
+    Key(Matching),
+    /// The column is a dependent of a functional dependency.
+    Dependent,
+    /// The column is non-null.
+    NotNull,
+}
+
+impl Need {
+    /// The first guarantee `t` lacks for this need, if any.
+    fn missing(self, t: &ValueTransform) -> Option<(&'static str, &TransferGuarantee)> {
+        fn check<'g>(
+            name: &'static str,
+            g: &'g TransferGuarantee,
+        ) -> Option<(&'static str, &'g TransferGuarantee)> {
+            (!g.is_established()).then_some((name, g))
+        }
+        match self {
+            Need::Key(Matching::NullSafe) => check("reflect identity", &t.reflects),
+            Need::Key(Matching::Sql) => check("reflect identity", &t.reflects).or_else(|| {
+                check(
+                    "keep NULL exactly where the input is NULL",
+                    &t.null_faithful,
+                )
+            }),
+            Need::Dependent => check("preserve identity", &t.preserves),
+            Need::NotNull => check(
+                "keep NULL exactly where the input is NULL",
+                &t.null_faithful,
+            ),
+        }
+    }
+}
+
 /// Input column -> output columns that carry its value unchanged.
 #[derive(Clone, Debug)]
 pub(crate) struct ColumnMap {
     identity: bool,
     map: BTreeMap<Column, Vec<Column>>,
+    /// Input column -> outputs that are a proved function of it.
+    transformed: BTreeMap<Column, Vec<(Column, ValueTransform)>>,
     /// Input column -> (output column, reason) for opaque outputs that read it.
     opaque_readers: BTreeMap<Column, (Column, String)>,
     hidden_detail: &'static str,
@@ -47,6 +86,7 @@ impl ColumnMap {
         Self {
             identity: true,
             map: BTreeMap::new(),
+            transformed: BTreeMap::new(),
             opaque_readers: BTreeMap::new(),
             hidden_detail: "is not available",
         }
@@ -57,6 +97,7 @@ impl ColumnMap {
         let mut me = Self {
             identity: false,
             map: BTreeMap::new(),
+            transformed: BTreeMap::new(),
             opaque_readers: BTreeMap::new(),
             hidden_detail: "is not selected unchanged",
         };
@@ -66,6 +107,12 @@ impl ColumnMap {
                     let aliases = me.map.entry(name.clone()).or_default();
                     if !aliases.contains(&b.output) {
                         aliases.push(b.output.clone());
+                    }
+                }
+                ColumnSource::Transformed { name, transform } => {
+                    let outputs = me.transformed.entry(name.clone()).or_default();
+                    if !outputs.iter().any(|(o, _)| *o == b.output) {
+                        outputs.push((b.output.clone(), transform.clone()));
                     }
                 }
                 ColumnSource::Opaque { reason, reads } => {
@@ -78,6 +125,63 @@ impl ColumnMap {
             }
         }
         me
+    }
+
+    /// The output columns that carry `column` for a fact that needs `need`: its unchanged aliases
+    /// first, then the transformed outputs whose guarantees suffice. The flag marks an output
+    /// reached through a transformation.
+    pub fn aliases_for(&self, column: &Column, need: Need) -> Result<Vec<(Column, bool)>, Miss> {
+        let mut out: Vec<(Column, bool)> = match self.aliases(column) {
+            Ok(direct) => direct.into_iter().map(|c| (c, false)).collect(),
+            Err(_) => Vec::new(),
+        };
+        let mut refusal = None;
+        for (output, t) in self.transformed.get(column).into_iter().flatten() {
+            match need.missing(t) {
+                None => out.push((output.clone(), true)),
+                Some((what, g)) => {
+                    refusal.get_or_insert_with(|| Miss {
+                        reason: DropReason::TransformedValue,
+                        detail: format!(
+                            "column `{column}` only feeds output `{output}` through {}, which is not proved to {what} ({})",
+                            t.function,
+                            g.reason()
+                        ),
+                    });
+                }
+            }
+        }
+        if out.is_empty() {
+            return Err(refusal.unwrap_or_else(|| self.miss(column)));
+        }
+        Ok(out)
+    }
+
+    /// Every combination of [`aliases_for`](Self::aliases_for) of `columns`, capped. The flag
+    /// marks a combination that uses a transformed output. The first combination uses first
+    /// aliases.
+    pub fn alias_product_for(
+        &self,
+        columns: &[Column],
+        need: Need,
+    ) -> Result<Vec<(Vec<Column>, bool)>, Miss> {
+        let mut product: Vec<(Vec<Column>, bool)> = vec![(Vec::new(), false)];
+        for c in columns {
+            let aliases = self.aliases_for(c, need)?;
+            let mut next = Vec::new();
+            'outer: for (prefix, via) in &product {
+                for (a, t) in &aliases {
+                    let mut p = prefix.clone();
+                    p.push(a.clone());
+                    next.push((p, *via || *t));
+                    if next.len() >= MAX_ALIAS_COMBINATIONS {
+                        break 'outer;
+                    }
+                }
+            }
+            product = next;
+        }
+        Ok(product)
     }
 
     /// From explicit (input, output) pairs; grouping uses only its selected keys.
@@ -95,6 +199,7 @@ impl ColumnMap {
         Self {
             identity: false,
             map,
+            transformed: BTreeMap::new(),
             opaque_readers: BTreeMap::new(),
             hidden_detail,
         }
@@ -115,7 +220,15 @@ impl ColumnMap {
     }
 
     fn miss(&self, column: &Column) -> Miss {
-        if let Some((output, reason)) = self.opaque_readers.get(column) {
+        if let Some((output, t)) = self.transformed.get(column).and_then(|v| v.first()) {
+            Miss {
+                reason: DropReason::TransformedValue,
+                detail: format!(
+                    "column `{column}` only feeds output `{output}` through {}; row conditions, scopes and inclusions compare values, which a transformation changes",
+                    t.function
+                ),
+            }
+        } else if let Some((output, reason)) = self.opaque_readers.get(column) {
             Miss {
                 reason: DropReason::OpaqueExpression,
                 detail: format!(
@@ -318,16 +431,32 @@ impl Carry<'_> {
         Ok(())
     }
 
+    /// The rule name, marked when the conclusion crossed a transformed column.
+    fn rule_via(&self, what: &str, transformed: bool) -> String {
+        if transformed {
+            self.rule(&format!("{what}_transformed"))
+        } else {
+            self.rule(what)
+        }
+    }
+
+    /// Sound through a transformed key column: two output rows that agree on the key agree on
+    /// the transformed value, so (`reflects`) they agree null-safely on the input value. For
+    /// `Sql` matching the agreeing values are non-NULL, so (`null_faithful`) the inputs are too.
+    /// Agreement on the input key contradicts the premise.
     fn unique(&self, id: &FactId, f: &UniqueFact, out: &mut Outcome) -> Result<(), Miss> {
         let scope = self.map.scope(&f.scope, self.output)?;
-        for columns in self.map.alias_product(&f.columns)? {
+        for (columns, via) in self
+            .map
+            .alias_product_for(&f.columns, Need::Key(f.matching))?
+        {
             out.derive(
                 Fact::Unique(UniqueFact {
                     scope: scope.clone(),
                     columns,
                     matching: f.matching,
                 }),
-                self.rule("unique"),
+                self.rule_via("unique", via),
                 [id.clone()],
             );
         }
@@ -336,13 +465,13 @@ impl Carry<'_> {
 
     fn not_null(&self, id: &FactId, f: &NotNullFact, out: &mut Outcome) -> Result<(), Miss> {
         let scope = self.map.scope(&f.scope, self.output)?;
-        for column in self.map.aliases(&f.column)? {
+        for (column, via) in self.map.aliases_for(&f.column, Need::NotNull)? {
             out.derive(
                 Fact::NotNull(NotNullFact {
                     scope: scope.clone(),
                     column,
                 }),
-                self.rule("not_null"),
+                self.rule_via("not_null", via),
                 [id.clone()],
             );
         }
@@ -352,15 +481,21 @@ impl Carry<'_> {
     fn fd(&self, id: &FactId, f: &FunctionalDependencyFact, out: &mut Outcome) -> Result<(), Miss> {
         let scope = self.map.scope(&f.scope, self.output)?;
         // A hidden determinant column ends the dependency: no subset of it determines anything.
-        let determinants = self.map.alias_product(&f.determinant)?;
-        // Dependents that survive stay; a dependency onto fewer columns is weaker and true.
+        // A transformed determinant needs the same guarantees as a key column.
+        let determinants = self
+            .map
+            .alias_product_for(&f.determinant, Need::Key(f.determinant_matching))?;
+        // Dependents that survive stay; a dependency onto fewer columns is weaker and true. A
+        // transformed dependent needs only that equal inputs give equal outputs.
         let mut dependent: Vec<Column> = Vec::new();
+        let mut dependent_via = false;
         let mut first_miss = None;
         for d in &f.dependent {
-            match self.map.aliases(d) {
+            match self.map.aliases_for(d, Need::Dependent) {
                 Ok(aliases) => {
-                    for a in aliases {
+                    for (a, via) in aliases {
                         if !dependent.contains(&a) {
+                            dependent_via |= via;
                             dependent.push(a);
                         }
                     }
@@ -376,7 +511,8 @@ impl Carry<'_> {
                 detail: "no dependent column survives".to_owned(),
             }));
         }
-        for determinant in determinants {
+        for (determinant, via) in determinants {
+            let rule = self.rule_via("functional_dependency", via || dependent_via);
             let fact = Fact::FunctionalDependency(FunctionalDependencyFact {
                 scope: scope.clone(),
                 determinant,
@@ -390,7 +526,7 @@ impl Carry<'_> {
                         .to_owned(),
                 });
             }
-            out.derive(fact, self.rule("functional_dependency"), [id.clone()]);
+            out.derive(fact, rule, [id.clone()]);
         }
         Ok(())
     }
