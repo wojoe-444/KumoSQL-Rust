@@ -22,6 +22,7 @@
 //! # Ok::<(), kumosql::QueryError>(())
 //! ```
 
+pub mod editor;
 mod query;
 
 pub use query::{
