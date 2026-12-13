@@ -114,6 +114,10 @@ name = "upstream_intake"
 required-features = ["local"]
 
 [[test]]
+name = "incremental_execution_paths"
+required-features = ["refactor"]
+
+[[test]]
 name = "query_facade"
 required-features = ["rewrite"]
 

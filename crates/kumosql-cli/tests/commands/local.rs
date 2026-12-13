@@ -68,6 +68,34 @@ fn compares_both_snapshots_and_marks_incomplete_input() {
 }
 
 #[test]
+fn reports_incremental_only_edits_and_disablement_by_name() {
+    let base = fixture("incremental/base");
+    for (other, part) in [
+        (fixture("incremental/head"), "incremental_query"),
+        (fixture("incremental/disabled"), "disabled"),
+    ] {
+        for (from, to) in [(&base, &other), (&other, &base)] {
+            let doc = report(&["change-report", from, to], "change-report");
+            let changes = doc["changes"].as_array().unwrap();
+            assert_eq!(changes.len(), 1, "{doc}");
+            let ids = &changes[0];
+            assert_eq!(ids["model"], "sales.ids");
+            assert_eq!(ids["kind"], "modified");
+            assert_eq!(ids["definition_changed"], json!([part]), "{doc}");
+            let label = ids["verification"]["label"].as_str().unwrap();
+            assert!(
+                !matches!(label, "proven" | "planner_checked" | "unchanged"),
+                "{label}"
+            );
+            let text = doc.to_string();
+            assert!(!text.contains("1000") && !text.contains("WHERE"), "{text}");
+        }
+    }
+    let same = report(&["change-report", &base, &base], "change-report");
+    assert_eq!(same["changes"], json!([]));
+}
+
+#[test]
 fn discovery_and_invocation_share_the_local_tool_set() {
     let discovery = report(&["mcp", "tools"], "mcp-tools");
     let tools = discovery["tools"].as_array().unwrap();

@@ -57,6 +57,7 @@ pub mod fact_propagation;
 pub mod git_repo;
 pub mod graph;
 pub mod impact;
+pub mod incremental_execution;
 pub mod job_sql;
 pub mod js_project;
 pub mod js_tokens;
@@ -109,6 +110,7 @@ pub use impact::{
     assess_change, assess_change_with, assess_change_with_reports, AffectedModel, ChangeImpact,
     ChangeKind, ImpactOptions, ObservedReader, Severity, UnknownReader, Via,
 };
+pub use incremental_execution::{ExecutionPath, ExecutionPathKind, IncrementalExecution};
 pub use lineage::{trace_query_sql, LineageLimits};
 pub use lineage_filters::{extract_model_filters, ModelFilters};
 pub use loader::{

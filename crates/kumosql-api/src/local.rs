@@ -127,6 +127,10 @@ pub struct ModelChange {
     pub cost: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract: Option<Value>,
+    /// Execution-relevant parts that changed besides the full-refresh query, by name only
+    /// (`disabled`, `incremental_query`, `merge_key`, ...); never their SQL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub definition_changed: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
