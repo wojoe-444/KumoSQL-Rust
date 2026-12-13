@@ -478,6 +478,35 @@ fn partial_source_columns_do_not_settle_join_ambiguity_or_column_positions() {
 }
 
 #[test]
+fn partial_set_branches_retain_filter_reads_and_uncertain_impact() {
+    let pipeline = load_from_files(
+        &files(&[("placeholder.sql", "SELECT 1")]),
+        Some(schema(&[
+            ("orders", &["id", "*"]),
+            ("blocklist", &["excluded"]),
+        ])),
+    )
+    .unwrap();
+    let excluded = ColumnRef::new("blocklist", "excluded");
+    let except = pipeline
+        .trace_sql("SELECT * FROM orders EXCEPT DISTINCT SELECT excluded FROM blocklist")
+        .unwrap()
+        .traced;
+    assert!(except.conditions.contains(&excluded));
+    assert!(!except.columns[0].sources.contains(&excluded));
+
+    let union = pipeline
+        .trace_sql("SELECT * FROM orders UNION ALL SELECT excluded FROM blocklist")
+        .unwrap()
+        .traced;
+    assert!(union.consumed.contains(&excluded));
+    assert!(union.star_branch_tables.contains("blocklist"));
+    assert!(union.star_branch_tables.contains("orders"));
+    assert!(!union.columns[0].sources.contains(&excluded));
+    assert_eq!(union.columns[0].unknown.as_deref(), Some("unexpanded_star"));
+}
+
+#[test]
 fn time_limit_falls_back_to_table_level() {
     let f = files(&[
         ("workflow_settings.yaml", SETTINGS),

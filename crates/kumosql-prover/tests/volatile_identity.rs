@@ -99,6 +99,10 @@ fn generated_outputs_are_not_stable_across_runs() {
         "AI.GENERATE_DOUBLE",
         "AI.GENERATE_INT",
         "AI.IF",
+        "AI.SCORE",
+        "AI.CLASSIFY",
+        "AI.EMBED",
+        "AI.SIMILARITY",
     ] {
         let sql = format!("SELECT {name}(prompt) AS result FROM t");
         assert_eq!(volatile::classify(name), volatile::Volatility::PerRow);

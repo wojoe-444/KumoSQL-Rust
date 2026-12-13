@@ -201,7 +201,7 @@ pub struct TracedQuery {
     pub tables: Vec<TableRead>,
     /// Tables a `*` could not be expanded over.
     pub star_tables: BTreeSet<String>,
-    /// Tables a `*` branch of a set operation reads.
+    /// Tables whose output positions are uncertain because of a `*` in a set operation.
     pub star_branch_tables: BTreeSet<String>,
     /// Table-valued function calls whose output columns are unknown.
     pub function_calls: usize,
@@ -848,6 +848,16 @@ impl<'c> Tracer<'c> {
         if left.opaque.as_ref().is_some_and(|o| o.partial_schema)
             || right.opaque.as_ref().is_some_and(|o| o.partial_schema)
         {
+            // EXCEPT always uses the right values to decide which rows survive. For
+            // other operators keep the impact uncertain without inventing a mapping
+            // from every right-hand value to every named output.
+            let reads = right.columns.iter().flat_map(|c| &c.sources);
+            if op == SetOperator::Except {
+                self.conditions.extend(reads.cloned());
+            } else {
+                self.star_branch_tables
+                    .extend(reads.map(|r| r.table.clone()));
+            }
             if left.opaque.is_some() {
                 left.opaque = merge_opaque(left.opaque, right.opaque.clone());
             }
@@ -959,7 +969,7 @@ impl<'c> Tracer<'c> {
         }
         Relation {
             columns,
-            opaque: left.opaque.or_else(|| right.opaque.clone()),
+            opaque: merge_opaque(left.opaque, right.opaque.clone()),
             kind: RelationKind::Table,
             node: None,
         }

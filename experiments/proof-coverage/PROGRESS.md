@@ -10,7 +10,7 @@ The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules 
 The rewrite registries contribute 17 transformations with open obligations.
 
 Of 221 Lean source files, 136 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,644 functions, 440 have individual links and 9,204 have only a family obligation. Of 17,602 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 9,644 functions, 440 have individual links and 9,204 have only a family obligation. Of 17,606 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -43,7 +43,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 545 | 254 | 515 | 0 | 3 | 542 |
 | pipeline | 45 | 1423 | 506 | 2473 | 0 | 12 | 1411 |
 | protocol | 1 | 10 | 4 | 10 | 0 | 0 | 10 |
-| prover | 39 | 921 | 258 | 2885 | 411 | 239 | 682 |
+| prover | 39 | 921 | 258 | 2889 | 411 | 239 | 682 |
 | python | 3 | 37 | 1 | 0 | 0 | 1 | 36 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |

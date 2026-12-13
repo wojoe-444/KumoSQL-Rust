@@ -42,6 +42,10 @@ const PER_ROW: &[&str] = &[
     "AI.GENERATE_DOUBLE",
     "AI.GENERATE_INT",
     "AI.IF",
+    "AI.SCORE",
+    "AI.CLASSIFY",
+    "AI.EMBED",
+    "AI.SIMILARITY",
 ];
 const STABLE: &[&str] = &[
     "CURRENT_DATE",

@@ -10,7 +10,8 @@ def Fresh (n : String) : Prop :=
   n = "RAND" ∨ n = "GENERATE_UUID" ∨ n = "NEWID" ∨ n = "UUID" ∨ n = "KEYS.NEW_KEYSET" ∨
   n = "KEYS.NEW_WRAPPED_KEYSET" ∨ n = "KEYS.ROTATE_KEYSET" ∨ n = "KEYS.ROTATE_WRAPPED_KEYSET" ∨
   n = "AEAD.ENCRYPT" ∨ n = "KEYS.REWRAP_KEYSET" ∨ n = "AI.GENERATE" ∨
-  n = "AI.GENERATE_BOOL" ∨ n = "AI.GENERATE_DOUBLE" ∨ n = "AI.GENERATE_INT" ∨ n = "AI.IF"
+  n = "AI.GENERATE_BOOL" ∨ n = "AI.GENERATE_DOUBLE" ∨ n = "AI.GENERATE_INT" ∨ n = "AI.IF" ∨
+  n = "AI.SCORE" ∨ n = "AI.CLASSIFY" ∨ n = "AI.EMBED" ∨ n = "AI.SIMILARITY"
 
 abbrev Approx (n : String) : Prop :=
   "APPROX_".toList.isPrefixOf n.toList = true ∨ "HLL_COUNT.".toList.isPrefixOf n.toList = true

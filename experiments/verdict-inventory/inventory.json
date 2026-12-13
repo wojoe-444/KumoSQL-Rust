@@ -140,7 +140,7 @@
     {"id": "RF-SLOTS-SELECT", "file": "smt.rs", "item": "fn slots_select", "paths": ["VP-04"], "sha256": "ed509742e6f548587e4e034a0bddabc64f410a9c6306068988a850d13d2d4352"},
     {"id": "RF-FACTS-FOR", "file": "smt.rs", "item": "fn facts_for", "paths": ["VP-04"], "sha256": "56fb8d8cf091038f01e66fd576804fef70781e1f4653672aee13eaa699df1a72"},
     {"id": "RF-OUTPUT-COLUMNS", "file": "canonical.rs", "item": "fn output_columns", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "b937e6390ba7ddde76f327412af0c0e9689a3efd8aa4fe8ea5b85d7aa8cdda89"},
-    {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "4bbee93a556f3b869a2154fabbabc39217c6842982a2ffec6034dd101bb06f7d"},
+    {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "3219b97cde32b54b9e7ed4bea4e0d1aa6bb20af1d7ae1d4e1228ffa90b39a8e4"},
     {"id": "RF-INPUT-CHECKS-FILE", "file": "input_checks.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "40cfaa8969d70240366dfb6215964234afe932b09106f20a4c99cd624c22d24d"},
     {"id": "RF-CLOSED-FILE", "file": "closed.rs", "item": "*", "paths": ["VP-02"], "sha256": "dbbde1ad11c8b2656615118d1b8d3758ae7baace4db3aaa53427730296ad5d19"},
     {"id": "RF-SQLSOLVER-ENTRY", "file": "sqlsolver.rs", "item": "fn prove_equivalent_sqlsolver", "paths": ["VP-08"], "sha256": "e7ac280ecd4a926b942388dab49ae4b99a362288611f211e54327e5c22415e7c"},
