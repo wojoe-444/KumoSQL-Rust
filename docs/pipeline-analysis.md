@@ -2,6 +2,8 @@
 
 For inline analysis, pass a SQL script, a SQLX action or an array, slice or vector of named strings to `Pipeline::from_sql`. Names are table keys. Each SQLX config can override the project, dataset or name. A pure `CREATE TABLE` schema supplies source columns. No files or workflow settings are required.
 
+To keep a project open while it is edited (an editor or language server), use [`ProjectSession`](project-session.md). It answers the same questions after each change and re-analyses only the parts of the project an edit can affect.
+
 ```rust
 use kumosql::pipeline::{
     action_records, assess_change, project_findings, transform_summary, ChangeKind, ColumnRef, Pipeline,

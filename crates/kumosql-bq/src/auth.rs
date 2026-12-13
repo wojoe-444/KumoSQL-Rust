@@ -13,7 +13,8 @@
 //! A credentials file holds either an `authorized_user` (its refresh token is exchanged at
 //! Google's token endpoint through the injectable [`BqTransport`]) or a `service_account` key.
 //! A service account's JWT assertion is signed with RS256 by the built-in, pure-Rust
-//! [`crate::rs256::RsaJwtSigner`] (PKCS#8 or PKCS#1 PEM keys), so a service-account JSON key in
+//! `crate::rs256::RsaJwtSigner` (PKCS#8 or PKCS#1 PEM keys; the `rs256` feature, which the
+//! crate's defaults and `reqwest-transport` turn on), so a service-account JSON key in
 //! `GOOGLE_APPLICATION_CREDENTIALS` works with no extra setup. [`Authenticator::with_signer`]
 //! replaces the signer (an HSM, a KMS), and [`Authenticator::without_signer`] refuses
 //! service-account keys altogether with a message naming the alternatives, rather than quietly
@@ -53,7 +54,8 @@ pub const ENV_CREDENTIALS_FILE: &str = "GOOGLE_APPLICATION_CREDENTIALS";
 pub const ADC_FILE_NAME: &str = "application_default_credentials.json";
 
 const SERVICE_ACCOUNT_NEEDS_SIGNER: &str = "service account keys are turned off for this \
-authenticator (it was built without an RS256 signer); set BQ_ACCESS_TOKEN (for example from \
+authenticator (it has no RS256 signer: none was supplied, or kumosql-bq was built without its \
+rs256 feature); set BQ_ACCESS_TOKEN (for example from \
 'gcloud auth print-access-token') or run 'gcloud auth application-default login'";
 
 // ------------------------------------------------------------------------------ secrets
@@ -182,7 +184,20 @@ impl<T: TokenProvider + ?Sized> TokenProvider for Arc<T> {
 
 // ------------------------------------------------------------------- injectable pieces
 
-/// Signs a service-account JWT. [`crate::rs256::RsaJwtSigner`] (pure Rust) is the default; supply
+/// The built-in RS256 signer when the crate is built with the `rs256` feature, otherwise none
+/// (service-account keys are then refused unless the caller supplies a signer).
+fn default_signer() -> Option<Arc<dyn JwtSigner>> {
+    #[cfg(feature = "rs256")]
+    {
+        Some(Arc::new(crate::rs256::RsaJwtSigner))
+    }
+    #[cfg(not(feature = "rs256"))]
+    {
+        None
+    }
+}
+
+/// Signs a service-account JWT. `crate::rs256::RsaJwtSigner` (pure Rust, `rs256` feature) is the default; supply
 /// another one (a hardware or cloud key service) with [`Authenticator::with_signer`]. The key
 /// never leaves the call, and an error message must not contain any part of it.
 pub trait JwtSigner: Send + Sync {
@@ -349,7 +364,7 @@ impl Authenticator {
             env: Arc::new(ProcessEnv),
             transport,
             commands: Arc::new(SystemCommandRunner),
-            signer: Some(Arc::new(crate::rs256::RsaJwtSigner)),
+            signer: default_signer(),
             explicit: None,
             scope: BIGQUERY_READONLY_SCOPE.to_string(),
             clock: system_clock(),
@@ -1173,6 +1188,31 @@ mod tests {
             0,
             "never switch to another account"
         );
+    }
+
+    #[test]
+    fn default_signer_follows_the_rs256_feature() {
+        let auth = Authenticator::new(Arc::new(MockTransport::new()));
+        assert_eq!(auth.signer.is_some(), cfg!(feature = "rs256"));
+    }
+
+    #[cfg(not(feature = "rs256"))]
+    #[test]
+    fn service_account_without_rs256_feature_is_refused_clearly() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = json!({"type": "service_account", "client_email": "sa@p.iam.gserviceaccount.com", "private_key": "secret-key-material"});
+        let gcloud = FakeGcloud::printing("someone-else");
+        let auth = auth(
+            empty_env(&dir).with(ENV_CREDENTIALS_JSON, key.to_string()),
+            Arc::new(MockTransport::new()),
+        )
+        .with_commands(gcloud.clone());
+        let error = auth.resolve().unwrap_err();
+        assert!(matches!(error, AuthError::Unsupported(_)));
+        let message = error.to_string();
+        assert!(message.contains("rs256 feature"));
+        assert!(!message.contains("secret-key-material"));
+        assert_eq!(gcloud.calls.load(Ordering::SeqCst), 0);
     }
 
     #[test]
