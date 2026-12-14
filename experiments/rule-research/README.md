@@ -2,7 +2,7 @@
 
 This experiment samples rewrite identities from three upstreams, states their premises, and checks each one on every small database within a bound. It records where a premise can be dropped, where it cannot, and what BigQuery changes. It ends with a ranked backlog.
 
-The unpublished Rust crate has its own `[workspace]`. The root build, tests and release exclude it. The repository Lean workflow checks the separate proof. No verdict, rule or dependency of KumoSQL changes. Nothing here uses the network, a warehouse or caller SQL. Every query and table in the tests was written for this experiment on synthetic `INT64` tables. Deleting the directory removes the experiment.
+The unpublished Rust crate has its own `[workspace]`. The root build, tests and release exclude it. The repository Lean workflow checks the proofs and replays [synthetic observations](../../crates/kumosql-prover/tests/lean_rule_boundaries.rs) from the Rust evaluators. No verdict, rule or dependency of KumoSQL changes. The studies use local synthetic data and require no warehouse or credentials.
 
 **Bounded evidence is not proof.** Agreement on every database within a bound says nothing beyond the bound. A witness shows that a premise matters for one input, not that the premise is the weakest one. Mechanically checked statements are listed separately and say exactly what they cover.
 
@@ -186,7 +186,22 @@ Ranked by expected coverage and by how directly the evidence carries over. None 
 
 [Issue #362](https://github.com/wojoe-444/KumoSQL-Rust/issues/362) tracks the grouping-key rule in rank 1. [Issue #107](https://github.com/wojoe-444/KumoSQL-Rust/issues/107) already covers join removal when the consumer cannot observe fanout (rank 2). [Issue #363](https://github.com/wojoe-444/KumoSQL-Rust/issues/363) tracks counterexample search for conditional sums (rank 3).
 
-## Running it
+## Follow-up proofs and evaluator replay
+
+The Lean runner checks 122 observations against the models through [RuleReplay.lean](RuleReplay.lean). It checks the number of distinct inputs for each operation and compiles the generated equalities with the Lean kernel. These observations cover specific executions. The general theorems below concern the models. The Rust projection, parser, evaluator and compiled code remain outside those proofs.
+
+* **Grouping-key filters ([#362](https://github.com/wojoe-444/KumoSQL-Rust/issues/362), 16 observations).** [HavingPush.lean](HavingPush.lean) checks the slot and type of a nullable INT64 key. Under eager evaluation, HAVING succeeds exactly when the WHERE form succeeds and every discarded group succeeds. If both fail, the first error payload can differ. The Rust evaluator defers reporting aggregate errors until a result is read. `RuleReplay.deferred_eq` proves equality under this second policy for every accepted binding. The replay moves an actual parsed predicate, checks the resulting AST against the independently parsed WHERE query, and compares COUNT and SUM payloads or overflow. It covers equality and IS NULL over empty inputs, duplicates, and overflowing kept or discarded groups. General name resolution, grouping sets, volatile expressions and automatic rewriting remain outside this check.
+* **DATE_ADD ([#360](https://github.com/wojoe-444/KumoSQL-Rust/issues/360), 30 observations).** [DateAdd.lean](DateAdd.lean) separates bounded day arithmetic from calendar months. From January 31, two one-month steps lose days in February that a two-month step retains. The replay includes 1900 and 2000, a mid-month control, NULL and both date bounds. An outward step followed by its inverse can fail even when adding zero succeeds. The two implementations exchange civil dates so that each computes its own day numbers. The extreme count controls check that adding INT64_MIN days or INT64_MAX months fails normally and returns NULL under SAFE.DATE_ADD.
+* **FLOAT64 casts ([#368](https://github.com/wojoe-444/KumoSQL-Rust/issues/368), 76 observations).** [Int64Cast.lean](Int64Cast.lean) decodes raw bits and rounds with integer arithmetic. Each evaluator runs CAST and SAFE_CAST on the same 19 inputs. Five inputs expose the bounded evaluator's stricter cutoff in both operations. They are ±9.21e18, the two representable values immediately inside ±2^63, and −2^63 itself. A runtime error and SQL NULL have separate encodings. The bounded model records the discrepancy so that fixing the cutoff also requires updating that model.
+
+To run these studies alone, use the following commands from the repository root with Lean 4.24.0 on PATH. Omit `--rule-boundaries` for the full suite.
+
+```sh
+python3 -ISB experiments/check_lean.py --rule-boundaries
+python3 -ISB experiments/proof-coverage/coverage.py
+```
+
+## Running the bounded study
 
 ```sh
 cd experiments/rule-research
@@ -197,7 +212,7 @@ cargo clippy --offline -j 2 --all-targets -- -D warnings
 
 The first test build compiles `kumosql-eval` and `kumosql-prover` into this directory's `target/` (about 11 minutes on the Windows machine used, with two jobs). Later runs take about 40 seconds, most of it the evaluator replay. The model alone (`--test bounded`) runs in under a second. `Cargo.lock` started as a copy of the root lock file, so versions match the workspace.
 
-The Lean module needs Lean 4.24.0, as in [`lean-joins/lean-toolchain`](../lean-joins/lean-toolchain), and no other files:
+The original standalone proof needs Lean 4.24.0, as in [`lean-joins/lean-toolchain`](../lean-joins/lean-toolchain), and no other files.
 
 ```sh
 lean -j1 -DwarningAsError=true FilterAggregate.lean
@@ -215,7 +230,7 @@ Checks took 0.8 s and, in one cold run, 17 s. Each printed only the expected axi
 | `tests/replay.rs` | `kumosql-eval` agreement over every bound, and the recorded prover verdicts |
 | `FilterAggregate.lean` | `transpose` and the three premise counterexamples |
 
-## Gaps
+## Gaps in the original bounded study
 
 * Bounds are small: at most three rows per table, three values per column, `INT64` only. FLOAT64, NUMERIC, STRING, collations and NaN are argued, not replayed.
 * The model's error reading is one admissible order. BigQuery's actual behavior for FA-1, FA-2, FJ-5 and TP-4 is not established.

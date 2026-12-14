@@ -2043,6 +2043,101 @@
       "implementation": []
     },
     {
+      "id": "eval.having",
+      "entry": [
+        "eval/engine:group_stage",
+        "eval/engine:GroupStage::run",
+        "eval/engine:select_core",
+        "eval/aggregates:sum",
+        "prover/eval:Evaluator < '_ >::group_keys",
+        "prover/eval:Evaluator < '_ >::select"
+      ],
+      "rule": "Moving a grouping-key test from HAVING to WHERE must preserve group payloads and the chosen observation of errors (#362).",
+      "trust": "Replay projects bare names in two parsed single-table queries to nullable INT64 slots. It observes COUNT and SUM on nonnegative non-NULL values. The evaluator defers aggregate errors on rejected groups. Eager errors are a separate model. General binding, coercion, collations, grouping sets and rewrite admission remain open.",
+      "requires": [
+        "eval.query"
+      ],
+      "model": [
+        "rules/FilterAggregate.transpose",
+        "rules/FilterAggregate.globalCounterexample",
+        "rules/FilterAggregate.rollupCounterexample",
+        "rules/FilterAggregate.aggregatePredicateCounterexample",
+        "Aggregates.sum_value",
+        "rules/HavingPush.bind_sound",
+        "rules/HavingPush.bound_defined_iff",
+        "rules/HavingPush.bound_transpose_iff",
+        "rules/HavingPush.nullOverflow",
+        "rules/HavingPush.memberCounterexample",
+        "rules/HavingPush.rejections",
+        "rules/RuleReplay.deferred_eq"
+      ],
+      "replay": [
+        "rule_boundaries"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "eval.date_add",
+      "entry": [
+        "eval/functions/time:call",
+        "eval/datetime:add_date_part",
+        "eval/datetime:add_days",
+        "eval/datetime:add_months",
+        "eval/datetime:days_in_month",
+        "eval/datetime:date_in_range"
+      ],
+      "rule": "Check DATE_ADD composition against intermediate day bounds and month-end clamping, preserving NULL and runtime failure (#360).",
+      "trust": "Replay supplies valid civil dates, small intervals and two extreme INT64 counts. Compiled calendar arithmetic, other interval units and public prover search remain open.",
+      "requires": [
+        "eval.query"
+      ],
+      "model": [
+        "rules/DateAdd.ofOrd_ord",
+        "rules/DateAdd.ord_ofOrd",
+        "rules/DateAdd.checked_month_total",
+        "rules/DateAdd.nested_day_eq_fused_of_sameSign",
+        "rules/DateAdd.nested_day_ne_fused_iff",
+        "rules/DateAdd.nested_month_ne_fused_iff",
+        "rules/DateAdd.month_clamp_iff",
+        "rules/DateAdd.jan31_general"
+      ],
+      "replay": [
+        "rule_boundaries"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
+      "id": "eval.int64_cast",
+      "entry": [
+        "eval/expr:cast",
+        "eval/value:cast",
+        "eval/value:float_to_int",
+        "prover/eval:cast"
+      ],
+      "rule": "Round FLOAT64 halves away from zero and check the asymmetric INT64 range. Preserve NULL and distinguish CAST failure from SAFE_CAST (#368).",
+      "trust": "Replay observes kumosql-eval and the bounded prover separately on the same binary64 inputs. It does not validate parsing or prove hardware rounding. The bounded evaluator still rejects valid magnitudes at its 9.2e18 cutoff.",
+      "requires": [
+        "eval.query"
+      ],
+      "model": [
+        "rules/Int64Cast.roundQ_nearest",
+        "rules/Int64Cast.roundQ_tie",
+        "rules/Int64Cast.castQ_ok_iff",
+        "rules/Int64Cast.safeCast_spec",
+        "rules/Int64Cast.binary64_cast_ok_iff",
+        "rules/Int64Cast.evalCast_eq",
+        "rules/Int64Cast.prover_disagree_iff",
+        "rules/Int64Cast.control_prover_921"
+      ],
+      "replay": [
+        "rule_boundaries"
+      ],
+      "certificate": [],
+      "implementation": []
+    },
+    {
       "id": "eval.conditional",
       "entry": [
         "eval/expr:case",

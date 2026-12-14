@@ -26,6 +26,11 @@ TESTS = {
 }
 LOCK = HERE / "inventory.lock"
 REPORT = HERE / "PROGRESS.md"
+RULE_MODELS = {
+    "eval.having": {"rules/HavingPush.bound_defined_iff", "rules/RuleReplay.deferred_eq"},
+    "eval.date_add": {"rules/DateAdd.nested_day_ne_fused_iff", "rules/DateAdd.month_clamp_iff"},
+    "eval.int64_cast": {"rules/Int64Cast.evalCast_eq", "rules/Int64Cast.prover_disagree_iff"},
+}
 TRANSLATED = {
     "sqlx.substitution": ({"sql/sqlx:is_table_reference", "prover/sqlx:new", "prover/sqlx:concrete",
                            "sql/sqlx:RefCall::target", "sql/sqlx:RefTarget::from_args",
@@ -369,9 +374,11 @@ def verify_graph(claims):
 
 
 def model_path(module):
-    require(re.fullmatch(r"(joins/)?\w+", module), f"invalid module {module}")
-    base = "lean-joins" if module.startswith("joins/") else "sql-foundations/behavior"
-    return HERE.parent / base / (module.split("/")[-1] + ".lean")
+    roots = {"": "sql-foundations/behavior", "joins": "lean-joins", "rules": "rule-research"}
+    prefix, _, name = module.rpartition("/")
+    require(prefix in roots and not module.startswith("/") and re.fullmatch(r"\w+", name),
+            f"invalid module {module}")
+    return HERE.parent / roots[prefix] / (name + ".lean")
 
 
 def model_index(claims, vi):
@@ -391,6 +398,7 @@ def model_index(claims, vi):
 def evidence(claims):
     verify_graph(claims)
     dependencies = {c["id"]: set(c["requires"]) for c in claims}
+    require(RULE_MODELS.keys() <= dependencies.keys(), "missing rule study")
     require(all("proof.deadline" in dependencies.get(k, set())
                 for k in ("proof.input", "proof.closed", "proof.identity")),
             "disconnected deadline gate")
@@ -457,6 +465,7 @@ def evidence(claims):
                *HERE.joinpath("src").rglob("*.rs"), HERE / "check_admission.py",
                ROOT / "crates/kumosql-prover/tests/sqlx_inputs.rs",
                ROOT / "crates/kumosql-eval/tests/sqlx.rs",
+               ROOT / "crates/kumosql-prover/tests/lean_rule_boundaries.rs",
                ROOT / "crates/kumosql-prover/tests/containment_admission.rs",
                ROOT / "crates/kumosql-prover/tests/closed_bags.rs",
                ROOT / "crates/kumosql-prover/tests/dynamic_identity.rs",
@@ -497,6 +506,10 @@ def evidence(claims):
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
                 f"{key}: schema replay misassigned")
+        require(("rule_boundaries" in c["replay"]) == (key in RULE_MODELS),
+                f"{key}: rule boundary replay misassigned")
+        if key in RULE_MODELS:
+            require(RULE_MODELS[key] <= set(c["model"]), f"{key}: missing rule model")
         require(("deadlines" in c["replay"]) == (key == "proof.deadline"),
                 "deadline replay misassigned")
         require(("float_walk" in c["replay"]) == (key == "proof.float_walk"),

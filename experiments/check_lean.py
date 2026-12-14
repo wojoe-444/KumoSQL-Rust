@@ -1312,9 +1312,9 @@ def ordered(tmp):
           f"{len(policies)} SQL and SQLX policy decisions and {len(labels)} labels")
 
 
-def grouped_replay(tmp, suite, groups, imports):
+def grouped_replay(tmp, suite, groups, imports, package="kumosql-eval"):
     result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", f"lean_{suite}",
+        ["cargo", "test", "--locked", "-p", package, "--test", f"lean_{suite}",
          f"replay_{suite}", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
         cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
     )
@@ -1329,7 +1329,18 @@ def grouped_replay(tmp, suite, groups, imports):
         src = tmp / f"{suite.title()}Examples{i}.lean"
         src.write_text(header + "\n".join(examples[i:i+200]) + "\n", encoding="utf-8")
         compile_module(src, tmp, [tmp])
-    print(f"Lean checked {len(examples)} SQL and SQLX cases for {suite}")
+    print(f"Lean checked {len(examples)} observations for {suite}")
+
+
+def rule_boundaries(tmp):
+    grouped_replay(tmp, "rule_boundaries", [
+        ("CAST64", "RuleReplay.cast", 19 * 2),
+        ("BOUNDED64", "RuleReplay.boundedCast", 19 * 2),
+        ("MONTHS", "RuleReplay.dates", 6 * 2),
+        ("DAYS", "RuleReplay.dates", 7 * 2),
+        ("EXTREME", "RuleReplay.extreme", 2 * 2),
+        ("GROUPS", "RuleReplay.groups", 2 * 4 * 2),
+    ], ["RuleReplay"], package="kumosql-prover")
 
 
 def arrays(tmp):
@@ -1671,11 +1682,23 @@ def active_customer_challenge(lean, tmp):
     print(f"Lean rejected {len(mutants)} weakened active customer models")
 
 
-def check(tmp):
+def require_lean():
     if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
         f"Lean (version {PIN},"
     ):
         sys.exit(f"Expected Lean {PIN} on PATH")
+
+
+def check_rules(tmp):
+    require_lean()
+    sources = [HERE / "sql-foundations/behavior/Aggregates.lean",
+               *sorted((HERE / "rule-research").glob("*.lean"))]
+    build(sources, tmp, [tmp])
+    rule_boundaries(tmp)
+
+
+def check(tmp):
+    require_lean()
     # DarwinBridge imports a generated module. Use the experiment's pinned
     # generator, including its proof checks and premise deletion controls.
     sys.path.insert(0, str(HERE / "lean-foundation"))
@@ -1705,6 +1728,7 @@ def check(tmp):
     search_predicates(tmp)
     conditionals(tmp)
     safe_boundaries(tmp)
+    rule_boundaries(tmp)
     arrays(tmp)
     text_operations(tmp)
     codecs(tmp)
@@ -1736,5 +1760,10 @@ def check(tmp):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] not in ([], ["--rule-boundaries"]):
+        sys.exit("Usage: check_lean.py [--rule-boundaries]")
     with TemporaryDirectory(prefix="kumosql-lean-") as directory:
-        check(Path(directory))
+        if sys.argv[1:]:
+            check_rules(Path(directory))
+        else:
+            check(Path(directory))
