@@ -1,6 +1,6 @@
 # Proving a grouping rewrite and generating checks
 
-Install the [0.3.5 CLI](cli.md#published-cli-035) to run this walkthrough.
+Install the [0.3.6 CLI](cli.md#published-cli-036) to run this walkthrough.
 
 Suppose rows of table `t` with the same `a` always have the same `b`. This [functional dependency](functional-dependencies.md) allows a query to group by `a` and take one representative `b`. It still allows duplicate rows.
 

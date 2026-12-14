@@ -6,7 +6,7 @@ For hosts that exchange strings, see [inline JSON requests](inline-protocol.md).
 
 ## Try a local report
 
-From an independent Cargo project, run `cargo add kumosql-api@=0.3.5`. The crate is new in 0.3.5. To try unreleased changes, add the path to your checkout instead: `cargo add --path ../KumoSQL-Rust/crates/kumosql-api`.
+From an independent Cargo project, run `cargo add kumosql-api@=0.3.6`. The crate is new in 0.3.5. To try unreleased changes, add the path to your checkout instead: `cargo add --path ../KumoSQL-Rust/crates/kumosql-api`.
 
 ```rust
 use kumosql_api::{format_sql, lineage, Command};

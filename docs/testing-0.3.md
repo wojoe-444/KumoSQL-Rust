@@ -1,6 +1,6 @@
-# Try KumoSQL 0.3.5 offline
+# Try KumoSQL 0.3.6 offline
 
-Install the [published CLI](cli.md#published-cli-035) and use a repository checkout for the fixtures. From the repository root, run
+Install the [published CLI](cli.md#published-cli-036) and use a repository checkout for the fixtures. From the repository root, run
 
 ```sh
 kumosql --version
@@ -11,7 +11,7 @@ kumosql containment profiles.json sales.region_code regions.code
 kumosql containment profiles.json sales.country regions.code
 ```
 
-These commands read local fixtures and print results. They need no credentials, warehouse access, or project of your own. Check that the version is `0.3.5` and compare the reports:
+These commands read local fixtures and print results. They need no credentials, warehouse access, or project of your own. Check that the version is `0.3.6` and compare the reports:
 
 - **Dataform:** `orphans` has an unresolved reference to `missing_table`. The intentionally broken `definitions/broken.sqlx` appears in `unknown` with code `sqlx_parse_error`. Exit status 0 means the report was produced, not that every file parsed.
 - **Malloy:** the joined field and nested city resolve as `ok`; `customer.zip` is `missing`.
