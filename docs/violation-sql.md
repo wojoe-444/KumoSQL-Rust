@@ -78,7 +78,7 @@ Limits to know:
 
 ## Recover a fact from a generated assertion
 
-This example works with `kumosql = "=0.3.5"`. The declaration resolves to
+This example works with `kumosql = "=0.3.6"`. The declaration resolves to
 `project.sales.orders` under the workflow settings. Use that full name for
 both the fact and its binding so the miner recovers the same fact ID.
 

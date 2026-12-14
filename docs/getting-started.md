@@ -5,7 +5,7 @@ Use Rust 1.90 or newer and create a project outside the KumoSQL workspace. For a
 ```sh
 cargo new kumo-demo
 cd kumo-demo
-cargo add kumosql@=0.3.5
+cargo add kumosql@=0.3.6
 ```
 
 ## Prove a SQL change

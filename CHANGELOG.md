@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.6
+
+- `Query::fix` and `kumosql fix` apply [eight SQLFluff fixes](docs/sqlfluff-fixes.md) to GoogleSQL and Dataform SQLX. The result includes the edited SQL and the codes that changed it.
+- Column lineage now traces [scalar SQL functions](docs/scalar-udfs.md) through their bodies. Pipeline and job analysis follow [stored procedures and temporary tables](docs/pipeline-analysis.md#scripts-and-stored-procedures) and resolve `EXECUTE IMMEDIATE` when script constants determine the SQL text.
+- The evaluator returns a date range error for extreme `INT64` day and month offsets.
+
 ## 0.3.5
 
 Changes since 0.3.2.
