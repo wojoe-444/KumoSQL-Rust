@@ -120,6 +120,20 @@ fn replay_safe() {
 }
 
 #[test]
+fn extreme_date_counts_preserve_the_safe_boundary() {
+    for (part, n) in [("DAY", i64::MIN), ("MONTH", i64::MAX)] {
+        let t = Table::with_types(&[("n", "INT64")], vec![vec![Value::Int64(n)]]).unwrap();
+        let db = Database::with_tables([("t", t)]);
+        let call = format!("DATE_ADD(DATE '2024-01-01', INTERVAL n {part})");
+        assert_eq!(
+            run(&db, &call),
+            Err(EvalFailure::RuntimeError("Date out of range".into()))
+        );
+        assert_eq!(run(&db, &format!("SAFE.{call}")), Ok(Value::Null));
+    }
+}
+
+#[test]
 fn safe_interval_counts_are_arguments() {
     let db = database("test");
     for call in [

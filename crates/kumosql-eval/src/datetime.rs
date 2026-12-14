@@ -826,7 +826,9 @@ fn days_in_month(year: i32, month: u32) -> u32 {
 
 /// GoogleSQL month arithmetic: the day is clamped to the end of the month.
 pub fn add_months(d: NaiveDate, months: i64) -> R<NaiveDate> {
-    let total = d.year() as i64 * 12 + (d.month() as i64 - 1) + months;
+    let total = (d.year() as i64 * 12 + (d.month() as i64 - 1))
+        .checked_add(months)
+        .ok_or_else(|| rt("Date out of range"))?;
     let year = total.div_euclid(12);
     if !(1..=9999).contains(&year) {
         return Err(rt("Date out of range"));
@@ -837,7 +839,7 @@ pub fn add_months(d: NaiveDate, months: i64) -> R<NaiveDate> {
 }
 
 pub fn add_days(d: NaiveDate, days: i64) -> R<NaiveDate> {
-    if days.abs() > 4_000_000 {
+    if days.unsigned_abs() > 4_000_000 {
         return Err(rt("Date out of range"));
     }
     let r = d

@@ -27,6 +27,33 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_rule_model_paths_are_confined(self):
+        self.assertEqual(ledger.model_path("rules/FilterAggregate"),
+                         ledger.HERE.parent / "rule-research/FilterAggregate.lean")
+        for module in ("/FilterAggregate", "rules/../FilterAggregate", "other/Module", "rules/"):
+            with self.assertRaisesRegex(ValueError, "invalid module"):
+                ledger.model_path(module)
+
+    def test_rule_replay_links_each_study(self):
+        for key in ("eval.having", "eval.date_add", "eval.int64_cast"):
+            stages = self.by_id[key]["replay"]
+            stages.remove("rule_boundaries")
+            with self.assertRaisesRegex(ValueError, "rule boundary replay misassigned"):
+                ledger.evidence(self.claims)
+            stages.append("rule_boundaries")
+
+    def test_rule_replay_cannot_replace_a_model(self):
+        for key, theorem in [
+            ("eval.having", "rules/RuleReplay.deferred_eq"),
+            ("eval.date_add", "rules/DateAdd.month_clamp_iff"),
+            ("eval.int64_cast", "rules/Int64Cast.prover_disagree_iff"),
+        ]:
+            models = self.by_id[key]["model"]
+            models.remove(theorem)
+            with self.assertRaisesRegex(ValueError, "missing rule model"):
+                ledger.evidence(self.claims)
+            models.append(theorem)
+
     def test_dynamic_and_closed_routes_require_deadline(self):
         for key in ("proof.identity", "proof.input", "proof.closed"):
             deps = self.by_id[key]["requires"]

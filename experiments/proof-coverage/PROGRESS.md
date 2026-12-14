@@ -9,8 +9,8 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 221 Lean source files, 136 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 9,818 functions, 447 have individual links and 9,371 have only a family obligation. Of 17,916 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 225 Lean source files, 134 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 9,818 functions, 462 have individual links and 9,356 have only a family obligation. Of 17,916 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -36,14 +36,14 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | contracts | 6 | 148 | 63 | 190 | 0 | 8 | 140 |
 | core | 7 | 29 | 23 | 34 | 0 | 0 | 29 |
 | duckdb | 4 | 92 | 19 | 308 | 0 | 0 | 92 |
-| eval | 22 | 649 | 174 | 1680 | 7 | 12 | 637 |
+| eval | 22 | 649 | 174 | 1680 | 7 | 25 | 624 |
 | facts | 23 | 490 | 231 | 644 | 0 | 6 | 484 |
 | googlesql-fixtures | 13 | 133 | 70 | 308 | 0 | 0 | 133 |
 | kumosql | 3 | 51 | 37 | 19 | 0 | 9 | 42 |
 | mcp | 37 | 547 | 255 | 516 | 0 | 3 | 544 |
 | pipeline | 48 | 1473 | 526 | 2519 | 0 | 12 | 1461 |
 | protocol | 1 | 10 | 4 | 11 | 0 | 0 | 10 |
-| prover | 39 | 921 | 258 | 2889 | 411 | 239 | 682 |
+| prover | 39 | 921 | 258 | 2889 | 411 | 241 | 680 |
 | python | 3 | 38 | 1 | 0 | 0 | 1 | 37 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
@@ -560,6 +560,36 @@ Rust supplies grouping keys, sorted inputs, typing, bindings and correlation. Th
 - **Model theorems** `Bags.count_combine`, `Bags.page_projection`
 - **Finite replay** `observations`
 - **Open prerequisites** `sqlx.eval`
+
+### eval.having
+
+Moving a grouping-key test from HAVING to WHERE must preserve group payloads and the chosen observation of errors (#362).
+
+Replay projects bare names in two parsed single-table queries to nullable INT64 slots. It observes COUNT and SUM on nonnegative non-NULL values. The evaluator defers aggregate errors on rejected groups. Eager errors are a separate model. General binding, coercion, collations, grouping sets and rewrite admission remain open.
+
+- **Model theorems** `rules/FilterAggregate.transpose`, `rules/FilterAggregate.globalCounterexample`, `rules/FilterAggregate.rollupCounterexample`, `rules/FilterAggregate.aggregatePredicateCounterexample`, `Aggregates.sum_value`, `rules/HavingPush.bind_sound`, `rules/HavingPush.bound_defined_iff`, `rules/HavingPush.bound_transpose_iff`, `rules/HavingPush.nullOverflow`, `rules/HavingPush.memberCounterexample`, `rules/HavingPush.rejections`, `rules/RuleReplay.deferred_eq`
+- **Finite replay** `rule_boundaries`
+- **Open prerequisites** `eval.query`
+
+### eval.date_add
+
+Check DATE_ADD composition against intermediate day bounds and month-end clamping, preserving NULL and runtime failure (#360).
+
+Replay supplies valid civil dates, small intervals and two extreme INT64 counts. Compiled calendar arithmetic, other interval units and public prover search remain open.
+
+- **Model theorems** `rules/DateAdd.ofOrd_ord`, `rules/DateAdd.ord_ofOrd`, `rules/DateAdd.checked_month_total`, `rules/DateAdd.nested_day_eq_fused_of_sameSign`, `rules/DateAdd.nested_day_ne_fused_iff`, `rules/DateAdd.nested_month_ne_fused_iff`, `rules/DateAdd.month_clamp_iff`, `rules/DateAdd.jan31_general`
+- **Finite replay** `rule_boundaries`
+- **Open prerequisites** `eval.query`
+
+### eval.int64_cast
+
+Round FLOAT64 halves away from zero and check the asymmetric INT64 range. Preserve NULL and distinguish CAST failure from SAFE_CAST (#368).
+
+Replay observes kumosql-eval and the bounded prover separately on the same binary64 inputs. It does not validate parsing or prove hardware rounding. The bounded evaluator still rejects valid magnitudes at its 9.2e18 cutoff.
+
+- **Model theorems** `rules/Int64Cast.roundQ_nearest`, `rules/Int64Cast.roundQ_tie`, `rules/Int64Cast.castQ_ok_iff`, `rules/Int64Cast.safeCast_spec`, `rules/Int64Cast.binary64_cast_ok_iff`, `rules/Int64Cast.evalCast_eq`, `rules/Int64Cast.prover_disagree_iff`, `rules/Int64Cast.control_prover_921`
+- **Finite replay** `rule_boundaries`
+- **Open prerequisites** `eval.query`
 
 ### eval.conditional
 
