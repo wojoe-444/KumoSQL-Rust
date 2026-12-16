@@ -32,7 +32,7 @@
 //! changes it (a `MERGE` or `UPDATE` read as the fills it equals, a `DELETE` or a `MERGE`'s
 //! conditions as row scope), and the step reads it by that key, as does an inlined procedure
 //! body that reads it. One whose columns are not known (a `SELECT *` over a table that no loaded
-//! definition, declared schema or warehouse schema snapshot lists) stays in the reader's SQL
+//! step, definition, declared schema or warehouse schema snapshot lists) stays in the reader's SQL
 //! instead ([`JobStep::inlined_temps`]). A real table the script creates and then fills with
 //! further `INSERT ... SELECT`s, `MERGE`s or `UPDATE`s is one step read as one query. Each step
 //! names the statements that build its table
@@ -60,7 +60,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use kumosql_sql::ast::{CopyKind, ObjectName, Statement, TableFactor, TableName};
+use kumosql_sql::ast::{CopyKind, ObjectName, Query, Statement, TableFactor, TableName};
 use kumosql_sql::scripts::{
     analyse_script, lex, script_tree, split_script, token_reads, Disposition, NodeKind, ScriptNode,
     TokKind, MAX_PROCEDURE_DEPTH,
@@ -198,8 +198,8 @@ pub struct JobStep {
     pub lifecycle: TableLifecycle,
     /// Temporary tables (names in lower case) this step reads inside its own SQL, with the
     /// statements that build them, rather than as models of their own: their columns are not
-    /// known (a `SELECT *` over a table that no loaded definition, declared schema or warehouse
-    /// schema snapshot lists). Their lineage is still traced, by column name, through the step;
+    /// known (a `SELECT *` over a table that no loaded step, definition, declared schema or
+    /// warehouse schema snapshot lists). Their lineage is still traced, by column name, through the step;
     /// they have no hop of their own. Reported as the diagnostic `job_temp_table_inlined`.
     pub inlined_temps: Vec<String>,
 }
@@ -2615,6 +2615,15 @@ impl KnownColumns {
         }
     }
 
+    /// The same tables and `more` (keys in lower case).
+    fn with_tables(&self, more: impl IntoIterator<Item = String>) -> Self {
+        let mut tables: BTreeSet<String> = (*self.tables).clone();
+        tables.extend(more.into_iter().map(|k| k.to_lowercase()));
+        KnownColumns {
+            tables: std::sync::Arc::new(tables),
+        }
+    }
+
     /// Whether `parts` (as qualified in a step's SQL) names a table whose columns are known: the
     /// same key, or for a partial name the one known table that ends that way.
     fn lists(&self, parts: &[String]) -> bool {
@@ -3835,6 +3844,7 @@ pub fn with_jobs_and_procedures(
                     ..top_scope(script, &known)
                 },
             );
+            let scopes = qualified_scopes(script, &scopes);
             let gap = if !gaps.is_empty() {
                 WriterGap::CallNotInlined
             } else if runs_dynamic_sql(&script.text) {
@@ -3858,17 +3868,6 @@ pub fn with_jobs_and_procedures(
                     format!("{problem}; nothing of it was loaded"),
                 ));
             }
-            for step in found.iter().filter(|s| !s.inlined_temps.is_empty()) {
-                diagnostics.push(PipelineDiagnostic::new(
-                    step.destination.join("."),
-                    "job_temp_table_inlined",
-                    format!(
-                        "{} reads temporary table(s) {} inside its own SQL, without a hop of their own: their columns are not known (a SELECT * over a table that no loaded table definition, declared schema or warehouse schema snapshot lists), so the trace follows them by column name; a warehouse schema snapshot that lists the table gives them hops",
-                        step.label(),
-                        step.inlined_temps.join(", ")
-                    ),
-                ));
-            }
             let declared = analyse_script(&script.text)
                 .declared_columns
                 .iter()
@@ -3882,19 +3881,7 @@ pub fn with_jobs_and_procedures(
             read.push(ReadScript {
                 script,
                 steps: found,
-                scopes: scopes
-                    .iter()
-                    .filter_map(|s| match &s.target {
-                        ScopeTarget::Table(parts) => Some((parts, s)),
-                        ScopeTarget::Outer(_) => None,
-                    })
-                    .flat_map(|(parts, s)| {
-                        let parts = qualified(parts, &script.project, &script.dataset);
-                        row_scopes(s.statement, &s.parsed)
-                            .into_iter()
-                            .map(move |scope| (parts.clone(), scope))
-                    })
-                    .collect(),
+                scopes,
                 gap,
                 declared,
             });
@@ -3908,6 +3895,48 @@ pub fn with_jobs_and_procedures(
                 declared: Vec::new(),
             });
         }
+    }
+    // A temporary table that selects `*` from a table another loaded step builds is read inside
+    // its reader when only the snapshot, a `CREATE TABLE t (...)` or the declared schema could
+    // list the source's columns. The steps just read list the columns of the tables they build,
+    // so read those scripts again with these tables known: the temporary table gets a hop.
+    if read
+        .iter()
+        .any(|r| r.steps.iter().any(|s| !s.inlined_temps.is_empty()))
+    {
+        let built = producer_tables(&read, &columns_known);
+        if !built.is_empty() {
+            let wider = columns_known.with_tables(built);
+            for entry in read
+                .iter_mut()
+                .filter(|r| r.steps.iter().any(|s| !s.inlined_temps.is_empty()))
+            {
+                let again = read_steps(
+                    entry.script,
+                    &Scope {
+                        known: wider.clone(),
+                        ..top_scope(entry.script, &known)
+                    },
+                );
+                entry.scopes = qualified_scopes(entry.script, &again.scopes);
+                entry.steps = again.steps;
+            }
+        }
+    }
+    for step in read
+        .iter()
+        .flat_map(|r| r.steps.iter())
+        .filter(|s| !s.inlined_temps.is_empty())
+    {
+        diagnostics.push(PipelineDiagnostic::new(
+            step.destination.join("."),
+            "job_temp_table_inlined",
+            format!(
+                "{} reads temporary table(s) {} inside its own SQL, without a hop of their own: their columns are not known (a SELECT * over a table that no loaded step, table definition, declared schema or warehouse schema snapshot lists), so the trace follows them by column name; a warehouse schema snapshot that lists the table gives them hops",
+                step.label(),
+                step.inlined_temps.join(", ")
+            ),
+        ));
     }
     let nothing = read
         .iter()
@@ -4061,6 +4090,12 @@ pub fn with_jobs_and_procedures(
                 job_id: script.job_id.clone(),
                 step: 0,
                 statement: scopes[0].statement,
+                statements: scopes
+                    .iter()
+                    .map(|s| s.statement)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect(),
                 statement_kind: "delete".into(),
                 origin: script.origin.clone(),
                 path: script.path.clone(),
@@ -4272,6 +4307,84 @@ struct ReadScript<'s> {
     declared: Vec<(Vec<String>, Vec<String>)>,
 }
 
+/// The row-scope conditions of a script's `DELETE` and `MERGE` statements, each with the table it
+/// changes (qualified with the job's project and dataset).
+fn qualified_scopes(
+    script: &JobScript,
+    scopes: &[ScopeStatement],
+) -> Vec<(Vec<String>, crate::writers::RowScope)> {
+    scopes
+        .iter()
+        .filter_map(|s| match &s.target {
+            ScopeTarget::Table(parts) => Some((parts, s)),
+            ScopeTarget::Outer(_) => None,
+        })
+        .flat_map(|(parts, s)| {
+            let parts = qualified(parts, &script.project, &script.dataset);
+            row_scopes(s.statement, &s.parsed)
+                .into_iter()
+                .map(move |scope| (parts.clone(), scope))
+        })
+        .collect()
+}
+
+/// The persistent tables loaded steps build (`CREATE TABLE ... AS SELECT`, a scheduled query's
+/// destination, a copy or a view) whose query lists its output columns, or selects `*` only of
+/// tables whose columns are known, keys in lower case. A `SELECT *` over one of them can be
+/// expanded from the step's own output columns.
+fn producer_tables(read: &[ReadScript], known: &KnownColumns) -> BTreeSet<String> {
+    let mut pending: Vec<(String, Query)> = Vec::new();
+    for step in read.iter().flat_map(|r| r.steps.iter()) {
+        if step.lifecycle == TableLifecycle::Temporary
+            || !matches!(
+                step.statement_kind.as_str(),
+                "create_table" | "create_view" | "select" | "copy" | "clone"
+            )
+        {
+            continue;
+        }
+        let key = table_key(&step.destination);
+        if known.lists(&step.destination) {
+            continue;
+        }
+        if let Some(query) = analyse_script(&step.sql).final_query_with_temps() {
+            pending.push((key, query));
+        }
+    }
+    let mut found: BTreeSet<String> = BTreeSet::new();
+    // a step that selects `*` of another step's table is listed once that table is
+    loop {
+        let before = found.len();
+        pending.retain(|(key, query)| {
+            if found.contains(key) {
+                return false;
+            }
+            let lists = query.output_names().is_some() || {
+                let ctes: BTreeSet<String> = query
+                    .with
+                    .iter()
+                    .flat_map(|w| w.ctes.iter().map(|c| c.name.value.to_lowercase()))
+                    .collect();
+                let tables = query.referenced_tables();
+                !tables.is_empty()
+                    && tables.iter().all(|t| {
+                        let parts = parts_of(t);
+                        let name = table_key(&parts);
+                        ctes.contains(&name) || found.contains(&name) || known.lists(&parts)
+                    })
+            };
+            if lists {
+                found.insert(key.clone());
+            }
+            !lists
+        });
+        if found.len() == before || pending.is_empty() {
+            break;
+        }
+    }
+    found
+}
+
 /// What the loaded scripts do to one table (indexes into the scripts read).
 #[derive(Default)]
 struct WriterEntry {
@@ -4298,6 +4411,7 @@ fn table_writer(
         job_id: step.job_id.clone(),
         step: step.step,
         statement: step.statement,
+        statements: step.statements.clone(),
         statement_kind: step.statement_kind.clone(),
         origin: step.origin.clone(),
         path: step.path.clone(),

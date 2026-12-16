@@ -399,6 +399,16 @@ impl ProjectSnapshot {
         self.pipeline.trace_column(column)
     }
 
+    /// A column traced like [`Self::trace_column`], stopping at the caller's roots and saying how
+    /// every end ends (see [`Pipeline::trace_column_with`]).
+    pub fn trace_column_with(
+        &self,
+        column: &ColumnRef,
+        options: &crate::lineage_status::TraceOptions,
+    ) -> ColumnTrace {
+        self.pipeline.trace_column_with(column, options)
+    }
+
     /// Every column computed from this one, downstream.
     pub fn column_impact(&self, column: &ColumnRef) -> BTreeSet<ColumnRef> {
         self.pipeline.downstream_columns(column)

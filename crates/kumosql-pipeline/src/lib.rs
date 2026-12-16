@@ -28,6 +28,9 @@
 //!   the project reads (a trace stops at an `opaque_view`; definitions are read only on opt-in).
 //! * [`writers`]: every loaded job statement that writes a table, each with its own lineage,
 //!   run count and run times, and the known writers that could not be traced.
+//! * [`lineage_status`] and [`lineage_table`]: why a column's lineage is incomplete, how each
+//!   referenced table is produced, caller roots, and a whole warehouse column-lineage table built
+//!   from job-history and schema exports, ready to write as JSON, JSON lines or CSV.
 //! * [`procedures`]: stored procedures, defined in a script or supplied by the caller, that a
 //!   script's `CALL`s are inlined from.
 //! * [`sqlx_config`] (with [`js_tokens`]): a span-preserving reader and editor of `config {}`
@@ -71,6 +74,7 @@ pub mod lineage_filters;
 mod lineage_input;
 pub mod lineage_logic;
 pub mod lineage_status;
+pub mod lineage_table;
 pub mod loader;
 pub mod malloy;
 pub mod malloy_check;
@@ -127,6 +131,12 @@ pub use lineage_filters::{extract_model_filters, ModelFilters};
 pub use lineage_status::{
     IncompleteKind, Incompleteness, RootSet, SourceEnd, TableProducer, TableStatus,
     TableStatusKind, TraceOptions,
+};
+pub use lineage_table::{
+    build_lineage_table, read_lineage_table, ChainStep, EndKind, ExportFormat, HistoryWindow,
+    LineageColumnRow, LineageEnd, LineageSummary, LineageTable, LineageTableInputs,
+    LineageTableOptions, LineageTableRow, LineageTableSource, RowExpansion, RowFilter, RowGap,
+    RowKind, RowView, TableFilter,
 };
 pub use loader::{
     load_compiled_graph, load_compiled_graph_value, load_from_bytes, load_from_files,
