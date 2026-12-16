@@ -214,12 +214,14 @@ fn a_job_call_is_a_step_for_each_table_its_procedure_writes() {
         .iter()
         .map(|s| (s.step, s.statement, s.destination.join(".")))
         .collect();
-    // statements: 1-2 the procedure body, 3 the temp table, 4 the CALL, 5 the report
+    // statements: 1-2 the procedure body, 3 the temp table, 4 the CALL, 5 the report; the
+    // temporary table the body builds is a step too, after the tables the script writes
     assert_eq!(
         shown,
         [
             (1, 4, "p.d.daily".to_string()),
-            (2, 5, "p.d.report".to_string())
+            (2, 5, "p.d.report".to_string()),
+            (3, 4, "p._script_nightly.call4__picked".to_string())
         ]
     );
     let daily = &steps[0].sql;
@@ -237,7 +239,15 @@ fn a_job_call_is_a_step_for_each_table_its_procedure_writes() {
         call_line.contains("CREATE OR REPLACE TABLE p.d.daily"),
         "{call_line}"
     );
-    assert!(call_line.contains("FROM p.raw.orders"), "{call_line}");
+    assert!(
+        call_line.contains("FROM p._script_nightly.call4__picked"),
+        "{call_line}"
+    );
+    assert!(
+        steps[2].sql.contains("FROM p.raw.orders"),
+        "{}",
+        steps[2].sql
+    );
     assert!(!daily.contains("PROCEDURE"), "inlined: {daily}");
     assert!(!daily.contains("before_call"), "not read: {daily}");
     let report = &steps[1].sql;
@@ -262,7 +272,8 @@ fn a_job_call_is_a_step_for_each_table_its_procedure_writes() {
         steps,
         [
             ("p.d.report".to_string(), Some(2)),
-            ("p.d.daily".to_string(), Some(1))
+            ("p.d.daily".to_string(), Some(1)),
+            ("p._script_nightly.call4__picked".to_string(), Some(3))
         ]
     );
     assert!(codes(&p, "job_call_not_inlined").is_empty());
@@ -436,7 +447,13 @@ fn scripts_without_procedures_read_as_before() {
     assert!(problems.is_empty());
     assert_eq!(
         steps[0].sql,
-        "CREATE TEMP TABLE s AS SELECT id FROM p.raw.o;\nCREATE OR REPLACE TABLE p.d.t AS SELECT id FROM s;\n"
+        "                                           ;\nCREATE OR REPLACE TABLE p.d.t AS SELECT id FROM p._script_j.s;\n"
+    );
+    // the temporary table is a step of its own, read by its script-local key
+    assert_eq!(steps[1].destination, ["p", "_script_j", "s"]);
+    assert_eq!(
+        steps[1].sql,
+        "CREATE TEMP TABLE s AS SELECT id FROM p.raw.o;\n                                               ;\n\n;SELECT * FROM s"
     );
     assert_eq!(
         script_steps_with(&script, &ProcedureSet::new()),

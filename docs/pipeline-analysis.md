@@ -36,7 +36,7 @@ Load scheduled jobs with `pipeline::job_sql::load_job_sql` and add them to a pip
 A BigQuery script given to `Pipeline::from_sql` or loaded as a scheduled job becomes one model per table it builds:
 
 - Each `CREATE TABLE … AS` and `CREATE VIEW` statement becomes a model, including statements inside `BEGIN … END` blocks.
-- A model keeps every earlier `DECLARE` and `SET`. It also keeps the temporary tables it reads, the temporary tables those read, and the `INSERT` or `MERGE` statements that fill them. Two tables built from one temporary table both trace to its sources.
+- A model keeps every earlier `DECLARE` and `SET`. In `Pipeline::from_sql`, it also keeps the temporary tables it reads, the temporary tables those read, and the `INSERT` or `MERGE` statements that fill them. Two tables built from one temporary table both trace to its sources. Job SQL gives temporary tables models of their own instead: see [Temporary and intermediate tables in job scripts](#temporary-and-intermediate-tables-in-job-scripts).
 - In a job script, an `INSERT`, `MERGE` or `UPDATE` of a real table is also a step, as before. `Pipeline::from_sql` keeps these as unnamed `query` models.
 
 A `CALL` of a known procedure with simple arguments is read as the procedure body. Each table the body writes becomes a model. Its SQL declares each parameter with the call's argument as the default, then runs the body. A job step for such a table carries the `CALL`'s statement number, and its SQL replaces the `CALL` on the same lines, so line numbers still match the script file. Nested calls are inlined up to 8 deep. A recursive call is not inlined.
@@ -64,6 +64,52 @@ An argument may be a literal, a script variable or another expression without a 
 None of this runs SQL or contacts BigQuery. Procedure texts come only from the script, the other loaded job files, or the `ProcedureSet` you pass.
 
 Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the `run:` statements of a Malloy file can serve a table. It compiles the common query subset to BigQuery SQL offline, stacks the runs with `UNION ALL BY NAME`, and compares columns, types, grain, measure additivity, and layout with the target model or schema entry. It reports any run it cannot compile as `unknown` with the reason. Set `ServingOptions::equivalence` or `ServingOptions::synthetic` to also compare the stacked SQL with the target's SQL using the prover or seeded synthetic data.
+
+## Temporary and intermediate tables in job scripts
+
+A scheduled job script often builds tables only to read them a few statements later. `job_sql::with_jobs` loads each of these as a model, so `Pipeline::trace_column` shows every one as a hop. You can print the whole chain, for example `proj.marts.orders` ← `staged_totals` ← `staged` ← `proj.raw.orders`.
+
+**Temporary tables.** Each `CREATE TEMP TABLE` that a step reads becomes a model of its own. Its SQL keeps the `CREATE` and every `INSERT` or `MERGE` that fills it, then ends with a `SELECT *` of the table. The step that reads it names the model's key instead of the bare name. A temporary table built from another one reads that one's model in the same way, so the chain can be any length. No lineage edge ends at a bare temporary-table name.
+
+The key is script-local and stable:
+
+- `<project>._script_<job id>.<table>`, for example `proj._script_daily_orders.staged`. Use `job_sql::script_table_key(project, job_id, table)` to build it.
+- The table name is in lower case. A job id character other than a letter, digit or `_` becomes `_`. Then the first 8 hex digits of the job id's SHA-256 are added, so two jobs never share a key. Two scripts that use the same temporary-table name therefore get separate models.
+- When the script reads a temporary table, fills it again and then reads it again, the earlier state gets its own key with the number of the last statement that built it: `staged__4`. The final state keeps the plain name.
+- A temporary table built inside a procedure body that a `CALL` inlines gets `call<n>__` in front of its name, where `n` is the statement number of the `CALL`.
+- A bare name never resolves to one of these keys. A reference must name the `_script_…` dataset to reach it.
+
+Two cases still read a temporary table inside the step that reads it, as one query, without a hop of its own: a temporary table whose columns the script alone does not list (for example `SELECT *` from a source with no known schema), and a temporary table of the calling script that a procedure body reads. Their lineage is traced as before.
+
+When a temporary table is changed in a way the analysis cannot follow, such as by an `UPDATE`, its model's columns are `unknown` with the reason `temporary_table`. The hop still shows where it was built.
+
+**Real tables built in the script.** A table in a real dataset that the script creates and then fills is one step:
+
+- `CREATE TABLE ds.t (a INT64, …)` followed by an `INSERT` or `MERGE`: the step's SQL keeps the `CREATE`, so an `INSERT` without a column list maps by position.
+- `CREATE TABLE ds.t AS SELECT …` followed by further `INSERT … SELECT`s, up to the next `CREATE`, `DROP` or `TRUNCATE` of the table: the statements are read together as one query, so every fill is a source. Groups that also hold a `MERGE` or `UPDATE` stay one step per statement.
+
+**Where each table was built, and whether it is gone.** Every job model, `JobStep` and `TraceHop` carries:
+
+- `statements`: the script statements (1-based) that build the table, from the defining `CREATE` to the last fill. The last one is also `JobStep::statement`.
+- `lifecycle`: `TableLifecycle::Persistent`, `Temporary` (a temporary table), or `Dropped`. `Dropped` means a later statement of the same script drops the table with `DROP TABLE` and nothing fills it again. A `DROP TABLE IF EXISTS` before the `CREATE` does not count.
+
+A dropped table keeps its model, so a job loaded later that reads it still resolves to the script that built it, flagged `dropped`. That works only when the building script is in the loaded job history. `lineage_report` rows and the full report's `node_provenance` show `job_id`, `step`, `statements` and `lifecycle` for job models.
+
+```rust
+use kumosql::pipeline::{job_sql, ColumnRef, Pipeline};
+
+let jobs = job_sql::read_job_history("jobs.jsonl")?;
+let pipeline = job_sql::with_jobs(&Pipeline::default(), &[jobs]);
+let trace = pipeline.trace_column(&ColumnRef::new("proj.marts.orders", "amount"));
+for hop in &trace.hops {
+    println!(
+        "{} job={:?} statements={:?} {}",
+        hop.column, hop.job_id, hop.statements, hop.lifecycle
+    );
+}
+```
+
+This is all read from the job text you load. Nothing is run, and nothing contacts BigQuery.
 
 ## Dynamic SQL in scripts
 
@@ -178,7 +224,8 @@ When more than one kind applies, the first in this list wins:
 | Kind | Meaning |
 | --- | --- |
 | `root` | Matches the roots. Writers are still listed. |
-| `dropped` | A diagnostic on the table sorts as `dropped`. |
+| `dropped` | A loaded script builds the table and later drops it (`TableLifecycle::Dropped`), or a diagnostic on it sorts as `dropped`. Its lineage is kept. |
+| `temporary` | A script temporary table (`TableLifecycle::Temporary`). Its lineage is kept. |
 | `produced` | A model or a traced job writer writes it. |
 | `missing` | The warehouse schema snapshot shows the table does not exist (`Pipeline::missing_source_tables`), or a diagnostic on it sorts as `source_missing`. |
 | `writers_untraced` | Loaded jobs write it, but none of their writes could be traced. |

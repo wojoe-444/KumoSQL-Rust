@@ -1007,6 +1007,9 @@ impl Pipeline {
                         let mut stop = TraceHop::unknown(item.clone(), reason.clone());
                         stop.job_id = model.and_then(|m| m.job_id.clone());
                         stop.step = model.and_then(|m| m.job_step);
+                        stop.statements =
+                            model.map(|m| m.job_statements.clone()).unwrap_or_default();
+                        stop.lifecycle = model.map(|m| m.lifecycle).unwrap_or_default();
                         hops.push(stop);
                         unknown.insert(item, reason);
                     }
@@ -1270,6 +1273,16 @@ impl Pipeline {
                     row["steps"] =
                         Value::Array(record.steps.iter().map(LogicStep::to_json).collect());
                 }
+                if let Some(model) = self.models.get(&r.table).filter(|m| m.job_id.is_some()) {
+                    row["job_id"] = json!(model.job_id);
+                    row["step"] = json!(model.job_step);
+                    if !model.job_statements.is_empty() {
+                        row["statements"] = json!(model.job_statements);
+                    }
+                    if model.lifecycle.is_gone() {
+                        row["lifecycle"] = json!(model.lifecycle);
+                    }
+                }
                 row
             })
             .collect()
@@ -1469,6 +1482,12 @@ impl Pipeline {
                 if let Some(job) = &model.job_id {
                     row.insert("job_id".into(), json!(job));
                     row.insert("step".into(), json!(model.job_step));
+                    if !model.job_statements.is_empty() {
+                        row.insert("statements".into(), json!(model.job_statements));
+                    }
+                    if model.lifecycle.is_gone() {
+                        row.insert("lifecycle".into(), json!(model.lifecycle));
+                    }
                 }
                 if !model.fetched_from.is_empty() {
                     row.insert("fetched_from".into(), json!(model.fetched_from));
@@ -1499,12 +1518,18 @@ impl TargetResolver {
         for key in keys {
             let lower = key.to_lowercase();
             let parts: Vec<&str> = lower.split('.').collect();
+            // a script-local table (crate::job_sql::script_table_key) is never its bare name alone
+            let local = parts.len() >= 2
+                && parts[parts.len() - 2].starts_with(crate::job_sql::SCRIPT_DATASET_PREFIX);
             resolver
                 .exact
                 .entry(lower.clone())
                 .or_default()
                 .push(key.clone());
             for start in 0..parts.len() {
+                if local && start + 1 == parts.len() {
+                    continue;
+                }
                 resolver
                     .by_suffix
                     .entry(parts[start..].join("."))
@@ -1747,6 +1772,8 @@ fn trace_hop(
         reason: record.reason.clone(),
         job_id: model.and_then(|m| m.job_id.clone()),
         step: model.and_then(|m| m.job_step),
+        statements: model.map(|m| m.job_statements.clone()).unwrap_or_default(),
+        lifecycle: model.map(|m| m.lifecycle).unwrap_or_default(),
     }
 }
 

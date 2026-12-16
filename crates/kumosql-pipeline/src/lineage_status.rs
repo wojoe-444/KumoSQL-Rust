@@ -644,7 +644,7 @@ pub(crate) fn kinds_and_reasons(gaps: &[Incompleteness]) -> (Vec<String>, Vec<St
 
 /// What a table is, as far as the loaded pipeline can tell. See [`TableStatus`].
 ///
-/// When more than one applies the first in this order wins: `Root`, `Dropped`, `Produced`,
+/// When more than one applies the first in this order wins: `Root`, `Dropped`, `Temporary`, `Produced`,
 /// `Missing`, `WritersUntraced`, `MultipleWriters`, `OpaqueView`, `Declared`, `NoWriterInWindow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -653,6 +653,9 @@ pub enum TableStatusKind {
     Root,
     /// Written by a model or loaded job, then dropped. Its lineage is kept.
     Dropped,
+    /// A script's temporary table ([`crate::TableLifecycle::Temporary`]): its script builds it,
+    /// and it is gone when the script ends. Its lineage is kept.
+    Temporary,
     /// A model or a loaded job step writes it and its lineage is traced;
     /// [`TableStatus::writers`] says which.
     Produced,
@@ -679,6 +682,7 @@ impl TableStatusKind {
         match self {
             TableStatusKind::Root => "root",
             TableStatusKind::Dropped => "dropped",
+            TableStatusKind::Temporary => "temporary",
             TableStatusKind::Produced => "produced",
             TableStatusKind::Missing => "missing",
             TableStatusKind::WritersUntraced => "writers_untraced",
@@ -790,6 +794,11 @@ impl EndSignals {
         for tables in pipeline.missing_source_tables().values() {
             for table in tables {
                 out.note(table, IncompleteKind::SourceMissing, "source_table_missing");
+            }
+        }
+        for (key, model) in &pipeline.models {
+            if model.lifecycle == crate::types::TableLifecycle::Dropped {
+                out.note(key, IncompleteKind::Dropped, "dropped");
             }
         }
         for (table, found) in &pipeline.job_writers {
@@ -1026,6 +1035,12 @@ impl Pipeline {
                 TableStatusKind::Root
             } else if signals.has(&table, IncompleteKind::Dropped) {
                 TableStatusKind::Dropped
+            } else if self
+                .models
+                .get(&table)
+                .is_some_and(|m| m.lifecycle == crate::types::TableLifecycle::Temporary)
+            {
+                TableStatusKind::Temporary
             } else if found.iter().any(|w| w.traced) {
                 TableStatusKind::Produced
             } else if signals.has(&table, IncompleteKind::SourceMissing) {

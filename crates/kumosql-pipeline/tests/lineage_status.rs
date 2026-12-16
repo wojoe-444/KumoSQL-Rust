@@ -492,3 +492,52 @@ fn a_table_whose_only_writer_has_no_query_text_has_untraced_writers() {
     assert!(!trace.complete());
     assert_eq!(kinds(&trace), [IncompleteKind::WritersUntraced]);
 }
+
+/// One `SCRIPT` job row of a job-history export.
+fn script_job(job_id: &str, text: &str) -> String {
+    serde_json::json!({
+        "job_id": job_id,
+        "creation_time": "2026-11-20T06:00:00Z",
+        "project_id": "proj",
+        "statement_type": "SCRIPT",
+        "query": text,
+    })
+    .to_string()
+}
+
+#[test]
+fn tables_a_script_drops_or_keeps_temporary_have_their_own_status() {
+    let builder = "CREATE TEMP TABLE recent AS SELECT id, amount FROM staging.orders;\n\
+CREATE TABLE work.order_scratch AS SELECT id, amount FROM recent;\n\
+CREATE OR REPLACE TABLE marts.orders AS SELECT id, amount FROM work.order_scratch;\n\
+DROP TABLE work.order_scratch;\n";
+    let p = with_jobs(
+        &Pipeline::default(),
+        &[parse_job_history_str(&script_job("builder", builder), "history.jsonl").unwrap()],
+    );
+    let statuses = p.table_statuses(&RootSet::new());
+    let scratch = &statuses["proj.work.order_scratch"];
+    assert_eq!(scratch.kind, TableStatusKind::Dropped, "{scratch:?}");
+    assert_eq!(scratch.notes, ["dropped"]);
+    assert!(scratch.has_writer());
+    let temporary: Vec<&String> = statuses
+        .iter()
+        .filter(|(_, s)| s.kind == TableStatusKind::Temporary)
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(temporary.len(), 1, "{statuses:?}");
+    assert_eq!(
+        statuses["proj.marts.orders"].kind,
+        TableStatusKind::Produced
+    );
+    // the dropped and temporary tables keep their lineage: the trace runs through them
+    let trace = p.trace_column_with(
+        &ColumnRef::new("proj.marts.orders", "amount"),
+        &TraceOptions::new().with_roots(RootSet::from_patterns(["proj.staging.*"])),
+    );
+    assert!(trace.complete(), "{:?}", trace.incompleteness());
+    assert_eq!(
+        trace.roots_reached(),
+        BTreeSet::from(["proj.staging.orders".to_string()])
+    );
+}

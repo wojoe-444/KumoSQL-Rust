@@ -185,6 +185,12 @@ fn the_trace_runs_through_each_step_of_a_scheduled_job() {
                 json!("daily_orders"),
                 json!(1)
             ),
+            // the temporary table step 1 reads is a hop of its own
+            (
+                json!("shop-legacy._script_daily_orders.paid.amount"),
+                json!("daily_orders"),
+                json!(3)
+            ),
         ],
         "{body}"
     );
@@ -192,12 +198,12 @@ fn the_trace_runs_through_each_step_of_a_scheduled_job() {
     assert_eq!(daily["transform"], "aggregate");
     assert_eq!(daily["aggregation_keys"], json!(["order_day"]));
     assert_eq!(daily["expression"], "SUM(amount)");
-    assert_eq!(body["counts"]["job_steps"], 2);
+    assert_eq!(body["counts"]["job_steps"], 3);
     assert!(
         body["answer"]
             .as_str()
             .unwrap()
-            .contains("scheduled job daily_orders (steps 2, 1)"),
+            .contains("scheduled job daily_orders (steps 2, 1, 3)"),
         "{body}"
     );
     assert_eq!(body["sources"], json!(["shop-legacy.raw.orders.amount"]));
@@ -1594,7 +1600,7 @@ fn job_sql_files_are_watched_and_part_of_the_index() {
         json!({"table": "daily_revenue", "column": "daily_revenue"}),
     );
     assert!(!failed, "{body}");
-    assert_eq!(body["counts"]["job_steps"], 2, "{body}");
+    assert_eq!(body["counts"]["job_steps"], 3, "{body}");
 }
 
 /// The line of the `panic!` in [`boom`], read from this file so formatting cannot move it.
