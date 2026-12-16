@@ -1240,6 +1240,7 @@ pub const ASSET_FAILURE_CODES: &[&str] = &[
     "job_writer_missing",
     "job_destination_ambiguous",
     "job_call_not_inlined",
+    "job_writer_untraced",
     // A table read that a supplied warehouse schema snapshot shows does not exist
     // (crate::warehouse_schema).
     "source_table_missing",
@@ -1264,6 +1265,7 @@ fn effects_of(code: &str) -> Vec<String> {
         | "job_writer_missing"
         | "job_destination_ambiguous"
         | "job_call_not_inlined"
+        | "job_writer_untraced"
         | "view_definition_unreadable"
         | "source_table_missing" => &["lineage", "impact"],
         _ => VIEWS,

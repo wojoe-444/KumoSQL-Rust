@@ -55,6 +55,7 @@ use sha2::{Digest, Sha256};
 use crate::pipeline::{Pipeline, TargetResolver};
 use crate::procedures::{CallNotInlined, ProcedureSet};
 use crate::types::{Model, ModelKind, PipelineDiagnostic, Target};
+use crate::writers::TableWriter;
 
 pub const MANIFEST_NAMES: [&str; 3] = ["jobs.yaml", "jobs.yml", "jobs.json"];
 pub const MAX_MANIFEST_BYTES: u64 = 1_000_000;
@@ -116,8 +117,18 @@ pub struct JobScript {
     pub steps: Option<Vec<ManifestStep>>,
     /// `folder` or `history`.
     pub origin: String,
+    /// How many runs of the job were folded into this script (one for a job folder).
     pub runs: usize,
+    /// When the latest run ran (its start time, else its creation time). `job_id` is that run's.
     pub last_run: Option<String>,
+    /// When the earliest run ran (its start time, else its creation time).
+    pub first_run: Option<String>,
+    /// When the latest run ended.
+    pub last_end_time: Option<String>,
+    /// The tables the job history says the job wrote (the destinations of its write statements,
+    /// its child jobs' included; temporary tables left out), as `project.dataset.table`. A table
+    /// here that no step of the script writes is a writer that could not be traced.
+    pub observed_writes: Vec<String>,
 }
 
 impl JobScript {
@@ -134,6 +145,9 @@ impl JobScript {
             origin: "folder".into(),
             runs: 1,
             last_run: None,
+            first_run: None,
+            last_end_time: None,
+            observed_writes: Vec::new(),
         }
     }
 }
@@ -149,6 +163,10 @@ pub struct JobStep {
     pub sql: String,
     /// `view` for `CREATE VIEW`, else `sql`.
     pub kind: String,
+    /// The statement that writes the table: `create_table`, `create_view`, `insert`, `merge`,
+    /// `update`, `select` (a scheduled query's destination), `copy`, `clone`. A step of an
+    /// inlined `CALL` has the kind of the body's statement.
+    pub statement_kind: String,
     pub path: Option<String>,
     pub origin: String,
     pub runs: usize,
@@ -169,6 +187,10 @@ pub struct JobSet {
     pub summary: BTreeMap<String, usize>,
     /// The files this input was read from, for a watcher.
     pub paths: Vec<PathBuf>,
+    /// Jobs of a job history with no query text whose history shows the tables they wrote
+    /// ([`JobScript::observed_writes`]; `text` is empty). They are counted as writers of those
+    /// tables that could not be traced ([`crate::WriterGap::NoQueryText`]).
+    pub unread: Vec<JobScript>,
 }
 
 #[derive(Default)]
@@ -646,6 +668,9 @@ where
                 origin: "folder".into(),
                 runs: 1,
                 last_run: None,
+                first_run: None,
+                last_end_time: None,
+                observed_writes: Vec::new(),
             };
             scripts.push((label, script));
         }
@@ -664,6 +689,7 @@ where
         scripts,
         summary: BTreeMap::new(),
         paths: files,
+        unread: Vec::new(),
     })
 }
 
@@ -723,10 +749,20 @@ fn manifest_steps(
 }
 
 /// One executed job of a job-history export, with the fields this module reads.
+///
+/// Times are read from RFC 3339 / BigQuery timestamp text (`2026-11-01T06:00:00Z`,
+/// `2026-11-01 06:00:00.123 UTC`, `2026-11-01 06:00:00+00`) or epoch numbers (seconds,
+/// milliseconds as the jobs API gives them, or microseconds, told apart by size), and kept as RFC
+/// 3339 in UTC with microseconds (see [`normalize_timestamp`]); a time that cannot be read is kept
+/// as exported.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ObservedJob {
     pub job_id: String,
     pub creation_time: Option<String>,
+    /// When the job started running (`start_time`, `statistics.startTime`).
+    pub start_time: Option<String>,
+    /// When the job finished (`end_time`, `statistics.endTime`).
+    pub end_time: Option<String>,
     pub project: String,
     pub statement_type: String,
     pub destination_table: Option<String>,
@@ -745,7 +781,7 @@ fn flatten(record: &serde_json::Map<String, Value>) -> serde_json::Map<String, V
         }
         Some(v.clone())
     };
-    let pairs: [(&str, &[&str]); 9] = [
+    let pairs: [(&str, &[&str]); 11] = [
         ("job_id", &["jobReference", "jobId"]),
         ("project_id", &["jobReference", "projectId"]),
         ("query", &["configuration", "query", "query"]),
@@ -755,6 +791,8 @@ fn flatten(record: &serde_json::Map<String, Value>) -> serde_json::Map<String, V
         ),
         ("statement_type", &["statistics", "query", "statementType"]),
         ("creation_time", &["statistics", "creationTime"]),
+        ("start_time", &["statistics", "startTime"]),
+        ("end_time", &["statistics", "endTime"]),
         ("parent_job_id", &["statistics", "parentJobId"]),
         ("dry_run", &["configuration", "dryRun"]),
         ("error_result", &["status", "errorResult"]),
@@ -797,7 +835,97 @@ fn destination_text(value: &Value) -> Option<String> {
     }
 }
 
+/// A job-history time as RFC 3339 in UTC with microseconds (`2026-11-01T06:00:00.000000Z`), so
+/// times from different export forms compare as text.
+///
+/// Reads RFC 3339, BigQuery's `YYYY-MM-DD HH:MM:SS[.ffffff] UTC` and `... +00` / `+00:00` forms, a
+/// date and time with no zone (taken as UTC), and epoch numbers or numeric text: seconds below
+/// 1e11, milliseconds (the jobs API's `statistics.endTime`) below 1e14, microseconds below 1e17,
+/// nanoseconds above. Other text is kept as written (trimmed). `None` for a null or empty value.
+pub fn normalize_timestamp(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Number(n) => n.as_f64().and_then(from_epoch),
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() || t.eq_ignore_ascii_case("null") {
+                return None;
+            }
+            let numeric = t.starts_with(|c: char| c.is_ascii_digit())
+                && t.chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+'));
+            if numeric {
+                if let Some(found) = t.parse::<f64>().ok().and_then(from_epoch) {
+                    return Some(found);
+                }
+            }
+            Some(parse_time_text(t).unwrap_or_else(|| t.to_string()))
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+fn utc_text(time: chrono::DateTime<chrono::Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+}
+
+fn from_epoch(n: f64) -> Option<String> {
+    if !n.is_finite() || n < 0.0 {
+        return None;
+    }
+    let micros = if n < 1e11 {
+        n * 1e6
+    } else if n < 1e14 {
+        n * 1e3
+    } else if n < 1e17 {
+        n
+    } else {
+        n / 1e3
+    };
+    chrono::DateTime::<chrono::Utc>::from_timestamp_micros(micros.round() as i64).map(utc_text)
+}
+
+fn parse_time_text(text: &str) -> Option<String> {
+    if let Ok(found) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Some(utc_text(found.with_timezone(&chrono::Utc)));
+    }
+    let mut rest = text.trim();
+    for suffix in [" UTC", "UTC", "Z", "z"] {
+        if let Some(stripped) = rest.strip_suffix(suffix) {
+            rest = stripped.trim_end();
+            break;
+        }
+    }
+    let rest = rest.replacen('T', " ", 1);
+    // an offset after the time of day: +HH, +HHMM or +HH:MM
+    let (naive, offset) = match rest.rfind(['+', '-']).filter(|at| *at > 10) {
+        Some(at) => {
+            let digits: String = rest[at + 1..].chars().filter(|c| *c != ':').collect();
+            let digits = digits.trim();
+            if !digits.chars().all(|c| c.is_ascii_digit()) || !matches!(digits.len(), 2 | 4) {
+                return None;
+            }
+            let hours: i64 = digits[..2].parse().ok()?;
+            let minutes: i64 = digits.get(2..).unwrap_or("0").parse().unwrap_or(0);
+            let sign = if rest.as_bytes()[at] == b'-' { -1 } else { 1 };
+            (rest[..at].trim_end(), sign * (hours * 3600 + minutes * 60))
+        }
+        None => (rest.as_str(), 0),
+    };
+    let parsed = chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%d %H:%M:%S%.f")
+        .or_else(|_| chrono::NaiveDateTime::parse_from_str(naive, "%Y-%m-%d %H:%M"))
+        .ok()?;
+    Some(utc_text(
+        (parsed - chrono::TimeDelta::seconds(offset)).and_utc(),
+    ))
+}
+
 impl ObservedJob {
+    /// When the run happened, for ordering: its start time, else its creation time.
+    pub fn run_time(&self) -> Option<&str> {
+        self.start_time.as_deref().or(self.creation_time.as_deref())
+    }
+
     /// Build from a job-history export row or an API job resource (flattened first).
     pub fn from_record(record: &serde_json::Map<String, Value>) -> Self {
         let record = flatten(record);
@@ -832,9 +960,12 @@ impl ObservedJob {
             Some(Value::Object(m)) => !m.is_empty(),
             Some(_) => true,
         };
+        let time = |names: &[&str]| pick(names).and_then(|v| normalize_timestamp(&v));
         ObservedJob {
             job_id: text(&["job_id", "jobId"]),
-            creation_time: Some(text(&["creation_time", "creationTime"])).filter(|s| !s.is_empty()),
+            creation_time: time(&["creation_time", "creationTime"]),
+            start_time: time(&["start_time", "startTime"]),
+            end_time: time(&["end_time", "endTime"]),
             project: text(&["project_id", "project"]),
             statement_type: text(&["statement_type"]).to_ascii_uppercase(),
             destination_table: pick(&["destination_table"]).and_then(|v| destination_text(&v)),
@@ -983,8 +1114,8 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
                 .push(job);
         }
     }
-    // (job id, text, project, destination, creation time)
-    let mut runs: Vec<(String, String, String, String, Option<String>)> = Vec::new();
+    let mut runs: Vec<Run> = Vec::new();
+    let mut unread: Vec<Run> = Vec::new();
     let parents: HashMap<&str, &ObservedJob> = usable
         .iter()
         .filter(|j| children.contains_key(&j.job_id))
@@ -1031,16 +1162,18 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
             }
             _ => from_children(),
         };
-        if text.trim().is_empty() {
-            *summary.get_mut("no_query_text").expect("key") += 1;
-            continue;
-        }
-        *summary.get_mut("scripts").expect("key") += 1;
-        let times: Vec<String> = parent
-            .into_iter()
-            .chain(kids.iter().copied())
-            .filter_map(|j| j.creation_time.clone())
-            .collect();
+        let writes: BTreeSet<String> = ran.iter().filter_map(|j| observed_write(j)).collect();
+        let when = parent
+            .and_then(|p| p.run_time().map(str::to_string))
+            .or_else(|| {
+                kids.iter()
+                    .filter_map(|j| j.run_time())
+                    .min()
+                    .map(str::to_string)
+            });
+        let end = parent
+            .and_then(|p| p.end_time.clone())
+            .or_else(|| kids.iter().filter_map(|j| j.end_time.clone()).max());
         let project = parent
             .map(|p| p.project.clone())
             .filter(|p| !p.is_empty())
@@ -1050,90 +1183,178 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
                     .find(|p| !p.is_empty())
             })
             .unwrap_or_default();
-        runs.push((
-            parent_id.clone(),
+        let run = Run {
+            id: parent_id.clone(),
             text,
             project,
-            String::new(),
-            times.into_iter().max(),
-        ));
+            destination: String::new(),
+            when,
+            end,
+            writes,
+        };
+        if run.text.trim().is_empty() {
+            *summary.get_mut("no_query_text").expect("key") += 1;
+            if !run.writes.is_empty() {
+                unread.push(run);
+            }
+            continue;
+        }
+        *summary.get_mut("scripts").expect("key") += 1;
+        runs.push(run);
     }
     for job in &usable {
         if !job.parent_job_id.is_empty() || children.contains_key(&job.job_id) {
             continue;
         }
+        let writes: BTreeSet<String> = observed_write(job).into_iter().collect();
+        let id = if job.job_id.is_empty() {
+            format!("row{}", runs.len() + unread.len() + 1)
+        } else {
+            job.job_id.clone()
+        };
+        let mut run = Run {
+            id,
+            text: job.query.clone(),
+            project: job.project.clone(),
+            destination: String::new(),
+            when: job.run_time().map(str::to_string),
+            end: job.end_time.clone(),
+            writes,
+        };
         if job.query.trim().is_empty() {
             *summary.get_mut("no_query_text").expect("key") += 1;
+            if !run.writes.is_empty() {
+                unread.push(run);
+            }
             continue;
         }
-        let destination = job
+        run.destination = job
             .destination_table
             .as_ref()
             .filter(|d| !is_temporary_destination(d))
-            .map(|d| {
-                let identity = kumosql_core::normalize_table_reference(d, None, None);
-                [identity.project, identity.dataset, Some(identity.name)]
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| !p.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(".")
-            })
+            .map(|d| dotted_destination(d))
             .unwrap_or_default();
         if job.statement_type == "SCRIPT" {
             *summary.get_mut("scripts").expect("key") += 1;
         }
-        let id = if job.job_id.is_empty() {
-            format!("row{}", runs.len() + 1)
-        } else {
-            job.job_id.clone()
-        };
-        runs.push((
-            id,
-            job.query.clone(),
-            job.project.clone(),
-            destination,
-            job.creation_time.clone(),
-        ));
+        runs.push(run);
     }
     let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
     for (i, run) in runs.iter().enumerate() {
         groups
-            .entry((fingerprint(&run.1), run.3.to_lowercase()))
+            .entry((fingerprint(&run.text), run.destination.to_lowercase()))
             .or_default()
             .push(i);
     }
-    let mut scripts = Vec::new();
-    for members in groups.values() {
-        let latest = members
-            .iter()
-            .copied()
-            .max_by(|a, b| {
-                (runs[*a].4.clone().unwrap_or_default(), &runs[*a].0)
-                    .cmp(&(runs[*b].4.clone().unwrap_or_default(), &runs[*b].0))
-            })
-            .expect("a group has members");
-        *summary.get_mut("runs_folded").expect("key") += members.len() - 1;
-        let (job_id, text, project, destination, when) = runs[latest].clone();
-        scripts.push(JobScript {
-            job_id,
-            text,
-            path: None,
-            project,
-            dataset: String::new(),
-            destination,
-            steps: None,
-            origin: "history".into(),
-            runs: members.len(),
-            last_run: when,
-        });
-    }
+    let mut scripts: Vec<JobScript> = groups
+        .values()
+        .map(|members| {
+            *summary.get_mut("runs_folded").expect("key") += members.len() - 1;
+            fold_runs(&runs, members)
+        })
+        .collect();
     scripts.sort_by(|a, b| a.job_id.cmp(&b.job_id));
+    // jobs with no text fold by the tables they wrote: one writer that could not be read
+    let mut unread_groups: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
+    for (i, run) in unread.iter().enumerate() {
+        unread_groups
+            .entry(run.writes.iter().map(|w| w.to_lowercase()).collect())
+            .or_default()
+            .push(i);
+    }
+    let mut unread_scripts: Vec<JobScript> = unread_groups
+        .values()
+        .map(|members| fold_runs(&unread, members))
+        .collect();
+    unread_scripts.sort_by(|a, b| a.job_id.cmp(&b.job_id));
     JobSet {
         source,
         scripts,
         summary,
         paths,
+        unread: unread_scripts,
+    }
+}
+
+/// One run of a job history (a script parent or a job of its own) before runs are folded.
+struct Run {
+    id: String,
+    text: String,
+    project: String,
+    /// Where a scheduled query's result is written.
+    destination: String,
+    /// The run's start (or creation) time.
+    when: Option<String>,
+    end: Option<String>,
+    /// The tables its write statements wrote, per the job history.
+    writes: BTreeSet<String>,
+}
+
+/// Statement types whose destination table is a table the statement writes.
+const WRITE_TYPES: [&str; 9] = [
+    "",
+    "SELECT",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "CREATE_TABLE_AS_SELECT",
+    "CREATE_VIEW",
+    "CREATE_MATERIALIZED_VIEW",
+];
+
+fn dotted_destination(name: &str) -> String {
+    let identity = kumosql_core::normalize_table_reference(name, None, None);
+    [identity.project, identity.dataset, Some(identity.name)]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// The table a job wrote, per its statement type and destination (temporary tables left out).
+fn observed_write(job: &ObservedJob) -> Option<String> {
+    if !WRITE_TYPES.contains(&job.statement_type.as_str()) {
+        return None;
+    }
+    job.destination_table
+        .as_ref()
+        .filter(|d| !is_temporary_destination(d))
+        .map(|d| dotted_destination(d))
+        .filter(|d| !d.is_empty())
+}
+
+/// Runs of one job folded into one script: the latest run's id and text, the run count, the
+/// first and last run times, the latest run's end time and every table any run wrote.
+fn fold_runs(runs: &[Run], members: &[usize]) -> JobScript {
+    let latest = members
+        .iter()
+        .copied()
+        .max_by(|a, b| {
+            let key = |r: &Run| (r.when.clone(), r.end.clone(), r.id.clone());
+            key(&runs[*a]).cmp(&key(&runs[*b]))
+        })
+        .expect("a group has members");
+    let run = &runs[latest];
+    let mut writes: BTreeSet<String> = BTreeSet::new();
+    for member in members {
+        writes.extend(runs[*member].writes.iter().cloned());
+    }
+    JobScript {
+        job_id: run.id.clone(),
+        text: run.text.clone(),
+        path: None,
+        project: run.project.clone(),
+        dataset: String::new(),
+        destination: run.destination.clone(),
+        steps: None,
+        origin: "history".into(),
+        runs: members.len(),
+        last_run: run.when.clone(),
+        first_run: members.iter().filter_map(|m| runs[*m].when.clone()).min(),
+        last_end_time: run.end.clone(),
+        observed_writes: writes.into_iter().collect(),
     }
 }
 
@@ -1805,6 +2026,15 @@ fn read_steps(
             None if leaf.kind == "create_view" => (step_sql(script, &parsed, leaf, None), "view"),
             None => (step_sql(script, &parsed, leaf, None), "sql"),
         };
+        let statement_kind = match body {
+            Some(inner) => inner.statement_kind.clone(),
+            None => leaf.kind.clone(),
+        };
+        // an UPDATE is read as the MERGE it equals, so its columns have lineage
+        let sql = match (body, statement_kind.as_str()) {
+            (None, "update") => update_as_merge(&sql).unwrap_or(sql),
+            _ => sql,
+        };
         steps.push(JobStep {
             job_id: script.job_id.clone(),
             step: number,
@@ -1812,6 +2042,7 @@ fn read_steps(
             destination: parts,
             sql,
             kind: kind.into(),
+            statement_kind,
             path: script.path.clone(),
             origin: script.origin.clone(),
             runs: script.runs,
@@ -2124,6 +2355,224 @@ fn qualify_parsed(
     changed
 }
 
+// ------------------------------------------------------------------ DML read as lineage
+
+/// `UPDATE t SET ... [FROM ...] WHERE c` as the `MERGE` it equals:
+/// `MERGE t USING <the FROM, joined> ON c WHEN MATCHED THEN UPDATE SET ...`. Without a `FROM`
+/// the source is a one-row derived table, so every value comes from the target's own columns.
+pub fn update_as_merge_statement(update: &kumosql_sql::ast::Update) -> Option<Statement> {
+    use kumosql_sql::ast::{
+        Ident, Join, JoinConstraint, JoinKind, Merge, MergeAction, MergeClause, MergeMatch,
+    };
+    let source = match update.from.split_first() {
+        None => {
+            let unit = kumosql_sql::parse_query("SELECT 1 AS kumosql_update_row").ok()?;
+            TableFactor::Derived {
+                subquery: Box::new(unit),
+                alias: Some(Ident::new("kumosql_update_row")),
+                sample: None,
+            }
+        }
+        Some((first, rest)) => {
+            let mut joined = first.clone();
+            for item in rest {
+                joined.joins.push(Join {
+                    kind: JoinKind::Cross,
+                    natural: false,
+                    relation: item.relation.clone(),
+                    constraint: JoinConstraint::None,
+                });
+                joined.joins.extend(item.joins.iter().cloned());
+            }
+            if joined.joins.is_empty() {
+                joined.relation
+            } else {
+                TableFactor::NestedJoin {
+                    table: Box::new(joined),
+                    alias: None,
+                }
+            }
+        }
+    };
+    let on = match &update.selection {
+        Some(condition) => condition.clone(),
+        None => kumosql_sql::parse_expr("TRUE").ok()?,
+    };
+    Some(Statement::Merge(Box::new(Merge {
+        target: update.table.clone(),
+        target_alias: update.alias.clone(),
+        source,
+        on,
+        clauses: vec![MergeClause {
+            kind: MergeMatch::Matched,
+            explicit_by_target: false,
+            condition: None,
+            action: MergeAction::Update(update.assignments.clone()),
+        }],
+    })))
+}
+
+/// A step's SQL whose last statement is an `UPDATE`, with the `UPDATE` replaced by the `MERGE` it
+/// equals ([`update_as_merge_statement`]) on the same lines. `None` when the last statement is not
+/// an `UPDATE` or the `MERGE` does not print back to SQL that parses.
+fn update_as_merge(sql: &str) -> Option<String> {
+    let statements = split_script(sql);
+    let last = statements
+        .iter()
+        .rev()
+        .find(|s| s.in_procedure.is_empty() && !s.text.trim().is_empty())?;
+    let Ok(Statement::Update(update)) = kumosql_sql::parse_statement(&last.text) else {
+        return None;
+    };
+    let merge = update_as_merge_statement(&update)?;
+    let printed = kumosql_sql::to_sql_compact(&merge);
+    if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
+        return None;
+    }
+    let (start, end) = (last.span.start, last.span.end.min(sql.len()));
+    let original = sql.get(start..end)?;
+    Some(format!(
+        "{}{printed}{}{}",
+        &sql[..start],
+        "\n".repeat(original.matches('\n').count()),
+        &sql[end..]
+    ))
+}
+
+/// The `DELETE` and `MERGE` statements of a script as row-scope conditions on the tables they
+/// change, each with the table as written (names completed with the job's project and dataset).
+/// Statements inside procedure definitions and on temporary tables are left out.
+fn row_scopes(script: &JobScript) -> Vec<(Vec<String>, crate::writers::RowScope)> {
+    use crate::writers::{RowScope, RowScopeKind};
+    use kumosql_sql::ast::{
+        Expr, Join, JoinConstraint, JoinKind, MergeAction, MergeMatch, Query, Select, SelectItem,
+        TableWithJoins, WildcardOptions,
+    };
+    let upper = script.text.to_ascii_uppercase();
+    if !upper.contains("DELETE") && !upper.contains("MERGE") {
+        return Vec::new();
+    }
+    let temps: BTreeSet<String> = analyse_script(&script.text)
+        .temp_names
+        .iter()
+        .map(|n| n.to_lowercase())
+        .collect();
+    // SELECT * FROM <target> [<kind> JOIN <source> ON <on>] [WHERE <condition>]
+    let probe = |target: TableFactor,
+                 join: Option<(JoinKind, TableFactor, Expr)>,
+                 condition: Option<&Expr>| {
+        let mut select = Select::new(vec![SelectItem::Wildcard(WildcardOptions::default())]);
+        select.from.push(TableWithJoins {
+            relation: target,
+            joins: join
+                .map(|(kind, relation, on)| Join {
+                    kind,
+                    natural: false,
+                    relation,
+                    constraint: JoinConstraint::On(on),
+                })
+                .into_iter()
+                .collect(),
+        });
+        select.where_clause = condition.cloned();
+        kumosql_sql::query_to_sql(&Query::from_select(select))
+    };
+    let mut out = Vec::new();
+    for (index, statement) in split_script(&script.text).into_iter().enumerate() {
+        if !statement.in_procedure.is_empty() {
+            continue;
+        }
+        let Ok(mut parsed) = kumosql_sql::parse_statement(&statement.text) else {
+            continue;
+        };
+        if !matches!(parsed, Statement::Delete(_) | Statement::Merge(_)) {
+            continue;
+        }
+        qualify_parsed(&mut parsed, &script.project, &script.dataset, &temps);
+        let number = index + 1;
+        match &parsed {
+            Statement::Delete(delete) => {
+                let table = delete.table.table_name();
+                if is_temp_table(&table, &temps) {
+                    continue;
+                }
+                let target = TableFactor::table(delete.table.clone(), delete.alias.clone());
+                out.push((
+                    parts_of(&table),
+                    RowScope {
+                        statement: number,
+                        kind: RowScopeKind::Delete,
+                        condition: delete
+                            .selection
+                            .as_ref()
+                            .map(kumosql_sql::expr_to_sql)
+                            .unwrap_or_else(|| "TRUE".into()),
+                        probe: probe(target, None, delete.selection.as_ref()),
+                    },
+                ));
+            }
+            Statement::Merge(merge) => {
+                let table = merge.target.table_name();
+                if is_temp_table(&table, &temps) {
+                    continue;
+                }
+                let target = TableFactor::table(merge.target.clone(), merge.target_alias.clone());
+                out.push((
+                    parts_of(&table),
+                    RowScope {
+                        statement: number,
+                        kind: RowScopeKind::MergeMatch,
+                        condition: kumosql_sql::expr_to_sql(&merge.on),
+                        probe: probe(
+                            target.clone(),
+                            Some((JoinKind::Inner, merge.source.clone(), merge.on.clone())),
+                            None,
+                        ),
+                    },
+                ));
+                for clause in &merge.clauses {
+                    if clause.action != MergeAction::Delete {
+                        continue;
+                    }
+                    let (join, label) = match clause.kind {
+                        MergeMatch::Matched => (JoinKind::Inner, "MATCHED"),
+                        MergeMatch::NotMatchedBySource => (JoinKind::Left, "NOT MATCHED BY SOURCE"),
+                        MergeMatch::NotMatchedByTarget => continue, // removes no target row
+                    };
+                    let extra = clause
+                        .condition
+                        .as_ref()
+                        .map(|c| format!(" AND {}", kumosql_sql::expr_to_sql(c)))
+                        .unwrap_or_default();
+                    out.push((
+                        parts_of(&table),
+                        RowScope {
+                            statement: number,
+                            kind: RowScopeKind::MergeDelete,
+                            condition: format!("WHEN {label}{extra} THEN DELETE"),
+                            probe: probe(
+                                target.clone(),
+                                Some((join, merge.source.clone(), merge.on.clone())),
+                                clause.condition.as_ref(),
+                            ),
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether the script runs `EXECUTE IMMEDIATE` of SQL that is only built at run time.
+fn runs_dynamic_sql(text: &str) -> bool {
+    analyse_script(text)
+        .statements
+        .iter()
+        .any(|s| s.kind == "execute_immediate" && s.disposition == Disposition::Unknown)
+}
+
 // ------------------------------------------------------------------ joining the jobs to a project
 
 fn dataset_of(parts: &[String]) -> Vec<String> {
@@ -2159,22 +2608,40 @@ pub fn with_jobs(pipeline: &Pipeline, jobs: &[JobSet]) -> Pipeline {
 /// [`with_jobs`] with stored procedures defined outside the loaded scripts, supplied as their
 /// `CREATE PROCEDURE` text. A definition in the calling script wins, then one in `procedures`,
 /// then one in another loaded job script.
+///
+/// Every loaded statement that writes a table is a writer of it ([`crate::writers`]). The table's
+/// model is built from one writer (a `CREATE`, a scheduled query's destination or a copy first,
+/// then the latest run) and every other writer is traced too: the table's lineage is the union
+/// of the writers', and [`Pipeline::table_writers`] gives each writer's own. A table the project's
+/// own model builds keeps that model; its job writers are listed as untraced
+/// ([`crate::WriterGap::ProjectModel`]).
 pub fn with_jobs_and_procedures(
     pipeline: &Pipeline,
     jobs: &[JobSet],
     procedures: &ProcedureSet,
 ) -> Pipeline {
+    use crate::writers::{RowScope, RowScopeKind, TableWriters, UntracedWriter, WriterGap};
     let loaded = ProcedureSet::from_sql(
         jobs.iter()
             .flat_map(|set| set.scripts.iter().map(|s| s.text.as_str())),
     );
     let known = procedures.with_fallback(&loaded);
-    let mut steps: Vec<JobStep> = Vec::new();
     let mut diagnostics: Vec<PipelineDiagnostic> = Vec::new();
+    // every script read: its steps, its row-scope statements, the tables its DDL declares, and
+    // why a table the history says it wrote has no step
+    let mut read: Vec<ReadScript> = Vec::new();
     for set in jobs {
         for script in &set.scripts {
             let (_, found, problems, gaps) = read_steps(script, &top_scope(script, &known));
-            steps.extend(found);
+            let gap = if !gaps.is_empty() {
+                WriterGap::CallNotInlined
+            } else if runs_dynamic_sql(&script.text) {
+                WriterGap::DynamicSql
+            } else if !problems.is_empty() {
+                WriterGap::SqlUnread
+            } else {
+                WriterGap::NotFoundInSql
+            };
             for gap in gaps {
                 diagnostics.push(PipelineDiagnostic::new(
                     format!("job {}", script.job_id),
@@ -2189,9 +2656,43 @@ pub fn with_jobs_and_procedures(
                     format!("{problem}; nothing of it was loaded"),
                 ));
             }
+            let declared = analyse_script(&script.text)
+                .declared_columns
+                .iter()
+                .map(|(table, columns)| {
+                    (
+                        qualified(&parts_of(table), &script.project, &script.dataset),
+                        columns.clone(),
+                    )
+                })
+                .collect();
+            read.push(ReadScript {
+                script,
+                steps: found,
+                scopes: row_scopes(script)
+                    .into_iter()
+                    .map(|(parts, scope)| {
+                        (qualified(&parts, &script.project, &script.dataset), scope)
+                    })
+                    .collect(),
+                gap,
+                declared,
+            });
+        }
+        for script in &set.unread {
+            read.push(ReadScript {
+                script,
+                steps: Vec::new(),
+                scopes: Vec::new(),
+                gap: WriterGap::NoQueryText,
+                declared: Vec::new(),
+            });
         }
     }
-    if steps.is_empty() && diagnostics.is_empty() {
+    let nothing = read
+        .iter()
+        .all(|r| r.steps.is_empty() && r.scopes.is_empty() && r.script.observed_writes.is_empty());
+    if nothing && diagnostics.is_empty() {
         return pipeline.clone();
     }
     let project_keys: Vec<String> = pipeline
@@ -2201,36 +2702,74 @@ pub fn with_jobs_and_procedures(
         .chain(pipeline.sources.keys().cloned())
         .collect();
     let resolver = TargetResolver::new(project_keys.iter().cloned());
-    let mut writers: BTreeMap<String, Vec<JobStep>> = BTreeMap::new();
-    for step in steps {
-        let name = step.destination.join(".");
-        let parts = split_name(&name);
-        let key = resolver.resolve(&parts);
-        if key.is_none() && resolver.is_ambiguous(&parts) {
-            let mut close: Vec<&String> = project_keys
-                .iter()
-                .filter(|k| same_table(&split_name(k), &step.destination))
-                .collect();
-            close.sort();
-            close.truncate(4);
-            diagnostics.push(PipelineDiagnostic::new(
-                name.clone(),
-                "job_destination_ambiguous",
-                format!(
-                    "{} writes {name}, which matches {} tables of the project ({}); it was not joined to any (qualify the destination in the manifest, or set the job's project and dataset)",
-                    step.label(),
-                    close.len(),
-                    close.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
-                ),
-            ));
-            continue;
+    let mut entries: BTreeMap<String, WriterEntry> = BTreeMap::new();
+    // the key a destination joins to; `None` (with a gap for a step) when it matches several
+    let mut place = |parts: &[String], step: Option<&JobStep>| -> Option<String> {
+        let name = parts.join(".");
+        let split = split_name(&name);
+        let key = resolver.resolve(&split);
+        if key.is_none() && resolver.is_ambiguous(&split) {
+            if let Some(step) = step {
+                let mut close: Vec<&String> = project_keys
+                    .iter()
+                    .filter(|k| same_table(&split_name(k), parts))
+                    .collect();
+                close.sort();
+                close.truncate(4);
+                diagnostics.push(PipelineDiagnostic::new(
+                    name.clone(),
+                    "job_destination_ambiguous",
+                    format!(
+                        "{} writes {name}, which matches {} tables of the project ({}); it was not joined to any (qualify the destination in the manifest, or set the job's project and dataset)",
+                        step.label(),
+                        close.len(),
+                        close.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                    ),
+                ));
+            }
+            return None;
         }
-        writers.entry(key.unwrap_or(name)).or_default().push(step);
+        Some(key.unwrap_or(name))
+    };
+    for (index, script) in read.iter().enumerate() {
+        for step in &script.steps {
+            if let Some(key) = place(&step.destination, Some(step)) {
+                entries
+                    .entry(key)
+                    .or_default()
+                    .steps
+                    .push((index, step.clone()));
+            }
+        }
+        for (parts, scope) in &script.scopes {
+            if let Some(key) = place(parts, None) {
+                entries
+                    .entry(key)
+                    .or_default()
+                    .scopes
+                    .push((index, scope.clone()));
+            }
+        }
+        // a table the history says the job wrote that no statement read here writes
+        for written in &script.script.observed_writes {
+            let parts = split_name(written);
+            let covered = script
+                .steps
+                .iter()
+                .any(|s| same_table(&s.destination, &parts))
+                || script.scopes.iter().any(|(p, _)| same_table(p, &parts));
+            if covered {
+                continue;
+            }
+            if let Some(key) = place(&parts, None) {
+                entries.entry(key).or_default().observed.push(index);
+            }
+        }
     }
     // A partial destination no project table has, and a qualified one that ends the same way,
     // are one table.
     let full = TargetResolver::new(
-        writers
+        entries
             .keys()
             .filter(|k| {
                 !pipeline.models.contains_key(*k)
@@ -2239,7 +2778,7 @@ pub fn with_jobs_and_procedures(
             })
             .cloned(),
     );
-    let partial: Vec<String> = writers
+    let partial: Vec<String> = entries
         .keys()
         .filter(|k| {
             k.matches('.').count() < 2
@@ -2251,78 +2790,214 @@ pub fn with_jobs_and_procedures(
     for key in partial {
         if let Some(other) = full.resolve(&split_name(&key)) {
             if other != key {
-                let moved = writers.remove(&key).unwrap_or_default();
-                writers.entry(other).or_default().extend(moved);
+                let moved = entries.remove(&key).unwrap_or_default();
+                entries.entry(other).or_default().absorb(moved);
             }
         }
     }
     let mut out = pipeline.clone();
     script_columns(jobs, &mut out.script_columns);
     let mut added = 0usize;
-    for (key, found) in &writers {
-        if pipeline.models.contains_key(key) {
-            let names = found
+    for (key, entry) in &entries {
+        let parts = split_name(key);
+        let declared = read.iter().find_map(|r| {
+            r.declared
                 .iter()
-                .take(4)
-                .map(JobStep::label)
-                .collect::<Vec<_>>()
-                .join("; ");
-            diagnostics.push(PipelineDiagnostic::new(
+                .find(|(table, _)| same_table(table, &parts))
+                .map(|(_, columns)| columns.clone())
+        });
+        // the writers whose statements were read, each with its own row-scope statements
+        let mut writers: Vec<TableWriter> = Vec::new();
+        for (index, step) in &entry.steps {
+            let scope: Vec<RowScope> = entry
+                .scopes
+                .iter()
+                .filter(|(r, s)| {
+                    r == index
+                        && match s.kind {
+                            RowScopeKind::Delete => true,
+                            _ => s.statement == step.statement,
+                        }
+                })
+                .map(|(_, s)| s.clone())
+                .collect();
+            writers.push(table_writer(read[*index].script, step, scope));
+        }
+        // a job that only removes rows of the table is a writer with no values
+        let mut deleting: BTreeMap<usize, Vec<RowScope>> = BTreeMap::new();
+        for (index, scope) in &entry.scopes {
+            if scope.kind == RowScopeKind::Delete && !entry.steps.iter().any(|(r, _)| r == index) {
+                deleting.entry(*index).or_default().push(scope.clone());
+            }
+        }
+        for (index, scopes) in deleting {
+            let script = read[index].script;
+            writers.push(TableWriter {
+                job_id: script.job_id.clone(),
+                step: 0,
+                statement: scopes[0].statement,
+                statement_kind: "delete".into(),
+                origin: script.origin.clone(),
+                path: script.path.clone(),
+                runs: script.runs,
+                first_run: script.first_run.clone(),
+                last_run: script.last_run.clone(),
+                last_end_time: script.last_end_time.clone(),
+                sql: String::new(),
+                row_scope: scopes,
+            });
+        }
+        writers.sort_by(|a, b| {
+            let rank = |w: &TableWriter| match w.statement_kind.as_str() {
+                _ if !w.writes_values() => 2,
+                "create_table" | "create_view" | "select" | "copy" | "clone" => 0,
+                _ => 1,
+            };
+            (rank(a), std::cmp::Reverse(&a.last_run), &a.job_id, a.step).cmp(&(
+                rank(b),
+                std::cmp::Reverse(&b.last_run),
+                &b.job_id,
+                b.step,
+            ))
+        });
+        let mut untraced: Vec<UntracedWriter> = Vec::new();
+        let mut seen: HashSet<usize> = HashSet::new();
+        for index in &entry.observed {
+            if !seen.insert(*index) {
+                continue;
+            }
+            let r = &read[*index];
+            untraced.push(UntracedWriter {
+                job_id: r.script.job_id.clone(),
+                step: None,
+                statement_kind: None,
+                runs: r.script.runs,
+                first_run: r.script.first_run.clone(),
+                last_run: r.script.last_run.clone(),
+                last_end_time: r.script.last_end_time.clone(),
+                reason: r.gap,
+                detail: untraced_detail(r.gap).into(),
+            });
+        }
+        untraced.sort_by(|a, b| a.job_id.cmp(&b.job_id));
+        if pipeline.models.contains_key(key) {
+            if !entry.steps.is_empty() {
+                let names = entry
+                    .steps
+                    .iter()
+                    .take(4)
+                    .map(|(_, s)| s.label())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                diagnostics.push(PipelineDiagnostic::new(
+                    key.clone(),
+                    "job_writer_ambiguous",
+                    format!(
+                        "written by the project's own model and by {} loaded job step(s) ({names}); the model was kept",
+                        entry.steps.len()
+                    ),
+                ));
+            }
+            let mut replaced: Vec<UntracedWriter> = writers
+                .iter()
+                .map(|w| {
+                    UntracedWriter::from_writer(
+                        w,
+                        WriterGap::ProjectModel,
+                        "a model of the project builds this table; the project's model was kept",
+                    )
+                })
+                .collect();
+            replaced.extend(untraced.into_iter().map(|mut u| {
+                u.reason = WriterGap::ProjectModel;
+                u.detail =
+                    "a model of the project builds this table; the project's model was kept".into();
+                u
+            }));
+            out.job_writers.insert(
                 key.clone(),
-                "job_writer_ambiguous",
-                format!(
-                    "written by the project's own model and by {} loaded job step(s) ({names}); the model was kept",
-                    found.len()
-                ),
-            ));
+                TableWriters {
+                    table: key.clone(),
+                    writers: Vec::new(),
+                    untraced: replaced,
+                    kept_model: Some(key.clone()),
+                    declared_columns: declared,
+                },
+            );
             continue;
         }
-        if found.len() > 1 {
-            let names = found
+        let valued: Vec<&TableWriter> = writers.iter().filter(|w| w.writes_values()).collect();
+        if valued.len() > 1 {
+            let names = valued
                 .iter()
                 .take(6)
-                .map(JobStep::label)
+                .map(|w| w.label())
                 .collect::<Vec<_>>()
                 .join("; ");
-            let more = if found.len() > 6 {
-                format!(" and {} more", found.len() - 6)
+            let more = if valued.len() > 6 {
+                format!(" and {} more", valued.len() - 6)
             } else {
                 String::new()
             };
             diagnostics.push(PipelineDiagnostic::new(
                 key.clone(),
-                "job_writer_ambiguous",
+                "job_writers_unioned",
                 format!(
-                    "written by {} loaded writers ({names}{more}); lineage stops at this table until only one is loaded",
-                    found.len()
+                    "written by {} loaded writers ({names}{more}); the table's lineage is the union of theirs, and each writer's own is in Pipeline::table_writers",
+                    valued.len()
                 ),
             ));
-            continue;
         }
-        let step = &found[0];
-        let parts = split_name(key);
-        let target = pipeline.sources.get(key).cloned().unwrap_or_else(|| {
-            let mut padded = vec![String::new(); 3usize.saturating_sub(parts.len())];
-            padded.extend(parts.iter().cloned());
-            Target::new(padded[0].clone(), padded[1].clone(), padded[2].clone())
-        });
-        let kind = if step.kind == "view" {
-            ModelKind::View
-        } else {
-            ModelKind::Sql
-        };
-        let mut model = Model::new(target, kind, step.sql.clone());
-        if let Some(path) = &step.path {
-            model = model.with_path(path.clone());
+        if !untraced.is_empty() {
+            let names = untraced
+                .iter()
+                .take(6)
+                .map(|u| format!("job {} ({})", u.job_id, u.reason.as_str()))
+                .collect::<Vec<_>>()
+                .join("; ");
+            diagnostics.push(PipelineDiagnostic::new(
+                key.clone(),
+                "job_writer_untraced",
+                format!(
+                    "{} known writer(s) of this table could not be traced ({names}); its lineage leaves out what they write",
+                    untraced.len()
+                ),
+            ));
         }
-        model.job_id = Some(step.job_id.clone());
-        model.job_step = Some(step.step);
-        out.models.insert(key.clone(), model);
-        added += 1;
+        if let Some(primary) = valued.first() {
+            let target = pipeline.sources.get(key).cloned().unwrap_or_else(|| {
+                let mut padded = vec![String::new(); 3usize.saturating_sub(parts.len())];
+                padded.extend(parts.iter().cloned());
+                Target::new(padded[0].clone(), padded[1].clone(), padded[2].clone())
+            });
+            let kind = if primary.statement_kind == "create_view" {
+                ModelKind::View
+            } else {
+                ModelKind::Sql
+            };
+            let mut model = Model::new(target, kind, primary.sql.clone());
+            if let Some(path) = &primary.path {
+                model = model.with_path(path.clone());
+            }
+            model.job_id = Some(primary.job_id.clone());
+            model.job_step = Some(primary.step);
+            out.models.insert(key.clone(), model);
+            added += 1;
+        }
+        out.job_writers.insert(
+            key.clone(),
+            TableWriters {
+                table: key.clone(),
+                writers,
+                untraced,
+                kept_model: None,
+                declared_columns: declared,
+            },
+        );
     }
-    let written: Vec<Vec<String>> = writers.keys().map(|k| dataset_of(&split_name(k))).collect();
+    let written: Vec<Vec<String>> = entries.keys().map(|k| dataset_of(&split_name(k))).collect();
     for key in pipeline.sources.keys() {
-        if writers.contains_key(key) || pipeline.models.contains_key(key) {
+        if entries.contains_key(key) || pipeline.models.contains_key(key) {
             continue;
         }
         let dataset = dataset_of(&split_name(key));
@@ -2350,6 +3025,67 @@ pub fn with_jobs_and_procedures(
     out.diagnostics.extend(diagnostics);
     out.invalidate();
     out
+}
+
+/// One loaded script as [`with_jobs_and_procedures`] reads it.
+struct ReadScript<'s> {
+    script: &'s JobScript,
+    steps: Vec<JobStep>,
+    /// Row-scope statements, with the table each changes (qualified).
+    scopes: Vec<(Vec<String>, crate::writers::RowScope)>,
+    /// Why a table the job history says the script wrote has no step.
+    gap: crate::writers::WriterGap,
+    /// Tables a `CREATE TABLE t (...)` of the script declares, with their columns.
+    declared: Vec<(Vec<String>, Vec<String>)>,
+}
+
+/// What the loaded scripts do to one table (indexes into the scripts read).
+#[derive(Default)]
+struct WriterEntry {
+    steps: Vec<(usize, JobStep)>,
+    scopes: Vec<(usize, crate::writers::RowScope)>,
+    /// Scripts the job history says wrote the table, though no statement read here does.
+    observed: Vec<usize>,
+}
+
+impl WriterEntry {
+    fn absorb(&mut self, other: WriterEntry) {
+        self.steps.extend(other.steps);
+        self.scopes.extend(other.scopes);
+        self.observed.extend(other.observed);
+    }
+}
+
+fn table_writer(
+    script: &JobScript,
+    step: &JobStep,
+    row_scope: Vec<crate::writers::RowScope>,
+) -> TableWriter {
+    TableWriter {
+        job_id: step.job_id.clone(),
+        step: step.step,
+        statement: step.statement,
+        statement_kind: step.statement_kind.clone(),
+        origin: step.origin.clone(),
+        path: step.path.clone(),
+        runs: script.runs,
+        first_run: script.first_run.clone(),
+        last_run: script.last_run.clone(),
+        last_end_time: script.last_end_time.clone(),
+        sql: step.sql.clone(),
+        row_scope,
+    }
+}
+
+fn untraced_detail(gap: crate::writers::WriterGap) -> &'static str {
+    use crate::writers::WriterGap;
+    match gap {
+        WriterGap::NoQueryText => "the job history shows the job wrote this table but has no query text for it",
+        WriterGap::CallNotInlined => "the job history shows the job wrote this table through a CALL that was not inlined",
+        WriterGap::DynamicSql => "the job history shows the job wrote this table through EXECUTE IMMEDIATE of SQL built at run time",
+        WriterGap::SqlUnread => "the job history shows the job wrote this table, but its SQL could not be read",
+        _ => "the job history shows the job wrote this table, but no statement of its SQL writes it",
+    }
 }
 
 /// The column lists `CREATE TABLE t (a INT64, ...)` statements in the job scripts give permanent
