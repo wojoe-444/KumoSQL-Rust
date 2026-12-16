@@ -185,3 +185,48 @@ partner-project.shared.orders:
 Read the file with `kumosql::pipeline::loader::read_source_schema` and pass the result as `Some(schema)` to `load_sqlx_project`, or set `LoadOptions::source_schema`. You can also supply a `SourceSchema` directly. Column types are optional for lineage. For a typed map, use an empty string as the type of the `"*"` marker.
 
 This uses the supplied names locally without BigQuery credentials. KumoSQL carries the listed columns through wildcard projections and keeps a gap for the unlisted columns. A list without the marker represents the full schema. If the upstream team's SQL is unavailable, the trace ends at the columns of their table.
+
+## Resolve columns against a warehouse schema snapshot
+
+Lineage built from loaded SQL knows the columns of the tables that SQL writes. It does not know the columns of other tables, such as raw tables or tables another team's jobs write. Then an unqualified column next to such a table stays `unresolved_column`, a `SELECT *` over it stays `unexpanded_star`, and an `INSERT` without a column list stays `insert_target_columns`.
+
+Export the warehouse's columns once and supply them. Run this in BigQuery yourself and save the result as a JSON array, JSON lines or CSV:
+
+```sql
+SELECT table_catalog, table_schema, table_name, column_name, ordinal_position, data_type
+FROM `my-project.region-us.INFORMATION_SCHEMA.COLUMNS`
+```
+
+A per-dataset export (`my-project.my_dataset.INFORMATION_SCHEMA.COLUMNS`) and a `COLUMN_FIELD_PATHS` export also work. Each row needs `table_catalog`, `table_schema`, `table_name` and `column_name`. `ordinal_position` sets the column order. Other fields, such as `is_nullable`, are ignored. Pseudo-columns (`is_system_defined` or `is_hidden` = `YES`) and nested struct fields are left out.
+
+```rust
+use kumosql::pipeline::job_sql::{read_job_history, with_jobs};
+use kumosql::pipeline::loader::read_information_schema_columns;
+use kumosql::pipeline::{ColumnRef, Pipeline};
+
+let snapshot = read_information_schema_columns("columns.csv")?
+    .with_captured_at("2026-12-01T06:00:00Z");
+let base = Pipeline::default().with_warehouse_schema(snapshot);
+let pipeline = with_jobs(&base, &[read_job_history("jobs.jsonl")?]);
+let trace = pipeline.trace_column(&ColumnRef::new("proj.mart.sales", "revenue"));
+```
+
+You can also attach it with `LoadOptions::with_warehouse_schema` when you load a project, or with `Pipeline::set_warehouse_schema`. A job pipeline keeps the snapshot of the pipeline it starts from. Reading and resolving are local. Nothing contacts BigQuery.
+
+What changes:
+
+- An unqualified column resolves to the one input table that has it. If two inputs have it, the column stays `ambiguous_column`.
+- A `SELECT *` over a listed table expands to its columns.
+- An `INSERT` without a column list into a listed table maps the selected columns to the table's columns by position. If the counts differ, the output is one `*` entry with reason `insert_column_count_mismatch`, and the model has a diagnostic of that code.
+- A table the snapshot does not list, in a dataset it covers, does not exist. Columns read from it are `unknown` with reason `source_table_missing`, and the model has a `source_table_missing` diagnostic naming the table. `unknown_column` still means the table exists but lacks the column. `Pipeline::missing_source_tables()` lists the missing tables per model.
+
+A snapshot covers the datasets it has rows for. It says nothing about other datasets, so tables there stay as before. Call `WarehouseSchema::cover_dataset("proj.empty_dataset")` to cover a dataset with no tables. A `dataset.table` name without a default project is covered only when the snapshot covers one project. A table a loaded model or job writes is never missing.
+
+Which columns win, in order:
+
+1. The output columns of a loaded model or job step that writes the table.
+2. The column list of a `CREATE TABLE t (a INT64, ...)` in loaded SQL. This includes an earlier statement in the same job script or another loaded script.
+3. Columns you declared (`source_schema`, DDL, declarations).
+4. The snapshot.
+
+The snapshot shows the schema when you exported it. A job may have run against an older schema, so a script's own `CREATE` wins. `Pipeline::schema_expansions()` lists, per model, each `*` expanded and each `INSERT` mapped by position. Each entry has the table, the columns used, and an `origin`: `model`, `script`, `declared` or `snapshot`. A `snapshot` entry also has `captured_at` when you set it, so you can show "expanded from the schema as of …".

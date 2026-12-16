@@ -705,6 +705,7 @@ impl ProjectSession {
             source_schema: self.schema.clone(),
             compiled_targets: None,
             limits: self.options.lineage_limits,
+            warehouse_schema: None,
         };
         crate::loader::load_named_sql_with(&inputs, &options)
     }
