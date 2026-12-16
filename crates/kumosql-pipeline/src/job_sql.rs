@@ -2796,6 +2796,7 @@ pub fn with_jobs_and_procedures(
         }
     }
     let mut out = pipeline.clone();
+    script_columns(jobs, &mut out.script_columns);
     let mut added = 0usize;
     for (key, entry) in &entries {
         let parts = split_name(key);
@@ -3084,6 +3085,34 @@ fn untraced_detail(gap: crate::writers::WriterGap) -> &'static str {
         WriterGap::DynamicSql => "the job history shows the job wrote this table through EXECUTE IMMEDIATE of SQL built at run time",
         WriterGap::SqlUnread => "the job history shows the job wrote this table, but its SQL could not be read",
         _ => "the job history shows the job wrote this table, but no statement of its SQL writes it",
+    }
+}
+
+/// The column lists `CREATE TABLE t (a INT64, ...)` statements in the job scripts give permanent
+/// tables, under the table name qualified by the job's project and dataset. A step's own SQL
+/// keeps only what it needs, so a table's definition earlier in a script (or in another loaded
+/// script) is kept here: a `*` over the table and an `INSERT` into it without a column list use
+/// it, ahead of a warehouse schema snapshot. The first definition read wins.
+fn script_columns(jobs: &[JobSet], out: &mut BTreeMap<String, Vec<String>>) {
+    for script in jobs.iter().flat_map(|set| set.scripts.iter()) {
+        if !script.text.to_ascii_uppercase().contains("CREATE") {
+            continue;
+        }
+        let analysis = analyse_script(&script.text);
+        for (table, columns) in &analysis.declared_columns {
+            let mut parts = parts_of(table);
+            if parts.is_empty() || columns.is_empty() {
+                continue;
+            }
+            if parts.len() == 1 && !script.dataset.is_empty() {
+                parts.insert(0, script.dataset.clone());
+            }
+            if parts.len() == 2 && !script.project.is_empty() {
+                parts.insert(0, script.project.clone());
+            }
+            out.entry(parts.join("."))
+                .or_insert_with(|| columns.clone());
+        }
     }
 }
 

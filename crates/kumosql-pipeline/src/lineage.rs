@@ -116,6 +116,13 @@ pub trait Catalog {
         let _ = (key, column);
         None
     }
+    /// Whether a table key whose columns are unknown is known not to exist (a warehouse schema
+    /// snapshot covers its dataset and does not list it). Its columns are then
+    /// `source_table_missing` rather than unresolved. The default knows of no missing table.
+    fn missing(&self, key: &str) -> bool {
+        let _ = key;
+        false
+    }
 }
 
 /// A table a query reads.
@@ -209,6 +216,10 @@ pub struct TracedQuery {
     pub root: Option<NodeId>,
     /// Column references that matched no column (`unknown_column`, `unresolved_column`), dotted.
     pub unresolved: BTreeSet<String>,
+    /// Tables a `*` was expanded over with their full, known column list.
+    pub expanded_stars: BTreeSet<String>,
+    /// Tables the query reads that the catalog knows do not exist ([`Catalog::missing`]).
+    pub missing_tables: BTreeSet<String>,
 }
 
 impl TracedQuery {
@@ -516,6 +527,8 @@ struct Tracer<'c> {
     ticks: usize,
     probes: Option<HashMap<usize, Probe>>,
     unresolved: BTreeSet<String>,
+    expanded_stars: BTreeSet<String>,
+    missing_tables: BTreeSet<String>,
 }
 
 /// How one column reference of a traced query resolved (see [`trace_query_with_probes`]).
@@ -567,6 +580,8 @@ impl<'c> Tracer<'c> {
             ticks: 0,
             probes: None,
             unresolved: BTreeSet::new(),
+            expanded_stars: BTreeSet::new(),
+            missing_tables: BTreeSet::new(),
         }
     }
 
@@ -592,6 +607,8 @@ impl<'c> Tracer<'c> {
             nodes: self.nodes,
             root: relation.node,
             unresolved: self.unresolved,
+            expanded_stars: self.expanded_stars,
+            missing_tables: self.missing_tables,
         }
     }
 
@@ -1288,6 +1305,10 @@ impl<'c> Tracer<'c> {
                         }),
                         ..Relation::default()
                     },
+                    None if self.catalog.missing(&owner) => {
+                        self.missing_tables.insert(owner.clone());
+                        Relation::opaque(MISSING_TABLE, vec![owner.clone()])
+                    }
                     None => Relation::opaque("unexpanded_star", vec![owner.clone()]),
                 };
                 if let Some(time) = system_time {
@@ -1935,6 +1956,8 @@ impl<'c> Tracer<'c> {
             if let Some(star) = &item.relation.opaque {
                 self.star_tables.extend(star.tables.iter().cloned());
                 opaque = merge_opaque(opaque, Some(star.clone()));
+            } else if let (Some(base), RelationKind::Table) = (&item.base, &item.relation.kind) {
+                self.expanded_stars.insert(base.clone());
             }
         }
         // EXCEPT names are still read; the star drops them
@@ -2409,6 +2432,7 @@ impl<'c> Tracer<'c> {
             let mut out = Resolved::default();
             let mut tables = 0;
             let mut untraceable = false;
+            let gone = open.iter().all(|star| star.reason == MISSING_TABLE);
             for star in open {
                 if star.tables.is_empty() {
                     untraceable = true;
@@ -2424,6 +2448,8 @@ impl<'c> Tracer<'c> {
             }
             if untraceable {
                 out.unknown = Some("untraceable_source".to_string());
+            } else if gone {
+                out.unknown = Some(MISSING_TABLE.to_string());
             } else if tables != 1 {
                 out.unknown = Some("unresolved_column".to_string());
             } else if partial_schema {
@@ -2912,6 +2938,8 @@ fn column_of(relation: &Relation, name: &str) -> Option<RelCol> {
         .collect();
     let unknown = if star.tables.is_empty() {
         Some("untraceable_source".to_string())
+    } else if star.reason == MISSING_TABLE {
+        Some(MISSING_TABLE.to_string())
     } else if star.tables.len() > 1 {
         Some("unresolved_column".to_string())
     } else if star.partial_schema {
@@ -2926,6 +2954,9 @@ fn column_of(relation: &Relation, name: &str) -> Option<RelCol> {
         unknown,
     })
 }
+
+/// The reason of a column read from a table that does not exist (see [`Catalog::missing`]).
+pub const MISSING_TABLE: &str = "source_table_missing";
 
 /// A qualified column the input does not have: a known table missing it is `unknown_column`.
 fn missing(item: &Item, name: &str) -> Resolved {
