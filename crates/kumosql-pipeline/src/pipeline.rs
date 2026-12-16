@@ -958,8 +958,22 @@ impl Pipeline {
     /// unparsed model, an unexpanded `SELECT *`, an ambiguous reference, a view whose definition is
     /// not loaded: `opaque_view`), so a result with unknowns is a lower bound. `hops` says how each
     /// model column on the way is computed and at what grain.
+    ///
+    /// Ends are not classified (`ends` is empty). [`Pipeline::trace_column_with`] stops at the
+    /// caller's roots and classifies every end.
     pub fn trace_column(&self, column: &ColumnRef) -> ColumnTrace {
+        self.trace_column_inner(column, None)
+    }
+
+    /// The trace of [`Self::trace_column`]. With `ends`, a column of a root table (other than the
+    /// asked column) ends the walk, and every column the trace ends on is classified.
+    pub(crate) fn trace_column_inner(
+        &self,
+        column: &ColumnRef,
+        ends: Option<&crate::lineage_status::EndClassifier<'_>>,
+    ) -> ColumnTrace {
         let a = self.analysis();
+        let mut root_ends: BTreeSet<ColumnRef> = BTreeSet::new();
         let mut seen: BTreeSet<ColumnRef> = BTreeSet::new();
         let mut sources = BTreeSet::new();
         let mut unknown: BTreeMap<ColumnRef, String> = BTreeMap::new();
@@ -969,6 +983,12 @@ impl Pipeline {
         let mut pending: VecDeque<ColumnRef> = VecDeque::from([column.clone()]);
         while let Some(item) = pending.pop_front() {
             if !seen.insert(item.clone()) {
+                continue;
+            }
+            if item != *column && ends.is_some_and(|e| e.is_root(&item.table)) {
+                // a caller root: the trace ends here, whatever builds the table
+                root_ends.insert(item.clone());
+                sources.insert(item);
                 continue;
             }
             let (record, hop) = one_hop(&a.records, &item);
@@ -1037,6 +1057,20 @@ impl Pipeline {
         }
         seen.remove(column);
         sources.remove(column);
+        let ends = match ends {
+            Some(classify) => sources
+                .iter()
+                .map(|s| {
+                    let end = if root_ends.contains(s) {
+                        crate::lineage_status::SourceEnd::Root
+                    } else {
+                        classify.end(&s.table)
+                    };
+                    (s.clone(), end)
+                })
+                .collect(),
+            None => Vec::new(),
+        };
         ColumnTrace {
             column: column.clone(),
             upstream: seen,
@@ -1045,6 +1079,7 @@ impl Pipeline {
             filters,
             filters_unknown: filters_unknown.into_iter().collect(),
             hops,
+            ends,
         }
     }
 
@@ -1182,20 +1217,39 @@ impl Pipeline {
         })
     }
 
-    /// JSON-ready lineage rows.
+    /// JSON-ready lineage rows, one per output column.
+    ///
+    /// `complete` says whether the column's upstream trace ([`Self::trace_column`]) is complete.
+    /// `kinds` and `reasons` list the kinds ([`crate::IncompleteKind`] codes) and raw reasons of its gaps
+    /// ([`ColumnTrace::incompleteness`]), unknown filters included; each is sorted, and empty when
+    /// there is no gap. [`Self::lineage_report_with`] traces with the caller's roots.
     pub fn lineage_report(&self) -> Vec<Value> {
+        self.lineage_rows(|r| self.trace_column(r))
+    }
+
+    /// The rows of [`Self::lineage_report`], each column traced by `trace`.
+    pub(crate) fn lineage_rows(&self, trace: impl Fn(&ColumnRef) -> ColumnTrace) -> Vec<Value> {
         let a = self.analysis();
         a.records
             .iter()
             .map(|(r, record)| {
+                let traced = trace(r);
+                let (kinds, reasons) =
+                    crate::lineage_status::kinds_and_reasons(&traced.incompleteness());
                 let mut row = json!({
                     "node": r.table,
                     "column": r.column,
                     "sources": record.sources.iter().map(ColumnRef::to_row).collect::<Vec<_>>(),
                     "transform": record.transform,
                     "status": record.status,
-                    "complete": self.trace_column(r).complete(),
+                    "complete": traced.complete(),
+                    "kinds": kinds,
+                    "reasons": reasons,
                 });
+                let roots = traced.roots_reached();
+                if !roots.is_empty() {
+                    row["roots_reached"] = json!(roots);
+                }
                 if let Some(reason) = &record.reason {
                     row["reason"] = json!(reason);
                 }
