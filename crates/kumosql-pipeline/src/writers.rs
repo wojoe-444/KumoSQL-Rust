@@ -39,6 +39,11 @@ pub struct TableWriter {
     pub step: u32,
     /// The statement's number in the job's script (1-based).
     pub statement: usize,
+    /// Every statement of the script (1-based) that builds the table in this writer, in order:
+    /// the `CREATE` that defines it, then each statement that fills it (`statement` is the last).
+    /// For a writer that only removes rows, its `DELETE` statements.
+    #[serde(default)]
+    pub statements: Vec<usize>,
     /// What the statement is: `create_table`, `create_view`, `insert`, `merge`, `update`,
     /// `delete`, `select` (a scheduled query's destination), `copy`, `clone`.
     pub statement_kind: String,

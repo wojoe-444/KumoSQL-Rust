@@ -92,7 +92,8 @@ A temporary table changed in a way the analysis still cannot follow keeps its ho
 
 - a warehouse schema snapshot (`Pipeline::with_warehouse_schema`, see [Resolve columns against a warehouse schema snapshot](#resolve-columns-against-a-warehouse-schema-snapshot));
 - a `CREATE TABLE t (a INT64, …)` in any loaded job script;
-- the declared source schema (`LoadOptions::source_schema`).
+- the declared source schema (`LoadOptions::source_schema`);
+- a step of a loaded job that builds the table with `CREATE … AS SELECT`, as a scheduled query's destination, as a copy or as a view, when that step's query lists its columns or selects `*` only from tables whose columns are known. The temporary table's `*` then expands to that step's output columns.
 
 When none of these gives the columns, the temporary table stays inside the SQL of the step that reads it, read as one query with it. That step's lineage still follows the columns through it by name, but the temporary table has no hop of its own. The step lists such tables in `JobStep::inlined_temps`. The info diagnostic `job_temp_table_inlined` on the reading table names them and says why. To give them hops, supply a snapshot that lists the source.
 
@@ -159,6 +160,8 @@ Analysis has these limits:
 
 A lineage table built from job history needs three answers for each column: why it is incomplete, what writes each table, and where lineage is meant to end. These APIs give them. They read the loaded pipeline only. Nothing contacts BigQuery.
 
+To get the whole table in one call, with one row per table, writer and column and one row per referenced table, ready to write as JSON, JSON lines or CSV, see [Warehouse column lineage from job history](warehouse-lineage.md).
+
 ```rust
 use kumosql::pipeline::{job_sql, ColumnRef, Pipeline, RootSet, TraceOptions};
 
@@ -221,7 +224,7 @@ A `RootSet` names the tables lineage is meant to end at, such as raw landing tab
 - Only `root` and `declared` ends are complete. An end that nothing loaded writes, and that is not a root or declared, is a `no_producer` gap, so `complete()` is false.
 - `ColumnTrace::roots_reached` lists the root tables reached. The JSON adds `ends` and `roots_reached`.
 
-`Pipeline::lineage_report_with` gives the `lineage_report` rows traced this way. A row adds `roots_reached` when it reached a root. `trace_column` and `lineage_report` do not classify ends and are unchanged.
+`ProjectSnapshot::trace_column_with` does the same in a [project session](project-session.md). `Pipeline::lineage_report_with` gives the `lineage_report` rows traced this way. A row adds `roots_reached` when it reached a root. `trace_column` and `lineage_report` do not classify ends and are unchanged.
 
 ### Table status
 
@@ -263,7 +266,7 @@ A table loaded from job SQL can have several writers: two scheduled queries that
 
 `Pipeline::table_writers(table)` returns a `TableWriterReport`:
 
-- `writers`: each traced writer as a `WriterLineage`. It has the job id of its latest run, `step`, `statement_kind`, `runs`, `first_run`, `last_run`, `last_end_time`, its own `ColumnLineage` per column, and its `row_scope` filters.
+- `writers`: each traced writer as a `WriterLineage`. It has the job id of its latest run, `step`, `statements` (the script statements that build the table in this writer), `statement_kind`, `runs`, `first_run`, `last_run`, `last_end_time`, its own `ColumnLineage` per column, and its `row_scope` filters.
 - `untraced`: known writers with no lineage, each with a `WriterGap` reason: `no_query_text`, `sql_unread`, `call_not_inlined`, `dynamic_sql`, `not_found_in_sql` (the history says the job wrote the table, but its SQL does not), `not_traced` (the statement was read but did not trace), or `project_model`.
 - `writers_total` and `writers_traced`. When they differ, the table's lineage leaves out what the untraced writers write. A trace through the table then lists the column in `unknown` with reason `job_writer_untraced`.
 
