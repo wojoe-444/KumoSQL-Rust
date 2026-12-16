@@ -94,6 +94,17 @@ fn every_existing_reason_code_has_a_kind() {
         ("dropped", Dropped),
         ("dropped_in_script", Dropped),
         ("multiple_writers", MultipleWriters),
+        ("job_writer_untraced", WritersUntraced),
+        ("no_query_text", WritersUntraced),
+        ("not_found_in_sql", WritersUntraced),
+        ("not_traced", WritersUntraced),
+        ("sql_unread", UnparsedModel),
+        ("insert_column_count_mismatch", InsertColumnsUnknown),
+        ("job_destination_ambiguous", Unresolved),
+        ("view_definition_unreadable", OpaqueView),
+        // notes that are not gaps stay `other`
+        ("job_writers_unioned", Other("job_writers_unioned".into())),
+        ("job_sql_loaded", Other("job_sql_loaded".into())),
     ];
     for (reason, kind) in cases {
         assert_eq!(&IncompleteKind::from_reason(reason), kind, "{reason}");
@@ -337,14 +348,13 @@ fn every_referenced_table_has_a_status() {
     // written by a loaded job: produced, with the job
     let orders = &statuses["proj.staging.orders"];
     assert_eq!(orders.kind, TableStatusKind::Produced);
-    assert_eq!(
-        orders.writers,
-        [TableWriter {
-            model: "proj.staging.orders".into(),
-            job_id: Some("orders_job".into()),
-            step: Some(1),
-        }]
-    );
+    assert_eq!(orders.writers.len(), 1, "{:?}", orders.writers);
+    let writer = &orders.writers[0];
+    assert_eq!(writer.model, "proj.staging.orders");
+    assert_eq!(writer.job_id.as_deref(), Some("orders_job"));
+    assert_eq!(writer.step, Some(1));
+    assert!(writer.traced && writer.gap.is_none());
+    assert!(orders.has_writer());
     assert_eq!(
         orders.readers,
         BTreeSet::from(["proj.marts.revenue".to_string()])
@@ -400,10 +410,18 @@ fn declarations_and_job_gaps_set_the_status_of_a_project_table() {
     let weekly = &statuses["shop-legacy.sandbox.returns_weekly"];
     assert_eq!(weekly.kind, TableStatusKind::NoWriterInWindow);
     assert_eq!(weekly.notes, ["job_writer_missing"]);
-    // two loaded jobs write it and none was chosen
+    // two loaded jobs write it: both are traced writers
+    let totals = &statuses["shop-legacy.sandbox.customer_totals"];
+    assert_eq!(totals.kind, TableStatusKind::Produced);
+    let jobs: BTreeSet<&str> = totals
+        .writers
+        .iter()
+        .filter(|w| w.traced)
+        .filter_map(|w| w.job_id.as_deref())
+        .collect();
     assert_eq!(
-        kind("shop-legacy.sandbox.customer_totals"),
-        Some(TableStatusKind::MultipleWriters)
+        jobs,
+        BTreeSet::from(["customer_totals", "customer_totals_backfill"])
     );
     // a declaration a loaded job writes is produced by that job
     let daily = &statuses["shop-legacy.sandbox.orders_daily"];
@@ -424,4 +442,53 @@ fn declarations_and_job_gaps_set_the_status_of_a_project_table() {
         .ends
         .iter()
         .all(|(_, end)| *end == SourceEnd::Declared));
+}
+
+#[test]
+fn a_table_the_schema_snapshot_does_not_list_is_missing() {
+    let snapshot = kumosql_pipeline::warehouse_schema::parse_information_schema_columns_str(
+        r#"[{"table_catalog": "proj", "table_schema": "raw", "table_name": "orders",
+             "column_name": "amount", "ordinal_position": 1}]"#,
+        "columns.json",
+    )
+    .unwrap();
+    let history = r#"{"job_id": "gone_job", "creation_time": "2026-11-01T06:00:00Z", "project_id": "proj", "statement_type": "SELECT", "query": "SELECT g.amount FROM proj.raw.retired g", "destination_table": {"project_id": "proj", "dataset_id": "staging", "table_id": "from_retired"}}"#;
+    let p = with_jobs(
+        &Pipeline::default(),
+        &[parse_job_history_str(history, "history.jsonl").unwrap()],
+    )
+    .with_warehouse_schema(snapshot);
+    let statuses = p.table_statuses(&RootSet::new());
+    let retired = &statuses["proj.raw.retired"];
+    assert_eq!(retired.kind, TableStatusKind::Missing, "{retired:?}");
+    assert_eq!(retired.notes, ["source_table_missing"]);
+    let trace = p.trace_column(&ColumnRef::new("proj.staging.from_retired", "amount"));
+    assert_eq!(kinds(&trace), [IncompleteKind::SourceMissing]);
+}
+
+#[test]
+fn a_table_whose_only_writer_has_no_query_text_has_untraced_writers() {
+    let history = format!(
+        "{HISTORY}\n{}\n{}",
+        r#"{"job_id": "legacy_job", "creation_time": "2026-11-01T05:00:00Z", "project_id": "proj", "statement_type": "SELECT", "destination_table": {"project_id": "proj", "dataset_id": "staging", "table_id": "legacy"}}"#,
+        r#"{"job_id": "legacy_reader", "creation_time": "2026-11-01T09:00:00Z", "project_id": "proj", "statement_type": "SELECT", "query": "SELECT l.x FROM proj.staging.legacy l", "destination_table": {"project_id": "proj", "dataset_id": "marts", "table_id": "from_legacy"}}"#,
+    );
+    let p = with_jobs(
+        &Pipeline::default(),
+        &[parse_job_history_str(&history, "history.jsonl").unwrap()],
+    );
+    let statuses = p.table_statuses(&RootSet::new());
+    let legacy = &statuses["proj.staging.legacy"];
+    assert_eq!(legacy.kind, TableStatusKind::WritersUntraced, "{legacy:?}");
+    assert!(!legacy.has_writer());
+    assert_eq!(legacy.writers.len(), 1, "{:?}", legacy.writers);
+    assert_eq!(legacy.writers[0].job_id.as_deref(), Some("legacy_job"));
+    assert_eq!(legacy.writers[0].gap.as_deref(), Some("no_query_text"));
+
+    let trace = p.trace_column_with(
+        &ColumnRef::new("proj.marts.from_legacy", "x"),
+        &TraceOptions::new(),
+    );
+    assert!(!trace.complete());
+    assert_eq!(kinds(&trace), [IncompleteKind::WritersUntraced]);
 }

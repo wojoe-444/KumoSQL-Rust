@@ -1259,6 +1259,7 @@ pub const ASSET_FAILURE_CODES: &[&str] = &[
     "unparsed_operation",
     "ambiguous_reference",
     "insert_target_columns",
+    "insert_column_count_mismatch",
     "template_columns",
     "linked_path",
     "path_rejected",
@@ -1268,6 +1269,10 @@ pub const ASSET_FAILURE_CODES: &[&str] = &[
     "job_writer_missing",
     "job_destination_ambiguous",
     "job_call_not_inlined",
+    "job_writer_untraced",
+    // A table read that a supplied warehouse schema snapshot shows does not exist
+    // (crate::warehouse_schema).
+    "source_table_missing",
     // A view the project reads whose definition BigQuery would not give (crate::view_definitions).
     "view_definition_unreadable",
 ];
@@ -1279,7 +1284,9 @@ fn effects_of(code: &str) -> Vec<String> {
     let views: &[&str] = match code {
         "cycle" => &["graph", "impact"],
         "external_tables" => &["lineage"],
-        "lineage_skipped" | "insert_target_columns" => &["lineage", "impact", "dead_columns"],
+        "lineage_skipped" | "insert_target_columns" | "insert_column_count_mismatch" => {
+            &["lineage", "impact", "dead_columns"]
+        }
         "template_columns" => &["impact", "dead_columns"],
         "dynamic_config" => &[],
         // a declared table whose writer is not settled: the trace stops there
@@ -1287,7 +1294,9 @@ fn effects_of(code: &str) -> Vec<String> {
         | "job_writer_missing"
         | "job_destination_ambiguous"
         | "job_call_not_inlined"
-        | "view_definition_unreadable" => &["lineage", "impact"],
+        | "job_writer_untraced"
+        | "view_definition_unreadable"
+        | "source_table_missing" => &["lineage", "impact"],
         _ => VIEWS,
     };
     views.iter().map(|v| v.to_string()).collect()

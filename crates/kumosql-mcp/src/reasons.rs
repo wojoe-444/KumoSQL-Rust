@@ -33,6 +33,8 @@ pub const REASONS: &[(&str, &str)] = &[
     ("no_query", "the model has no query"),
     ("unparsed_operation", "an operation statement could not be read"),
     ("insert_target_columns", "an INSERT without a column list"),
+    ("insert_column_count_mismatch", "an INSERT without a column list selects a different number of columns than the table has"),
+    ("source_table_missing", "the table it reads does not exist in the supplied warehouse schema snapshot"),
     ("qualify_error", "column names could not be resolved"),
     ("opaque_view", "a view whose definition is not loaded, so the tables and columns it reads are not seen"),
     ("unresolved_column", "the column could not be matched to one table the query reads"),

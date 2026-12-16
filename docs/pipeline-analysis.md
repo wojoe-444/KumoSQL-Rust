@@ -132,13 +132,13 @@ let tables = pipeline.table_statuses(&roots);
 | `filters_unknown` | `filters_unknown` |
 | `unexpanded_star` | `unexpanded_star` |
 | `unknown_column` | `unknown_column`, `not_written` |
-| `unresolved` | `unresolved_column`, `ambiguous_column`, `ambiguous_reference`, `untraceable_source`, `qualify_error`, `nested_field`, `unnest_element`, `pattern_variable_shadows_column`, `unknown_reads` |
-| `insert_columns_unknown` | `insert_target_columns` |
+| `unresolved` | `unresolved_column`, `ambiguous_column`, `ambiguous_reference`, `untraceable_source`, `qualify_error`, `nested_field`, `unnest_element`, `pattern_variable_shadows_column`, `unknown_reads`, `job_destination_ambiguous` |
+| `insert_columns_unknown` | `insert_target_columns`, `insert_column_count_mismatch` |
 | `temporary_table` | `temporary_table` |
 | `dropped` | `dropped`, `dropped_table`, `dropped_in_script`, `table_dropped` |
 | `source_missing` | `source_table_missing`, `source_missing`, `table_missing` |
-| `opaque_view` | `opaque_view` |
-| `unparsed_model` | `unparsed_model`, `unparsed`, `parse_error`, `unparsed_operation`, `no_query`, `skipped_statements`, `lineage_error`, `job_sql_unread` |
+| `opaque_view` | `opaque_view`, `view_definition_unreadable` |
+| `unparsed_model` | `unparsed_model`, `unparsed`, `parse_error`, `unparsed_operation`, `no_query`, `skipped_statements`, `lineage_error`, `job_sql_unread`, `sql_unread` |
 | `call_not_inlined` | `job_call_not_inlined`, `call_not_inlined` |
 | `dynamic_sql` | `dynamic_sql`, `dynamic SQL text` |
 | `template` | `unresolved_template`, `template_columns`, `masked_expression` |
@@ -146,8 +146,9 @@ let tables = pipeline.table_statuses(&roots);
 | `time_limit` | `lineage_skipped` |
 | `no_producer` | `no_producer`, `no_writer`, `no_writer_in_window`, `job_writer_missing` |
 | `multiple_writers` | `multiple_writers`, `writers_unresolved`, `job_writer_ambiguous` |
+| `writers_untraced` | `job_writer_untraced`, `writers_untraced`, `writer_untraced`, `no_query_text`, `not_found_in_sql`, `not_traced` |
 | `cycle` | `cycle` |
-| `other` | any other code |
+| `other` | any other code. Notes that are not gaps (`job_writers_unioned`, `job_sql_loaded`, `project_model`, `runs_folded`, `script_summary`, `external_tables`) stay `other`. |
 
 ### Roots
 
@@ -156,7 +157,7 @@ A `RootSet` names the tables lineage is meant to end at, such as raw landing tab
 `Pipeline::trace_column_with` traces like `trace_column`, with these differences:
 
 - A column of a root table ends the trace. It is never expanded or unknown, even when a model builds the table or it is an opaque view. The asked column itself is always traced.
-- Every column the trace ends on gets a `SourceEnd` in `ColumnTrace::ends`: `root`, `declared`, `no_producer`, `multiple_writers`, `dropped` or `source_table_missing`.
+- Every column the trace ends on gets a `SourceEnd` in `ColumnTrace::ends`: `root`, `declared`, `no_producer`, `writers_untraced`, `multiple_writers`, `dropped` or `source_table_missing`.
 - Only `root` and `declared` ends are complete. An end that nothing loaded writes, and that is not a root or declared, is a `no_producer` gap, so `complete()` is false.
 - `ColumnTrace::roots_reached` lists the root tables reached. The JSON adds `ends` and `roots_reached`.
 
@@ -164,13 +165,13 @@ A `RootSet` names the tables lineage is meant to end at, such as raw landing tab
 
 ### Table status
 
-`Pipeline::table_statuses(&roots)` gives a `TableStatus` for every table the pipeline references. That includes each model that builds a table, each declared source, and every table a model reads or a statement writes. A status has:
+`Pipeline::table_statuses(&roots)` gives a `TableStatus` for every table the pipeline references. That includes each model that builds a table, each declared source, each table loaded jobs write, and every table a model reads or a statement writes. A status has:
 
 - `kind`;
-- `writers`, each with its model, job and step;
+- `writers`, one `TableProducer` per model or job writer. Each has its model, job id, step, statement kind and latest end time. `traced` says whether its lineage is part of the table's, and `gap` gives the `WriterGap` code when it is not. `Pipeline::table_writers` has the full detail of job writers.
 - `readers`;
 - `root` and `declared` flags;
-- `notes`, the diagnostic codes that set the status.
+- `notes`, the codes that set the status.
 
 When more than one kind applies, the first in this list wins:
 
@@ -178,14 +179,61 @@ When more than one kind applies, the first in this list wins:
 | --- | --- |
 | `root` | Matches the roots. Writers are still listed. |
 | `dropped` | A diagnostic on the table sorts as `dropped`. |
-| `produced` | A model or loaded job step writes it. |
-| `missing` | A diagnostic on the table sorts as `source_missing`. |
-| `multiple_writers` | Several loaded writers build it and none was chosen (`job_writer_ambiguous`). |
+| `produced` | A model or a traced job writer writes it. |
+| `missing` | The warehouse schema snapshot shows the table does not exist (`Pipeline::missing_source_tables`), or a diagnostic on it sorts as `source_missing`. |
+| `writers_untraced` | Loaded jobs write it, but none of their writes could be traced. |
+| `multiple_writers` | A diagnostic on the table sorts as `multiple_writers`. |
 | `opaque_view` | A view whose definition is not loaded. |
 | `declared` | Declared by the project, and no loaded job history reports its writer missing. |
 | `no_writer_in_window` | Referenced, but nothing loaded writes it. For job history, no job in the loaded time window wrote it. |
 
-Other analyses can add statuses with a diagnostic on the table key whose code sorts as `dropped`, `source_missing`, `multiple_writers` or `no_producer`. Trace ends use the same signals.
+Other analyses can add statuses with a diagnostic on the table key whose code sorts as `dropped`, `source_missing`, `writers_untraced`, `multiple_writers` or `no_producer`. Trace ends use the same signals.
+
+## Every writer of a job-built table
+
+A table loaded from job SQL can have several writers: two scheduled queries that append to it, a backfill, or a `CREATE OR REPLACE` followed by later `MERGE`s. `job_sql::with_jobs` traces every writer.
+
+- The table's model is built from one writer. A `CREATE`, a scheduled query's destination, or a copy comes first. Otherwise the writer with the latest run is used. The model's `job_id` and `job_step` name that writer.
+- Every other writer is traced into the same table. The table's lineage in `explain_lineage` is the union of all writers. A reader of the table depends on every writer's sources.
+- `Pipeline::trace_column` has one hop per writer that writes the column. Each hop's `job_id` and `step` name its writer.
+- `INSERT … SELECT`, `MERGE` and `UPDATE … SET … FROM` give column lineage. A table that only these statements write still gets a model. An `UPDATE` is read as the `MERGE` it equals, so it writes only the columns it sets.
+- An `INSERT` without a column list is mapped to the table's columns by position. Those columns come from an earlier writer's `CREATE … AS SELECT`, a `CREATE TABLE t (…)` in a loaded job, or the declared schema (`LoadOptions::source_schema`).
+- `DELETE … WHERE` and a `MERGE`'s `WHEN … THEN DELETE` clauses are row-scope filters with effect `excludes_rows`. They are added to the writer's columns, the table's column lineage and `model_filters`. A `MERGE`'s `ON` condition is listed as a `matches_only` row scope. A job that only deletes rows is a writer with step `0` and no columns. Its filters apply to every writer.
+
+`Pipeline::table_writers(table)` returns a `TableWriterReport`:
+
+- `writers`: each traced writer as a `WriterLineage`. It has the job id of its latest run, `step`, `statement_kind`, `runs`, `first_run`, `last_run`, `last_end_time`, its own `ColumnLineage` per column, and its `row_scope` filters.
+- `untraced`: known writers with no lineage, each with a `WriterGap` reason: `no_query_text`, `sql_unread`, `call_not_inlined`, `dynamic_sql`, `not_found_in_sql` (the history says the job wrote the table, but its SQL does not), `not_traced` (the statement was read but did not trace), or `project_model`.
+- `writers_total` and `writers_traced`. When they differ, the table's lineage leaves out what the untraced writers write. A trace through the table then lists the column in `unknown` with reason `job_writer_untraced`.
+
+`Pipeline::writer_lineage_report()` gives one JSON row per writer and column, each stamped with the writer's job id, step, run count and end time.
+
+```rust
+use kumosql::pipeline::{job_sql, Pipeline};
+
+let jobs = job_sql::read_job_history("jobs.json")?;
+let pipeline = job_sql::with_jobs(&Pipeline::default(), &[jobs]);
+if let Some(report) = pipeline.table_writers("proj.staging.orders") {
+    for writer in &report.writers {
+        println!("{} ended {:?}", writer.writer.job_id, writer.writer.last_end_time);
+    }
+    if report.writers_traced < report.writers_total {
+        println!("{} writer(s) not traced", report.writers_total - report.writers_traced);
+    }
+}
+```
+
+Job-history times are read from `creation_time`, `start_time` and `end_time`, flat or nested as in the jobs API (`statistics.endTime`). RFC 3339 text, BigQuery's `2026-11-01 06:05:00.123 UTC` and `+00` forms, and epoch seconds, milliseconds or microseconds are all read. They are kept as RFC 3339 in UTC with microseconds. `job_sql::normalize_timestamp` does this conversion. Runs of one scheduled query still fold into one writer. That writer keeps the latest run's job id and end time. Dry runs and failed jobs are not writers.
+
+A job-history row with no query text still counts as a writer of the table in its `destination_table`. A script that writes a table through a child job, when its SQL shows no such statement, counts the same way. This happens with a `CALL` that was not inlined or with dynamic SQL. These writers are listed in `JobSet::unread` and `JobScript::observed_writes`.
+
+Diagnostics:
+
+- `job_writers_unioned` is an info note: the table has several traced writers. In earlier releases this case was `job_writer_ambiguous`, and lineage stopped at the table.
+- `job_writer_untraced`: some known writers could not be traced. It names each job and reason, never the SQL.
+- `job_writer_ambiguous` now means only that the project's own model builds the table. The model is kept, and the job writers are listed as untraced with reason `project_model`.
+
+Limits: `DELETE` and `MERGE` statements inside a procedure body are not read as row scope. An `UPDATE` with bare column names from its `FROM` tables resolves them as the `MERGE` would.
 
 ## Production schedules
 
@@ -277,3 +325,48 @@ partner-project.shared.orders:
 Read the file with `kumosql::pipeline::loader::read_source_schema` and pass the result as `Some(schema)` to `load_sqlx_project`, or set `LoadOptions::source_schema`. You can also supply a `SourceSchema` directly. Column types are optional for lineage. For a typed map, use an empty string as the type of the `"*"` marker.
 
 This uses the supplied names locally without BigQuery credentials. KumoSQL carries the listed columns through wildcard projections and keeps a gap for the unlisted columns. A list without the marker represents the full schema. If the upstream team's SQL is unavailable, the trace ends at the columns of their table.
+
+## Resolve columns against a warehouse schema snapshot
+
+Lineage built from loaded SQL knows the columns of the tables that SQL writes. It does not know the columns of other tables, such as raw tables or tables another team's jobs write. Then an unqualified column next to such a table stays `unresolved_column`, a `SELECT *` over it stays `unexpanded_star`, and an `INSERT` without a column list stays `insert_target_columns`.
+
+Export the warehouse's columns once and supply them. Run this in BigQuery yourself and save the result as a JSON array, JSON lines or CSV:
+
+```sql
+SELECT table_catalog, table_schema, table_name, column_name, ordinal_position, data_type
+FROM `my-project.region-us.INFORMATION_SCHEMA.COLUMNS`
+```
+
+A per-dataset export (`my-project.my_dataset.INFORMATION_SCHEMA.COLUMNS`) and a `COLUMN_FIELD_PATHS` export also work. Each row needs `table_catalog`, `table_schema`, `table_name` and `column_name`. `ordinal_position` sets the column order. Other fields, such as `is_nullable`, are ignored. Pseudo-columns (`is_system_defined` or `is_hidden` = `YES`) and nested struct fields are left out.
+
+```rust
+use kumosql::pipeline::job_sql::{read_job_history, with_jobs};
+use kumosql::pipeline::loader::read_information_schema_columns;
+use kumosql::pipeline::{ColumnRef, Pipeline};
+
+let snapshot = read_information_schema_columns("columns.csv")?
+    .with_captured_at("2026-12-01T06:00:00Z");
+let base = Pipeline::default().with_warehouse_schema(snapshot);
+let pipeline = with_jobs(&base, &[read_job_history("jobs.jsonl")?]);
+let trace = pipeline.trace_column(&ColumnRef::new("proj.mart.sales", "revenue"));
+```
+
+You can also attach it with `LoadOptions::with_warehouse_schema` when you load a project, or with `Pipeline::set_warehouse_schema`. A job pipeline keeps the snapshot of the pipeline it starts from. Reading and resolving are local. Nothing contacts BigQuery.
+
+What changes:
+
+- An unqualified column resolves to the one input table that has it. If two inputs have it, the column stays `ambiguous_column`.
+- A `SELECT *` over a listed table expands to its columns.
+- An `INSERT` without a column list into a listed table maps the selected columns to the table's columns by position. If the counts differ, the output is one `*` entry with reason `insert_column_count_mismatch`, and the model has a diagnostic of that code.
+- A table the snapshot does not list, in a dataset it covers, does not exist. Columns read from it are `unknown` with reason `source_table_missing`, and the model has a `source_table_missing` diagnostic naming the table. `unknown_column` still means the table exists but lacks the column. `Pipeline::missing_source_tables()` lists the missing tables per model.
+
+A snapshot covers the datasets it has rows for. It says nothing about other datasets, so tables there stay as before. Call `WarehouseSchema::cover_dataset("proj.empty_dataset")` to cover a dataset with no tables. A `dataset.table` name without a default project is covered only when the snapshot covers one project. A table a loaded model or job writes is never missing.
+
+Which columns win, in order:
+
+1. The output columns of a loaded model or job step that writes the table.
+2. The column list of a `CREATE TABLE t (a INT64, ...)` in loaded SQL. This includes an earlier statement in the same job script or another loaded script.
+3. Columns you declared (`source_schema`, DDL, declarations).
+4. The snapshot.
+
+The snapshot shows the schema when you exported it. A job may have run against an older schema, so a script's own `CREATE` wins. `Pipeline::schema_expansions()` lists, per model, each `*` expanded and each `INSERT` mapped by position. Each entry has the table, the columns used, and an `origin`: `model`, `script`, `declared` or `snapshot`. A `snapshot` entry also has `captured_at` when you set it, so you can show "expanded from the schema as of …".

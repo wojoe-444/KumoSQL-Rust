@@ -23,7 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{json, Value};
 
 use crate::pipeline::{split_reference, Pipeline};
-use crate::types::{ColumnRef, ColumnTrace, PipelineDiagnostic};
+use crate::types::{ColumnRef, ColumnTrace};
 
 // ------------------------------------------------------------------------ incompleteness kinds
 
@@ -77,6 +77,10 @@ pub enum IncompleteKind {
     /// More than one loaded writer builds the table and none was chosen
     /// (`job_writer_ambiguous`, `multiple_writers`).
     MultipleWriters,
+    /// A known writer of the table could not be traced: the job history has no query text for it,
+    /// its SQL does not show the write, or its lineage could not be worked out
+    /// (`job_writer_untraced`, `no_query_text`, `not_found_in_sql`, `not_traced`).
+    WritersUntraced,
     /// The model sits on a dependency cycle (`cycle`).
     Cycle,
     /// A reason code this version does not know, kept as written (its part before any `:`).
@@ -102,6 +106,7 @@ const KINDS: &[IncompleteKind] = &[
     IncompleteKind::TimeLimit,
     IncompleteKind::NoProducer,
     IncompleteKind::MultipleWriters,
+    IncompleteKind::WritersUntraced,
     IncompleteKind::Cycle,
 ];
 
@@ -170,7 +175,31 @@ const REASON_KINDS: &[(&str, IncompleteKind)] = &[
     ("multiple_writers", IncompleteKind::MultipleWriters),
     ("writers_unresolved", IncompleteKind::MultipleWriters),
     ("job_writer_ambiguous", IncompleteKind::MultipleWriters),
+    ("writers_untraced", IncompleteKind::WritersUntraced),
+    ("writer_untraced", IncompleteKind::WritersUntraced),
+    ("job_writer_untraced", IncompleteKind::WritersUntraced),
+    ("no_query_text", IncompleteKind::WritersUntraced),
+    ("not_found_in_sql", IncompleteKind::WritersUntraced),
+    ("not_traced", IncompleteKind::WritersUntraced),
+    ("sql_unread", IncompleteKind::UnparsedModel),
+    (
+        "insert_column_count_mismatch",
+        IncompleteKind::InsertColumnsUnknown,
+    ),
+    ("job_destination_ambiguous", IncompleteKind::Unresolved),
+    ("view_definition_unreadable", IncompleteKind::OpaqueView),
     ("cycle", IncompleteKind::Cycle),
+];
+
+/// Diagnostic codes that note something without being a gap. They stay
+/// [`IncompleteKind::Other`] rather than being sorted by their words.
+const NOT_GAPS: &[&str] = &[
+    "job_writers_unioned",
+    "job_sql_loaded",
+    "project_model",
+    "runs_folded",
+    "script_summary",
+    "external_tables",
 ];
 
 impl IncompleteKind {
@@ -199,6 +228,7 @@ impl IncompleteKind {
             IncompleteKind::TimeLimit => "time_limit",
             IncompleteKind::NoProducer => "no_producer",
             IncompleteKind::MultipleWriters => "multiple_writers",
+            IncompleteKind::WritersUntraced => "writers_untraced",
             IncompleteKind::Cycle => "cycle",
             IncompleteKind::Other(_) => "other",
         }
@@ -222,6 +252,9 @@ impl IncompleteKind {
         if let Some(kind) = KINDS.iter().find(|k| k.code() == head) {
             return kind.clone();
         }
+        if NOT_GAPS.contains(&head.as_str()) {
+            return IncompleteKind::Other(head);
+        }
         let words: BTreeSet<&str> = head.split('_').filter(|w| !w.is_empty()).collect();
         let has = |options: &[&str]| options.iter().any(|w| words.contains(w));
         if has(&["filters", "filter"]) && has(&["unknown", "opaque"]) {
@@ -231,6 +264,8 @@ impl IncompleteKind {
         } else if has(&["writer", "writers", "producer", "producers"]) {
             if has(&["ambiguous", "multiple", "multi", "many", "unresolved"]) {
                 IncompleteKind::MultipleWriters
+            } else if has(&["untraced", "traced", "unread"]) {
+                IncompleteKind::WritersUntraced
             } else {
                 IncompleteKind::NoProducer
             }
@@ -483,6 +518,8 @@ pub enum SourceEnd {
     NoProducer,
     /// Several loaded writers build the table and none was chosen, so lineage stops here.
     MultipleWriters,
+    /// Loaded jobs write the table, but none of their writes could be traced.
+    WritersUntraced,
     /// The table was dropped.
     Dropped,
     /// The table is absent from the schema snapshot.
@@ -502,6 +539,7 @@ impl SourceEnd {
             SourceEnd::Declared => "declared",
             SourceEnd::NoProducer => "no_producer",
             SourceEnd::MultipleWriters => "multiple_writers",
+            SourceEnd::WritersUntraced => "writers_untraced",
             SourceEnd::Dropped => "dropped",
             SourceEnd::Missing => "source_table_missing",
         }
@@ -513,6 +551,7 @@ impl SourceEnd {
             SourceEnd::Root | SourceEnd::Declared => None,
             SourceEnd::NoProducer => Some(IncompleteKind::NoProducer),
             SourceEnd::MultipleWriters => Some(IncompleteKind::MultipleWriters),
+            SourceEnd::WritersUntraced => Some(IncompleteKind::WritersUntraced),
             SourceEnd::Dropped => Some(IncompleteKind::Dropped),
             SourceEnd::Missing => Some(IncompleteKind::SourceMissing),
         }
@@ -606,7 +645,7 @@ pub(crate) fn kinds_and_reasons(gaps: &[Incompleteness]) -> (Vec<String>, Vec<St
 /// What a table is, as far as the loaded pipeline can tell. See [`TableStatus`].
 ///
 /// When more than one applies the first in this order wins: `Root`, `Dropped`, `Produced`,
-/// `Missing`, `MultipleWriters`, `OpaqueView`, `Declared`, `NoWriterInWindow`.
+/// `Missing`, `WritersUntraced`, `MultipleWriters`, `OpaqueView`, `Declared`, `NoWriterInWindow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TableStatusKind {
@@ -614,10 +653,14 @@ pub enum TableStatusKind {
     Root,
     /// Written by a model or loaded job, then dropped. Its lineage is kept.
     Dropped,
-    /// A model or a loaded job step writes it; [`TableStatus::writers`] says which.
+    /// A model or a loaded job step writes it and its lineage is traced;
+    /// [`TableStatus::writers`] says which.
     Produced,
-    /// Referenced but absent from the schema snapshot.
+    /// Referenced but absent from the warehouse schema snapshot.
     Missing,
+    /// Loaded jobs write it, but none of their writes could be traced (no query text, unread SQL,
+    /// ...). [`TableStatus::writers`] lists them with the reason.
+    WritersUntraced,
     /// Several loaded writers build it and none was chosen.
     MultipleWriters,
     /// A view whose definition is not loaded.
@@ -638,6 +681,7 @@ impl TableStatusKind {
             TableStatusKind::Dropped => "dropped",
             TableStatusKind::Produced => "produced",
             TableStatusKind::Missing => "missing",
+            TableStatusKind::WritersUntraced => "writers_untraced",
             TableStatusKind::MultipleWriters => "multiple_writers",
             TableStatusKind::OpaqueView => "opaque_view",
             TableStatusKind::Declared => "declared",
@@ -646,17 +690,30 @@ impl TableStatusKind {
     }
 }
 
-/// One writer of a table: the model that builds it, or a model whose statements write it.
+/// One writer of a table: the model that builds it, a model whose statements write it, or one
+/// loaded scheduled-job writer of it (see [`crate::Pipeline::table_writers`] for the full detail
+/// of job writers).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct TableWriter {
-    /// The writing model's key (the table itself when the model builds it).
+pub struct TableProducer {
+    /// The writing model's key (the table itself when the model builds it, or for a job writer).
     pub model: String,
-    /// The scheduled job the model was loaded from ([`crate::Model::job_id`]).
+    /// The scheduled job ([`crate::Model::job_id`], or the job writer's latest run).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub job_id: Option<String>,
-    /// The job's statement that writes the table.
+    /// The job's step that writes the table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step: Option<u32>,
+    /// What the statement is (`create_table`, `insert`, `merge`, ...), for a job writer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statement_kind: Option<String>,
+    /// The end time of the job writer's latest run, when the history gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_end_time: Option<String>,
+    /// Whether this writer's lineage is part of the table's.
+    pub traced: bool,
+    /// Why an untraced writer is not part of it ([`crate::WriterGap`] code, `no_query_text`, ...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<String>,
 }
 
 /// How one table a pipeline references is produced: every table gets either lineage (writers)
@@ -664,23 +721,24 @@ pub struct TableWriter {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TableStatus {
     pub kind: TableStatusKind,
-    /// The models and job steps that write it (empty when nothing loaded does).
-    pub writers: Vec<TableWriter>,
+    /// The models and job writers that write it, traced or not (empty when nothing loaded does).
+    pub writers: Vec<TableProducer>,
     /// The models that read it.
     pub readers: BTreeSet<String>,
     /// It matches the caller's roots (then `kind` is `Root`, and `writers` still lists writers).
     pub root: bool,
     /// The project declares it.
     pub declared: bool,
-    /// Diagnostic codes about this table that decide its status (`job_writer_missing`,
-    /// `job_writer_ambiguous`, `source_table_missing`, ...).
+    /// Codes of what decided its status (`job_writer_missing`, `job_writer_ambiguous`,
+    /// `source_table_missing`, ...).
     pub notes: Vec<String>,
 }
 
 impl TableStatus {
-    /// Whether some loaded model or job step writes it, so its columns have lineage.
+    /// Whether some loaded model or job writer writes it and is traced, so its columns have
+    /// lineage.
     pub fn has_writer(&self) -> bool {
-        !self.writers.is_empty()
+        self.writers.iter().any(|w| w.traced)
     }
 
     /// JSON row `{table, status, writers, readers[, root][, declared][, notes]}`.
@@ -704,7 +762,8 @@ impl TableStatus {
     }
 }
 
-/// What the pipeline's diagnostics say about a table that has no writer: its signals, by table.
+/// What the pipeline says about a table that bears on its status, by table: diagnostics on it,
+/// the snapshot's missing tables and job writers none of which were traced.
 #[derive(Debug, Default)]
 pub(crate) struct EndSignals {
     by_table: BTreeMap<String, BTreeSet<IncompleteKind>>,
@@ -712,29 +771,49 @@ pub(crate) struct EndSignals {
 }
 
 impl EndSignals {
-    fn of(diagnostics: &[PipelineDiagnostic]) -> Self {
+    fn of(pipeline: &Pipeline) -> Self {
         let mut out = EndSignals::default();
-        for d in diagnostics {
+        for d in pipeline.all_diagnostics() {
             let kind = IncompleteKind::from_reason(&d.code);
             if matches!(
                 kind,
                 IncompleteKind::Dropped
                     | IncompleteKind::SourceMissing
                     | IncompleteKind::MultipleWriters
+                    | IncompleteKind::WritersUntraced
                     | IncompleteKind::NoProducer
             ) && !d.model.is_empty()
             {
-                out.by_table
-                    .entry(d.model.clone())
-                    .or_default()
-                    .insert(kind);
-                out.codes
-                    .entry(d.model.clone())
-                    .or_default()
-                    .insert(d.code.clone());
+                out.note(&d.model, kind, &d.code);
+            }
+        }
+        for tables in pipeline.missing_source_tables().values() {
+            for table in tables {
+                out.note(table, IncompleteKind::SourceMissing, "source_table_missing");
+            }
+        }
+        for (table, found) in &pipeline.job_writers {
+            if found.kept_model.is_none() && found.writers.is_empty() && !found.untraced.is_empty()
+            {
+                out.note(
+                    table,
+                    IncompleteKind::WritersUntraced,
+                    "job_writer_untraced",
+                );
             }
         }
         out
+    }
+
+    fn note(&mut self, table: &str, kind: IncompleteKind, code: &str) {
+        self.by_table
+            .entry(table.to_string())
+            .or_default()
+            .insert(kind);
+        self.codes
+            .entry(table.to_string())
+            .or_default()
+            .insert(code.to_string());
     }
 
     fn has(&self, table: &str, kind: IncompleteKind) -> bool {
@@ -754,7 +833,7 @@ impl<'a> EndClassifier<'a> {
         EndClassifier {
             pipeline,
             roots,
-            signals: EndSignals::of(&pipeline.all_diagnostics()),
+            signals: EndSignals::of(pipeline),
         }
     }
 
@@ -771,6 +850,8 @@ impl<'a> EndClassifier<'a> {
             SourceEnd::Dropped
         } else if self.signals.has(table, IncompleteKind::SourceMissing) {
             SourceEnd::Missing
+        } else if self.signals.has(table, IncompleteKind::WritersUntraced) {
+            SourceEnd::WritersUntraced
         } else if self.signals.has(table, IncompleteKind::MultipleWriters) {
             SourceEnd::MultipleWriters
         } else if self.signals.has(table, IncompleteKind::NoProducer) {
@@ -831,18 +912,21 @@ impl Pipeline {
         self.lineage_rows(|r| self.trace_column_inner(r, Some(&ends)))
     }
 
-    /// The status of every table the pipeline references: each model, declared source, table a
-    /// model reads and table a statement writes, by key (or by name as read when it has no key).
+    /// The status of every table the pipeline references: each model that builds a table, each
+    /// declared source, each table a model reads or a statement writes, and each table loaded jobs
+    /// write, by key (or by name as read when it has no key).
     ///
-    /// A table some model or loaded job step writes is [`TableStatusKind::Produced`] with its
-    /// writers; one nothing loaded writes says why it has no lineage (a root, a declaration, an
-    /// opaque view, or [`TableStatusKind::NoWriterInWindow`]). Diagnostics on a table with a code
-    /// that [`IncompleteKind::from_reason`] sorts as `dropped`, `source_missing` or
-    /// `multiple_writers` set those statuses.
+    /// A table some model or traced job writer writes is [`TableStatusKind::Produced`] with its
+    /// writers; one with no traced writer says why it has no lineage (a root, a declaration, an
+    /// opaque view, untraced job writers, or [`TableStatusKind::NoWriterInWindow`]). Diagnostics
+    /// on a table with a code that [`IncompleteKind::from_reason`] sorts as `dropped`,
+    /// `source_missing`, `writers_untraced`, `multiple_writers` or `no_producer` set those
+    /// statuses, as do the warehouse snapshot's missing tables
+    /// ([`Pipeline::missing_source_tables`]).
     pub fn table_statuses(&self, roots: &RootSet) -> BTreeMap<String, TableStatus> {
         let reads = self.table_reads();
         let writes = self.table_writes();
-        let signals = EndSignals::of(&self.all_diagnostics());
+        let signals = EndSignals::of(self);
 
         let mut tables: BTreeSet<String> = BTreeSet::new();
         tables.extend(
@@ -852,6 +936,7 @@ impl Pipeline {
                 .map(|(k, _)| k.clone()),
         );
         tables.extend(self.sources.keys().cloned());
+        tables.extend(self.job_writers.keys().cloned());
         for read in reads.values() {
             tables.extend(read.iter().cloned());
         }
@@ -875,35 +960,65 @@ impl Pipeline {
                 }
             }
         }
-        let mut writers: BTreeMap<String, BTreeSet<TableWriter>> = BTreeMap::new();
-        for (key, model) in &self.models {
-            if model.builds_a_table() || model.job_id.is_some() {
-                writers.entry(key.clone()).or_default().insert(TableWriter {
-                    model: key.clone(),
-                    job_id: model.job_id.clone(),
-                    step: model.job_step,
+        let mut writers: BTreeMap<String, BTreeSet<TableProducer>> = BTreeMap::new();
+        for report in self.all_table_writers() {
+            let entry = writers.entry(report.table.clone()).or_default();
+            if let Some(model) = &report.kept_model {
+                entry.insert(model_producer(self, model));
+            }
+            for traced in &report.writers {
+                let w = &traced.writer;
+                entry.insert(TableProducer {
+                    model: report.table.clone(),
+                    job_id: Some(w.job_id.clone()),
+                    step: Some(w.step),
+                    statement_kind: Some(w.statement_kind.clone()).filter(|k| !k.is_empty()),
+                    last_end_time: w.last_end_time.clone(),
+                    traced: true,
+                    gap: None,
+                });
+            }
+            for gap in &report.untraced {
+                if gap.reason == crate::writers::WriterGap::ProjectModel {
+                    continue;
+                }
+                entry.insert(TableProducer {
+                    model: report.table.clone(),
+                    job_id: Some(gap.job_id.clone()),
+                    step: gap.step,
+                    statement_kind: gap.statement_kind.clone(),
+                    last_end_time: gap.last_end_time.clone(),
+                    traced: false,
+                    gap: Some(gap.reason.as_str().to_string()),
                 });
             }
         }
-        for (model, written) in &writes {
-            let m = self.models.get(model);
-            for table in written {
+        for (key, model) in &self.models {
+            if (model.builds_a_table() || model.job_id.is_some())
+                && !self.job_writers.contains_key(key)
+            {
                 writers
-                    .entry(table.clone())
+                    .entry(key.clone())
                     .or_default()
-                    .insert(TableWriter {
-                        model: model.clone(),
-                        job_id: m.and_then(|m| m.job_id.clone()),
-                        step: m.and_then(|m| m.job_step),
-                    });
+                    .insert(model_producer(self, key));
+            }
+        }
+        for (model, written) in &writes {
+            for table in written {
+                if !self.job_writers.contains_key(table) {
+                    writers
+                        .entry(table.clone())
+                        .or_default()
+                        .insert(model_producer(self, model));
+                }
             }
         }
 
         let mut out = BTreeMap::new();
         for table in tables {
-            let found: Vec<TableWriter> = writers
-                .get(&table)
-                .map(|w| w.iter().cloned().collect())
+            let found: Vec<TableProducer> = writers
+                .remove(&table)
+                .map(|w| w.into_iter().collect())
                 .unwrap_or_default();
             let root = is_root(self, roots, &table);
             let declared = self.sources.contains_key(&table);
@@ -911,10 +1026,12 @@ impl Pipeline {
                 TableStatusKind::Root
             } else if signals.has(&table, IncompleteKind::Dropped) {
                 TableStatusKind::Dropped
-            } else if !found.is_empty() {
+            } else if found.iter().any(|w| w.traced) {
                 TableStatusKind::Produced
             } else if signals.has(&table, IncompleteKind::SourceMissing) {
                 TableStatusKind::Missing
+            } else if !found.is_empty() || signals.has(&table, IncompleteKind::WritersUntraced) {
+                TableStatusKind::WritersUntraced
             } else if signals.has(&table, IncompleteKind::MultipleWriters) {
                 TableStatusKind::MultipleWriters
             } else if crate::view_definitions::is_opaque_view(self, &table) {
@@ -940,6 +1057,20 @@ impl Pipeline {
             out.insert(table, status);
         }
         out
+    }
+}
+
+/// A model as a traced writer, with the job it was loaded from.
+fn model_producer(pipeline: &Pipeline, key: &str) -> TableProducer {
+    let m = pipeline.models.get(key);
+    TableProducer {
+        model: key.to_string(),
+        job_id: m.and_then(|m| m.job_id.clone()),
+        step: m.and_then(|m| m.job_step),
+        statement_kind: None,
+        last_end_time: None,
+        traced: true,
+        gap: None,
     }
 }
 
