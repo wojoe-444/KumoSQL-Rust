@@ -291,16 +291,18 @@ CALL d.keep();
     );
     let (steps, problems) = script_steps(&script);
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(steps.len(), 1);
+    // the caller's temporary table is a step of its own, which the body reads by its key
+    assert_eq!(steps.len(), 2);
     let sql = &steps[0].sql;
-    assert!(sql.contains("CREATE TEMP TABLE staged"), "{sql}");
+    assert!(!sql.contains("CREATE TEMP TABLE staged"), "{sql}");
     assert!(!sql.contains("unused"), "{sql}");
-    assert!(
-        sql.contains("FROM staged"),
-        "the temp table is not qualified: {sql}"
-    );
+    assert!(sql.contains("FROM p._script_j.staged"), "{sql}");
+    assert_eq!(steps[1].destination, ["p", "_script_j", "staged"]);
+    assert_eq!(steps[1].lifecycle, TableLifecycle::Temporary);
     let p = with_jobs(&Pipeline::default(), &[jobs(vec![script])]);
     assert_eq!(sources(&p, "p.d.kept", "id"), set(&["p.raw.orders.id"]));
+    let trace = p.trace_column(&ColumnRef::new("p.d.kept", "id"));
+    assert_eq!(trace.hops[1].model, "p._script_j.staged");
 }
 
 #[test]
