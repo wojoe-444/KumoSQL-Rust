@@ -61,7 +61,7 @@ fn jobs_extend_a_declared_source_and_identify_its_writer() {
 }
 
 #[test]
-fn competing_jobs_leave_the_declaration_unresolved() {
+fn competing_jobs_are_both_traced() {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("competing.json");
     let history = json!([
         {"job_id":"first","destination_table":"proj.stage.paid","query":"SELECT amount FROM `proj.raw.orders`"},
@@ -77,10 +77,26 @@ fn competing_jobs_leave_the_declaration_unresolved() {
     ]);
     compact(&run);
     let doc = checked(&run, "lineage");
-    assert_eq!(doc["complete"], false);
-    assert_eq!(doc["gaps"]["job_writer_ambiguous"], 1);
-    assert_eq!(doc["node_identities"], json!({}));
-    assert_eq!(doc["column_lineage"].as_array().unwrap().len(), 1);
+    // both writers are traced and the declaration resolves to their union; the union is an
+    // info note, so no gap is left
+    assert_eq!(doc["complete"], true);
+    assert_eq!(doc["gaps"], json!({}));
+    assert_eq!(
+        doc["node_identities"],
+        json!({"proj.stage.paid": {"job_id": "first", "step": 1}})
+    );
+    let rows = doc["column_lineage"].as_array().unwrap();
+    let paid = rows
+        .iter()
+        .find(|r| r["node"] == "proj.stage.paid" && r["column"] == "amount")
+        .expect("the declared table has lineage");
+    let sources: Vec<&str> = paid["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["column"].as_str().unwrap())
+        .collect();
+    assert_eq!(sources, ["amount", "total"]);
 }
 
 #[test]

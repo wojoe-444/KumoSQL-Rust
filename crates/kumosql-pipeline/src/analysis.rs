@@ -76,6 +76,11 @@ pub(crate) struct Analysis {
     /// Models whose lineage query calls a registered scalar SQL function: what was modeled and
     /// what was left as written (see [`crate::udf_model`]).
     pub udfs: BTreeMap<String, UdfExpansion>,
+    /// Tables with loaded job writers ([`Pipeline::job_writers`]): each traced writer's own
+    /// records, by writer index and column name.
+    pub writer_records: BTreeMap<String, BTreeMap<usize, BTreeMap<String, ColumnLineage>>>,
+    /// The row-scope conditions of each job writer as filters, by table and writer index.
+    pub writer_scope: BTreeMap<String, BTreeMap<usize, Vec<ColumnFilter>>>,
     /// Per model: each `*` expanded and `INSERT` mapped with a known column list, and where
     /// that list came from.
     pub schema_expansions: BTreeMap<String, Vec<SchemaExpansion>>,
@@ -131,6 +136,17 @@ struct Prepared {
 struct Unit {
     writer: String,
     prepared: Prepared,
+    /// The job writer it is ([`Pipeline::job_writers`]), by index.
+    job: Option<usize>,
+    /// The opaque temporary tables of a job writer's own script.
+    hidden: Option<BTreeSet<String>>,
+}
+
+impl Unit {
+    /// The table's own query: its outputs and filters are the model's.
+    fn primary(&self, key: &str) -> bool {
+        self.writer == key && self.job.unwrap_or(0) == 0
+    }
 }
 
 pub(crate) struct SchemaCatalog<'a> {
@@ -588,9 +604,15 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
             queries,
             unresolved,
             udfs,
+            writer_records,
+            writer_scope,
             schema_expansions,
             missing_tables,
         } = part.as_ref();
+        out.writer_records
+            .extend(writer_records.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.writer_scope
+            .extend(writer_scope.iter().map(|(k, v)| (k.clone(), v.clone())));
         union(&mut out.upstream, upstream);
         out.parsed.extend(parsed.iter().cloned());
         out.outputs
@@ -763,6 +785,121 @@ fn merge_records(before: &ColumnLineage, after: ColumnLineage) -> ColumnLineage 
     ))
 }
 
+/// Add `names` to the table's output columns (a job writer other than the model's own).
+fn add_outputs(a: &mut Analysis, key: &str, names: &[String]) {
+    let outputs = a.outputs.entry(key.to_string()).or_default();
+    for name in names {
+        if !outputs.iter().any(|o| o.eq_ignore_ascii_case(name)) {
+            outputs.push(name.clone());
+        }
+    }
+}
+
+/// The row-scope statements of every job writer ([`crate::writers::RowScope`]) read as filters:
+/// each probe query is traced for the columns its conditions read. `DELETE` conditions (and a
+/// `MERGE`'s `THEN DELETE` clauses) remove rows: they are added to the writer's own records, to
+/// the table's records and model filters, and, for a writer that only removes rows, to every
+/// writer's records. A `MERGE`'s `ON` condition is already a filter of the columns it writes.
+fn apply_row_scope(a: &mut Analysis, pipeline: &Pipeline, schema: &HashMap<String, Vec<String>>) {
+    use crate::writers::RowScopeKind;
+    for (key, writers) in &pipeline.job_writers {
+        let mut removing: BTreeMap<usize, Vec<ColumnFilter>> = BTreeMap::new();
+        for (index, writer) in writers.writers.iter().enumerate() {
+            let mut found: Vec<ColumnFilter> = Vec::new();
+            for scope in &writer.row_scope {
+                let Some(query) = query_of_text(&scope.probe) else {
+                    continue;
+                };
+                let catalog = SchemaCatalog { pipeline, schema };
+                let Ok(traced) = trace_query(&query, &catalog, None) else {
+                    continue;
+                };
+                let Some(filters) = extract_model_filters(&traced, &[]) else {
+                    continue;
+                };
+                let what = match scope.kind {
+                    RowScopeKind::Delete => "delete",
+                    RowScopeKind::MergeDelete => "merge delete",
+                    RowScopeKind::MergeMatch => "merge on",
+                };
+                for mut filter in filters.rows {
+                    filter.effect = match scope.kind {
+                        RowScopeKind::MergeMatch => FilterEffect::MatchesOnly,
+                        _ => FilterEffect::ExcludesRows,
+                    };
+                    filter.scope =
+                        format!("{}: {what} (statement {})", writer.label(), scope.statement);
+                    filter.touches = FilterTouch::Unattributed;
+                    if scope.kind != RowScopeKind::MergeMatch {
+                        removing.entry(index).or_default().push(filter.clone());
+                    }
+                    if !found.contains(&filter) {
+                        found.push(filter);
+                    }
+                }
+            }
+            if !found.is_empty() {
+                a.writer_scope
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(index, found);
+            }
+        }
+        if removing.is_empty() {
+            continue;
+        }
+        let everywhere: Vec<ColumnFilter> = removing
+            .iter()
+            .filter(|(index, _)| !writers.writers[**index].writes_values())
+            .flat_map(|(_, f)| f.iter().cloned())
+            .collect();
+        let add = |record: &mut ColumnLineage, filters: &[ColumnFilter]| {
+            if let Some(list) = record.filters.as_mut() {
+                for filter in filters {
+                    let mut filter = filter.clone();
+                    filter.touches = crate::lineage_filters::touches(&filter, &record.sources);
+                    if !list.contains(&filter) {
+                        list.push(filter);
+                    }
+                }
+            }
+        };
+        if let Some(by_writer) = a.writer_records.get_mut(key) {
+            for (index, records) in by_writer.iter_mut() {
+                let mut filters = removing.get(index).cloned().unwrap_or_default();
+                filters.extend(everywhere.iter().cloned());
+                for record in records.values_mut() {
+                    add(record, &filters);
+                }
+            }
+        }
+        let all: Vec<ColumnFilter> = removing.values().flatten().cloned().collect();
+        let mut touched = false;
+        for (column, record) in a.records.iter_mut() {
+            if &column.table == key {
+                add(record, &all);
+                touched = true;
+            }
+        }
+        if !touched {
+            continue;
+        }
+        if let Some(Some(model_filters)) = a.filters.get_mut(key) {
+            for filter in &all {
+                if !model_filters.rows.contains(filter) {
+                    model_filters.rows.push(filter.clone());
+                }
+            }
+        }
+        let read: Vec<ColumnRef> = all.iter().flat_map(|f| f.columns.iter().cloned()).collect();
+        a.consumed
+            .entry(key.clone())
+            .or_default()
+            .extend(read.iter().cloned());
+        a.conditions.entry(key.clone()).or_default().extend(read);
+    }
+}
+
 fn apply_manual_lineage(
     a: &mut Analysis,
     schema: &mut HashMap<String, Vec<String>>,
@@ -873,6 +1010,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     let mut operation_readers: BTreeSet<String> = BTreeSet::new();
     let mut prepared_by_key: BTreeMap<String, Prepared> = BTreeMap::new();
     let mut writes_into: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
+    let mut job_units: BTreeMap<String, Vec<Unit>> = BTreeMap::new();
     let mut script_opaque: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut unresolved_tables: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut ambiguous_tables: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -930,6 +1068,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         Some(resolved) => writes_into.entry(resolved).or_default().push(Unit {
                             writer: key.clone(),
                             prepared: modeled(found, &udfs, &mut udf_expansion),
+                            job: None,
+                            hidden: None,
                         }),
                         None => {}
                     }
@@ -1244,6 +1384,51 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             a.queries.insert(key.clone(), p.query.clone());
             prepared_by_key.insert(key.clone(), modeled(p, &udfs, &mut udf_expansion));
         }
+        // every other loaded job writer of the table is traced into it as well
+        let job_writers = pipeline
+            .job_writers
+            .get(key)
+            .filter(|_| model.job_id.is_some());
+        for (index, writer) in job_writers
+            .into_iter()
+            .flat_map(|w| w.writers.iter().enumerate().skip(1))
+        {
+            if !writer.writes_values() {
+                continue;
+            }
+            let sa = analyse_script_with(&writer.sql, &procedures, &functions);
+            note_declared(&sa);
+            let mut reads = sa.all_reads();
+            if let Some(found) = prepare(&sa) {
+                reads.extend(found.query.referenced_tables());
+                let hidden: BTreeSet<String> =
+                    sa.opaque_temps.keys().map(|k| k.to_lowercase()).collect();
+                let mut found = modeled(found, &udfs, &mut udf_expansion);
+                found.partial = true;
+                job_units.entry(key.clone()).or_default().push(Unit {
+                    writer: key.clone(),
+                    prepared: found,
+                    job: Some(index),
+                    hidden: Some(hidden),
+                });
+            }
+            a.statement_reads
+                .entry(key.clone())
+                .or_default()
+                .extend(reads.iter().map(resolve_or_spelled));
+            let spelled: Vec<String> = reads.iter().map(TableName::dotted).collect();
+            a.parsed_tables
+                .entry(key.clone())
+                .or_default()
+                .extend(spelled);
+            for table in &reads {
+                if let Some(resolved) = pipeline.resolve(&table.dotted()) {
+                    if &resolved != key {
+                        parents.insert(resolved);
+                    }
+                }
+            }
+        }
         if !udf_expansion.is_empty() {
             a.diagnostics
                 .extend(crate::udf_model::gap_diagnostics(key, &udf_expansion));
@@ -1320,12 +1505,26 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
 
     let limits: LineageLimits = pipeline.limits;
     let total_deadline = LineageLimits::duration(limits.total_secs).map(|d| Instant::now() + d);
+    for (key, writers) in &pipeline.job_writers {
+        if let Some(columns) = &writers.declared_columns {
+            declared
+                .entry(key.clone())
+                .or_insert_with(|| columns.clone());
+        }
+    }
     for key in a.order.clone() {
         let mut units: Vec<Unit> = Vec::new();
+        let job_model = pipeline
+            .models
+            .get(&key)
+            .is_some_and(|m| m.job_id.is_some())
+            && pipeline.job_writers.contains_key(&key);
         if let Some(p) = prepared_by_key.get(&key) {
             units.push(Unit {
                 writer: key.clone(),
                 prepared: p.clone(),
+                job: job_model.then_some(0),
+                hidden: None,
             });
         }
         units.extend(
@@ -1338,6 +1537,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     u
                 }),
         );
+        units.extend(job_units.remove(&key).unwrap_or_default());
         // A table its CREATE TABLE gives columns to, filled by INSERT or MERGE (or not filled
         // here at all), has those columns whichever of them the statements here write.
         let shape: Option<Vec<String>> = declared
@@ -1394,21 +1594,29 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     }
                     for name in &names {
                         let r = ColumnRef::new(key.clone(), name.clone());
-                        a.records.insert(
+                        let record = ColumnLineage::new(
                             r.clone(),
-                            ColumnLineage::new(
-                                r.clone(),
-                                sources.clone(),
-                                LineageStatus::Unknown,
-                                Transform::Unknown,
-                                Some("lineage_skipped".into()),
-                                None,
-                            ),
+                            sources.clone(),
+                            LineageStatus::Unknown,
+                            Transform::Unknown,
+                            Some("lineage_skipped".into()),
+                            None,
                         );
+                        if let Some(index) = unit.job {
+                            a.writer_records
+                                .entry(key.clone())
+                                .or_default()
+                                .entry(index)
+                                .or_default()
+                                .insert(name.clone(), record.clone());
+                        }
+                        a.records.insert(r.clone(), record);
                         a.lineage.insert(r, sources.clone());
                     }
-                    if unit.writer == key {
+                    if unit.primary(&key) {
                         a.outputs.insert(key.clone(), names.clone());
+                    } else if unit.job.is_some() {
+                        add_outputs(&mut a, &key, &names);
                     }
                     if !unit.prepared.partial && !names.iter().any(|n| n == "*") {
                         schema.insert(key.to_lowercase(), names.clone());
@@ -1428,7 +1636,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 .unwrap_or_default();
             let mut filters = extract_model_filters(&traced, &masked);
             let mut incremental_reads: Option<(BTreeSet<ColumnRef>, BTreeSet<ColumnRef>)> = None;
-            if unit.writer == key && unit_index == 0 {
+            if unit.primary(&key) && unit_index == 0 {
                 if let Some(incremental) = incremental_prepared.get(&key) {
                     if let Ok(inc) = trace_query(&incremental.query, &catalog, deadline) {
                         if let (Some(found), Some(inc_filters)) =
@@ -1504,7 +1712,12 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 }
             }
             if unit_index > 0 {
-                filters = filters.map(|f| f.prefixed(&unit.writer));
+                let label = unit
+                    .job
+                    .and_then(|i| pipeline.job_writers.get(&key)?.writers.get(i))
+                    .map(|w| w.label())
+                    .unwrap_or_else(|| unit.writer.clone());
+                filters = filters.map(|f| f.prefixed(&label));
             }
 
             let mut used = traced.consumed.clone();
@@ -1613,19 +1826,25 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 a.diagnostics
                     .push(PipelineDiagnostic::new(key.clone(), code, message));
                 let star = ColumnRef::new(key.clone(), "*");
-                a.records.insert(
+                let record = ColumnLineage::new(
                     star.clone(),
-                    ColumnLineage::new(
-                        star.clone(),
-                        used.clone(),
-                        LineageStatus::Unknown,
-                        Transform::Unknown,
-                        Some(code.into()),
-                        None,
-                    ),
+                    used.clone(),
+                    LineageStatus::Unknown,
+                    Transform::Unknown,
+                    Some(code.into()),
+                    None,
                 );
+                if let Some(index) = unit.job {
+                    a.writer_records
+                        .entry(key.clone())
+                        .or_default()
+                        .entry(index)
+                        .or_default()
+                        .insert("*".into(), record.clone());
+                }
+                a.records.insert(star.clone(), record);
                 a.lineage.insert(star, used);
-                if unit.writer == key {
+                if unit.primary(&key) {
                     a.outputs.insert(key.clone(), vec!["*".into()]);
                 }
                 continue;
@@ -1658,13 +1877,15 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 }
                 found
             };
-            if unit.writer == key && !traced.unresolved.is_empty() {
+            if unit.primary(&key) && !traced.unresolved.is_empty() {
                 a.unresolved.insert(key.clone(), traced.unresolved.clone());
             }
             let names = traced.names();
-            if unit.writer == key {
+            if unit.primary(&key) {
                 a.outputs.insert(key.clone(), names.clone());
                 a.filters.insert(key.clone(), filters.clone());
+            } else if unit.job.is_some() {
+                add_outputs(&mut a, &key, &names);
             }
             if !unit.prepared.partial {
                 remember_outputs(&mut schema, &key, &names);
@@ -1672,7 +1893,11 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     origins.remove(&key.to_lowercase());
                 }
             }
-            let hidden = script_opaque.get(&unit.writer).cloned().unwrap_or_default();
+            let hidden = unit
+                .hidden
+                .clone()
+                .or_else(|| script_opaque.get(&unit.writer).cloned())
+                .unwrap_or_default();
             for column in &traced.columns {
                 let r = ColumnRef::new(key.clone(), column.name.clone());
                 let mut status = if column.unknown.is_some() {
@@ -1719,6 +1944,14 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     record.aggregation_keys = found.aggregation_keys.clone();
                     record.partition_keys = found.partition_keys.clone();
                     record.steps = found.steps.clone();
+                }
+                if let Some(index) = unit.job {
+                    a.writer_records
+                        .entry(key.clone())
+                        .or_default()
+                        .entry(index)
+                        .or_default()
+                        .insert(column.name.clone(), record.clone());
                 }
                 let record = match (unit_index > 0, a.records.get(&r)) {
                     (true, Some(before)) => merge_records(before, record),
@@ -1776,6 +2009,8 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             origins.insert(key.to_lowercase(), SchemaOrigin::Declared);
         }
     }
+
+    apply_row_scope(&mut a, pipeline, &schema);
 
     for (column, parents) in &a.lineage {
         for parent in parents {

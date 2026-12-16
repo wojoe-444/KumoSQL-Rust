@@ -166,19 +166,46 @@ fn scheduled_copy_is_a_value_writing_step_and_qualifies_its_source() {
 #[test]
 fn writer_gaps_are_named() {
     let p = joined();
+    // two loaded writers: both are traced and the table's lineage is their union
     let two = gap(
         &p,
         "shop-legacy.sandbox.customer_totals",
-        "job_writer_ambiguous",
+        "job_writers_unioned",
     )
-    .expect("gap");
+    .expect("note");
     assert!(
         two.message.contains("job customer_totals step 1"),
         "{}",
         two.message
     );
     assert!(two.message.contains("job customer_totals_backfill step 1"));
-    assert!(!p.models.contains_key("shop-legacy.sandbox.customer_totals"));
+    assert!(!is_asset_failure(&two.code));
+    assert!(gap(
+        &p,
+        "shop-legacy.sandbox.customer_totals",
+        "job_writer_ambiguous"
+    )
+    .is_none());
+    let model = &p.models["shop-legacy.sandbox.customer_totals"];
+    assert_eq!(model.job_id.as_deref(), Some("customer_totals"));
+    let writers = p
+        .table_writers("shop-legacy.sandbox.customer_totals")
+        .unwrap();
+    assert_eq!((writers.writers_total, writers.writers_traced), (2, 2));
+    let trace = p.trace_column(&ColumnRef::new(
+        "shop-analytics.marts.top_customers",
+        "lifetime_amount",
+    ));
+    let jobs: Vec<Option<&str>> = trace
+        .hops
+        .iter()
+        .filter(|h| h.model == "shop-legacy.sandbox.customer_totals")
+        .map(|h| h.job_id.as_deref())
+        .collect();
+    assert_eq!(
+        jobs,
+        [Some("customer_totals"), Some("customer_totals_backfill")]
+    );
     assert!(gap(
         &p,
         "shop-legacy.sandbox.returns_daily",
@@ -195,7 +222,13 @@ fn writer_gaps_are_named() {
         .diagnostics
         .iter()
         .any(|d| d.model == "shop-legacy.raw.orders"));
-    let entry = diagnostic_entry(two);
+    let missing = gap(
+        &p,
+        "shop-legacy.sandbox.returns_daily",
+        "job_writer_missing",
+    )
+    .unwrap();
+    let entry = diagnostic_entry(missing);
     assert!(entry.effect.contains(&"lineage".to_string()));
     assert!(!p.completeness().complete);
 }

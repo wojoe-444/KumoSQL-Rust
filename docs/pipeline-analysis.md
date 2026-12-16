@@ -141,6 +141,52 @@ Analysis has these limits:
 - Inline Dataform models still use only top-level statements for the model's output query. A model that consists only of `EXECUTE IMMEDIATE` stays opaque there, but whole-script reads and writes include the resolved statement.
 - When `analyse_script` expands a `CALL`, procedure arguments do not carry values into the procedure body. In job SQL, an inlined procedure body declares each parameter with the call's argument as its default. As a result, a literal argument can build the body's dynamic SQL there.
 
+## Every writer of a job-built table
+
+A table loaded from job SQL can have several writers: two scheduled queries that append to it, a backfill, or a `CREATE OR REPLACE` followed by later `MERGE`s. `job_sql::with_jobs` traces every writer.
+
+- The table's model is built from one writer. A `CREATE`, a scheduled query's destination, or a copy comes first. Otherwise the writer with the latest run is used. The model's `job_id` and `job_step` name that writer.
+- Every other writer is traced into the same table. The table's lineage in `explain_lineage` is the union of all writers. A reader of the table depends on every writer's sources.
+- `Pipeline::trace_column` has one hop per writer that writes the column. Each hop's `job_id` and `step` name its writer.
+- `INSERT … SELECT`, `MERGE` and `UPDATE … SET … FROM` give column lineage. A table that only these statements write still gets a model. An `UPDATE` is read as the `MERGE` it equals, so it writes only the columns it sets.
+- An `INSERT` without a column list is mapped to the table's columns by position. Those columns come from an earlier writer's `CREATE … AS SELECT`, a `CREATE TABLE t (…)` in a loaded job, or the declared schema (`LoadOptions::source_schema`).
+- `DELETE … WHERE` and a `MERGE`'s `WHEN … THEN DELETE` clauses are row-scope filters with effect `excludes_rows`. They are added to the writer's columns, the table's column lineage and `model_filters`. A `MERGE`'s `ON` condition is listed as a `matches_only` row scope. A job that only deletes rows is a writer with step `0` and no columns. Its filters apply to every writer.
+
+`Pipeline::table_writers(table)` returns a `TableWriterReport`:
+
+- `writers`: each traced writer as a `WriterLineage`. It has the job id of its latest run, `step`, `statement_kind`, `runs`, `first_run`, `last_run`, `last_end_time`, its own `ColumnLineage` per column, and its `row_scope` filters.
+- `untraced`: known writers with no lineage, each with a `WriterGap` reason: `no_query_text`, `sql_unread`, `call_not_inlined`, `dynamic_sql`, `not_found_in_sql` (the history says the job wrote the table, but its SQL does not), `not_traced` (the statement was read but did not trace), or `project_model`.
+- `writers_total` and `writers_traced`. When they differ, the table's lineage leaves out what the untraced writers write. A trace through the table then lists the column in `unknown` with reason `job_writer_untraced`.
+
+`Pipeline::writer_lineage_report()` gives one JSON row per writer and column, each stamped with the writer's job id, step, run count and end time.
+
+```rust
+use kumosql::pipeline::{job_sql, Pipeline};
+
+let jobs = job_sql::read_job_history("jobs.json")?;
+let pipeline = job_sql::with_jobs(&Pipeline::default(), &[jobs]);
+if let Some(report) = pipeline.table_writers("proj.staging.orders") {
+    for writer in &report.writers {
+        println!("{} ended {:?}", writer.writer.job_id, writer.writer.last_end_time);
+    }
+    if report.writers_traced < report.writers_total {
+        println!("{} writer(s) not traced", report.writers_total - report.writers_traced);
+    }
+}
+```
+
+Job-history times are read from `creation_time`, `start_time` and `end_time`, flat or nested as in the jobs API (`statistics.endTime`). RFC 3339 text, BigQuery's `2026-11-01 06:05:00.123 UTC` and `+00` forms, and epoch seconds, milliseconds or microseconds are all read. They are kept as RFC 3339 in UTC with microseconds. `job_sql::normalize_timestamp` does this conversion. Runs of one scheduled query still fold into one writer. That writer keeps the latest run's job id and end time. Dry runs and failed jobs are not writers.
+
+A job-history row with no query text still counts as a writer of the table in its `destination_table`. A script that writes a table through a child job, when its SQL shows no such statement, counts the same way. This happens with a `CALL` that was not inlined or with dynamic SQL. These writers are listed in `JobSet::unread` and `JobScript::observed_writes`.
+
+Diagnostics:
+
+- `job_writers_unioned` is an info note: the table has several traced writers. In earlier releases this case was `job_writer_ambiguous`, and lineage stopped at the table.
+- `job_writer_untraced`: some known writers could not be traced. It names each job and reason, never the SQL.
+- `job_writer_ambiguous` now means only that the project's own model builds the table. The model is kept, and the job writers are listed as untraced with reason `project_model`.
+
+Limits: `DELETE` and `MERGE` statements inside a procedure body are not read as row scope. An `UPDATE` with bare column names from its `FROM` tables resolves them as the `MERGE` would.
+
 ## Production schedules
 
 Read Dataform API exports, or the same shape from YAML or JSON files, with `workflow_configs::parse_workflow_configs` and `workflow_configs::parse_release_configs`. Use `parse_release_configs_in` when the release names do not include their repository. These functions do not call Dataform. You fetch the records.
