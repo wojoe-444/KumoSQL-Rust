@@ -102,7 +102,15 @@
         "expression": { "type": "string" },
         "aggregation_keys": { "$ref": "#/$defs/strings" },
         "partition_keys": { "$ref": "#/$defs/strings" },
-        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } }
+        "steps": { "type": "array", "items": { "$ref": "#/$defs/step" } },
+        "job_id": { "type": "string", "description": "The scheduled job whose step builds this node." },
+        "step": { "type": ["integer", "null"], "minimum": 1, "description": "The job step that builds this node." },
+        "statements": {
+          "description": "Script statements (1-based) that build this node.",
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "lifecycle": { "enum": ["temporary", "dropped"], "description": "Present when the node is a script temporary table or is dropped by the script that builds it." }
       }
     },
     "filter": {

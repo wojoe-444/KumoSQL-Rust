@@ -23,9 +23,19 @@
 //!   order (a child job with children of its own, such as a nested `CALL`, gives its children).
 //!
 //! A step's own SQL is the statement that writes the table plus what it needs from earlier in the
-//! script (the temporary tables it reads, `DECLARE` / `SET`, procedure definitions, the scalar
-//! functions it calls, statements that cannot be read), with lines kept; a called SQL function is
-//! traced through its body (see [`crate::udf_model`]). Unqualified table names take the job's project and
+//! script (`DECLARE` / `SET`, procedure definitions, the scalar functions it calls, statements
+//! that cannot be read, the `CREATE` that gives the table's columns), with lines kept.
+//!
+//! Intermediate tables are steps of their own, so a trace shows each one as a hop. A temporary
+//! table a step reads is a model under a script-local key ([`script_table_key`]), built by the
+//! script's `CREATE` of it and every `INSERT` / `MERGE` that fills it, and the step reads it by
+//! that key; one whose columns the script alone does not list stays in the reader's SQL instead.
+//! A real table the script creates and then fills with further `INSERT ... SELECT`s is one step
+//! read as one query. Each step names the statements that build its table
+//! ([`JobStep::statements`]) and whether the table outlives the script ([`JobStep::lifecycle`]: a
+//! temporary table, or a table a later statement drops); its model carries both.
+//!
+//! A called SQL function is traced through its body (see [`crate::udf_model`]). Unqualified table names take the job's project and
 //! dataset first, so an old bare name never resolves to a new model. An `EXECUTE IMMEDIATE` whose
 //! text is known before the script runs (a literal, or script values built from literals) is read
 //! as the statement it runs, and that statement takes its place in the step's SQL.
@@ -54,13 +64,15 @@ use sha2::{Digest, Sha256};
 
 use crate::pipeline::{Pipeline, TargetResolver};
 use crate::procedures::{CallNotInlined, ProcedureSet};
-use crate::types::{Model, ModelKind, PipelineDiagnostic, Target};
+use crate::types::{Model, ModelKind, PipelineDiagnostic, TableLifecycle, Target};
 use crate::writers::TableWriter;
 
 pub const MANIFEST_NAMES: [&str; 3] = ["jobs.yaml", "jobs.yml", "jobs.json"];
 pub const MAX_MANIFEST_BYTES: u64 = 1_000_000;
 pub const MAX_SCRIPT_BYTES: u64 = 2_000_000;
 pub const MAX_JOBS: usize = 5_000;
+/// How the dataset part of every script-local table key starts (see [`script_table_key`]).
+pub const SCRIPT_DATASET_PREFIX: &str = "_script_";
 const MAX_PROBLEMS: usize = 5;
 const JOB_KEYS: [&str; 6] = [
     "job_id",
@@ -170,6 +182,14 @@ pub struct JobStep {
     pub path: Option<String>,
     pub origin: String,
     pub runs: usize,
+    /// Every statement of the script (1-based) that builds the table, in order: the `CREATE` that
+    /// defines it, then each statement that fills it. `statement` is the last. A step read from
+    /// an inlined `CALL` names the `CALL`.
+    pub statements: Vec<usize>,
+    /// Whether the table outlives the script: [`TableLifecycle::Temporary`] for a temporary table
+    /// of the script (its `destination` is then a script-local key, see [`script_table_key`]),
+    /// [`TableLifecycle::Dropped`] for a table a later statement of the script drops.
+    pub lifecycle: TableLifecycle,
 }
 
 impl JobStep {
@@ -1408,6 +1428,54 @@ pub fn fingerprint(text: &str) -> String {
     hex::encode(Sha256::digest(tokens.join(" ").as_bytes()))[..20].to_string()
 }
 
+/// The dataset part of the keys of one job's script-local tables: [`SCRIPT_DATASET_PREFIX`]
+/// then the job id. A character of the job id other than an ASCII letter, digit or `_` becomes
+/// `_`; when any did, the first 8 hex digits of the job id's SHA-256 are added (`_` first), so
+/// two job ids never share a dataset.
+pub fn script_dataset(job_id: &str) -> String {
+    let cleaned: String = job_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned == job_id && !job_id.is_empty() {
+        format!("{SCRIPT_DATASET_PREFIX}{cleaned}")
+    } else {
+        let hash = hex::encode(Sha256::digest(job_id.as_bytes()));
+        format!("{SCRIPT_DATASET_PREFIX}{cleaned}_{}", &hash[..8])
+    }
+}
+
+/// The model key of a temporary table a job script builds: `<project>.<script dataset>.<table>`,
+/// the dataset from [`script_dataset`] (`p._script_daily.staged`). Without a project the key has
+/// two parts. `table` is the temporary table's name in lower case, as [`with_jobs`] spells it:
+///
+/// * `staged`: the table as the script leaves it (its last `CREATE` and every fill after it);
+/// * `staged__7`: an earlier state a statement reads before the script fills it again, `7` being
+///   the number of the last statement that built that state;
+/// * `call5__staged`: a temporary table the body of the procedure called at statement 5 builds
+///   (nested calls add one `call<n>__` each).
+///
+/// The key never matches a bare table name: a reference must name the script dataset to reach it.
+pub fn script_table_key(project: &str, job_id: &str, table: &str) -> String {
+    script_key_parts(project, job_id, table).join(".")
+}
+
+fn script_key_parts(project: &str, job_id: &str, table: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    if !project.is_empty() {
+        parts.push(project.to_string());
+    }
+    parts.push(script_dataset(job_id));
+    parts.push(table.to_string());
+    parts
+}
+
 // ------------------------------------------------------------------ the statements of a script
 
 #[derive(Debug, Clone, Default)]
@@ -1450,6 +1518,9 @@ struct Scope {
     procedures: ProcedureSet,
     stack: Vec<String>,
     outer_temps: BTreeSet<String>,
+    /// Put before the names of the temporary tables this script builds (`call5__` in the body of
+    /// the procedure called at statement 5), so they do not meet the caller's.
+    prefix: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1469,6 +1540,8 @@ struct Script {
     blocks: Vec<Block>,
     /// Temporary tables: the script's own and those of the script that calls it.
     temps: BTreeSet<String>,
+    /// The temporary tables the script itself creates.
+    own_temps: BTreeSet<String>,
     /// Spans of the procedure definitions in the script.
     procedures: Vec<(usize, usize)>,
 }
@@ -1536,11 +1609,17 @@ fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTree
         procedures: scope.procedures.clone(),
         stack,
         outer_temps: temps.clone(),
+        prefix: format!("{}call{}__", scope.prefix, leaf.number),
     };
     let mut body = JobScript::new(script.job_id.clone(), inlined.script);
     body.project = script.project.clone();
     body.dataset = script.dataset.clone();
-    let (parsed, steps, _, gaps) = read_steps(&body, &inner);
+    let Read {
+        parsed,
+        steps,
+        gaps,
+        ..
+    } = read_steps(&body, &inner);
     let mut writes: Vec<Vec<String>> = Vec::new();
     for step in &steps {
         if !writes.iter().any(|w| same_table(w, &step.destination)) {
@@ -1682,6 +1761,7 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
     procedure_spans(&tree, &mut procedures);
     let whole = analyse_script(text);
     let mut temps: BTreeSet<String> = whole.temp_names.iter().map(|n| n.to_lowercase()).collect();
+    let own_temps = temps.clone();
     temps.extend(scope.outer_temps.iter().cloned());
     for (index, written) in &condition_texts {
         let mut names = BTreeSet::new();
@@ -1755,6 +1835,7 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
         leaves: found,
         blocks,
         temps,
+        own_temps,
         procedures,
     }
 }
@@ -1813,13 +1894,13 @@ pub fn script_steps_with(
     script: &JobScript,
     procedures: &ProcedureSet,
 ) -> (Vec<JobStep>, Vec<String>) {
-    let (_, steps, problems, _) = read_steps(script, &top_scope(script, procedures));
-    (steps, problems)
+    let read = read_steps(script, &top_scope(script, procedures));
+    (read.steps, read.problems)
 }
 
 /// The `CALL`s of a script that were not inlined, each with its statement number and why.
 pub fn script_call_gaps(script: &JobScript, procedures: &ProcedureSet) -> Vec<String> {
-    read_steps(script, &top_scope(script, procedures)).3
+    read_steps(script, &top_scope(script, procedures)).gaps
 }
 
 fn top_scope(script: &JobScript, procedures: &ProcedureSet) -> Scope {
@@ -1830,11 +1911,18 @@ fn top_scope(script: &JobScript, procedures: &ProcedureSet) -> Scope {
     }
 }
 
-/// The script read, its steps, its problems and its `CALL`s that were not inlined.
-fn read_steps(
-    script: &JobScript,
-    scope: &Scope,
-) -> (Script, Vec<JobStep>, Vec<String>, Vec<String>) {
+/// A script read: its statements, its steps, its problems and its `CALL`s that were not inlined.
+struct Read {
+    parsed: Script,
+    steps: Vec<JobStep>,
+    problems: Vec<String>,
+    gaps: Vec<String>,
+}
+
+/// The steps of a script: one per table it writes (the statements that fill one table in a row,
+/// after the `CREATE` that defines it, are one step when they can be read as one query), then one
+/// per state of a temporary table those steps read (see [`script_table_key`]).
+fn read_steps(script: &JobScript, scope: &Scope) -> Read {
     let parsed = leaves(script, scope);
     let all = &parsed.leaves;
     let top: Vec<&Leaf> = all.iter().filter(|l| !l.in_procedure).collect();
@@ -1861,24 +1949,40 @@ fn read_steps(
         .find(|l| !l.conditional)
         .filter(|l| l.query)
         .map(|l| l.number);
+    let folds = fold_groups(script, &parsed);
     match &script.steps {
         None => {
+            let mut body_temps: Vec<(usize, Vec<String>, usize)> = Vec::new();
             let mut number = 0u32;
             for leaf in &top {
                 if let Some(call) = &leaf.call {
                     for (index, step) in call.steps.iter().enumerate() {
+                        if step.lifecycle == TableLifecycle::Temporary {
+                            // numbered after the tables the script writes, like its own
+                            // temporary tables
+                            body_temps.push((leaf.number, step.destination.clone(), index));
+                            continue;
+                        }
                         number += 1;
                         chosen.push((number, leaf.number, step.destination.clone(), Some(index)));
                     }
                     continue;
                 }
                 for written in &leaf.writes {
+                    let table = qualified(written, &script.project, &script.dataset);
+                    if folds.away.contains(&(leaf.number, table_key(&table))) {
+                        continue; // read as part of the step at the last statement that fills it
+                    }
                     number += 1;
                     chosen.push((number, leaf.number, written.clone(), None));
                 }
             }
             if let (false, Some(last)) = (script.destination.is_empty(), final_query) {
                 chosen.push((number + 1, last, split_name(&script.destination), None));
+            }
+            for (statement, destination, index) in body_temps {
+                let next = chosen.iter().map(|c| c.0).max().unwrap_or(0) + 1;
+                chosen.push((next, statement, destination, Some(index)));
             }
             if chosen.is_empty() {
                 problems.push(if final_query.is_some() {
@@ -1997,6 +2101,8 @@ fn read_steps(
             }
         }
     }
+    let states = temp_states(script, &parsed, scope);
+    let mut used: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut steps = Vec::new();
     for (number, statement, destination, inlined) in chosen {
         let parts = qualified(&destination, &script.project, &script.dataset);
@@ -2018,17 +2124,47 @@ fn read_steps(
                 })
                 .and_then(|index| call.steps.get(index))
         });
-        let (sql, kind) = match body {
-            Some(inner) => (
-                step_sql(script, &parsed, leaf, Some(&inner.sql)),
-                inner.kind.as_str(),
-            ),
-            None if leaf.kind == "create_view" => (step_sql(script, &parsed, leaf, None), "view"),
-            None => (step_sql(script, &parsed, leaf, None), "sql"),
+        let fold = if body.is_none() && script.steps.is_none() {
+            folds.groups.get(&(leaf.number, table_key(&parts)))
+        } else {
+            None
         };
-        let statement_kind = match body {
-            Some(inner) => inner.statement_kind.clone(),
-            None => leaf.kind.clone(),
+        let own: Vec<usize> = match (body, fold) {
+            (Some(_), _) => vec![leaf.number],
+            (None, Some(group)) => group.statements.clone(),
+            (None, None) => defining_create(script, &parsed, &parts, leaf.number)
+                .into_iter()
+                .chain([leaf.number])
+                .collect(),
+        };
+        let build = Build {
+            own: own.clone(),
+            last: leaf,
+            body: body.map(|inner| inner.sql.as_str()),
+            temp: None,
+            folded: fold.map(|group| (group.table.as_slice(), group.alias.as_str())),
+        };
+        let (sql, reads) = step_sql(script, &parsed, &states, &build);
+        used.extend(reads);
+        let kind = match body {
+            Some(inner) => inner.kind.as_str(),
+            None if leaf.kind == "create_view" => "view",
+            None => "sql",
+        };
+        let dropped = dropped_after(script, &parsed, &parts, leaf.number);
+        let (statements, lifecycle) = match body {
+            Some(inner) if inner.lifecycle.is_persistent() && dropped => {
+                (vec![leaf.number], TableLifecycle::Dropped)
+            }
+            Some(inner) => (vec![leaf.number], inner.lifecycle),
+            None if dropped => (own, TableLifecycle::Dropped),
+            None => (own, TableLifecycle::Persistent),
+        };
+        // a folded table is written as its first statement (usually its CREATE) writes it
+        let statement_kind = match (body, fold) {
+            (Some(inner), _) => inner.statement_kind.clone(),
+            (None, Some(group)) => all[group.statements[0] - 1].kind.clone(),
+            (None, None) => leaf.kind.clone(),
         };
         // an UPDATE is read as the MERGE it equals, so its columns have lineage
         let sql = match (body, statement_kind.as_str()) {
@@ -2046,9 +2182,356 @@ fn read_steps(
             path: script.path.clone(),
             origin: script.origin.clone(),
             runs: script.runs,
+            statements,
+            lifecycle,
         });
     }
-    (parsed, steps, problems, gaps)
+    // every state of a temporary table those steps read, each a step of its own
+    let mut reached: BTreeSet<(usize, String)> = BTreeSet::new();
+    let mut pending: Vec<(String, usize)> = used.into_iter().collect();
+    while let Some(state) = pending.pop() {
+        let Some(found) = states.get(&state).filter(|s| s.own_model) else {
+            continue;
+        };
+        if reached.insert((state.1, state.0.clone())) {
+            pending.extend(found.reads.iter().cloned());
+        }
+    }
+    let first = steps.iter().map(|s| s.step).max().unwrap_or(0) + 1;
+    for (number, (last, name)) in (first..).zip(reached) {
+        let state = &states[&(name, last)];
+        steps.push(JobStep {
+            job_id: script.job_id.clone(),
+            step: number,
+            statement: last,
+            destination: state.key.clone(),
+            sql: state.sql.clone(),
+            kind: "sql".into(),
+            statement_kind: state
+                .fills
+                .first()
+                .and_then(|n| all.get(n - 1))
+                .map_or_else(|| "create_table".into(), |l| l.kind.clone()),
+            path: script.path.clone(),
+            origin: script.origin.clone(),
+            runs: script.runs,
+            statements: state.fills.clone(),
+            lifecycle: TableLifecycle::Temporary,
+        });
+    }
+    Read {
+        parsed,
+        steps,
+        problems,
+        gaps,
+    }
+}
+
+fn table_key(parts: &[String]) -> String {
+    parts.join(".").to_lowercase()
+}
+
+/// The statements of the script outside procedure definitions.
+fn top_leaves(parsed: &Script) -> impl Iterator<Item = &Leaf> {
+    parsed.leaves.iter().filter(|l| !l.in_procedure)
+}
+
+/// Whether one of `list` is `table` (both completed with the job's project and dataset).
+fn names_table(script: &JobScript, list: &[Vec<String>], table: &[String]) -> bool {
+    list.iter()
+        .any(|w| same_table(&qualified(w, &script.project, &script.dataset), table))
+}
+
+/// The statement before `before` that defines `table` with a column list and no query
+/// (`CREATE TABLE t (a INT64, ...)`), when nothing between replaces or empties the table: it gives
+/// the columns an `INSERT` without a column list fills by position.
+fn defining_create(
+    script: &JobScript,
+    parsed: &Script,
+    table: &[String],
+    before: usize,
+) -> Option<usize> {
+    let mut found = None;
+    for leaf in top_leaves(parsed).filter(|l| l.number < before && l.call.is_none()) {
+        let touched = names_table(script, &leaf.touches, table);
+        if leaf.kind == "create_table" && touched {
+            found = Some(leaf.number);
+        } else if (leaf.kind == "create_table" && names_table(script, &leaf.writes, table))
+            || (matches!(leaf.kind.as_str(), "drop" | "truncate") && touched)
+        {
+            found = None;
+        }
+    }
+    found
+}
+
+/// Whether a statement after `after` drops `table` (unconditionally) and nothing fills it again.
+fn dropped_after(script: &JobScript, parsed: &Script, table: &[String], after: usize) -> bool {
+    let mut dropped = false;
+    for leaf in top_leaves(parsed).filter(|l| l.number > after) {
+        if leaf.kind == "drop" && !leaf.conditional && names_table(script, &leaf.touches, table) {
+            dropped = true;
+        } else if names_table(script, &leaf.writes, table)
+            || (leaf.kind == "create_table" && names_table(script, &leaf.touches, table))
+        {
+            dropped = false;
+        }
+    }
+    dropped
+}
+
+/// Real tables the script builds with several statements in a row that can be read as one query.
+#[derive(Debug, Default)]
+struct Folds {
+    /// (last statement, table key) -> the group.
+    groups: BTreeMap<(usize, String), FoldGroup>,
+    /// (statement, table key) of the statements read as part of a later step.
+    away: BTreeSet<(usize, String)>,
+}
+
+#[derive(Debug, Clone)]
+struct FoldGroup {
+    /// The table, completed with the job's project and dataset.
+    table: Vec<String>,
+    /// The `CREATE` that defines it (with a column list, or as a query), then each `INSERT`.
+    statements: Vec<usize>,
+    /// The temporary table it is read as.
+    alias: String,
+}
+
+/// The real tables the script creates and then fills with further `INSERT ... SELECT`s: each
+/// such run (from a `CREATE` up to the last `INSERT` before the next `CREATE`, `DROP` or
+/// `TRUNCATE` of the table) is one step, read as one query: the statements are read as filling a
+/// temporary table of the same name, and the step selects every column of it.
+fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
+    let mut folds = Folds::default();
+    let mut tables: Vec<Vec<String>> = Vec::new();
+    for leaf in top_leaves(parsed).filter(|l| l.call.is_none()) {
+        for written in &leaf.writes {
+            let table = qualified(written, &script.project, &script.dataset);
+            if !tables.iter().any(|t| table_key(t) == table_key(&table)) {
+                tables.push(table);
+            }
+        }
+    }
+    for table in tables {
+        let key = table_key(&table);
+        let base = table.last().map(|n| n.to_lowercase()).unwrap_or_default();
+        let alias = if parsed.temps.contains(&base) {
+            format!("{base}__table")
+        } else {
+            base
+        };
+        let mut create: Option<usize> = None;
+        let mut fills: Vec<usize> = Vec::new();
+        let close = |create: Option<usize>, fills: &[usize], folds: &mut Folds| {
+            if fills.len() < 2 {
+                return;
+            }
+            let statements: Vec<usize> = create.into_iter().chain(fills.iter().copied()).collect();
+            let readable = statements.iter().all(|n| {
+                let leaf = &parsed.leaves[n - 1];
+                leaf.call.is_none()
+                    && leaf.dynamic.is_none()
+                    && leaf.writes.len() <= 1
+                    && matches!(leaf.kind.as_str(), "create_table" | "insert")
+                    && as_temp(
+                        &leaf.text,
+                        &table,
+                        &alias,
+                        &script.project,
+                        &script.dataset,
+                        &parsed.temps,
+                        &BTreeMap::new(),
+                    )
+                    .is_some()
+            });
+            if !readable {
+                return;
+            }
+            let last = *fills.last().expect("two or more");
+            for n in &fills[..fills.len() - 1] {
+                folds.away.insert((*n, key.clone()));
+            }
+            folds.groups.insert(
+                (last, key.clone()),
+                FoldGroup {
+                    table: table.clone(),
+                    statements,
+                    alias: alias.clone(),
+                },
+            );
+        };
+        for leaf in top_leaves(parsed).filter(|l| l.call.is_none()) {
+            let written = names_table(script, &leaf.writes, &table);
+            let touched = names_table(script, &leaf.touches, &table);
+            if leaf.kind == "create_table" && (written || touched) {
+                close(create, &fills, &mut folds);
+                create = touched.then_some(leaf.number);
+                fills = if written {
+                    vec![leaf.number]
+                } else {
+                    Vec::new()
+                };
+            } else if matches!(leaf.kind.as_str(), "drop" | "truncate") && touched {
+                close(create, &fills, &mut folds);
+                create = None;
+                fills = Vec::new();
+            } else if written {
+                fills.push(leaf.number);
+            }
+        }
+        close(create, &fills, &mut folds);
+    }
+    folds
+}
+
+/// One state of a temporary table that a statement of the script reads.
+#[derive(Debug, Clone)]
+struct TempState {
+    /// Its model key (see [`script_table_key`]).
+    key: Vec<String>,
+    /// The statements that build it: its last `CREATE`, then each statement that fills it.
+    fills: Vec<usize>,
+    /// Read as a model of its own: its columns are known from the script alone (or it is a table
+    /// the script fills in a way that cannot be followed, which its model says). Otherwise its
+    /// statements are kept in each reader's SQL, read as one query with it.
+    own_model: bool,
+    sql: String,
+    /// The states its SQL reads as models of their own.
+    reads: BTreeSet<(String, usize)>,
+}
+
+/// (temporary table, last statement that built the state) -> the state.
+type States = BTreeMap<(String, usize), TempState>;
+
+/// The statements that build temporary table `name` as the statement numbered `before` sees it:
+/// the last `CREATE` of it, then every statement after that fills or changes it. Empty when
+/// nothing before builds it (or a `DROP` removed it).
+fn temp_fills(parsed: &Script, name: &str, before: usize) -> Vec<usize> {
+    let mut fills = Vec::new();
+    for leaf in top_leaves(parsed).filter(|l| l.number < before) {
+        if !leaf.temp_writes.contains(name) {
+            continue;
+        }
+        if leaf.kind == "drop" {
+            fills.clear();
+            continue;
+        }
+        if leaf.kind == "create_table" && leaf.call.is_none() {
+            fills.clear();
+        }
+        fills.push(leaf.number);
+    }
+    fills
+}
+
+/// The state of temporary table `name` that statement `at` reads: (name, the last statement that
+/// built it). `None` when this script does not build it (a temporary table of a calling script).
+fn state_at(parsed: &Script, name: &str, at: usize) -> Option<(String, usize)> {
+    if !parsed.own_temps.contains(name) {
+        return None;
+    }
+    temp_fills(parsed, name, at)
+        .last()
+        .map(|last| (name.to_string(), *last))
+}
+
+/// Every state of a temporary table that a statement or condition of the script reads, with its
+/// SQL: the script with only the statements that build it kept, and `SELECT *` of it at the end.
+fn temp_states(script: &JobScript, parsed: &Script, scope: &Scope) -> States {
+    let mut wanted: BTreeSet<(usize, String)> = BTreeSet::new();
+    for leaf in top_leaves(parsed) {
+        for name in &leaf.temp_reads {
+            if let Some((name, last)) = state_at(parsed, name, leaf.number) {
+                wanted.insert((last, name));
+            }
+        }
+    }
+    for block in &parsed.blocks {
+        if let Some(first) = block.leaves.iter().next() {
+            for name in &block.temp_reads {
+                if let Some((name, last)) = state_at(parsed, name, *first) {
+                    wanted.insert((last, name));
+                }
+            }
+        }
+    }
+    // earliest first: what a state reads was built before it
+    let mut states = States::new();
+    for (last, name) in wanted {
+        let fills = temp_fills(parsed, &name, last + 1);
+        let build = Build {
+            own: fills.clone(),
+            last: &parsed.leaves[last - 1],
+            body: None,
+            temp: Some(name.as_str()),
+            folded: None,
+        };
+        let (sql, reads) = step_sql(script, parsed, &states, &build);
+        let later = top_leaves(parsed)
+            .any(|l| l.number > last && l.temp_writes.contains(&name) && l.kind != "drop");
+        let table = if later {
+            format!("{}{name}__{last}", scope.prefix)
+        } else {
+            format!("{}{name}", scope.prefix)
+        };
+        let own_model = lists_columns(&sql, &name, &states);
+        states.insert(
+            (name, last),
+            TempState {
+                key: script_key_parts(&script.project, &script.job_id, &table),
+                fills,
+                own_model,
+                sql,
+                reads,
+            },
+        );
+    }
+    states
+}
+
+/// Whether the columns of temporary table `name`, as `sql` (its state's SQL) builds it, can be
+/// listed: its query names every column, or selects `*` only of states with models of their own.
+/// A table filled in a way the script analysis cannot follow counts too: its model says so.
+fn lists_columns(sql: &str, name: &str, states: &States) -> bool {
+    let analysis = analyse_script(sql);
+    let versions = format!("{name}__v");
+    if analysis
+        .opaque_temps
+        .keys()
+        .any(|k| k == name || k.starts_with(&versions))
+    {
+        return true;
+    }
+    let Some(query) = analysis.final_query_with_temps() else {
+        return false;
+    };
+    let Some(with) = &query.with else {
+        return false;
+    };
+    let Some(built) = with.ctes.last() else {
+        return false;
+    };
+    if built.query.output_names().is_some() {
+        return true;
+    }
+    let ctes: BTreeSet<String> = with
+        .ctes
+        .iter()
+        .map(|c| c.name.value.to_lowercase())
+        .collect();
+    let models: BTreeSet<String> = states
+        .values()
+        .filter(|s| s.own_model)
+        .map(|s| table_key(&s.key))
+        .collect();
+    let tables = built.query.referenced_tables();
+    !tables.is_empty()
+        && tables.iter().all(|t| {
+            let name = table_key(&parts_of(t));
+            ctes.contains(&name) || models.contains(&name)
+        })
 }
 
 fn blank(text: &str) -> String {
@@ -2086,17 +2569,65 @@ fn called_by_kept(
     })
 }
 
+/// What one step's SQL builds.
+struct Build<'a> {
+    /// The statements that build the table, kept as written (the last is `last`).
+    own: Vec<usize>,
+    last: &'a Leaf,
+    /// The SQL of the procedure body's step, put in place of the `CALL` at `last`.
+    body: Option<&'a str>,
+    /// A temporary table `own` builds: its own reads of itself are kept, and the SQL ends by
+    /// selecting every column of it.
+    temp: Option<&'a str>,
+    /// A real table `own` builds in several statements: read as a temporary table of the second
+    /// name, which the SQL ends by selecting.
+    folded: Option<(&'a [String], &'a str)>,
+}
+
+/// Temporary tables `leaf` reads as models of their own, by name, to their keys; and the states.
+fn renames(
+    parsed: &Script,
+    states: &States,
+    names: &BTreeSet<String>,
+    at: usize,
+    skip: &BTreeSet<String>,
+    used: &mut BTreeSet<(String, usize)>,
+) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for name in names.iter().filter(|n| !skip.contains(*n)) {
+        let Some(state) = state_at(parsed, name, at) else {
+            continue;
+        };
+        if let Some(found) = states.get(&state).filter(|s| s.own_model) {
+            out.insert(name.clone(), found.key.clone());
+            used.insert(state);
+        }
+    }
+    out
+}
+
 /// The script with every statement the step does not need blanked out (lines kept), and its table
-/// names qualified. A step that is an inlined `CALL` has the call replaced by `BEGIN body END` on the
-/// call's own lines, `body` being the SQL of the procedure body's step.
-fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>) -> String {
+/// names qualified; and the temporary-table states it reads as models of their own.
+///
+/// A temporary table the step reads is named by its state's model key (see
+/// [`script_table_key`]) when that state has one; otherwise the statements that build it stay,
+/// read with the step as one query. A step that is an inlined `CALL` has the call replaced by
+/// `BEGIN body END` on the call's own lines, `body` being the SQL of the procedure body's step. A
+/// step that builds a temporary table, or a real table in several statements, ends with a line
+/// that selects every column of it.
+fn step_sql(
+    script: &JobScript,
+    parsed: &Script,
+    states: &States,
+    build: &Build,
+) -> (String, BTreeSet<(String, usize)>) {
     let text = &script.text;
-    let before: Vec<&Leaf> = parsed
-        .leaves
-        .iter()
-        .filter(|l| l.number < step.number && !l.in_procedure)
+    let step = build.last;
+    let before: Vec<&Leaf> = top_leaves(parsed)
+        .filter(|l| l.number < step.number)
         .collect();
-    let mut keep: BTreeSet<usize> = BTreeSet::from([step.number]);
+    let mut keep: BTreeSet<usize> = build.own.iter().copied().collect();
+    keep.insert(step.number);
     for leaf in &before {
         if CONTEXT.contains(&leaf.kind.as_str())
             || (OPAQUE.contains(&leaf.kind.as_str()) && leaf.writes.is_empty())
@@ -2104,18 +2635,41 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
             keep.insert(leaf.number);
         }
     }
-    let mut needed: BTreeSet<String> = step.temp_reads.clone();
+    let own_temp: BTreeSet<String> = build.temp.map(str::to_string).into_iter().collect();
+    // temporary tables kept with the statements that build them: those a CALL body reads as
+    // written, and states without a model of their own
+    let mut inline: BTreeSet<String> = BTreeSet::new();
+    if build.body.is_some() {
+        inline.extend(step.temp_reads.iter().cloned());
+    }
+    let needs_inline = |names: &BTreeSet<String>, at: usize, inline: &BTreeSet<String>| {
+        names
+            .iter()
+            .filter(|n| !inline.contains(*n) && !own_temp.contains(*n))
+            .filter(|n| {
+                state_at(parsed, n, at)
+                    .is_some_and(|s| !states.get(&s).is_some_and(|found| found.own_model))
+            })
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     let mut kept_blocks: BTreeSet<usize> = BTreeSet::new();
     let mut changed = true;
     while changed {
         changed = false;
+        for number in keep.clone() {
+            let leaf = &parsed.leaves[number - 1];
+            for name in needs_inline(&leaf.temp_reads, number, &inline) {
+                inline.insert(name);
+                changed = true;
+            }
+        }
         for leaf in &before {
             if !keep.contains(&leaf.number)
-                && leaf.temp_writes.iter().any(|t| needed.contains(t))
+                && leaf.temp_writes.iter().any(|t| inline.contains(t))
                 && leaf.writes.is_empty()
             {
                 keep.insert(leaf.number);
-                needed.extend(leaf.temp_reads.iter().cloned());
                 changed = true;
             }
         }
@@ -2123,7 +2677,7 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
         for leaf in &before {
             if !keep.contains(&leaf.number)
                 && leaf.kind == "create_function"
-                && called_by_kept(leaf, parsed, &keep, body)
+                && called_by_kept(leaf, parsed, &keep, build.body)
             {
                 keep.insert(leaf.number);
                 changed = true;
@@ -2134,13 +2688,23 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
                 && (block.leaves.iter().any(|l| keep.contains(l)) || block.defines)
             {
                 kept_blocks.insert(index);
-                if block.temp_reads.iter().any(|t| !needed.contains(t)) {
-                    needed.extend(block.temp_reads.iter().cloned());
-                    changed = true;
-                }
+                changed = true;
+            }
+        }
+        for index in &kept_blocks {
+            let block = &parsed.blocks[*index];
+            let Some(first) = block.leaves.iter().next() else {
+                continue;
+            };
+            for name in needs_inline(&block.temp_reads, *first, &inline) {
+                inline.insert(name);
+                changed = true;
             }
         }
     }
+    let mut skip = inline.clone();
+    skip.extend(own_temp.iter().cloned());
+    let mut used: BTreeSet<(String, usize)> = BTreeSet::new();
     let slice = |start: usize, end: usize| -> &str {
         let end = end.min(text.len());
         let start = start.min(end);
@@ -2158,9 +2722,9 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
     let inside_blanked =
         |position: usize| blanked.iter().any(|(s, e)| *s <= position && position < *e);
     // procedure definitions are read where they are called; keep them only for a CALL kept as written
-    let calls_kept = keep
-        .iter()
-        .any(|n| *n != step.number && parsed.leaves[*n - 1].kind == "call");
+    let calls_kept = keep.iter().any(|n| {
+        parsed.leaves[*n - 1].kind == "call" && !(*n == step.number && build.body.is_some())
+    });
     if !calls_kept {
         for (start, end) in &parsed.procedures {
             if !inside_blanked(*start) {
@@ -2169,22 +2733,27 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
         }
     }
     for index in &kept_blocks {
-        for (start, end) in &parsed.blocks[*index].conditions {
-            let q = qualify_statement(
+        let block = &parsed.blocks[*index];
+        let first = block.leaves.iter().next().copied().unwrap_or(usize::MAX);
+        let local = renames(parsed, states, &block.temp_reads, first, &skip, &mut used);
+        for (start, end) in &block.conditions {
+            let q = qualify_condition(
                 slice(*start, *end),
                 &script.project,
                 &script.dataset,
                 &parsed.temps,
+                &local,
             );
             edits.push((*start, *end, q));
         }
     }
+    let own: BTreeSet<usize> = build.own.iter().copied().collect();
     for leaf in &parsed.leaves {
         if leaf.in_procedure || inside_blanked(leaf.start) {
             continue;
         }
         let original = slice(leaf.start, leaf.end);
-        if let (true, Some(body)) = (leaf.number == step.number, body) {
+        if let (true, Some(body)) = (leaf.number == step.number, build.body) {
             let block = format!("BEGIN\n{body}\nEND");
             edits.push((
                 leaf.start,
@@ -2192,22 +2761,50 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
                 crate::procedures::fit_lines(&block, original),
             ));
         } else if keep.contains(&leaf.number) {
-            let inlined = leaf.dynamic.as_deref().and_then(|sql| {
-                inline_statement(
-                    sql,
+            let local = renames(
+                parsed,
+                states,
+                &leaf.temp_reads,
+                leaf.number,
+                &skip,
+                &mut used,
+            );
+            let folded = build
+                .folded
+                .filter(|_| own.contains(&leaf.number))
+                .and_then(|(table, alias)| {
+                    as_temp(
+                        original,
+                        table,
+                        alias,
+                        &script.project,
+                        &script.dataset,
+                        &parsed.temps,
+                        &local,
+                    )
+                });
+            let inlined = || {
+                leaf.dynamic.as_deref().and_then(|sql| {
+                    inline_statement(
+                        sql,
+                        original,
+                        &script.project,
+                        &script.dataset,
+                        &parsed.temps,
+                        &local,
+                    )
+                })
+            };
+            let rewritten = folded.or_else(inlined).unwrap_or_else(|| {
+                qualify_with(
                     original,
                     &script.project,
                     &script.dataset,
                     &parsed.temps,
+                    &local,
                 )
             });
-            edits.push((
-                leaf.start,
-                leaf.end,
-                inlined.unwrap_or_else(|| {
-                    qualify_statement(original, &script.project, &script.dataset, &parsed.temps)
-                }),
-            ));
+            edits.push((leaf.start, leaf.end, rewritten));
         } else {
             edits.push((leaf.start, leaf.end, blank(original)));
         }
@@ -2224,7 +2821,11 @@ fn step_sql(script: &JobScript, parsed: &Script, step: &Leaf, body: Option<&str>
         position = end;
     }
     out.push_str(slice(position, text.len()));
-    out
+    let read_back = build.temp.or(build.folded.map(|(_, alias)| alias));
+    if let Some(name) = read_back {
+        out.push_str(&format!("\n;SELECT * FROM {name}"));
+    }
+    (out, used)
 }
 
 /// The statement an `EXECUTE IMMEDIATE` runs, in place of `original`: names qualified, on one
@@ -2236,9 +2837,10 @@ fn inline_statement(
     project: &str,
     dataset: &str,
     temps: &BTreeSet<String>,
+    local: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
     let mut parsed = kumosql_sql::parse_statement(sql).ok()?;
-    qualify_parsed(&mut parsed, project, dataset, temps);
+    qualify_parsed(&mut parsed, project, dataset, temps, local);
     let printed = kumosql_sql::to_sql_compact(&parsed);
     if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
         return None;
@@ -2246,6 +2848,51 @@ fn inline_statement(
     Some(format!(
         "{printed}{}",
         "\n".repeat(original.matches('\n').count())
+    ))
+}
+
+/// `statement`, which builds real table `table`, as building temporary table `alias` instead
+/// (`CREATE TEMP TABLE alias ...`, `INSERT INTO alias ...`, its reads of the table too), other
+/// names qualified; with as many line breaks as `statement`. `None` when it does not parse, is not
+/// a `CREATE TABLE` or `INSERT` of the table, or does not print back to a statement that parses.
+fn as_temp(
+    statement: &str,
+    table: &[String],
+    alias: &str,
+    project: &str,
+    dataset: &str,
+    temps: &BTreeSet<String>,
+    local: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let mut parsed = kumosql_sql::parse_statement(statement).ok()?;
+    let is_it = |name: &ObjectName| {
+        let found = name.table_name();
+        !found.name.is_empty() && same_table(&qualified(&parts_of(&found), project, dataset), table)
+    };
+    let renamed = ObjectName(vec![kumosql_sql::ast::Ident::new(alias)]);
+    match &mut parsed {
+        Statement::CreateTable(create) if is_it(&create.name) => {
+            create.temporary = true;
+            create.name = renamed.clone();
+        }
+        Statement::Insert(insert) if is_it(&insert.table) => insert.table = renamed.clone(),
+        _ => return None,
+    }
+    parsed.visit_tables_mut(&mut |factor, is_cte| {
+        if let (false, TableFactor::Table { name, .. }) = (is_cte, factor) {
+            if is_it(name) {
+                *name = renamed.clone();
+            }
+        }
+    });
+    let mut temps = temps.clone();
+    temps.insert(alias.to_lowercase());
+    qualify_parsed(&mut parsed, project, dataset, &temps, local);
+    let printed = kumosql_sql::to_sql_compact(&parsed);
+    kumosql_sql::parse_statement(&printed).ok()?;
+    Some(format!(
+        "{printed}{}",
+        "\n".repeat(statement.matches('\n').count())
     ))
 }
 
@@ -2265,14 +2912,18 @@ fn qualify_name(name: &mut ObjectName, project: &str, dataset: &str) -> bool {
         changed = true;
     }
     if changed {
-        *name = ObjectName(
-            parts
-                .into_iter()
-                .map(kumosql_sql::ast::Ident::new)
-                .collect(),
-        );
+        *name = object_name(parts);
     }
     changed
+}
+
+fn object_name(parts: Vec<String>) -> ObjectName {
+    ObjectName(
+        parts
+            .into_iter()
+            .map(kumosql_sql::ast::Ident::new)
+            .collect(),
+    )
 }
 
 fn skip_table(table: &TableName, temps: &BTreeSet<String>) -> bool {
@@ -2293,13 +2944,24 @@ pub fn qualify_statement(
     dataset: &str,
     temps: &BTreeSet<String>,
 ) -> String {
-    if project.is_empty() && dataset.is_empty() {
+    qualify_with(statement, project, dataset, temps, &BTreeMap::new())
+}
+
+/// [`qualify_statement`], with the temporary tables in `local` named by their model keys.
+fn qualify_with(
+    statement: &str,
+    project: &str,
+    dataset: &str,
+    temps: &BTreeSet<String>,
+    local: &BTreeMap<String, Vec<String>>,
+) -> String {
+    if project.is_empty() && dataset.is_empty() && local.is_empty() {
         return statement.to_string();
     }
     let Ok(mut parsed) = kumosql_sql::parse_statement(statement) else {
         return statement.to_string();
     };
-    if !qualify_parsed(&mut parsed, project, dataset, temps) {
+    if !qualify_parsed(&mut parsed, project, dataset, temps, local) {
         return statement.to_string();
     }
     let rewritten = kumosql_sql::to_sql_compact(&parsed);
@@ -2310,14 +2972,43 @@ pub fn qualify_statement(
     format!("{rewritten}{}", "\n".repeat(lines))
 }
 
-/// Completes partial table names in `parsed`; whether any changed.
+/// A condition of `IF` / `WHILE` (or the query of a `FOR`), qualified like a statement; one that is
+/// an expression is read as `SELECT <condition>` and printed back on its own lines.
+fn qualify_condition(
+    condition: &str,
+    project: &str,
+    dataset: &str,
+    temps: &BTreeSet<String>,
+    local: &BTreeMap<String, Vec<String>>,
+) -> String {
+    if kumosql_sql::parse_statement(condition).is_ok() || local.is_empty() {
+        return qualify_with(condition, project, dataset, temps, local);
+    }
+    let Ok(mut parsed) = kumosql_sql::parse_statement(&format!("SELECT {condition}")) else {
+        return condition.to_string();
+    };
+    if !qualify_parsed(&mut parsed, project, dataset, temps, local) {
+        return condition.to_string();
+    }
+    let printed = kumosql_sql::to_sql_compact(&parsed);
+    match printed.strip_prefix("SELECT ") {
+        Some(rest) if kumosql_sql::parse_statement(&printed).is_ok() => {
+            crate::procedures::fit_lines(rest, condition)
+        }
+        _ => condition.to_string(),
+    }
+}
+
+/// Completes partial table names in `parsed`, and names the temporary tables in `local` by their
+/// model keys; whether any changed.
 fn qualify_parsed(
     parsed: &mut Statement,
     project: &str,
     dataset: &str,
     temps: &BTreeSet<String>,
+    local: &BTreeMap<String, Vec<String>>,
 ) -> bool {
-    if project.is_empty() && dataset.is_empty() {
+    if project.is_empty() && dataset.is_empty() && local.is_empty() {
         return false;
     }
     let mut changed = false;
@@ -2326,7 +3017,15 @@ fn qualify_parsed(
             return;
         }
         if let TableFactor::Table { name, .. } = factor {
-            if skip_table(&name.table_name(), temps) {
+            let table = name.table_name();
+            if is_temp_table(&table, temps) {
+                if let Some(key) = local.get(&table.name.to_lowercase()) {
+                    *name = object_name(key.clone());
+                    changed = true;
+                }
+                return;
+            }
+            if skip_table(&table, temps) {
                 return;
             }
             changed |= qualify_name(name, project, dataset);
@@ -2488,7 +3187,13 @@ fn row_scopes(script: &JobScript) -> Vec<(Vec<String>, crate::writers::RowScope)
         if !matches!(parsed, Statement::Delete(_) | Statement::Merge(_)) {
             continue;
         }
-        qualify_parsed(&mut parsed, &script.project, &script.dataset, &temps);
+        qualify_parsed(
+            &mut parsed,
+            &script.project,
+            &script.dataset,
+            &temps,
+            &BTreeMap::new(),
+        );
         let number = index + 1;
         match &parsed {
             Statement::Delete(delete) => {
@@ -2632,7 +3337,12 @@ pub fn with_jobs_and_procedures(
     let mut read: Vec<ReadScript> = Vec::new();
     for set in jobs {
         for script in &set.scripts {
-            let (_, found, problems, gaps) = read_steps(script, &top_scope(script, &known));
+            let Read {
+                steps: found,
+                problems,
+                gaps,
+                ..
+            } = read_steps(script, &top_scope(script, &known));
             let gap = if !gaps.is_empty() {
                 WriterGap::CallNotInlined
             } else if runs_dynamic_sql(&script.text) {
@@ -2981,6 +3691,14 @@ pub fn with_jobs_and_procedures(
             }
             model.job_id = Some(primary.job_id.clone());
             model.job_step = Some(primary.step);
+            if let Some((_, step)) = entry
+                .steps
+                .iter()
+                .find(|(_, s)| s.job_id == primary.job_id && s.step == primary.step)
+            {
+                model.job_statements = step.statements.clone();
+                model.lifecycle = step.lifecycle;
+            }
             out.models.insert(key.clone(), model);
             added += 1;
         }
@@ -3209,17 +3927,37 @@ mod tests {
         script.dataset = "sandbox".into();
         let (steps, problems) = script_steps(&script);
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(steps.len(), 2);
+        assert_eq!(steps.len(), 3);
         assert_eq!(steps[0].destination, ["legacy", "sandbox", "orders_clean"]);
         assert_eq!(steps[1].destination, ["legacy", "sandbox", "orders_daily"]);
-        // the first step keeps the temporary table it reads and the DECLARE, lines kept
+        // the temporary table the first step reads is a step of its own, under a script-local key
+        assert_eq!(steps[2].destination, ["legacy", "_script_daily", "staged"]);
+        assert_eq!(steps[2].lifecycle, TableLifecycle::Temporary);
+        assert_eq!(
+            (steps[2].statement, steps[2].statements.clone()),
+            (1, vec![1])
+        );
         assert!(
-            steps[0].sql.contains("CREATE TEMP TABLE staged"),
+            steps[2].sql.contains("CREATE TEMP TABLE staged"),
+            "{}",
+            steps[2].sql
+        );
+        assert!(
+            steps[2].sql.ends_with("\n;SELECT * FROM staged"),
+            "{}",
+            steps[2].sql
+        );
+        // the first step reads it by that key and keeps the DECLARE, lines kept
+        assert!(
+            steps[0].sql.contains("legacy._script_daily.staged"),
             "{}",
             steps[0].sql
         );
+        assert!(steps[0].sql.contains("DECLARE run_day"));
+        assert!(!steps[0].sql.contains("CREATE TEMP TABLE"));
         assert_eq!(steps[0].sql.lines().count(), script.text.lines().count());
         assert!(!steps[0].sql.contains("orders_daily"));
+        assert_eq!(steps[0].lifecycle, TableLifecycle::Persistent);
         // the second step qualifies its bare names with the job's project and dataset
         assert!(
             steps[1].sql.contains("legacy.sandbox.orders_daily"),

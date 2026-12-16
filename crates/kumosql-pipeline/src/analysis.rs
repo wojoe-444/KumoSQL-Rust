@@ -97,10 +97,12 @@ impl Analysis {
     ) -> Option<String> {
         if let Some(outputs) = self.outputs.get(&column.table) {
             return Some(if outputs.iter().any(|o| o == "*") {
+                // a star the model could not expand may say why (a missing table, a temporary
+                // table whose query could not be followed)
                 self.records
                     .get(&ColumnRef::new(column.table.clone(), "*"))
                     .and_then(|r| r.reason.clone())
-                    .filter(|r| r == MISSING_TABLE)
+                    .filter(|r| r == MISSING_TABLE || r == "temporary_table")
                     .unwrap_or_else(|| "unexpanded_star".to_string())
             } else {
                 "unknown_column".to_string()
@@ -1964,8 +1966,11 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
             if let Some(opaque) = &traced.opaque {
                 let star = ColumnRef::new(key.clone(), "*");
+                // a temporary table whose query could not be followed hides the columns
                 let reason = if opaque == MISSING_TABLE {
                     MISSING_TABLE
+                } else if !hidden.is_empty() {
+                    "temporary_table"
                 } else {
                     "unexpanded_star"
                 };
