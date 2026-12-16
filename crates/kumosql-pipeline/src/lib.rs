@@ -68,6 +68,7 @@ pub mod lineage;
 pub mod lineage_filters;
 mod lineage_input;
 pub mod lineage_logic;
+pub mod lineage_status;
 pub mod loader;
 pub mod malloy;
 pub mod malloy_check;
@@ -119,6 +120,10 @@ pub use impact::{
 pub use incremental_execution::{ExecutionPath, ExecutionPathKind, IncrementalExecution};
 pub use lineage::{trace_query_sql, LineageLimits};
 pub use lineage_filters::{extract_model_filters, ModelFilters};
+pub use lineage_status::{
+    IncompleteKind, Incompleteness, RootSet, SourceEnd, TableStatus, TableStatusKind, TableWriter,
+    TraceOptions,
+};
 pub use loader::{
     load_compiled_graph, load_compiled_graph_value, load_from_bytes, load_from_files,
     load_sqlx_project, LoadOptions,

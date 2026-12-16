@@ -95,6 +95,98 @@ Analysis has these limits:
 - Inline Dataform models still use only top-level statements for the model's output query. A model that consists only of `EXECUTE IMMEDIATE` stays opaque there, but whole-script reads and writes include the resolved statement.
 - When `analyse_script` expands a `CALL`, procedure arguments do not carry values into the procedure body. In job SQL, an inlined procedure body declares each parameter with the call's argument as its default. As a result, a literal argument can build the body's dynamic SQL there.
 
+## Gap reasons, table status and roots
+
+A lineage table built from job history needs three answers for each column: why it is incomplete, what writes each table, and where lineage is meant to end. These APIs give them. They read the loaded pipeline only. Nothing contacts BigQuery.
+
+```rust
+use kumosql::pipeline::{job_sql, ColumnRef, Pipeline, RootSet, TraceOptions};
+
+let history = job_sql::read_job_history("jobs.jsonl")?;
+let pipeline = job_sql::with_jobs(&Pipeline::default(), &[history]);
+let roots = RootSet::from_patterns(["proj.raw.*", "proj.vendor_feed.*"]);
+let options = TraceOptions::new().with_roots(roots.clone());
+
+let trace = pipeline.trace_column_with(&ColumnRef::new("proj.marts.revenue", "revenue"), &options);
+for gap in trace.incompleteness() {
+    println!("{} at {}: {}", gap.kind.code(), gap.at, gap.reason);
+}
+let rows = pipeline.lineage_report_with(&options);
+let tables = pipeline.table_statuses(&roots);
+```
+
+### Why a column is incomplete
+
+`ColumnTrace::incompleteness` lists every gap of a trace. Each `Incompleteness` has a `kind`, the column it is at (`at`), its `model`, the raw `reason` code, and the `job_id` that built the column when there is one. It lists:
+
+- each column whose inputs are unknown;
+- each end that is not complete (see roots below);
+- each model whose row filters could not be worked out, as `filters_unknown`. Its values are traced, so `complete()` stays true for this gap.
+
+`ColumnTrace::to_json` and each `Pipeline::lineage_report` row add `kinds` (kind codes) and `reasons` (raw codes). Both are sorted, and both are empty when there is no gap. `complete` is unchanged. A trace's JSON also has `gaps`, one row per gap.
+
+`IncompleteKind::from_reason` sorts any reason code into a kind. Only the part before the first `:` counts. Case, spaces and dashes are ignored. A code it does not know is sorted by its words (`dropped`, `missing`, `writer`, `star`, `temp`, …). Failing that, it becomes `Other` with the code kept. It never fails.
+
+| Kind code | Reason codes |
+| --- | --- |
+| `filters_unknown` | `filters_unknown` |
+| `unexpanded_star` | `unexpanded_star` |
+| `unknown_column` | `unknown_column`, `not_written` |
+| `unresolved` | `unresolved_column`, `ambiguous_column`, `ambiguous_reference`, `untraceable_source`, `qualify_error`, `nested_field`, `unnest_element`, `pattern_variable_shadows_column`, `unknown_reads` |
+| `insert_columns_unknown` | `insert_target_columns` |
+| `temporary_table` | `temporary_table` |
+| `dropped` | `dropped`, `dropped_table`, `dropped_in_script`, `table_dropped` |
+| `source_missing` | `source_table_missing`, `source_missing`, `table_missing` |
+| `opaque_view` | `opaque_view` |
+| `unparsed_model` | `unparsed_model`, `unparsed`, `parse_error`, `unparsed_operation`, `no_query`, `skipped_statements`, `lineage_error`, `job_sql_unread` |
+| `call_not_inlined` | `job_call_not_inlined`, `call_not_inlined` |
+| `dynamic_sql` | `dynamic_sql`, `dynamic SQL text` |
+| `template` | `unresolved_template`, `template_columns`, `masked_expression` |
+| `unsupported_sql` | `table_function`, `recursive_cte`, `too_deep`, `pipe_operator`, `match_recognize`, `match_recognize_partition`, `udf_not_modeled`, `unsupported_source`, `set_operation_width`, `by_name_set_operation` |
+| `time_limit` | `lineage_skipped` |
+| `no_producer` | `no_producer`, `no_writer`, `no_writer_in_window`, `job_writer_missing` |
+| `multiple_writers` | `multiple_writers`, `writers_unresolved`, `job_writer_ambiguous` |
+| `cycle` | `cycle` |
+| `other` | any other code |
+
+### Roots
+
+A `RootSet` names the tables lineage is meant to end at, such as raw landing tables. An entry is an exact table (`proj.raw.orders`) or a pattern. In a pattern, `*` matches any run of characters, dots included, and `?` matches one character. So `proj.*` covers a project and `proj.raw.*` covers a dataset. Matching ignores case and backticks. A name with fewer than three parts is matched after adding the pipeline's default project and dataset.
+
+`Pipeline::trace_column_with` traces like `trace_column`, with these differences:
+
+- A column of a root table ends the trace. It is never expanded or unknown, even when a model builds the table or it is an opaque view. The asked column itself is always traced.
+- Every column the trace ends on gets a `SourceEnd` in `ColumnTrace::ends`: `root`, `declared`, `no_producer`, `multiple_writers`, `dropped` or `source_table_missing`.
+- Only `root` and `declared` ends are complete. An end that nothing loaded writes, and that is not a root or declared, is a `no_producer` gap, so `complete()` is false.
+- `ColumnTrace::roots_reached` lists the root tables reached. The JSON adds `ends` and `roots_reached`.
+
+`Pipeline::lineage_report_with` gives the `lineage_report` rows traced this way. A row adds `roots_reached` when it reached a root. `trace_column` and `lineage_report` do not classify ends and are unchanged.
+
+### Table status
+
+`Pipeline::table_statuses(&roots)` gives a `TableStatus` for every table the pipeline references. That includes each model that builds a table, each declared source, and every table a model reads or a statement writes. A status has:
+
+- `kind`;
+- `writers`, each with its model, job and step;
+- `readers`;
+- `root` and `declared` flags;
+- `notes`, the diagnostic codes that set the status.
+
+When more than one kind applies, the first in this list wins:
+
+| Kind | Meaning |
+| --- | --- |
+| `root` | Matches the roots. Writers are still listed. |
+| `dropped` | A diagnostic on the table sorts as `dropped`. |
+| `produced` | A model or loaded job step writes it. |
+| `missing` | A diagnostic on the table sorts as `source_missing`. |
+| `multiple_writers` | Several loaded writers build it and none was chosen (`job_writer_ambiguous`). |
+| `opaque_view` | A view whose definition is not loaded. |
+| `declared` | Declared by the project, and no loaded job history reports its writer missing. |
+| `no_writer_in_window` | Referenced, but nothing loaded writes it. For job history, no job in the loaded time window wrote it. |
+
+Other analyses can add statuses with a diagnostic on the table key whose code sorts as `dropped`, `source_missing`, `multiple_writers` or `no_producer`. Trace ends use the same signals.
+
 ## Production schedules
 
 Read Dataform API exports, or the same shape from YAML or JSON files, with `workflow_configs::parse_workflow_configs` and `workflow_configs::parse_release_configs`. Use `parse_release_configs_in` when the release names do not include their repository. These functions do not call Dataform. You fetch the records.

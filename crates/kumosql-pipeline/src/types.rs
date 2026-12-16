@@ -1153,14 +1153,24 @@ pub struct ColumnTrace {
     /// the trace reached them.
     #[serde(default)]
     pub hops: Vec<TraceHop>,
+    /// How each column of `sources` ends, in column order (a caller root, a declaration, a table nothing loaded
+    /// writes, ...). Filled by [`crate::Pipeline::trace_column_with`]; empty from
+    /// [`crate::Pipeline::trace_column`], which does not classify ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ends: Vec<(ColumnRef, crate::lineage_status::SourceEnd)>,
 }
 
 impl ColumnTrace {
+    /// Whether every column on the way was traced and every classified end is complete (a root
+    /// or a declared source). Unknown row filters do not count; see
+    /// [`ColumnTrace::incompleteness`] for every gap, filters included.
     pub fn complete(&self) -> bool {
-        self.unknown.is_empty()
+        self.unknown.is_empty() && self.ends.iter().all(|(_, end)| end.is_complete())
     }
 
-    /// JSON: the column, whether the trace is complete, sources, unknowns and hops.
+    /// JSON: the column, whether the trace is complete, the kinds and reasons of its gaps
+    /// (see [`ColumnTrace::incompleteness`]), sources, unknowns and hops; with `ends` and
+    /// `roots_reached` when ends were classified.
     pub fn to_json(&self) -> serde_json::Value {
         let unknown: Vec<serde_json::Value> = self
             .unknown
@@ -1171,13 +1181,32 @@ impl ColumnTrace {
                 row
             })
             .collect();
-        serde_json::json!({
+        let gaps = self.incompleteness();
+        let (kinds, reasons) = crate::lineage_status::kinds_and_reasons(&gaps);
+        let mut out = serde_json::json!({
             "column": self.column.to_string(),
             "complete": self.complete(),
+            "kinds": kinds,
+            "reasons": reasons,
+            "gaps": gaps.iter().map(|g| g.to_json()).collect::<Vec<_>>(),
             "sources": self.sources.iter().map(ColumnRef::to_row).collect::<Vec<_>>(),
             "unknown": unknown,
             "hops": self.hops.iter().map(TraceHop::to_json).collect::<Vec<_>>(),
-        })
+        });
+        if !self.ends.is_empty() {
+            out["ends"] = serde_json::Value::Array(
+                self.ends
+                    .iter()
+                    .map(|(r, end)| {
+                        let mut row = r.to_row();
+                        row["end"] = serde_json::json!(end.code());
+                        row
+                    })
+                    .collect(),
+            );
+            out["roots_reached"] = serde_json::json!(self.roots_reached());
+        }
+        out
     }
 }
 
