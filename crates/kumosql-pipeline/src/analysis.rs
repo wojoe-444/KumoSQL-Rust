@@ -26,11 +26,12 @@ use kumosql_sql::udf::{inline_query, UdfExpansion, UdfRegistry};
 use regex::Regex;
 
 use crate::lineage::{
-    is_template_token, trace_query, Catalog, LineageLimits, TraceError, TracedQuery,
+    is_template_token, trace_query, Catalog, LineageLimits, TraceError, TracedQuery, MISSING_TABLE,
 };
 use crate::lineage_filters::{extract_model_filters, ModelFilters};
 use crate::pipeline::Pipeline;
 use crate::types::*;
+use crate::warehouse_schema::{ExpansionKind, SchemaExpansion, SchemaOrigin};
 
 /// What the analysis found (see the module docs).
 #[derive(Debug, Clone, Default)]
@@ -75,6 +76,11 @@ pub(crate) struct Analysis {
     /// Models whose lineage query calls a registered scalar SQL function: what was modeled and
     /// what was left as written (see [`crate::udf_model`]).
     pub udfs: BTreeMap<String, UdfExpansion>,
+    /// Per model: each `*` expanded and `INSERT` mapped with a known column list, and where
+    /// that list came from.
+    pub schema_expansions: BTreeMap<String, Vec<SchemaExpansion>>,
+    /// Per model: tables it reads that the warehouse schema shows do not exist.
+    pub missing_tables: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Analysis {
@@ -86,10 +92,12 @@ impl Analysis {
     ) -> Option<String> {
         if let Some(outputs) = self.outputs.get(&column.table) {
             return Some(if outputs.iter().any(|o| o == "*") {
-                // a star the model could not expand may say why (`temporary_table`)
+                // a star the model could not expand may say why (a missing table, a temporary
+                // table whose query could not be followed)
                 self.records
                     .get(&ColumnRef::new(column.table.clone(), "*"))
                     .and_then(|r| r.reason.clone())
+                    .filter(|r| r == MISSING_TABLE || r == "temporary_table")
                     .unwrap_or_else(|| "unexpanded_star".to_string())
             } else {
                 "unknown_column".to_string()
@@ -130,6 +138,10 @@ pub(crate) struct SchemaCatalog<'a> {
     pub(crate) schema: &'a HashMap<String, Vec<String>>,
 }
 
+/// The reason and diagnostic code of an `INSERT` without a column list that selects a different
+/// number of columns than its target's known column list.
+pub(crate) const INSERT_COUNT_MISMATCH: &str = "insert_column_count_mismatch";
+
 /// Every known table's columns after the analysis: declared sources and model outputs.
 pub(crate) fn known_schema(pipeline: &Pipeline) -> HashMap<String, Vec<String>> {
     let mut schema: HashMap<String, Vec<String>> = HashMap::new();
@@ -143,6 +155,66 @@ pub(crate) fn known_schema(pipeline: &Pipeline) -> HashMap<String, Vec<String>> 
         remember_outputs(&mut schema, key, outputs);
     }
     schema
+}
+
+/// The columns the warehouse schema snapshot lists for a table key or name, in order.
+pub(crate) fn warehouse_columns(pipeline: &Pipeline, key: &str) -> Option<Vec<String>> {
+    let snapshot = pipeline.warehouse_schema.as_ref()?;
+    snapshot
+        .columns(key, &pipeline.default_project, &pipeline.default_dataset)
+        .map(|columns| columns.keys().cloned().collect::<Vec<_>>())
+        .filter(|columns| !columns.is_empty())
+}
+
+/// Whether a table whose columns are unknown is known not to exist: no loaded model writes it,
+/// no column list is known for it, and the warehouse schema snapshot covers its dataset without
+/// listing it.
+fn table_missing(pipeline: &Pipeline, schema: &HashMap<String, Vec<String>>, key: &str) -> bool {
+    let Some(snapshot) = pipeline.warehouse_schema.as_ref() else {
+        return false;
+    };
+    !schema.contains_key(&key.to_lowercase())
+        && !pipeline.models.keys().any(|m| m.eq_ignore_ascii_case(key))
+        && snapshot.is_missing(key, &pipeline.default_project, &pipeline.default_dataset)
+}
+
+/// Where the column list `schema` holds for a table came from (`origins` records the lists not
+/// written by a model), or the snapshot when `schema` has none.
+fn origin_of(
+    schema: &HashMap<String, Vec<String>>,
+    origins: &HashMap<String, SchemaOrigin>,
+    key: &str,
+) -> SchemaOrigin {
+    let lower = key.to_lowercase();
+    if schema.contains_key(&lower) {
+        origins.get(&lower).copied().unwrap_or(SchemaOrigin::Model)
+    } else {
+        SchemaOrigin::Snapshot
+    }
+}
+
+fn expansion(
+    pipeline: &Pipeline,
+    table: &str,
+    kind: ExpansionKind,
+    columns: Vec<String>,
+    origin: SchemaOrigin,
+) -> SchemaExpansion {
+    let captured_at = (origin == SchemaOrigin::Snapshot)
+        .then(|| {
+            pipeline
+                .warehouse_schema
+                .as_ref()
+                .and_then(|s| s.captured_at().map(str::to_string))
+        })
+        .flatten();
+    SchemaExpansion {
+        table: table.to_string(),
+        kind,
+        columns,
+        origin,
+        captured_at,
+    }
 }
 
 fn remember_outputs(schema: &mut HashMap<String, Vec<String>>, key: &str, names: &[String]) {
@@ -167,12 +239,34 @@ impl Catalog for SchemaCatalog<'_> {
         self.pipeline.resolve(&name)
     }
 
+    /// Known columns (loaded SQL, declared sources), then the warehouse schema snapshot.
     fn columns(&self, key: &str) -> Option<Vec<String>> {
-        self.schema.get(&key.to_lowercase()).cloned()
+        self.schema
+            .get(&key.to_lowercase())
+            .cloned()
+            .or_else(|| warehouse_columns(self.pipeline, key))
     }
 
-    /// Declared source columns only: model outputs have no declared types here.
+    fn missing(&self, key: &str) -> bool {
+        table_missing(self.pipeline, self.schema, key)
+    }
+
+    /// Declared source columns, then the warehouse schema snapshot's for a table it alone knows:
+    /// model outputs have no declared types here.
     fn column_type(&self, key: &str, column: &str) -> Option<String> {
+        if !self.schema.contains_key(&key.to_lowercase()) {
+            let snapshot = self.pipeline.warehouse_schema.as_ref()?;
+            let columns = snapshot.columns(
+                key,
+                &self.pipeline.default_project,
+                &self.pipeline.default_dataset,
+            )?;
+            return columns
+                .iter()
+                .find(|(c, _)| c.eq_ignore_ascii_case(column))
+                .map(|(_, t)| t.clone())
+                .filter(|t| !t.is_empty());
+        }
         let key = key.to_lowercase();
         let mut found = None;
         for (name, columns) in &self.pipeline.source_schema {
@@ -494,6 +588,8 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
             queries,
             unresolved,
             udfs,
+            schema_expansions,
+            missing_tables,
         } = part.as_ref();
         union(&mut out.upstream, upstream);
         out.parsed.extend(parsed.iter().cloned());
@@ -539,6 +635,12 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
         union(&mut out.unresolved, unresolved);
         out.udfs
             .extend(udfs.iter().map(|(k, v)| (k.clone(), v.clone())));
+        out.schema_expansions.extend(
+            schema_expansions
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone())),
+        );
+        union(&mut out.missing_tables, missing_tables);
     }
     out.order = topological_order(&out.upstream, &mut Vec::new());
     out.diagnostics
@@ -778,11 +880,18 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     let mut incremental_prepared: BTreeMap<String, Prepared> = BTreeMap::new();
     // Columns a `CREATE TABLE t (a INT64, ...)` anywhere in the project gives a known table.
     let mut declared: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // Column lists of `CREATE TABLE` statements in loaded job scripts (crate::job_sql), which a
+    // job step's own SQL no longer holds.
+    for (table, columns) in &pipeline.script_columns {
+        let key = pipeline.resolve(table).unwrap_or_else(|| table.clone());
+        declared.entry(key).or_insert_with(|| columns.clone());
+    }
     let mut note_declared = |sa: &ScriptAnalysis| {
         for (table, columns) in &sa.declared_columns {
-            if let Some(key) = pipeline.resolve(&table.dotted()) {
-                declared.entry(key).or_insert_with(|| columns.clone());
-            }
+            // a table outside the pipeline keeps its name: readers of it see these columns
+            let name = table.dotted();
+            let key = pipeline.resolve(&name).unwrap_or(name);
+            declared.entry(key).or_insert_with(|| columns.clone());
         }
     };
 
@@ -1179,12 +1288,34 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     a.opaque_readers_of = operation_readers;
 
     // the schema every query is traced against: declared sources, then each model's outputs
+    // (the warehouse schema snapshot answers for tables none of these knows: SchemaCatalog)
     let mut schema: HashMap<String, Vec<String>> = HashMap::new();
+    // where a list in `schema` came from, when not from a model's outputs
+    let mut origins: HashMap<String, SchemaOrigin> = HashMap::new();
     for (name, columns) in &pipeline.source_schema {
         let key = pipeline.resolve(name).unwrap_or_else(|| name.clone());
         let cols: Vec<String> = columns.keys().cloned().collect();
-        schema.insert(key.to_lowercase(), cols.clone());
-        schema.insert(name.to_lowercase(), cols);
+        let origin = if pipeline
+            .script_columns
+            .keys()
+            .any(|t| t.eq_ignore_ascii_case(name) || t.eq_ignore_ascii_case(&key))
+        {
+            SchemaOrigin::Script
+        } else {
+            SchemaOrigin::Declared
+        };
+        for lower in [key.to_lowercase(), name.to_lowercase()] {
+            origins.insert(lower.clone(), origin);
+            schema.insert(lower, cols.clone());
+        }
+    }
+    // a script's own `CREATE TABLE` column list for a table no model writes
+    for (key, columns) in &declared {
+        let lower = key.to_lowercase();
+        if !pipeline.models.contains_key(key) && !schema.contains_key(&lower) {
+            origins.insert(lower.clone(), SchemaOrigin::Script);
+            schema.insert(lower, columns.clone());
+        }
     }
 
     let limits: LineageLimits = pipeline.limits;
@@ -1215,6 +1346,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             .cloned();
         if let Some(columns) = &shape {
             schema.insert(key.to_lowercase(), columns.clone());
+            origins.insert(key.to_lowercase(), SchemaOrigin::Script);
         }
         let manual_records = manual_by_key.get(&key);
         if units.is_empty() && manual_records.is_none() {
@@ -1280,6 +1412,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     }
                     if !unit.prepared.partial && !names.iter().any(|n| n == "*") {
                         schema.insert(key.to_lowercase(), names.clone());
+                        origins.remove(&key.to_lowercase());
                     }
                     skipped_columns += names.len();
                     skipped_total += names.len();
@@ -1323,14 +1456,42 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
 
             // naming of INSERT INTO t (a, b) / INSERT INTO t SELECT / CREATE VIEW v (a, b)
             let mut unnamed_insert = false;
+            // (selected, target) column counts of an INSERT whose target columns are known
+            let mut count_mismatch: Option<(usize, usize)> = None;
             let renamed = match &unit.prepared.naming {
                 Naming::Own => None,
                 Naming::Columns(names) => apply_naming(&mut traced, names),
                 Naming::Positional => {
-                    let target_columns =
-                        schema.get(&key.to_lowercase()).cloned().unwrap_or_default();
+                    // the target's columns: loaded SQL or declared, then the snapshot
+                    let target = schema
+                        .get(&key.to_lowercase())
+                        .cloned()
+                        .map(|columns| (columns, origin_of(&schema, &origins, &key)))
+                        .or_else(|| {
+                            warehouse_columns(pipeline, &key)
+                                .map(|columns| (columns, SchemaOrigin::Snapshot))
+                        });
+                    let (target_columns, origin) =
+                        target.unwrap_or((Vec::new(), SchemaOrigin::Snapshot));
                     let done = apply_naming(&mut traced, &target_columns);
                     unnamed_insert = done.is_none();
+                    if done.is_some() {
+                        a.schema_expansions
+                            .entry(unit.writer.clone())
+                            .or_default()
+                            .push(expansion(
+                                pipeline,
+                                &key,
+                                ExpansionKind::InsertColumns,
+                                target_columns,
+                                origin,
+                            ));
+                    } else if traced.opaque.is_none()
+                        && !target_columns.is_empty()
+                        && !target_columns.iter().any(|c| c == "*")
+                    {
+                        count_mismatch = Some((traced.columns.len(), target_columns.len()));
+                    }
                     done
                 }
             };
@@ -1393,7 +1554,34 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                     ),
                 ));
             }
-            if traced.opaque.is_some() || !traced.star_tables.is_empty() {
+            for table in &traced.expanded_stars {
+                let Some(columns) = catalog.columns(table) else {
+                    continue;
+                };
+                let origin = origin_of(&schema, &origins, table);
+                let found = expansion(pipeline, table, ExpansionKind::Star, columns, origin);
+                let list = a.schema_expansions.entry(unit.writer.clone()).or_default();
+                if !list.contains(&found) {
+                    list.push(found);
+                }
+            }
+            if !traced.missing_tables.is_empty() {
+                a.missing_tables
+                    .entry(unit.writer.clone())
+                    .or_default()
+                    .extend(traced.missing_tables.iter().cloned());
+            }
+            // a `*` over a table that does not exist is reported as source_table_missing
+            let only_missing = traced.function_calls == 0
+                && traced.opaque.as_deref().is_none_or(|r| r == MISSING_TABLE)
+                && traced
+                    .star_tables
+                    .iter()
+                    .all(|t| traced.missing_tables.contains(t));
+            if only_missing && traced.opaque.is_some() {
+                let parents = a.upstream.get(&key).cloned().unwrap_or_default();
+                a.opaque_readers_of.extend(parents);
+            } else if traced.opaque.is_some() || !traced.star_tables.is_empty() {
                 let message = if !traced.star_branch_tables.is_empty() {
                     "a set operation has a SELECT * branch over a table with unknown columns; the output columns that branch may fill are unknown (with the sources the other branches give), the rest are traced"
                 } else if traced.opaque.is_none() {
@@ -1412,11 +1600,18 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 a.opaque_readers_of.extend(parents);
             }
             if unnamed_insert {
-                a.diagnostics.push(PipelineDiagnostic::new(
-                    key.clone(),
-                    "insert_target_columns",
-                    "INSERT without a column list into a table whose columns are not known (or do not match in number); its output columns are unknown",
-                ));
+                let (code, message) = match count_mismatch {
+                    Some((selected, target)) => (
+                        INSERT_COUNT_MISMATCH,
+                        format!("INSERT without a column list selects {selected} column(s), but the table's known column list has {target}; columns cannot be matched by position, so its output columns are unknown"),
+                    ),
+                    None => (
+                        "insert_target_columns",
+                        "INSERT without a column list into a table whose columns are not known; its output columns are unknown".to_string(),
+                    ),
+                };
+                a.diagnostics
+                    .push(PipelineDiagnostic::new(key.clone(), code, message));
                 let star = ColumnRef::new(key.clone(), "*");
                 a.records.insert(
                     star.clone(),
@@ -1425,7 +1620,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         used.clone(),
                         LineageStatus::Unknown,
                         Transform::Unknown,
-                        Some("insert_target_columns".into()),
+                        Some(code.into()),
                         None,
                     ),
                 );
@@ -1473,6 +1668,9 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
             if !unit.prepared.partial {
                 remember_outputs(&mut schema, &key, &names);
+                if !names.iter().any(|n| n == "*") {
+                    origins.remove(&key.to_lowercase());
+                }
             }
             let hidden = script_opaque.get(&unit.writer).cloned().unwrap_or_default();
             for column in &traced.columns {
@@ -1533,13 +1731,15 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 }
                 a.records.insert(r, record);
             }
-            if traced.opaque.is_some() {
+            if let Some(opaque) = &traced.opaque {
                 let star = ColumnRef::new(key.clone(), "*");
                 // a temporary table whose query could not be followed hides the columns
-                let why = if hidden.is_empty() {
-                    "unexpanded_star"
-                } else {
+                let reason = if opaque == MISSING_TABLE {
+                    MISSING_TABLE
+                } else if !hidden.is_empty() {
                     "temporary_table"
+                } else {
+                    "unexpanded_star"
                 };
                 a.records.insert(
                     star.clone(),
@@ -1548,7 +1748,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         BTreeSet::new(),
                         LineageStatus::Unknown,
                         Transform::Unknown,
-                        Some(why.into()),
+                        Some(reason.into()),
                         None,
                     ),
                 );
@@ -1569,9 +1769,11 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         }
         if let Some(columns) = &shape {
             apply_declared(&mut a, &mut schema, &key, columns);
+            origins.insert(key.to_lowercase(), SchemaOrigin::Script);
         }
         if let Some(records) = manual_records {
             apply_manual_lineage(&mut a, &mut schema, pipeline, &key, records);
+            origins.insert(key.to_lowercase(), SchemaOrigin::Declared);
         }
     }
 
@@ -1585,10 +1787,24 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     }
 
     let mut templated_models: BTreeSet<String> = BTreeSet::new();
+    for (key, tables) in &a.missing_tables {
+        let shown: Vec<&str> = tables.iter().map(String::as_str).collect();
+        a.diagnostics.push(PipelineDiagnostic::new(
+            key.clone(),
+            MISSING_TABLE,
+            format!(
+                "reads {} table(s) the warehouse schema snapshot does not list, in datasets it covers: {}; columns read from them are unknown",
+                shown.len(),
+                shown.join(", ")
+            ),
+        ));
+    }
     for (key, tables) in &unresolved_tables {
+        let missing = a.missing_tables.get(key);
         let unknown: Vec<&String> = tables
             .iter()
             .filter(|t| !schema.contains_key(&t.to_lowercase()))
+            .filter(|t| !missing.is_some_and(|m| m.contains(*t)))
             .collect();
         let is_template = |t: &str| t.contains("__sqlx_token_") || t.contains("${");
         let plain: Vec<&str> = unknown

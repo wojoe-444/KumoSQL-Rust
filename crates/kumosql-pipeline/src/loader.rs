@@ -39,6 +39,10 @@ use crate::pipeline::Pipeline;
 use crate::policy_tags::{compiled_policy_tags, policy_tags_from_js};
 use crate::templates::{defuse_comment_templates, render, RefResolver};
 use crate::types::*;
+use crate::warehouse_schema::WarehouseSchema;
+pub use crate::warehouse_schema::{
+    parse_information_schema_columns_str, read_information_schema_columns,
+};
 use crate::workflow_configs::{parse_dataform_json, parse_workflow_settings, ProjectSettings};
 
 /// Files a project may hold at most.
@@ -64,6 +68,10 @@ pub struct LoadOptions {
     pub compiled_targets: Option<Vec<(Target, bool)>>,
     /// Column tracing limits (default: [`LineageLimits::from_env`]).
     pub limits: Option<LineageLimits>,
+    /// The warehouse's live columns from an `INFORMATION_SCHEMA.COLUMNS` export (see
+    /// [`crate::warehouse_schema`]): lineage resolves columns of tables outside the project
+    /// against it. Kept on the loaded pipeline ([`Pipeline::warehouse_schema`]).
+    pub warehouse_schema: Option<WarehouseSchema>,
 }
 
 impl LoadOptions {
@@ -72,6 +80,12 @@ impl LoadOptions {
             source_schema,
             ..LoadOptions::default()
         }
+    }
+
+    /// These options with a warehouse schema snapshot (see [`crate::warehouse_schema`]).
+    pub fn with_warehouse_schema(mut self, schema: WarehouseSchema) -> Self {
+        self.warehouse_schema = Some(schema);
+        self
     }
 }
 
@@ -1410,6 +1424,7 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
         source_unique_keys: project.source_keys,
         source_paths: project.source_paths,
         limits: options.limits.unwrap_or_else(LineageLimits::from_env),
+        warehouse_schema: options.warehouse_schema.clone(),
         ..Pipeline::default()
     };
     pipeline.invalidate();

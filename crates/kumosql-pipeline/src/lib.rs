@@ -90,6 +90,7 @@ pub mod transforms;
 pub mod types;
 pub mod udf_model;
 pub mod view_definitions;
+pub mod warehouse_schema;
 pub mod workflow_configs;
 
 pub use actions::{
@@ -148,4 +149,5 @@ pub use transforms::{
     UnknownTable,
 };
 pub use types::*;
+pub use warehouse_schema::{ExpansionKind, SchemaExpansion, SchemaOrigin, WarehouseSchema};
 pub use workflow_configs::{ProjectSettings, WorkflowConfig};

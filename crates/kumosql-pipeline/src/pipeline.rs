@@ -77,6 +77,16 @@ pub struct Pipeline {
     /// lineage may resolve calls to (see [`crate::udf_model`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub function_definitions: Vec<String>,
+    /// The warehouse's live columns, from an `INFORMATION_SCHEMA.COLUMNS` export (see
+    /// [`crate::warehouse_schema`]). Columns of tables no loaded model writes and the caller did
+    /// not declare are looked up here, after loaded SQL and [`Self::source_schema`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse_schema: Option<crate::warehouse_schema::WarehouseSchema>,
+    /// Column lists `CREATE TABLE t (a INT64, ...)` statements in loaded scripts give tables (by
+    /// table key, columns in order): a script's own definition of a table, which wins over
+    /// [`Self::warehouse_schema`] when a `*` over the table is expanded.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub script_columns: BTreeMap<String, Vec<String>>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -104,6 +114,8 @@ impl Clone for Pipeline {
             table_types: self.table_types.clone(),
             manual_lineage: self.manual_lineage.clone(),
             function_definitions: self.function_definitions.clone(),
+            warehouse_schema: self.warehouse_schema.clone(),
+            script_columns: self.script_columns.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }
@@ -350,6 +362,7 @@ impl Pipeline {
         let mut sources: BTreeMap<String, Target> = BTreeMap::new();
         let mut source_schema = SourceSchema::new();
         let mut source_unique_keys = BTreeMap::new();
+        let mut script_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut unnamed_idx = 0usize;
 
         for entry in entries {
@@ -372,6 +385,9 @@ impl Pipeline {
                         .collect();
                     let (unique_keys, _) = extract_ddl_constraints(&ct);
                     sources.insert(key.clone(), target);
+                    script_columns
+                        .entry(key.clone())
+                        .or_insert_with(|| cols.keys().cloned().collect());
                     source_schema.insert(key.clone(), cols);
                     if !unique_keys.is_empty() {
                         source_unique_keys.insert(key, unique_keys);
@@ -400,6 +416,7 @@ impl Pipeline {
             source_schema,
             source_unique_keys,
             function_definitions: functions,
+            script_columns,
             limits: LineageLimits::from_env(),
             ..Pipeline::default()
         };
@@ -599,6 +616,66 @@ impl Pipeline {
         self.function_definitions.push(sql.into());
         self.invalidate();
         self
+    }
+
+    /// Builder form of [`Self::set_warehouse_schema`].
+    ///
+    /// ```
+    /// use kumosql_pipeline::loader::parse_information_schema_columns_str;
+    /// use kumosql_pipeline::{ColumnRef, Pipeline};
+    /// let snapshot = parse_information_schema_columns_str(
+    ///     r#"[{"table_catalog": "proj", "table_schema": "raw", "table_name": "orders",
+    ///          "column_name": "amount", "ordinal_position": 1},
+    ///         {"table_catalog": "proj", "table_schema": "raw", "table_name": "customers",
+    ///          "column_name": "region", "ordinal_position": 1}]"#,
+    ///     "columns.json",
+    /// )
+    /// .unwrap();
+    /// let pipeline = Pipeline::from_sql(
+    ///     "CREATE TABLE proj.mart.sales AS
+    ///      SELECT amount, region FROM proj.raw.orders o CROSS JOIN proj.raw.customers c",
+    /// )
+    /// .with_warehouse_schema(snapshot);
+    /// let amount = &pipeline.explain_lineage()[&ColumnRef::new("proj.mart.sales", "amount")];
+    /// assert!(amount.sources.contains(&ColumnRef::new("proj.raw.orders", "amount")));
+    /// ```
+    pub fn with_warehouse_schema(
+        mut self,
+        schema: crate::warehouse_schema::WarehouseSchema,
+    ) -> Self {
+        self.set_warehouse_schema(Some(schema));
+        self
+    }
+
+    /// Attach (or, with `None`, remove) the warehouse's live columns from an
+    /// `INFORMATION_SCHEMA.COLUMNS` export, and invalidate the cached analysis. Lineage then
+    /// resolves columns of tables no loaded model writes against it, expands a `*` over them, maps
+    /// an `INSERT` without a column list by position, and reports a table it shows does not exist
+    /// as `source_table_missing`. See [`crate::warehouse_schema`].
+    pub fn set_warehouse_schema(
+        &mut self,
+        schema: Option<crate::warehouse_schema::WarehouseSchema>,
+    ) -> &mut Self {
+        self.warehouse_schema = schema;
+        self.invalidate();
+        self
+    }
+
+    /// Per model: each `*` its query expanded and each `INSERT` without a column list it mapped by
+    /// position, with the column list used and where that list came from (loaded SQL, declared
+    /// columns or the warehouse schema snapshot, with the snapshot's capture time). A snapshot
+    /// shows the warehouse when it was exported, not necessarily when the job ran.
+    pub fn schema_expansions(
+        &self,
+    ) -> &BTreeMap<String, Vec<crate::warehouse_schema::SchemaExpansion>> {
+        &self.analysis().schema_expansions
+    }
+
+    /// Per model: the tables it reads that the warehouse schema snapshot shows do not exist (it
+    /// covers their dataset and does not list them, and no loaded model writes them). Columns
+    /// read from them are unknown with reason `source_table_missing`.
+    pub fn missing_source_tables(&self) -> &BTreeMap<String, BTreeSet<String>> {
+        &self.analysis().missing_tables
     }
 
     /// For one model, the scalar SQL functions its lineage modeled and the calls it left as
@@ -845,7 +922,7 @@ impl Pipeline {
     }
 
     /// Why a column with no lineage record is unknown (`unexpanded_star`, `unknown_column`,
-    /// `unparsed_model`), or `None` when it is a column of a source table.
+    /// `unparsed_model`, `source_table_missing`), or `None` when it is a column of a source table.
     pub fn untraced_reason(&self, column: &ColumnRef) -> Option<String> {
         self.analysis().untraced_reason(column, &self.models)
     }
