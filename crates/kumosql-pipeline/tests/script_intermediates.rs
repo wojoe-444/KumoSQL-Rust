@@ -393,7 +393,9 @@ DROP TABLE work.balances;\n";
 }
 
 #[test]
-fn a_temporary_table_that_cannot_be_followed_says_why_at_its_hop() {
+fn a_temporary_table_changed_by_update_is_a_hop_the_trace_passes() {
+    // an UPDATE is read as the MERGE it equals, and that as the fills it equals (see
+    // tests/dml_intermediates.rs for MERGE, UPDATE ... FROM and what still cannot be followed)
     let text = "CREATE TEMP TABLE adjusted AS SELECT id, amount FROM staging.orders;\n\
 UPDATE adjusted SET amount = amount * 2 WHERE id > 100;\n\
 CREATE OR REPLACE TABLE marts.adjusted AS SELECT id, amount FROM adjusted;\n";
@@ -402,10 +404,8 @@ CREATE OR REPLACE TABLE marts.adjusted AS SELECT id, amount FROM adjusted;\n";
     let key = script_table_key("proj", "adjust", "adjusted");
     assert_eq!(trace.hops[1].model, key);
     assert_eq!(trace.hops[1].statements, [1, 2]);
-    assert_eq!(
-        trace.unknown,
-        vec![(ColumnRef::new(key, "amount"), "temporary_table".to_string())]
-    );
+    assert!(trace.complete(), "{:?}", trace.unknown);
+    assert_eq!(sources(&trace), ["proj.staging.orders.amount"]);
     assert_no_bare_edges(&p);
 }
 
