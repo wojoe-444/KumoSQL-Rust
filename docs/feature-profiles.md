@@ -6,7 +6,7 @@ The `kumosql` crate is a facade over the workspace crates. Each of its modules h
 so an application that only parses SQL, only proves queries or only reads a Dataform project can
 build just that part. You choose features by what the application does, not by the workspace layout.
 
-The ordinary dependency is unchanged: `kumosql = "0.3.6"` turns on the default `local` feature,
+The ordinary dependency is unchanged: `kumosql = "0.4.0"` turns on the default `local` feature,
 which exposes every module that runs on your machine, as before. The `bigquery` and `mcp` features
 are still explicit opt-ins, and the default build still has no HTTPS transport.
 
@@ -17,7 +17,7 @@ Turn the default features off and name the profile:
 ```toml
 [dependencies]
 # Parse, print and format GoogleSQL.
-kumosql = { version = "0.3.6", default-features = false, features = ["parser", "formatter"] }
+kumosql = { version = "0.4.0", default-features = false, features = ["parser", "formatter"] }
 ```
 
 | Profile | Features | Modules exposed | For |

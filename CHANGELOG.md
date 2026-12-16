@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.4.0
+
+### Column lineage from job history
+
+- **Warehouse lineage table.** `pipeline::lineage_table::build_lineage_table` and `read_lineage_table` turn job-history exports, an optional schema snapshot and a root list into a `LineageTable`: one row per table, writer and column, and one row per referenced table. Rows carry the writer's job id, step, statements and last end time, writer counts, table lifecycle, the chain of intermediate tables, how each path ends, filters and row scope, and typed incompleteness reasons. Write them as JSON, JSON lines or CSV. See [warehouse column lineage](docs/warehouse-lineage.md).
+- **Every writer is traced.** A table written by several jobs carries the union of their lineage, and `Pipeline::table_writers` reports each writer with its job id, run count, first and last run, last end time and row scope. Writers that cannot be traced are counted and named with a reason (`job_writer_untraced`). `INSERT … SELECT`, `MERGE` and `UPDATE … FROM` give column lineage; `DELETE` and `MERGE … DELETE` conditions become row filters. Job history reads `start_time` and `end_time`. See [every writer of a job-built table](docs/pipeline-analysis.md#every-writer-of-a-job-built-table).
+- **Script intermediates.** Temporary tables and tables a script builds and reads become their own models, keyed by job (`<project>._script_<job>.<name>`), so a trace shows each intermediate as a hop with its statements. Tables a script drops keep their lineage and are marked `dropped`. Temporary tables filled by `MERGE` or `UPDATE`, and those inside procedure bodies, are traced too. See [temporary and intermediate tables](docs/pipeline-analysis.md#temporary-and-intermediate-tables-in-job-scripts).
+- **Schema snapshots.** `loader::read_information_schema_columns` reads an `INFORMATION_SCHEMA.COLUMNS` export (JSON, JSON lines or CSV) into a `WarehouseSchema`. Lineage resolves columns against it, expands `SELECT *` (recording where the columns came from), maps `INSERT` without a column list by position, and reports `source_table_missing` for a table absent from a dataset the snapshot covers. See [schema snapshots](docs/pipeline-analysis.md#resolve-columns-against-a-warehouse-schema-snapshot).
+- **Gap reasons, table status and roots.** `ColumnTrace::incompleteness` classifies each gap as an `IncompleteKind`. `Pipeline::table_statuses` gives every referenced table a status (produced, root, no writer in window, missing, dropped, temporary, declared, opaque view, writers untraced). A `RootSet` marks tables where tracing should stop as roots, and `Pipeline::trace_column_with` counts a trace that reaches one as complete. See [gap reasons, table status and roots](docs/pipeline-analysis.md#gap-reasons-table-status-and-roots).
+
+### Breaking changes
+
+- New public fields on `LoadOptions`, `Pipeline`, `Model`, `TracedQuery`, `ColumnTrace`, `TraceHop`, `ObservedJob`, `JobScript`, `JobStep` and `JobSet`. Code that builds these with struct literals must set the new fields or use `..Default::default()` where available.
+- `JobScript::last_run` and `ObservedJob::creation_time` hold timestamps normalized to RFC 3339 UTC rather than the raw export text.
+- A table with several traced job writers no longer stops lineage with the blocking `job_writer_ambiguous`; it gets the informational `job_writers_unioned`. `job_writer_ambiguous` now means a project model and loaded jobs both build the table.
+- `insert_target_columns` now means only that the target's columns are unknown; a count mismatch is `insert_column_count_mismatch`.
+- Lineage reports and traces have new JSON keys (`job_id`, `step`, `statements`, `lifecycle`, `kinds`, `reasons`, `gaps`); the `kumosql/lineage/v1` schema allows them.
+
 ## 0.3.6
 
 - `Query::fix` and `kumosql fix` apply [eight SQLFluff fixes](docs/sqlfluff-fixes.md) to GoogleSQL and Dataform SQLX. The result includes the edited SQL and the codes that changed it.
