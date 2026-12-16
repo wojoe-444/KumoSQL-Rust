@@ -69,7 +69,7 @@ Use `kumosql::analysis::malloy_serving::check_serving_path` to check whether the
 
 A scheduled job script often builds tables only to read them a few statements later. `job_sql::with_jobs` loads each of these as a model, so `Pipeline::trace_column` shows every one as a hop. You can print the whole chain, for example `proj.marts.orders` ← `staged_totals` ← `staged` ← `proj.raw.orders`.
 
-**Temporary tables.** Each `CREATE TEMP TABLE` that a step reads becomes a model of its own. Its SQL keeps the `CREATE` and every `INSERT` or `MERGE` that fills it, then ends with a `SELECT *` of the table. The step that reads it names the model's key instead of the bare name. A temporary table built from another one reads that one's model in the same way, so the chain can be any length. No lineage edge ends at a bare temporary-table name.
+**Temporary tables.** Each `CREATE TEMP TABLE` that a step reads becomes a model of its own. Its SQL keeps the `CREATE` and every `INSERT`, `MERGE`, `UPDATE` or `DELETE` that fills or changes it, then ends with a `SELECT *` of the table. The step that reads it names the model's key instead of the bare name. A temporary table built from another one reads that one's model in the same way, so the chain can be any length. No lineage edge ends at a bare temporary-table name.
 
 The key is script-local and stable:
 
@@ -79,14 +79,28 @@ The key is script-local and stable:
 - A temporary table built inside a procedure body that a `CALL` inlines gets `call<n>__` in front of its name, where `n` is the statement number of the `CALL`.
 - A bare name never resolves to one of these keys. A reference must name the `_script_…` dataset to reach it.
 
-Two cases still read a temporary table inside the step that reads it, as one query, without a hop of its own: a temporary table whose columns the script alone does not list (for example `SELECT *` from a source with no known schema), and a temporary table of the calling script that a procedure body reads. Their lineage is traced as before.
+**Temporary tables changed by DML.** A `MERGE` or `UPDATE` of a temporary table is traced like one of a real table (see [Every writer of a job-built table](#every-writer-of-a-job-built-table)):
 
-When a temporary table is changed in a way the analysis cannot follow, such as by an `UPDATE`, its model's columns are `unknown` with the reason `temporary_table`. The hop still shows where it was built.
+- Each column's lineage is the union of what is assigned to it by the `CREATE`, every `INSERT`, each `MERGE` `WHEN … THEN INSERT` and `WHEN … THEN UPDATE` clause, and each `UPDATE … SET … FROM`. An `UPDATE` is read as the `MERGE` it equals. The trace continues upstream through the temporary table to the sources of every fill.
+- A `DELETE … WHERE` of the temporary table, and a `MERGE`'s `ON` condition and `WHEN … THEN DELETE` clauses, are row-scope filters of its model, as for a real table. `Pipeline::table_writers(key)` lists them, and the temporary table's hop carries them as filters.
+
+A temporary table changed in a way the analysis still cannot follow keeps its hop, and its columns are `unknown` with the reason `temporary_table`. An example is a `MERGE … WHEN NOT MATCHED THEN INSERT ROW`.
+
+**Procedure bodies.** A temporary table of the calling script that an inlined procedure body reads is also a hop of its own. It keeps the caller's key, without a `call<n>__` prefix, because the caller built it. The body's SQL names that key.
+
+**Temporary tables built with `SELECT *`.** A temporary table whose query selects `*` from a real table is a hop of its own when that table's columns are known before the job is read. The columns can come from any of these:
+
+- a warehouse schema snapshot (`Pipeline::with_warehouse_schema`, see [Resolve columns against a warehouse schema snapshot](#resolve-columns-against-a-warehouse-schema-snapshot));
+- a `CREATE TABLE t (a INT64, …)` in any loaded job script;
+- the declared source schema (`LoadOptions::source_schema`).
+
+When none of these gives the columns, the temporary table stays inside the SQL of the step that reads it, read as one query with it. That step's lineage still follows the columns through it by name, but the temporary table has no hop of its own. The step lists such tables in `JobStep::inlined_temps`. The info diagnostic `job_temp_table_inlined` on the reading table names them and says why. To give them hops, supply a snapshot that lists the source.
 
 **Real tables built in the script.** A table in a real dataset that the script creates and then fills is one step:
 
 - `CREATE TABLE ds.t (a INT64, …)` followed by an `INSERT` or `MERGE`: the step's SQL keeps the `CREATE`, so an `INSERT` without a column list maps by position.
-- `CREATE TABLE ds.t AS SELECT …` followed by further `INSERT … SELECT`s, up to the next `CREATE`, `DROP` or `TRUNCATE` of the table: the statements are read together as one query, so every fill is a source. Groups that also hold a `MERGE` or `UPDATE` stay one step per statement.
+- `CREATE TABLE ds.t AS SELECT …` followed by further `INSERT … SELECT`s, `MERGE`s or `UPDATE`s, up to the next `CREATE`, `DROP` or `TRUNCATE` of the table: the statements are read together as one query, so every fill is a source. `statements` lists every one of them in order. A `MERGE` or `UPDATE` in the group is read as the fills it equals, and its `ON` condition and `THEN DELETE` clauses are the step's row scope.
+- Fills of a table the script did not create (no `CREATE` before them) stay one step per statement. Each is a writer of the table, and the table's lineage is their union.
 
 **Where each table was built, and whether it is gone.** Every job model, `JobStep` and `TraceHop` carries:
 
@@ -280,7 +294,9 @@ Diagnostics:
 - `job_writer_untraced`: some known writers could not be traced. It names each job and reason, never the SQL.
 - `job_writer_ambiguous` now means only that the project's own model builds the table. The model is kept, and the job writers are listed as untraced with reason `project_model`.
 
-Limits: `DELETE` and `MERGE` statements inside a procedure body are not read as row scope. An `UPDATE` with bare column names from its `FROM` tables resolves them as the `MERGE` would.
+`DELETE` and `MERGE` statements inside an inlined procedure body are row scope too, numbered by the `CALL`'s statement. A `DELETE` or `MERGE` of a temporary table is row scope of that table's model.
+
+Limits: an `UPDATE` with bare column names from its `FROM` tables resolves them as the `MERGE` would.
 
 ## Production schedules
 
