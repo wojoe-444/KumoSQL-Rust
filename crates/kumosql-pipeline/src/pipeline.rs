@@ -77,6 +77,10 @@ pub struct Pipeline {
     /// lineage may resolve calls to (see [`crate::udf_model`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub function_definitions: Vec<String>,
+    /// The loaded scheduled-job writers of each table, by table key ([`crate::job_sql::with_jobs`]):
+    /// every writer is traced and the table's lineage is their union (see [`crate::writers`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub job_writers: BTreeMap<String, crate::writers::TableWriters>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -104,6 +108,7 @@ impl Clone for Pipeline {
             table_types: self.table_types.clone(),
             manual_lineage: self.manual_lineage.clone(),
             function_definitions: self.function_definitions.clone(),
+            job_writers: self.job_writers.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }
@@ -933,7 +938,21 @@ impl Pipeline {
                     }
                 }
             }
-            hops.push(trace_hop(&item, record, &hop, model));
+            let branches = writer_branches(self, a, &item);
+            if branches.is_empty() {
+                hops.push(trace_hop(&item, record, &hop, model));
+            } else {
+                // a table with several job writers: one hop per writer that writes the column
+                for (writer, own, own_sources) in branches {
+                    let mut branch = trace_hop(&item, &own, &own_sources, None);
+                    branch.job_id = Some(writer.job_id.clone());
+                    branch.step = Some(writer.step);
+                    hops.push(branch);
+                }
+            }
+            if !unknown.contains_key(&item) && self.writers_untraced(&item.table) {
+                unknown.insert(item.clone(), "job_writer_untraced".into());
+            }
             pending.extend(hop);
         }
         seen.remove(column);
@@ -947,6 +966,140 @@ impl Pipeline {
             filters_unknown: filters_unknown.into_iter().collect(),
             hops,
         }
+    }
+
+    /// Every known writer of a table loaded from scheduled jobs ([`crate::job_sql::with_jobs`]),
+    /// each traced writer with its own column lineage, run count and run times, and the known
+    /// writers that could not be traced, with the reason. `table` is a table key or a reference
+    /// that resolves to one. `None` when no loaded job writes the table.
+    ///
+    /// `writers_total` counts every known writer (the project's own model too, when it builds
+    /// the table and was kept); `writers_traced` those whose lineage is part of the table's. A
+    /// writer whose statement was read but whose lineage could not be traced is listed in
+    /// `untraced` with [`crate::WriterGap::NotTraced`].
+    pub fn table_writers(&self, table: &str) -> Option<crate::writers::TableWriterReport> {
+        let key = if self.job_writers.contains_key(table) {
+            table.to_string()
+        } else {
+            self.resolve(table)
+                .filter(|k| self.job_writers.contains_key(k))?
+        };
+        Some(self.writer_report(&key))
+    }
+
+    /// [`Pipeline::table_writers`] of every table a loaded job writes, by table key.
+    pub fn all_table_writers(&self) -> Vec<crate::writers::TableWriterReport> {
+        self.job_writers
+            .keys()
+            .map(|key| self.writer_report(key))
+            .collect()
+    }
+
+    /// JSON rows, one per loaded job writer and column it writes, each with the writer's job id,
+    /// step, statement kind, run count, run times and end time, and the table's writer counts
+    /// (see [`crate::writers::TableWriterReport::rows`]).
+    pub fn writer_lineage_report(&self) -> Vec<Value> {
+        self.all_table_writers()
+            .iter()
+            .flat_map(|report| report.rows())
+            .collect()
+    }
+
+    fn writer_report(&self, key: &str) -> crate::writers::TableWriterReport {
+        use crate::writers::{TableWriterReport, UntracedWriter, WriterGap, WriterLineage};
+        let found = &self.job_writers[key];
+        let a = self.analysis();
+        let scope_of = |index: usize| {
+            a.writer_scope
+                .get(key)
+                .and_then(|m| m.get(&index))
+                .cloned()
+                .unwrap_or_default()
+        };
+        // writers that only remove rows scope every writer's rows
+        let everywhere: Vec<ColumnFilter> = found
+            .writers
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| !w.writes_values())
+            .flat_map(|(i, _)| scope_of(i))
+            .collect();
+        let order = a.outputs.get(key).cloned().unwrap_or_default();
+        let position = |name: &str| {
+            order
+                .iter()
+                .position(|o| o.eq_ignore_ascii_case(name))
+                .unwrap_or(usize::MAX)
+        };
+        let mut writers = Vec::new();
+        let mut untraced = found.untraced.clone();
+        for (index, writer) in found.writers.iter().enumerate() {
+            if !writer.writes_values() {
+                writers.push(WriterLineage {
+                    writer: writer.clone(),
+                    columns: Vec::new(),
+                    row_scope: scope_of(index),
+                });
+                continue;
+            }
+            match a
+                .writer_records
+                .get(key)
+                .and_then(|m| m.get(&index))
+                .filter(|r| !r.is_empty())
+            {
+                Some(records) => {
+                    let mut columns: Vec<ColumnLineage> = records.values().cloned().collect();
+                    columns.sort_by(|x, y| {
+                        (position(&x.column.column), &x.column.column)
+                            .cmp(&(position(&y.column.column), &y.column.column))
+                    });
+                    let mut row_scope = scope_of(index);
+                    row_scope.extend(everywhere.iter().cloned());
+                    writers.push(WriterLineage {
+                        writer: writer.clone(),
+                        columns,
+                        row_scope,
+                    });
+                }
+                None => untraced.push(UntracedWriter::from_writer(
+                    writer,
+                    WriterGap::NotTraced,
+                    "its statement was read, but its column lineage could not be traced (see the table's diagnostics)",
+                )),
+            }
+        }
+        let traced = writers.len() + usize::from(found.kept_model.is_some());
+        TableWriterReport {
+            table: key.to_string(),
+            writers_total: traced + untraced.len(),
+            writers_traced: traced,
+            writers,
+            untraced,
+            kept_model: found.kept_model.clone(),
+        }
+    }
+
+    /// Whether a table built from loaded jobs has a known writer whose lineage is missing (the
+    /// project's own model kept over job writers is not a gap).
+    fn writers_untraced(&self, table: &str) -> bool {
+        let Some(found) = self.job_writers.get(table) else {
+            return false;
+        };
+        if found.kept_model.is_some() {
+            return false;
+        }
+        if !found.untraced.is_empty() {
+            return true;
+        }
+        let a = self.analysis();
+        found.writers.iter().enumerate().any(|(index, w)| {
+            w.writes_values()
+                && a.writer_records
+                    .get(table)
+                    .and_then(|m| m.get(&index))
+                    .is_none_or(|r| r.is_empty())
+        })
     }
 
     /// JSON-ready lineage rows.
@@ -1392,6 +1545,50 @@ pub(crate) fn reverse_hops(
                 out.insert(dest.clone());
             }
         }
+    }
+    out
+}
+
+/// The writers of `column`'s table, when several loaded job writers write it: each writer that
+/// writes the column, with its own record and its sources one hop back. Empty for a table with
+/// one writer (its hop is the table's record).
+fn writer_branches<'p>(
+    pipeline: &'p Pipeline,
+    a: &Analysis,
+    column: &ColumnRef,
+) -> Vec<(
+    &'p crate::writers::TableWriter,
+    ColumnLineage,
+    BTreeSet<ColumnRef>,
+)> {
+    let Some(found) = pipeline.job_writers.get(&column.table) else {
+        return Vec::new();
+    };
+    if found.writers.iter().filter(|w| w.writes_values()).count() < 2 {
+        return Vec::new();
+    }
+    let Some(by_writer) = a.writer_records.get(&column.table) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (index, records) in by_writer {
+        let Some(writer) = found.writers.get(*index) else {
+            continue;
+        };
+        let Some((name, record)) = records.get_key_value(&column.column).or_else(|| {
+            records
+                .iter()
+                .find(|(n, _)| n.eq_ignore_ascii_case(&column.column))
+        }) else {
+            continue;
+        };
+        let own: BTreeMap<ColumnRef, ColumnLineage> = BTreeMap::from([(
+            ColumnRef::new(column.table.clone(), name.clone()),
+            record.clone(),
+        )]);
+        let probe = ColumnRef::with_path(column.table.clone(), name.clone(), column.path.clone());
+        let (_, sources) = one_hop(&own, &probe);
+        out.push((writer, record.clone(), sources));
     }
     out
 }

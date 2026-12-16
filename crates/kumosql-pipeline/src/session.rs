@@ -957,6 +957,13 @@ fn partition(pipeline: &Pipeline) -> (Vec<Vec<String>>, Option<RebuildReason>) {
             &serde_json::to_value(model).unwrap_or(Value::Null),
             &mut strings,
         );
+        // the other job writers of the table are traced with it: what they read joins the part
+        if let Some(writers) = pipeline.job_writers.get(*key) {
+            for writer in &writers.writers {
+                strings.push(writer.sql.clone());
+                strings.extend(writer.row_scope.iter().map(|s| s.probe.clone()));
+            }
+        }
         for text in &strings {
             for m in word.find_iter(text) {
                 if let Some(node) = names.get(m.as_str()) {

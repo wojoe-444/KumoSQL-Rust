@@ -26,6 +26,8 @@
 //!   `aggregation_keys`, `partition_keys` and `steps` of every lineage record and trace hop).
 //! * [`job_sql`] and [`view_definitions`]: scheduled-job SQL loaded beside a project, and views
 //!   the project reads (a trace stops at an `opaque_view`; definitions are read only on opt-in).
+//! * [`writers`]: every loaded job statement that writes a table, each with its own lineage,
+//!   run count and run times, and the known writers that could not be traced.
 //! * [`procedures`]: stored procedures, defined in a script or supplied by the caller, that a
 //!   script's `CALL`s are inlined from.
 //! * [`sqlx_config`] (with [`js_tokens`]): a span-preserving reader and editor of `config {}`
@@ -91,6 +93,7 @@ pub mod types;
 pub mod udf_model;
 pub mod view_definitions;
 pub mod workflow_configs;
+pub mod writers;
 
 pub use actions::{
     action_records, action_records_sql, load_actions, ActionAssertions, ActionRecord, ActionRef,
@@ -149,3 +152,7 @@ pub use transforms::{
 };
 pub use types::*;
 pub use workflow_configs::{ProjectSettings, WorkflowConfig};
+pub use writers::{
+    RowScope, RowScopeKind, TableWriter, TableWriterReport, TableWriters, UntracedWriter,
+    WriterGap, WriterLineage,
+};
