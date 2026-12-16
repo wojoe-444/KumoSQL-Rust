@@ -66,6 +66,13 @@ fn trace_runs_from_a_dataform_model_through_every_job_step() {
                 Some("daily_orders".into()),
                 Some(1)
             ),
+            // the temporary table the first step reads is a hop of its own
+            (
+                "shop-legacy._script_daily_orders.paid".into(),
+                "amount".into(),
+                Some("daily_orders".into()),
+                Some(3)
+            ),
         ]
     );
     assert!(trace.complete(), "{:?}", trace.unknown);
@@ -103,7 +110,9 @@ fn job_models_carry_their_job_and_step_and_keep_only_what_they_need() {
     assert!(p.sources.contains_key("shop-legacy.sandbox.orders_daily"));
     let one = &p.models["shop-legacy.sandbox.orders_clean"].sql;
     let two = &model.sql;
-    assert!(one.contains("paid") && one.contains("DECLARE"));
+    // step 1 reads the temporary table by its script-local key, and keeps the DECLARE
+    assert!(one.contains("shop-legacy._script_daily_orders.paid") && one.contains("DECLARE"));
+    assert!(!one.contains("CREATE TEMP TABLE"), "{one}");
     assert!(
         !two.contains("paid"),
         "step 2 reads what step 1 wrote: {two}"
@@ -120,7 +129,8 @@ fn job_models_carry_their_job_and_step_and_keep_only_what_they_need() {
         models,
         [
             "shop-legacy.sandbox.orders_daily",
-            "shop-legacy.sandbox.orders_clean"
+            "shop-legacy.sandbox.orders_clean",
+            "shop-legacy._script_daily_orders.paid"
         ]
     );
     assert!(!trace
@@ -311,13 +321,15 @@ fn a_script_that_only_calls_a_procedure_is_read_from_its_child_jobs() {
     let p = with_jobs(&project(), &[set]);
     let key = "shop-legacy.sandbox.returns_daily";
     assert!(p.models.contains_key(key));
-    let returns = &p.explain_lineage()[&ColumnRef::new(key, "returns")];
+    let returns = p.trace_column(&ColumnRef::new(key, "returns"));
     assert!(
         returns
             .sources
             .contains(&ColumnRef::new("shop-legacy.raw.returns", "order_id")),
         "{returns:?}"
     );
+    // through the temporary table the first child job built
+    assert_eq!(returns.hops[1].model, "shop-legacy._script_nb_1.r");
 }
 
 /// A parent whose text the analysis can read keeps its own text (its control flow and order).

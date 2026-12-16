@@ -86,7 +86,11 @@ impl Analysis {
     ) -> Option<String> {
         if let Some(outputs) = self.outputs.get(&column.table) {
             return Some(if outputs.iter().any(|o| o == "*") {
-                "unexpanded_star".to_string()
+                // a star the model could not expand may say why (`temporary_table`)
+                self.records
+                    .get(&ColumnRef::new(column.table.clone(), "*"))
+                    .and_then(|r| r.reason.clone())
+                    .unwrap_or_else(|| "unexpanded_star".to_string())
             } else {
                 "unknown_column".to_string()
             });
@@ -1531,6 +1535,12 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
             if traced.opaque.is_some() {
                 let star = ColumnRef::new(key.clone(), "*");
+                // a temporary table whose query could not be followed hides the columns
+                let why = if hidden.is_empty() {
+                    "unexpanded_star"
+                } else {
+                    "temporary_table"
+                };
                 a.records.insert(
                     star.clone(),
                     ColumnLineage::new(
@@ -1538,7 +1548,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                         BTreeSet::new(),
                         LineageStatus::Unknown,
                         Transform::Unknown,
-                        Some("unexpanded_star".into()),
+                        Some(why.into()),
                         None,
                     ),
                 );

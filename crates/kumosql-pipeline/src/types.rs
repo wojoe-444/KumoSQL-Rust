@@ -159,6 +159,54 @@ impl fmt::Display for ModelKind {
     }
 }
 
+/// How long a table a scheduled job script builds outlives the script ([`crate::job_sql`]).
+///
+/// A model read from a job carries it ([`Model::lifecycle`]), and so does each trace hop
+/// through it ([`TraceHop::lifecycle`]), so a lineage that runs through a table that is gone
+/// can say so. Every other model is [`TableLifecycle::Persistent`].
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TableLifecycle {
+    /// The table stays after the script ends (the default).
+    #[default]
+    Persistent,
+    /// A temporary table of the script (`CREATE TEMP TABLE`): it is gone when the script ends.
+    /// Its model has a script-local key (see [`crate::job_sql::script_table_key`]).
+    Temporary,
+    /// A table in a real dataset that the script builds and later drops (`DROP TABLE`): its
+    /// lineage is the script's definition, but the table is no longer there.
+    Dropped,
+}
+
+impl TableLifecycle {
+    /// `persistent`, `temporary` or `dropped`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TableLifecycle::Persistent => "persistent",
+            TableLifecycle::Temporary => "temporary",
+            TableLifecycle::Dropped => "dropped",
+        }
+    }
+
+    /// Whether the table stays after the script ends.
+    pub fn is_persistent(&self) -> bool {
+        *self == TableLifecycle::Persistent
+    }
+
+    /// Whether the table is gone once the script ends (temporary or dropped).
+    pub fn is_gone(&self) -> bool {
+        !self.is_persistent()
+    }
+}
+
+impl fmt::Display for TableLifecycle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One pipeline node: a table, view, incremental table, assertion or operation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Model {
@@ -239,6 +287,15 @@ pub struct Model {
     pub job_id: Option<String>,
     #[serde(default)]
     pub job_step: Option<u32>,
+    /// For a model read from a job: the statements of the job script (1-based) that build the
+    /// table, in order: the `CREATE` that defines it, then each `INSERT` / `MERGE` that fills
+    /// it. The last one is where the table is complete. Empty for the project's own actions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub job_statements: Vec<usize>,
+    /// For a model read from a job: whether the table outlives the script (a temporary table
+    /// and a table the script drops do not). [`TableLifecycle::Persistent`] for every other model.
+    #[serde(default, skip_serializing_if = "TableLifecycle::is_persistent")]
+    pub lifecycle: TableLifecycle,
     /// A definition read from BigQuery rather than the project ([`crate::view_definitions`]):
     /// where it came from (`tables.get` or `INFORMATION_SCHEMA.VIEWS`) and when (ISO 8601).
     #[serde(default)]
@@ -609,6 +666,8 @@ impl Model {
             require_partition_filter: None,
             job_id: None,
             job_step: None,
+            job_statements: Vec::new(),
+            lifecycle: TableLifecycle::Persistent,
             fetched_from: String::new(),
             fetched_at: String::new(),
             assertion_scope: AssertionScope::default(),
@@ -929,7 +988,10 @@ impl LogicStep {
 /// [`ColumnLineage`]; `filters` are the `WHERE`, `JOIN ... ON` / `USING`, `HAVING` and `QUALIFY`
 /// conditions of this model that limit its rows (`filters_unknown`: they could not be worked out).
 /// `reason` says why a hop is unknown (`opaque_view`: a view whose definition is not loaded).
-/// `job_id` and `step` name the scheduled job and its statement when the hop was read from one.
+/// `job_id` and `step` name the scheduled job and its statement when the hop was read from one;
+/// `statements` are the script statements that build the hop's table and `lifecycle` says
+/// whether that table outlives the script (a temporary table built in the script is a hop of
+/// its own, with a script-local key: see [`crate::job_sql::script_table_key`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceHop {
     pub column: ColumnRef,
@@ -946,6 +1008,13 @@ pub struct TraceHop {
     pub reason: Option<String>,
     pub job_id: Option<String>,
     pub step: Option<u32>,
+    /// The job script statements (1-based) that build this hop's table, in order (empty when
+    /// the hop is not read from a job).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statements: Vec<usize>,
+    /// Whether this hop's table outlives the job script that builds it.
+    #[serde(default, skip_serializing_if = "TableLifecycle::is_persistent")]
+    pub lifecycle: TableLifecycle,
 }
 
 impl TraceHop {
@@ -966,6 +1035,8 @@ impl TraceHop {
             reason: Some(reason.into()),
             job_id: None,
             step: None,
+            statements: Vec::new(),
+            lifecycle: TableLifecycle::Persistent,
         }
     }
 
@@ -1022,6 +1093,12 @@ impl TraceHop {
         }
         if let Some(step) = self.step {
             row["step"] = serde_json::json!(step);
+        }
+        if !self.statements.is_empty() {
+            row["statements"] = serde_json::json!(self.statements);
+        }
+        if self.lifecycle.is_gone() {
+            row["lifecycle"] = serde_json::json!(self.lifecycle);
         }
         row
     }
