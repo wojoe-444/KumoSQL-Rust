@@ -38,6 +38,13 @@ Lean is a development dependency only.
 | [Bags](Bags.lean) | Exact per-key multiplicities of UNION ALL, UNION DISTINCT, INTERSECT DISTINCT and EXCEPT DISTINCT. Intersection and difference partition left support. LIMIT and OFFSET respect projection after ordering. UNNEST recovers values and zero-based offsets. | [Engine](../../../crates/kumosql-eval/src/engine.rs) supplies aligned, coerced grouping keys and sorted input. Equality on keys represents grouping, including the NULL class. |
 | [Aggregates](Aggregates.lean) | COUNT and COUNTIF partition rows. INT64 SUM uses all nonempty prefixes of the non-NULL values. A final overflow is a runtime error. An intermediate overflow with a representable total is unsupported. Empty and all-NULL inputs yield NULL. | [Aggregates](../../../crates/kumosql-eval/src/aggregates.rs) supplies evaluated values after any DISTINCT step. The model uses mathematical integers for accumulation. |
 | [InvoiceTotals](InvoiceTotals.lean) | Over exact integer amounts, a zero-row reconciliation result with tolerance zero holds exactly when grain, coverage, NULL and per-invoice equality premises hold, and it preserves the grand total. A positive tolerance passes unequal totals and lets `n` invoices drift `n` tolerances apart. Rounding lines to cents before the check loses a cent that a one-cent tolerance hides. The reading returned by Rust is exact exactly for tolerance zero and exact types. | [Reconciliation](../../../crates/kumosql-checks/src/reconciliation.rs). The generated SQL, BigQuery numeric types and key equality are inputs. Rust tests compare the SQL with the premises on small instances only. |
+| [PeriodOverlap](PeriodOverlap.lean) | Under Kleene logic and integer bounds, the self-join counts each well-formed version once plus each overlapping unordered pair twice, so an entity is reported exactly with its positive number of overlapping half-open pairs. Malformed rows are grouped by status. The report is empty exactly when all rows are well formed and no two versions of an entity share an instant. | [Periods](../../../crates/kumosql-checks/src/periods.rs). The emitted SQL text, BigQuery evaluation and incomparable values are outside the model. |
+| [RelationalChecks](RelationalChecks.lean) | Over projected key tuples, each child joins at most one parent group. Join-match counts and reasons equal the reference evaluation, per row and grouped. Disjoint keys report each shared in-scope tuple once with both multiplicities. NULL keys never match under SQL `=`. | [Relational checks](../../../crates/kumosql-checks/src/relational.rs). Scope predicates, column projection, emitted SQL and type coercion are inputs. |
+| [ContractWithdrawal](ContractWithdrawal.lean) | Comparison refuses exactly when validation does, and validation sees only names and sizes. A changed pair finished in both runs with no other fact moving and a rising verdict, and a gained proof cites the contract unless untraceable. Report lines depend only on redacted fields. | [Withdrawal](../../../crates/kumosql-contracts/src/withdrawal.rs). The prover, bridge, premise attribution and verdict monotonicity are inputs. |
+| [FacadeQuery](FacadeQuery.lean) | Every analysis sees the query's source and creation context, and caching never changes a result. Formatting keeps SQLX blocks, restores the single SQL body and refuses computed interpolations. Optimization publishes a change only when the pipeline's verification admits it. | [Query facade](../../../crates/kumosql/src/query.rs). Splitting, masking, parsing, formatting, restoration and rewriting are abstract engines. |
+| [SqlxConvert](SqlxConvert.lean) | Conversion is atomic and emits one file per action in order. Inserted refs name an available or earlier target and erase to the original query. Generated names avoid declared models and each other, so output identities are unique. | [To SQLX](../../../crates/kumosql-pipeline/src/to_sqlx/mod.rs). Decoding, statement classification, table positions and rendering are inputs. |
+| [SqlxMetadata](SqlxMetadata.lean) | Piecewise restoration of a masked or requoted body yields the original when sentinels are unambiguous. Every diagnostic field is restored alike. Token restoration drops zero-width tokens with their roles and respells the rest from source. A sentinel collision conflates text. | [SQLX input](../../../crates/kumosql-prover/src/sqlx.rs), [parser tokens](../../../crates/kumosql-sql/src/parser/sqlx_input.rs). Piecewise action of string replacement is a premise. |
+| [SqlfluffFix](SqlfluffFix.lean) | Splicing refuses overlap and applies sorted edits back to front. The rule loop keeps the query parseable and reports codes only for parts whose restored text changed. An unused LEFT JOIN on a unique key keeps left multiplicity. Flipping a comparison preserves three-valued results. | [Fixes](../../../crates/kumosql-rewrite/src/fix/mod.rs). Parsing, scopes, candidate texts and SQLX restoration are inputs. Schemas and unique keys are premises. |
 
 ### Nullable comparisons and NaN evidence
 
@@ -668,6 +675,35 @@ validated arguments, representable row counts and correctly sorted keys.
   comparisons lost by replacing `NOT (x < y)` with `x >= y`. These results
   assume total deterministic predicates, fixed input and grouping keys,
   and a supplied classification of each comparison.
+
+### Canonical proof pipeline
+
+These modules model the prover's canonical route. Their sites, flags and
+AST readings are inputs, not checked against Rust.
+
+* [TieProof](TieProof.lean) proves that functional-dependency closure is
+  sound on rows that satisfy the dependencies. When a site's covered
+  columns reach a unique key, or every column it reads lies in their
+  closure, all admissible sorted arrangements give the same observation.
+  Otherwise the site is a listed same-tie-breaking premise. It also covers
+  SQLX output keys and the transfer from FD-rewritten covers.
+* [InputProof](InputProof.lean) composes the volatility trace, the tie
+  model and deadline settlement over a model of `checked_forms`. A settled
+  success needs a live deadline and accepted inputs on both forms.
+* [FactsProof](FactsProof.lean) proves that a fact surviving row removal
+  holds on an alias's rows when it is admitted, bound to the alias's
+  catalog key and scoped by the alias's filters. Facts of a NULL-supplied
+  alias can fail in WHERE.
+* [ResolveProof](ResolveProof.lean) proves bottom-up CTE inlining, column
+  lookup against SQL binding and fresh alias renaming.
+  [LiftProof](LiftProof.lean) proves when lifting a FROM subquery into a
+  CTE returns the original result.
+* [CanonicalProof](CanonicalProof.lean) proves that equal canonical forms
+  agree under the recorded premises when every step preserves
+  observations. It also proves constant propagation, several relational
+  rewrites, and why floating-point reductions stay structural-only.
+  [FdRewriteProof](FdRewriteProof.lean) covers the functional-dependency
+  rewrites.
 
 Related general results cover [SQLX masking and recovery](../../lean-sqlx/),
 [NULL logic, joins and certificates](../../lean-joins/),
