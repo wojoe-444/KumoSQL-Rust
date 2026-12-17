@@ -5,11 +5,11 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 10,044 function sites in 397 source files, including 3,856 with explicit public visibility. It also records 2,336 enum variants, 201 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 40 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 38 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 0 exact, 40 partial, 0 absent. A model theorem is not an implementation proof.
+Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 2 exact, 38 partial, 0 absent. A model theorem is not an implementation proof.
 
 Of 247 Lean source files, 133 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 10,044 functions, 462 have individual links and 9,582 have only a family obligation. Of 18,170 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
@@ -91,11 +91,11 @@ Model results are universal only within the stated models. Replay is finite. Cer
 
 A final clock check blocks proven and conditional statuses at or after any active deadline. Clear stale evidence and prevent fallback on timeout.
 
-Supplied monotonic clock samples and representability, thread-local state, properly nested guards, modeled polls and candidate results. Time after settlement, validity of refutations, external backends and compiled correspondence remain open.
+Monotonic clock samples, Instant representability, thread-local state, the translator and its source checks (cells confined to the translated items, settled single-use producers, named unused synchronous guards, so drops nest) and candidate results. Time after settlement, validity of refutations, external backends and compiled correspondence remain open.
 
 - **Open operation rules** `prover/smt:SmtEquivalenceResult::proven`, `prover/smt:settle_deadline`, `prover/smt:prove_queries_with_keys`
 - **Source projection** `prover/deadline:scope`, `prover/deadline:<Scope as Drop>::drop`, `prover/deadline:expired`, `prover/deadline:tick`, `prover/deadline:hit`, `prover/smt:SmtEquivalenceResult::unknown`, `prover/smt:SmtEquivalenceResult::proven`, `prover/smt:settle_deadline`, `prover/smt:dynamic_identity`, `prover/smt:prove_with_parser`, `prover/smt:prove_equivalent_smt`, `prover/smt:prove_equivalent_smt_extended`, `prover/smt:prove_queries_with_keys`, `prover/smt:prove_queries_for_fallback`, `prover/smt:prove_queries`
-- **Model theorems** `DeadlineProof.earlier_iff`, `DeadlineProof.own_iff`, `DeadlineProof.enter_limit`, `DeadlineProof.enter_hit`, `DeadlineProof.restore`, `DeadlineProof.expired_iff`, `DeadlineProof.tick_iff`, `DeadlineProof.tick_wrap`, `DeadlineProof.poll_limit`, `DeadlineProof.poll_sticky`, `DeadlineProof.poll_live`, `DeadlineProof.before_mono`, `DeadlineProof.trace_limit`, `DeadlineProof.trace_sticky`, `DeadlineProof.trace_iff`, `DeadlineProof.expired_result`, `DeadlineProof.settled_iff`, `DeadlineProof.fallback_iff`, `DeadlineProof.expired_no_fallback`, `DeadlineProof.scope_iff`, `DeadlineProof.parser_iff`, `DeadlineProof.outer_expired`, `DeadlineProof.identity_iff`, `DeadlineProof.parsed_eq`, `DeadlineProof.parsed_iff`, `DeadlineProof.outer_rechecked`, `DeadlineProof.zero_blocks`, `DeadlineProof.skipped_poll`
+- **Model theorems** `DeadlineProof.earlier_iff`, `DeadlineProof.own_iff`, `DeadlineProof.enter_limit`, `DeadlineProof.enter_hit`, `DeadlineProof.restore`, `DeadlineProof.expired_iff`, `DeadlineProof.tick_iff`, `DeadlineProof.tick_wrap`, `DeadlineProof.poll_nested`, `DeadlineProof.limit_polls`, `DeadlineProof.sticky_polls`, `DeadlineProof.live_polls`, `DeadlineProof.poll_limit`, `DeadlineProof.poll_sticky`, `DeadlineProof.poll_live`, `DeadlineProof.before_mono`, `DeadlineProof.trace_limit`, `DeadlineProof.trace_sticky`, `DeadlineProof.trace_iff`, `DeadlineProof.expired_result`, `DeadlineProof.settled_iff`, `DeadlineProof.fallback_iff`, `DeadlineProof.expired_no_fallback`, `DeadlineProof.scope_iff`, `DeadlineProof.parser_iff`, `DeadlineProof.outer_expired`, `DeadlineProof.identity_iff`, `DeadlineProof.parsed_eq`, `DeadlineProof.parsed_iff`, `DeadlineProof.outer_rechecked`, `DeadlineProof.zero_blocks`, `DeadlineProof.skipped_poll`
 - **Finite replay** `deadlines`
 
 ### proof.input
