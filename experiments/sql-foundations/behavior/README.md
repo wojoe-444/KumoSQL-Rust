@@ -693,17 +693,28 @@ AST readings are inputs, not checked against Rust.
 * [FactsProof](FactsProof.lean) proves that a fact surviving row removal
   holds on an alias's rows when it is admitted, bound to the alias's
   catalog key and scoped by the alias's filters. Facts of a NULL-supplied
-  alias can fail in WHERE.
+  alias can fail in WHERE. [ForeignKeyProof](ForeignKeyProof.lean) writes
+  NOT NULL, types, dependencies and row conditions as such facts. It proves
+  that a declared foreign key turns LEFT JOIN into INNER JOIN under the
+  conditions `foreign_key_match` checks, and that dropping any one of them
+  breaks this.
 * [ResolveProof](ResolveProof.lean) proves bottom-up CTE inlining, column
   lookup against SQL binding and fresh alias renaming.
   [LiftProof](LiftProof.lean) proves when lifting a FROM subquery into a
-  CTE returns the original result.
+  CTE returns the original result. A read must be resolved scope by scope.
+  Its negative control is a correlated read that the earlier check missed and
+  the re-canonicalization check cannot see.
 * [CanonicalProof](CanonicalProof.lean) proves that equal canonical forms
   agree under the recorded premises when every step preserves
   observations. It also proves constant propagation, several relational
   rewrites, and why floating-point reductions stay structural-only.
   [FdRewriteProof](FdRewriteProof.lean) covers the functional-dependency
   rewrites.
+* [RelRewriteProof](RelRewriteProof.lean) covers the remaining relational
+  rewrites under the conditions Rust checks: merging derived tables,
+  projections over an ordered LIMIT, identity projections, EXISTS and
+  provably empty subqueries, and UNION ALL column pruning. A negative control
+  accompanies each dropped condition.
 
 Related general results cover [SQLX masking and recovery](../../lean-sqlx/),
 [NULL logic, joins and certificates](../../lean-joins/),

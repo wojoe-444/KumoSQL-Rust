@@ -613,7 +613,23 @@ def challenge_deadline(lean, compiled):
     ]:
         verify_mutations(lean, compiled, sources, [(SMT, old, new, None)], proof, DEADLINE,
                          f"unsupported Rust in deadline {unit}")
-    print(f"Deadline controls rejected {len(mutations)} translated mutations and three bypasses")
+    for unit, path, old, new in [
+        ("guard use", SMT, "let _limit = crate::deadline::scope(opts.timeout);\n    let result = if",
+         "let _limit = crate::deadline::scope(opts.timeout);\n    drop(_limit);\n    let result = if"),
+        ("guard pattern", SMT, "let _limit = crate::deadline::scope(opts.timeout);\n    let result = if",
+         "let _ = crate::deadline::scope(opts.timeout);\n    let result = if"),
+        ("guards", SMT, "let _limit = crate::deadline::scope(opts.timeout);\n    let result = if",
+         "let _limit = async { crate::deadline::scope(opts.timeout) };\n    let result = if"),
+        ("guards", SMT, "{\n    prove_queries_with_keys(l, r, opts, &[])\n}",
+         "{\n    let f = crate::deadline::scope;\n    prove_queries_with_keys(l, r, opts, &[])\n}"),
+        ("producer calls", SMT, "{\n    prove_queries_with_keys(l, r, opts, &[])\n}",
+         "{\n    let _ = dynamic_identity_within;\n    prove_queries_with_keys(l, r, opts, &[])\n}"),
+        ("storage access", clock, "pub fn hit() -> bool {",
+         "pub fn reset() {\n    HIT.set(false);\n}\n\npub fn hit() -> bool {"),
+    ]:
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)], proof, DEADLINE,
+                         f"unsupported Rust in deadline {unit}")
+    print(f"Deadline controls rejected {len(mutations)} translated mutations and nine bypasses")
 
 
 def challenge_closed_syntax(lean, compiled):
