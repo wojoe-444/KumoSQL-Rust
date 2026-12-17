@@ -1,15 +1,19 @@
 //! Project thread-local time observations and all native SMT settlement exits.
 //! Success candidates stand for the inner proof, never for the clock decision.
 use super::{check, domain, function, slot, text, Result};
-use quote::quote;
-use std::fs;
-use syn::{Block, Item};
+use quote::{quote, ToTokens};
+use std::{fs, path::Path};
+use syn::visit::{self, Visit};
+use syn::{Block, Expr, Item, Pat, Stmt};
 
 pub fn run() -> Result<()> {
     let deadline = syn::parse_file(&fs::read_to_string(
         "crates/kumosql-prover/src/deadline.rs",
     )?)?;
     let smt = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/smt.rs")?)?;
+    confined(&deadline)?;
+    producers(&smt)?;
+    guards()?;
     domain(
         &smt,
         "SmtStatus",
@@ -415,7 +419,7 @@ pub fn run() -> Result<()> {
         r#"import DeadlineInput
 
 /- Generated with --deadline. The trace abstracts work between checks
-   by a list of direct and amortized clock polls on one thread. -/
+   by direct and amortized clock polls and nested scopes on one thread. -/
 namespace ProverTime
 
 def earlier (x y : Option Nat) :=
@@ -453,9 +457,16 @@ def tick (s : Clock) (now : Nat) : Clock × Bool :=
     let next : Clock := ⟨s.limit,s.hit,n⟩
     if n % {interval} == 0 then (readClock next now,expired next now) else (next,false)
 
+mutual
 def poll (s : Clock) : Poll → Clock
   | .direct now => readClock s now
   | .step now => (tick s now).1
+  | .nested q inner => leave s (polls (enter s q) inner) q
+
+def polls (s : Clock) : List Poll → Clock
+  | [] => s
+  | p :: ps => polls (poll s p) ps
+end
 
 def settle (s : Clock) (now : Nat) (v : Verdict) : Verdict :=
   if {live} then v
@@ -472,7 +483,7 @@ def fallback (g : Gates) (v : Verdict) : Bool :=
 /-- candidate is the outcome of the selected parse, dynamic, or
     restored parsed path before the outer settlement. -/
 def parser (s : Clock) (q : Request) (work : List Poll) (now : Nat) (candidate : Verdict) :=
-  settle (work.foldl poll (enter s q)) now candidate
+  settle (polls (enter s q) work) now candidate
 
 /-- Dynamic identity and parsed attempts both read the clock before
     starting. The early return settles an unknown result. -/
@@ -480,7 +491,7 @@ def identity (s : Clock) (q : Request) (first : Nat) (work : List Poll)
     (now : Nat) (candidate : Verdict) :=
   let start := readClock (enter s q) first
   let result := if start.hit then ({{}} : Verdict) else candidate
-  let finish := if start.hit then start else work.foldl poll start
+  let finish := if start.hit then start else polls start work
   settle finish now result
 
 def parsed (s : Clock) (q : Request) (first : Nat) (work : List Poll) (now : Nat)
@@ -488,7 +499,7 @@ def parsed (s : Clock) (q : Request) (first : Nat) (work : List Poll) (now : Nat
   let start := readClock (enter s q) first
   if start.hit then (settle start now {{}},false)
   else
-    let finish := work.foldl poll start
+    let finish := polls start work
     match forms with
     | none => (settle finish now candidate,false)
     | some g =>
@@ -497,5 +508,213 @@ def parsed (s : Clock) (q : Request) (first : Nat) (work : List Poll) (now : Nat
 
 end ProverTime"#
     );
+    Ok(())
+}
+
+fn is_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|a| {
+        a.path().is_ident("test") || (a.path().is_ident("cfg") && text(&a.meta).contains("test"))
+    })
+}
+
+fn mentions(item: impl ToTokens, names: &[&str]) -> bool {
+    fn walk(tokens: proc_macro2::TokenStream, names: &[&str]) -> bool {
+        tokens.into_iter().any(|t| match t {
+            proc_macro2::TokenTree::Ident(i) => names.contains(&i.to_string().as_str()),
+            proc_macro2::TokenTree::Group(g) => walk(g.stream(), names),
+            _ => false,
+        })
+    }
+    walk(item.into_token_stream(), names)
+}
+
+/// The three thread-local cells change only in the translated items, so a
+/// trace of direct reads, amortized reads and nested scopes is complete.
+fn confined(deadline: &syn::File) -> Result<()> {
+    const CELLS: [&str; 3] = ["LIMIT", "HIT", "TICKS"];
+    let mut functions = vec![];
+    for item in &deadline.items {
+        let translated = match item {
+            Item::Fn(f) if !is_test(&f.attrs) => {
+                functions.push(f.sig.ident.to_string());
+                ["scope", "expired", "tick", "hit"].contains(&f.sig.ident.to_string().as_str())
+            }
+            Item::Impl(i) if text(&i.self_ty) == "Scope" && i.trait_.is_some() => true,
+            Item::Macro(m) if m.mac.path.is_ident("thread_local") => true,
+            Item::Mod(m) if is_test(&m.attrs) => continue,
+            _ => false,
+        };
+        check(
+            translated || !mentions(item, &CELLS),
+            "deadline storage access",
+        )?;
+    }
+    functions.sort();
+    check(
+        functions
+            == [
+                "expired",
+                "hit",
+                "is_timeout_reason",
+                "parse_timeout_ms",
+                "scope",
+                "tick",
+            ],
+        "deadline functions",
+    )
+}
+
+/// Each private success producer has exactly one use, inside its settling wrapper.
+fn producers(smt: &syn::File) -> Result<()> {
+    struct Uses<'a>(&'a str, usize);
+    impl<'ast> Visit<'ast> for Uses<'_> {
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            if !is_test(&m.attrs) {
+                visit::visit_item_mod(self, m);
+            }
+        }
+        fn visit_ident(&mut self, i: &'ast proc_macro2::Ident) {
+            self.1 += usize::from(i == self.0);
+        }
+    }
+    for name in ["dynamic_identity_within", "prove_queries_within"] {
+        let private = smt.items.iter().filter(|item| {
+            matches!(item, Item::Fn(f) if f.sig.ident == name
+                && matches!(f.vis, syn::Visibility::Inherited))
+        });
+        check(private.count() == 1, "deadline producer visibility")?;
+        let mut uses = Uses(name, 0);
+        uses.visit_file(smt);
+        // the definition and one call
+        check(uses.1 == 2, "deadline producer calls")?;
+    }
+    Ok(())
+}
+
+/// Every production guard is a named local of a synchronous block that is
+/// never mentioned again, so Rust drops guards in reverse order of creation.
+fn guards() -> Result<()> {
+    #[derive(Default)]
+    struct Guards {
+        paths: usize,
+        locals: usize,
+        asynchronous: usize,
+        error: Option<String>,
+    }
+    fn is_scope(path: &syn::Path) -> bool {
+        let names: Vec<_> = path.segments.iter().map(|s| s.ident.to_string()).collect();
+        names.ends_with(&["deadline".into(), "scope".into()])
+    }
+    impl<'ast> Visit<'ast> for Guards {
+        fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            if !is_test(&m.attrs) {
+                visit::visit_item_mod(self, m);
+            }
+        }
+        fn visit_item_fn(&mut self, f: &'ast syn::ItemFn) {
+            if is_test(&f.attrs) {
+                return;
+            }
+            let a = usize::from(f.sig.asyncness.is_some());
+            self.asynchronous += a;
+            visit::visit_item_fn(self, f);
+            self.asynchronous -= a;
+        }
+        fn visit_impl_item_fn(&mut self, f: &'ast syn::ImplItemFn) {
+            let a = usize::from(f.sig.asyncness.is_some());
+            self.asynchronous += a;
+            visit::visit_impl_item_fn(self, f);
+            self.asynchronous -= a;
+        }
+        fn visit_expr_async(&mut self, e: &'ast syn::ExprAsync) {
+            self.asynchronous += 1;
+            visit::visit_expr_async(self, e);
+            self.asynchronous -= 1;
+        }
+        fn visit_expr_closure(&mut self, e: &'ast syn::ExprClosure) {
+            let a = usize::from(e.asyncness.is_some());
+            self.asynchronous += a;
+            visit::visit_expr_closure(self, e);
+            self.asynchronous -= a;
+        }
+        fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
+            let t = text(u);
+            if t.contains("deadline") && (t.contains("scope") || t.contains('*')) {
+                self.error = Some("deadline scope import".into());
+            }
+        }
+        fn visit_path(&mut self, p: &'ast syn::Path) {
+            self.paths += usize::from(is_scope(p));
+            visit::visit_path(self, p);
+        }
+        fn visit_block(&mut self, b: &'ast Block) {
+            for (i, stmt) in b.stmts.iter().enumerate() {
+                let Stmt::Local(local) = stmt else { continue };
+                let Some(init) = &local.init else { continue };
+                let Expr::Call(call) = &*init.expr else {
+                    continue;
+                };
+                let Expr::Path(func) = &*call.func else {
+                    continue;
+                };
+                if !is_scope(&func.path) {
+                    continue;
+                }
+                let named = match &local.pat {
+                    Pat::Ident(p) => (p.by_ref.is_none()
+                        && p.mutability.is_none()
+                        && p.subpat.is_none()
+                        && p.ident.to_string().len() > 1)
+                        .then(|| p.ident.to_string()),
+                    _ => None,
+                };
+                let Some(name) = named else {
+                    self.error = Some("deadline guard pattern".into());
+                    continue;
+                };
+                if init.diverge.is_some()
+                    || self.asynchronous > 0
+                    || b.stmts[i + 1..].iter().any(|s| mentions(s, &[&name]))
+                {
+                    self.error = Some("deadline guard use".into());
+                }
+                self.locals += 1;
+            }
+            visit::visit_block(self, b);
+        }
+    }
+    let mut found = Guards::default();
+    let mut files = vec![];
+    for root in ["crates", "bindings"] {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries {
+            collect(&entry?.path().join("src"), &mut files)?;
+        }
+    }
+    for file in &files {
+        found.visit_file(&syn::parse_file(&fs::read_to_string(file)?)?);
+    }
+    check(found.error.is_none(), found.error.as_deref().unwrap_or(""))?;
+    // the three settling wrappers in smt.rs at least
+    check(
+        found.locals >= 3 && found.paths == found.locals,
+        "deadline guards",
+    )
+}
+
+fn collect(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> Result<()> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_dir() {
+            collect(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
     Ok(())
 }

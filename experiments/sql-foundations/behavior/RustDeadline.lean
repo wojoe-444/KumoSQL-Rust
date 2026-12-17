@@ -1,7 +1,7 @@
 import DeadlineInput
 
 /- Generated with --deadline. The trace abstracts work between checks
-   by a list of direct and amortized clock polls on one thread. -/
+   by direct and amortized clock polls and nested scopes on one thread. -/
 namespace ProverTime
 
 def earlier (x y : Option Nat) :=
@@ -39,9 +39,16 @@ def tick (s : Clock) (now : Nat) : Clock × Bool :=
     let next : Clock := ⟨s.limit,s.hit,n⟩
     if n % 32 == 0 then (readClock next now,expired next now) else (next,false)
 
+mutual
 def poll (s : Clock) : Poll → Clock
   | .direct now => readClock s now
   | .step now => (tick s now).1
+  | .nested q inner => leave s (polls (enter s q) inner) q
+
+def polls (s : Clock) : List Poll → Clock
+  | [] => s
+  | p :: ps => polls (poll s p) ps
+end
 
 def settle (s : Clock) (now : Nat) (v : Verdict) : Verdict :=
   if !expired s now then v
@@ -58,7 +65,7 @@ def fallback (g : Gates) (v : Verdict) : Bool :=
 /-- candidate is the outcome of the selected parse, dynamic, or
     restored parsed path before the outer settlement. -/
 def parser (s : Clock) (q : Request) (work : List Poll) (now : Nat) (candidate : Verdict) :=
-  settle (work.foldl poll (enter s q)) now candidate
+  settle (polls (enter s q) work) now candidate
 
 /-- Dynamic identity and parsed attempts both read the clock before
     starting. The early return settles an unknown result. -/
@@ -66,7 +73,7 @@ def identity (s : Clock) (q : Request) (first : Nat) (work : List Poll)
     (now : Nat) (candidate : Verdict) :=
   let start := readClock (enter s q) first
   let result := if start.hit then ({} : Verdict) else candidate
-  let finish := if start.hit then start else work.foldl poll start
+  let finish := if start.hit then start else polls start work
   settle finish now result
 
 def parsed (s : Clock) (q : Request) (first : Nat) (work : List Poll) (now : Nat)
@@ -74,7 +81,7 @@ def parsed (s : Clock) (q : Request) (first : Nat) (work : List Poll) (now : Nat
   let start := readClock (enter s q) first
   if start.hit then (settle start now {},false)
   else
-    let finish := work.foldl poll start
+    let finish := polls start work
     match forms with
     | none => (settle finish now candidate,false)
     | some g =>

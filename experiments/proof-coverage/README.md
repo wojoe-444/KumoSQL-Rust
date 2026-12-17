@@ -44,7 +44,7 @@ For example, a comparison inside `Solver::pred` can match an `Expr::BinaryOp` pa
 | translated | A [source projection](TRANSLATION.md) generated from a restricted Rust fragment agrees with a Lean specification for all modeled inputs | Validate the translator, primitives, representations and all upstream classifications. |
 | implementation | Reserved for checked correspondence with production code | Empty everywhere. Adding prose or a replay here fails CI. |
 
-The inventory also enforces model coverage. Every focused obligation must cite at least one model theorem. Every cited name must be a `theorem` or `lemma` in the named Lean source, and no verdict obligation may be `absent`. [PROGRESS.md](PROGRESS.md) reports the counts. Coverage means a model exists. It does not prove the implementation.
+The inventory also enforces model coverage. Every focused obligation must cite at least one model theorem. Every cited name must be a `theorem` or `lemma` in the named Lean source, and no verdict obligation may be `absent`. [PROGRESS.md](PROGRESS.md) reports the counts. Coverage means a model exists. It does not prove the implementation. A verdict obligation is `exact` only with a checked [source-projection binding](../verdict-inventory/README.md#review-units). That still trusts the translator and the listed primitives. The focused `implementation` field stays empty.
 
 These are separate kinds of evidence. The inventory checks source links, dependency closure and drift. The Lean job compiles the modules and runs the observations separately. Reviewers must still check that a cited theorem states the intended property, that its assumptions are appropriate and that a replay exercises the claimed route. A fresh lock cannot establish any of those facts.
 

@@ -134,7 +134,7 @@ theorem input_success {s : ProverTime.Clock} {q : ProverTime.Request} {first : N
     {ps : List ProverTime.Poll} {n : Nat} {same names : Bool} {l r : Side}
     {relies rewritten originals : Bool} {proof : ProverTime.Verdict} {k : ProverTime.Status}
     (ok : ProverTime.Success k) (start : q.installedAt ≤ n) (first_le : first ≤ n)
-    (order : ∀ p ∈ ps, ProverTime.time p ≤ n)
+    (order : ∀ t ∈ ProverTime.readsAll ps, t ≤ n)
     (h : (run s q first ps n same names l r relies rewritten originals proof).1.status = k) :
     ProverTime.Live s q n ∧ proof.status = k ∧ ∃ so, gate same names l r = .accepted so := by
   unfold run at h

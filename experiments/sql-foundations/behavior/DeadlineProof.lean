@@ -54,60 +54,126 @@ theorem tick_wrap (s : Clock) (d now : Nat) (limit : s.limit = some d)
     (tick s now).1.ticks = 0 ∧ ((tick s now).2 = true ↔ d ≤ now) := by
   simp [tick,limit,counter,fresh,readClock,expired]
 
-def time : Poll → Nat
-  | .direct n | .step n => n
+mutual
+/-- Clock readings an event can act on. A nested guard's own entry
+    readings never reach the outer state: drop restores it. -/
+def reads : Poll → List Nat
+  | .direct n | .step n => [n]
+  | .nested _ inner => readsAll inner
 
-theorem poll_limit (s : Clock) (p : Poll) : (poll s p).limit = s.limit := by
-  cases p <;> simp [poll,readClock,tick]
-  repeat' first | rfl | split
+def readsAll : List Poll → List Nat
+  | [] => []
+  | p :: ps => reads p ++ readsAll ps
+end
 
-theorem poll_sticky (s : Clock) (p : Poll) (h : s.hit = true) : (poll s p).hit = true := by
-  cases p <;> simp [poll,readClock,tick,expired,h]
-  split <;> simp [h]
+theorem enter_none (s : Clock) (q : Request) (h : q.duration = none) : enter s q = s := by
+  simp [enter,h]
 
-theorem poll_live (s : Clock) (p : Poll) (h : s.hit = false)
-    (early : Before s.limit (time p)) : (poll s p).hit = false := by
-  cases p with
-  | direct n => exact (expired_iff ..).mpr ⟨h,early⟩
-  | step n =>
-    have hn : Before s.limit n := early
+theorem polls_cons (s : Clock) (p : Poll) (ps : List Poll) :
+    polls s (p :: ps) = polls (poll s p) ps := by
+  simp [polls]
+
+theorem poll_nested (s : Clock) (q : Request) (inner : List Poll) :
+    poll s (.nested q inner) =
+      if q.duration = none then polls s inner else { s with ticks := (polls (enter s q) inner).ticks } := by
+  rw [poll,restore]
+  split
+  · rename_i h; rw [enter_none _ _ h]
+  · rfl
+
+mutual
+theorem limit_poll : ∀ (p : Poll) (s : Clock), (poll s p).limit = s.limit
+  | .direct _, s => by simp [poll,readClock]
+  | .step _, s => by
+    simp [poll,tick]
+    repeat' first | rfl | split
+  | .nested q inner, s => by
+    rw [poll_nested]
+    split
+    · exact limit_polls inner s
+    · rfl
+
+theorem limit_polls : ∀ (ps : List Poll) (s : Clock), (polls s ps).limit = s.limit
+  | [], _ => by simp [polls]
+  | p :: ps, s => by rw [polls_cons,limit_polls ps,limit_poll p]
+end
+
+mutual
+theorem sticky_poll : ∀ (p : Poll) (s : Clock), s.hit = true → (poll s p).hit = true
+  | .direct _, s, h => by simp [poll,readClock,expired,h]
+  | .step _, s, h => by
+    simp [poll,tick,h]
+    split <;> simp [h]
+  | .nested q inner, s, h => by
+    rw [poll_nested]
+    split
+    · exact sticky_polls inner s h
+    · exact h
+
+theorem sticky_polls : ∀ (ps : List Poll) (s : Clock), s.hit = true → (polls s ps).hit = true
+  | [], _, h => by simpa [polls] using h
+  | p :: ps, s, h => by rw [polls_cons]; exact sticky_polls ps _ (sticky_poll p s h)
+end
+
+mutual
+theorem live_poll : ∀ (p : Poll) (s : Clock), s.hit = false →
+    (∀ t ∈ reads p, Before s.limit t) → (poll s p).hit = false
+  | .direct n, s, h, early => (expired_iff ..).mpr ⟨h,early n (by simp [reads])⟩
+  | .step n, s, h, early => by
+    have hn : Before s.limit n := early n (by simp [reads])
     simp [poll,tick,h]
     split
     · exact h
     split
     · simp only [readClock,expired_iff]; exact ⟨trivial,hn⟩
     · rfl
+  | .nested q inner, s, h, early => by
+    rw [poll_nested]
+    split
+    · exact live_polls inner s h (by simpa [reads] using early)
+    · exact h
+
+theorem live_polls : ∀ (ps : List Poll) (s : Clock), s.hit = false →
+    (∀ t ∈ readsAll ps, Before s.limit t) → (polls s ps).hit = false
+  | [], _, h, _ => by simpa [polls] using h
+  | p :: ps, s, h, early => by
+    rw [polls_cons]
+    refine live_polls ps _ (live_poll p s h fun t m => early t (by simp [readsAll,m])) ?_
+    rw [limit_poll]
+    exact fun t m => early t (by simp [readsAll,m])
+end
+
+theorem poll_limit (s : Clock) (p : Poll) : (poll s p).limit = s.limit := limit_poll p s
+
+theorem poll_sticky (s : Clock) (p : Poll) (h : s.hit = true) : (poll s p).hit = true :=
+  sticky_poll p s h
+
+theorem poll_live (s : Clock) (p : Poll) (h : s.hit = false)
+    (early : ∀ t ∈ reads p, Before s.limit t) : (poll s p).hit = false :=
+  live_poll p s h early
 
 theorem before_mono {limit : Option Nat} {i j : Nat} (ij : i ≤ j)
     (early : Before limit j) : Before limit i := by
   cases limit <;> simp_all [Before] <;> omega
 
-theorem trace_limit (s : Clock) (ps : List Poll) :
-    (ps.foldl poll s).limit = s.limit := by
-  induction ps generalizing s with
-  | nil => rfl
-  | cons p ps ih => rw [List.foldl_cons,ih,poll_limit]
+theorem trace_limit (s : Clock) (ps : List Poll) : (polls s ps).limit = s.limit :=
+  limit_polls ps s
 
 theorem trace_sticky (s : Clock) (ps : List Poll) (h : s.hit = true) :
-    (ps.foldl poll s).hit = true := by
-  induction ps generalizing s with
-  | nil => exact h
-  | cons p ps ih => exact ih _ (poll_sticky s p h)
+    (polls s ps).hit = true :=
+  sticky_polls ps s h
 
 /-- The final check catches expiry even if no amortized read was due.
     The converse uses only that earlier observations are no later than now. -/
 theorem trace_iff (s : Clock) (ps : List Poll) (now : Nat)
-    (order : ∀ p ∈ ps, time p ≤ now) :
-    expired (ps.foldl poll s) now = false ↔ s.hit = false ∧ Before s.limit now := by
-  induction ps generalizing s with
-  | nil => exact expired_iff ..
-  | cons p ps ih =>
-    rw [List.foldl_cons,ih _ (fun x hx => order x (by simp [hx])),poll_limit]
-    constructor
-    · rintro ⟨live,before⟩
-      exact ⟨Bool.eq_false_iff.mpr fun h => by rw [poll_sticky s p h] at live; contradiction,before⟩
-    · rintro ⟨live,before⟩
-      exact ⟨poll_live s p live (before_mono (order p (by simp)) before),before⟩
+    (order : ∀ t ∈ readsAll ps, t ≤ now) :
+    expired (polls s ps) now = false ↔ s.hit = false ∧ Before s.limit now := by
+  rw [expired_iff,trace_limit]
+  constructor
+  · rintro ⟨live,before⟩
+    exact ⟨Bool.eq_false_iff.mpr fun h => by rw [trace_sticky s ps h] at live; contradiction,before⟩
+  · rintro ⟨live,before⟩
+    exact ⟨live_polls ps s live fun t m => before_mono (order t m) before,before⟩
 
 def Success (k : Status) := k = .proven ∨ k = .conditional
 
@@ -149,7 +215,7 @@ theorem scope_iff (s : Clock) (q : Request) (now : Nat) (lt : q.installedAt ≤ 
 
 theorem parser_iff (s : Clock) (q : Request) (ps : List Poll) (n : Nat) (v : Verdict)
     (k : Status) (ok : Success k) (start : q.installedAt ≤ n)
-    (order : ∀ p ∈ ps, time p ≤ n) :
+    (order : ∀ t ∈ readsAll ps, t ≤ n) :
     (parser s q ps n v).status = k ↔ Live s q n ∧ v.status = k := by
   rw [parser,settled_iff _ _ _ _ ok,trace_iff _ _ _ order,scope_iff _ _ _ start]
 
@@ -158,21 +224,22 @@ theorem parser_iff (s : Clock) (q : Request) (ps : List Poll) (n : Nat) (v : Ver
 theorem outer_expired (s : Clock) (q : Request) (ps : List Poll) (n : Nat) (v : Verdict)
     (late : ¬Before s.limit n) : ¬Success (parser s q ps n v).status := by
   intro ok
-  have h := ((settled_iff _ _ _ _ ok).mp (show (settle (ps.foldl poll (enter s q)) n v).status =
+  have h := ((settled_iff _ _ _ _ ok).mp (show (settle (polls (enter s q) ps) n v).status =
     (parser s q ps n v).status from rfl)).1
   rw [expired_iff,trace_limit,enter_limit,earlier_iff] at h
   exact late h.2.1
 
 theorem identity_iff (s : Clock) (q : Request) (first : Nat) (ps : List Poll) (n : Nat)
     (v : Verdict) (k : Status) (ok : Success k) (start : q.installedAt ≤ n)
-    (first_le : first ≤ n) (order : ∀ p ∈ ps, time p ≤ n) :
+    (first_le : first ≤ n) (order : ∀ t ∈ readsAll ps, t ≤ n) :
     (identity s q first ps n v).status = k ↔ Live s q n ∧ v.status = k := by
   rw [← parser_iff s q (.direct first :: ps) n v k ok start (by
-    intro p mem
-    rcases List.mem_cons.mp mem with rfl | h
+    intro t mem
+    simp only [readsAll,reads,List.singleton_append,List.mem_cons] at mem
+    rcases mem with rfl | h
     · exact first_le
-    · exact order p h)]
-  simp only [identity,parser,List.foldl_cons,poll]
+    · exact order t h)]
+  simp only [identity,parser,polls_cons,poll]
   split
   · rename_i hit
     rw [settled_iff _ _ _ _ ok,settled_iff _ _ _ _ ok]
@@ -188,7 +255,7 @@ theorem parsed_eq (s : Clock) (q : Request) (first : Nat) (ps : List Poll) (n : 
 
 theorem parsed_iff (s : Clock) (q : Request) (first : Nat) (ps : List Poll) (n : Nat)
     (v : Verdict) (g : Option Gates) (k : Status) (ok : Success k) (start : q.installedAt ≤ n)
-    (first_le : first ≤ n) (order : ∀ p ∈ ps, time p ≤ n) :
+    (first_le : first ≤ n) (order : ∀ t ∈ readsAll ps, t ≤ n) :
     (parsed s q first ps n v g).1.status = k ↔ Live s q n ∧ v.status = k := by
   rw [parsed_eq,identity_iff _ _ _ _ _ _ _ ok start first_le order]
 
@@ -215,7 +282,7 @@ def proposed (labels : Option (List String)) : Verdict :=
     Refusals are collapsed to Unknown for this success-only statement. -/
 theorem dynamic_success {α : Type} [DecidableEq α] (x y : α) (o : Options) (a b : Side)
     (s : Clock) (q : Request) (first : Nat) (ps : List Poll) (n : Nat)
-    (start : q.installedAt ≤ n) (first_le : first ≤ n) (order : ∀ p ∈ ps, time p ≤ n) :
+    (start : q.installedAt ≤ n) (first_le : first ≤ n) (order : ∀ t ∈ readsAll ps, t ≤ n) :
     proven (identity s q first ps n (proposed (dynamic x y o a b))) = true ↔
       Live s q n ∧ x = y ∧ ∃ xs, Accepted o a b xs := by
   have succ : Success .proven := Or.inl rfl
@@ -235,7 +302,7 @@ def closedCandidate (rows : Option Nat) : Verdict :=
     a settled positive result needs both a live attempt and a typed bag match. -/
 theorem closed_success (l r : Tree) (names : Bool) (c : Codec) (faithful : Faithful c)
     (s : Clock) (q : Request) (first : Nat) (ps : List Poll) (n : Nat) (g : Gates)
-    (start : q.installedAt ≤ n) (first_le : first ≤ n) (order : ∀ p ∈ ps, time p ≤ n) :
+    (start : q.installedAt ≤ n) (first_le : first ≤ n) (order : ∀ t ∈ readsAll ps, t ≤ n) :
     proven (parsed s q first ps n
       (closedCandidate (prove c names (run l) (run r))) (some g)).1 = true ↔
       Live s q n ∧ ∃ count, ClosedUnion.verify names l r count = true := by
@@ -259,6 +326,12 @@ theorem skipped_poll :
 #print axioms expired_iff
 #print axioms tick_iff
 #print axioms tick_wrap
+#print axioms enter_none
+#print axioms polls_cons
+#print axioms poll_nested
+#print axioms limit_polls
+#print axioms sticky_polls
+#print axioms live_polls
 #print axioms poll_limit
 #print axioms poll_sticky
 #print axioms poll_live
