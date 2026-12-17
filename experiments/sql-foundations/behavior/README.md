@@ -669,6 +669,35 @@ validated arguments, representable row counts and correctly sorted keys.
   assume total deterministic predicates, fixed input and grouping keys,
   and a supplied classification of each comparison.
 
+### Canonical proof pipeline
+
+These modules model the prover's canonical route. Their sites, flags and
+AST readings are inputs, not checked against Rust.
+
+* [TieProof](TieProof.lean) proves that functional-dependency closure is
+  sound on rows that satisfy the dependencies. When a site's covered
+  columns reach a unique key, or every column it reads lies in their
+  closure, all admissible sorted arrangements give the same observation.
+  Otherwise the site is a listed same-tie-breaking premise. It also covers
+  SQLX output keys and the transfer from FD-rewritten covers.
+* [InputProof](InputProof.lean) composes the volatility trace, the tie
+  model and deadline settlement over a model of `checked_forms`. A settled
+  success needs a live deadline and accepted inputs on both forms.
+* [FactsProof](FactsProof.lean) proves that a fact surviving row removal
+  holds on an alias's rows when it is admitted, bound to the alias's
+  catalog key and scoped by the alias's filters. Facts of a NULL-supplied
+  alias can fail in WHERE.
+* [ResolveProof](ResolveProof.lean) proves bottom-up CTE inlining, column
+  lookup against SQL binding and fresh alias renaming.
+  [LiftProof](LiftProof.lean) proves when lifting a FROM subquery into a
+  CTE returns the original result.
+* [CanonicalProof](CanonicalProof.lean) proves that equal canonical forms
+  agree under the recorded premises when every step preserves
+  observations. It also proves constant propagation, several relational
+  rewrites, and why floating-point reductions stay structural-only.
+  [FdRewriteProof](FdRewriteProof.lean) covers the functional-dependency
+  rewrites.
+
 Related general results cover [SQLX masking and recovery](../../lean-sqlx/),
 [NULL logic, joins and certificates](../../lean-joins/),
 [row-level join identities](../../lean-foundation/),
