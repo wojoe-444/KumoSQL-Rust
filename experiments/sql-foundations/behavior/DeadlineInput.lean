@@ -14,9 +14,13 @@ structure Clock where
   ticks : Nat := 0
   deriving DecidableEq
 
+/-- Every change to the thread-local clock state: a direct read, an
+    amortized read, or a scope guard that is installed, sees the inner
+    events and is dropped before the next outer event (stack discipline). -/
 inductive Poll where
   | direct (now : Nat)
   | step (now : Nat)
+  | nested (q : Request) (inner : List Poll)
 
 inductive Status where
   | proven | conditional | different | unknown

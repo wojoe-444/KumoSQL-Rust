@@ -48,7 +48,7 @@
         "prover/smt:prove_queries"
       ],
       "rule": "A final clock check blocks proven and conditional statuses at or after any active deadline. Clear stale evidence and prevent fallback on timeout.",
-      "trust": "Supplied monotonic clock samples and representability, thread-local state, properly nested guards, modeled polls and candidate results. Time after settlement, validity of refutations, external backends and compiled correspondence remain open.",
+      "trust": "Monotonic clock samples, Instant representability, thread-local state, the translator and its source checks (cells confined to the translated items, settled single-use producers, named unused synchronous guards, so drops nest) and candidate results. Time after settlement, validity of refutations, external backends and compiled correspondence remain open.",
       "requires": [],
       "model": [
         "DeadlineProof.earlier_iff",
@@ -59,6 +59,10 @@
         "DeadlineProof.expired_iff",
         "DeadlineProof.tick_iff",
         "DeadlineProof.tick_wrap",
+        "DeadlineProof.poll_nested",
+        "DeadlineProof.limit_polls",
+        "DeadlineProof.sticky_polls",
+        "DeadlineProof.live_polls",
         "DeadlineProof.poll_limit",
         "DeadlineProof.poll_sticky",
         "DeadlineProof.poll_live",
