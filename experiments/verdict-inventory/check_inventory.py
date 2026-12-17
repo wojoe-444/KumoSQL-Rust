@@ -33,6 +33,7 @@ What it checks:
 * Lean labels are consistent. A path's level is derived from all of its
   obligations, inherited ones included: `exact` only if every obligation is
   exact, `absent` only if none corresponds. `partial` needs a stated gap.
+  Coverage gate: every obligation must name a Lean model, so `absent` fails.
   Reject `exact` until a checker can validate the implementation binding.
 
 Test scope: inline #[cfg(test)] modules are skipped to their matching brace;
@@ -508,6 +509,8 @@ def check(root: Path, inventory: dict) -> tuple[list[str], dict]:
             level = lean["level"]
             if level not in lean_levels:
                 problems.append(f"{where}: unknown Lean level {level}")
+            if level == "absent":
+                problems.append(f"{where}: no Lean model (absent); coverage requires a checked model theorem")
             if level == "exact" and not lean.get("binding"):
                 problems.append(f"{where}: exact correspondence needs a recorded binding to the Rust check")
             if level == "exact":
