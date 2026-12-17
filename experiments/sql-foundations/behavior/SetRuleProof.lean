@@ -393,8 +393,10 @@ def distinctBy {α : Type} (eq : α → α → Bool) : List α → List α → L
     by exact value ('A' and 'a', code points 65 and 97) still loses a row when
     DISTINCT groups under a case-insensitive collation. The rule is sound
     only over key columns whose grouping reflects value identity
-    (CanonicalProof.distinct_by_key), which excludes STRING keys while the
-    schema cannot declare a collation (F-01). -/
+    (CanonicalProof.distinct_by_key). DistinctKeyProof proves the three-way
+    classification Rust applies (F-01): exact types prove, a key whose type
+    does not say proves under a disclosed premise, and FLOAT64 or a
+    non-binary collation is refused. -/
 theorem collated_key_counterexample :
     ([65, 97] : List Nat).Nodup ∧
       distinctBy (fun a b => (if a < 97 then a + 32 else a) == (if b < 97 then b + 32 else b))

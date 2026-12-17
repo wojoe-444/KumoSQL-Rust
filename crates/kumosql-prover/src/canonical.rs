@@ -48,8 +48,7 @@ use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact, table_factor_to_sql};
 use regex::Regex;
 
-use crate::comparison::{compare, Domain, Relation};
-use crate::schema::ProverSchema;
+use crate::schema::{KeyComparison, ProverSchema};
 use crate::util::{
     and_all, bool_lit, cannot_fail, column_parts, contains_aggregate, contains_window, is_constant,
     is_false_lit, is_non_null_literal, is_null_lit, is_true_lit, split_conjuncts,
@@ -3261,27 +3260,42 @@ impl<'a> Canon<'a> {
                 if simple {
                     if let Some((key_name, table)) = self.table_of(&alias) {
                         // DISTINCT groups under the column's collation or float classes, which
-                        // a declared key does not bound. Require a declared exact type whose
-                        // grouping reflects value identity (F-01).
-                        let exact = |c: &String| {
-                            let ty = table.base_type_of(c)?;
-                            let d = Domain::from_base_type(&ty);
-                            (d != Domain::Float64
-                                && compare(d, d, d, Relation::Grouping)
-                                    .reflects_identity
-                                    .established())
-                            .then(|| {
-                                crate::schema::column_type_premise(&format!("{key_name}.{c}"), &ty)
-                            })
+                        // a declared key does not bound (F-01). Each key column is exact (its
+                        // declared type groups by value identity), assumed (no type says: the
+                        // proof records and discloses that it compares by exact value) or
+                        // inexact (FLOAT64, a non-binary collation: the key is not used).
+                        // A key with only exact columns is preferred.
+                        let classify = |key: &Vec<String>| -> Option<(Vec<String>, bool)> {
+                            let mut premises = Vec::new();
+                            let mut assumed = false;
+                            for c in key {
+                                match crate::schema::key_comparison(
+                                    &format!("{key_name}.{c}"),
+                                    table.type_of(c),
+                                ) {
+                                    KeyComparison::Exact(p) => premises.push(p),
+                                    KeyComparison::Assumed(p) => {
+                                        assumed = true;
+                                        premises.push(p);
+                                    }
+                                    KeyComparison::Inexact => return None,
+                                }
+                            }
+                            Some((premises, assumed))
                         };
-                        let found = table
+                        let candidates: Vec<(Vec<String>, Vec<String>, bool)> = table
                             .unique_keys
                             .iter()
                             .filter(|key| key.iter().all(|k| projected.contains(k)))
-                            .find_map(|key| {
-                                let types: Option<Vec<String>> = key.iter().map(exact).collect();
-                                Some((key.clone(), types?))
-                            });
+                            .filter_map(|key| {
+                                classify(key).map(|(p, assumed)| (key.clone(), p, assumed))
+                            })
+                            .collect();
+                        let found = candidates
+                            .iter()
+                            .find(|c| !c.2)
+                            .or(candidates.first())
+                            .map(|(key, premises, _)| (key.clone(), premises.clone()));
                         if let Some((key, types)) = found {
                             s.distinct = false;
                             self.assume(format!(
@@ -5356,16 +5370,33 @@ mod tests {
     }
 
     #[test]
-    fn distinct_over_a_declared_key_needs_an_exact_type() {
+    fn distinct_over_a_declared_key_needs_an_exact_comparison() {
         use crate::schema::TableSchema;
-        // DISTINCT groups STRING keys under the column's collation ('A' and 'a' merge under
-        // und:ci) and the schema has no collation field. A key of unknown type may be either.
-        for (ty, removed) in [
-            (Some("INT64"), true),
-            (Some("DATE"), true),
-            (Some("STRING"), false),
-            (Some("FLOAT64"), false),
-            (None, false),
+        // DISTINCT groups a key under its collation ('A' and 'a' merge under und:ci) or its float
+        // classes (0.0 and -0.0). Exact types prove, an untyped key proves under a disclosed
+        // premise, and a known inexact one keeps DISTINCT (F-01).
+        for (ty, premise) in [
+            (
+                Some("INT64"),
+                Some("t.k holds INT64 values (declared type)"),
+            ),
+            (Some("DATE"), Some("t.k holds DATE values (declared type)")),
+            (
+                Some("STRING"),
+                Some("t.k holds STRING values compared by binary collation"),
+            ),
+            (
+                Some("STRING COLLATE ''"),
+                Some("t.k holds STRING values compared by binary collation"),
+            ),
+            (
+                None,
+                Some("t.k compares by exact value: binary collation, no FLOAT64"),
+            ),
+            (Some("JSON"), Some("t.k compares by exact value")),
+            (Some("STRING COLLATE 'und:ci'"), None),
+            (Some("FLOAT64"), None),
+            (Some("INTERVAL"), None),
         ] {
             let mut table = TableSchema::new(["k", "v"]).with_unique_key(["k"]);
             if let Some(ty) = ty {
@@ -5378,13 +5409,44 @@ mod tests {
             };
             let a = canonicalize_sql("SELECT DISTINCT k, v FROM t", &opts).unwrap();
             let b = canonicalize_sql("SELECT k, v FROM t", &opts).unwrap();
-            assert_eq!(a.text == b.text, removed, "{ty:?}");
+            assert_eq!(a.text == b.text, premise.is_some(), "{ty:?}");
             assert_eq!(
                 a.assumptions.iter().any(|x| x.contains("is unique in")),
-                removed,
+                premise.is_some(),
                 "{ty:?}"
             );
+            if let Some(premise) = premise {
+                assert!(
+                    a.assumptions.iter().any(|x| x.starts_with(premise)),
+                    "{ty:?}: {:?}",
+                    a.assumptions
+                );
+            }
         }
+    }
+
+    #[test]
+    fn an_exact_key_is_preferred_over_an_untyped_one() {
+        use crate::schema::TableSchema;
+        let table = TableSchema::new(["k", "j", "v"])
+            .with_unique_key(["k"])
+            .with_unique_key(["j"])
+            .with_types([("j", "INT64")]);
+        let schema = ProverSchema::new().with_table("t", table);
+        let opts = CanonOptions {
+            schema: Some(&schema),
+            ..CanonOptions::default()
+        };
+        let a = canonicalize_sql("SELECT DISTINCT k, j FROM t", &opts).unwrap();
+        assert!(a
+            .assumptions
+            .iter()
+            .any(|x| x == "(j) is unique in t (declared key)"));
+        assert!(
+            !a.assumptions.iter().any(|x| x.contains("exact value")),
+            "{:?}",
+            a.assumptions
+        );
     }
 
     #[test]

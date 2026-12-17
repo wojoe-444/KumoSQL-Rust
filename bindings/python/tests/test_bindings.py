@@ -512,6 +512,12 @@ def test_saved_facts_supply_proofs_and_assertions(tmp_path: Path) -> None:
     proof = kumosql.prove(left, right, contracts=path)
     assert proof["status"] == "proven"
     assert proof["contract_assumptions"] and proof["excluded_contracts"]
+    # The facts declare no column type, so dropping DISTINCT over the key also rests on the
+    # disclosed premise that the key compares by exact value (no case-insensitive collation).
+    premise = (
+        "compares by exact value: binary collation, no FLOAT64 (assumed; its type does not say)"
+    )
+    assert any(a.endswith(".id " + premise) for a in proof["assumptions"]), proof["assumptions"]
     assert {c["fact"] for c in checks if c["disabled"]}.isdisjoint(proof["applied_facts"])
     assert set(tmp_path.iterdir()) == {path}
 

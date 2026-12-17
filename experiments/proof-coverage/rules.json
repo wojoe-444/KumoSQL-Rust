@@ -526,7 +526,13 @@
       "CanonicalProof.distinct_by_key",
       "CanonicalProof.distinct_counterexample",
       "FdRewriteProof.distinct_by_closure",
-      "SetRuleProof.collated_key_counterexample"
+      "SetRuleProof.collated_key_counterexample",
+      "DistinctKeyProof.exact_key_sound",
+      "DistinctKeyProof.untyped_key_sound_under_premise",
+      "DistinctKeyProof.untyped_key_needs_premise",
+      "DistinctKeyProof.inexact_counterexample",
+      "DistinctKeyProof.determinant_classes",
+      "DistinctKeyProof.collated_determinant_counterexample"
     ]
   },
   "R-REL-13": {

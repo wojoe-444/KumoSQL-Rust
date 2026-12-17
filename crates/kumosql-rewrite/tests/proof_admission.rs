@@ -50,8 +50,24 @@ fn codes(
     admission.reasons.iter().map(|r| r.code).collect()
 }
 
+/// `orders.id` is a declared unique key of declared type `INT64`.
 fn keyed() -> ProveOptions {
+    ProveOptions::default()
+        .with_schema(ProverSchema::new().with_table(
+            "orders",
+            TableSchema::default().with_types([("id", "INT64")]),
+        ))
+        .with_unique_key("orders", ["id"])
+}
+
+/// The same key with no declared type: dropping `DISTINCT` over it also rests on the premise that
+/// it compares by exact value (F-01), which authorizing the declared facts does not cover.
+fn untyped_keyed() -> ProveOptions {
     ProveOptions::default().with_unique_key("orders", ["id"])
+}
+
+fn exact_value_premise() -> String {
+    format!("orders.id {}", kumosql_prover::EXACT_VALUE_PREMISE)
 }
 
 // ------------------------------------------------------------------ outcomes
@@ -193,6 +209,28 @@ fn a_declared_key_makes_the_proof_conditional_until_authorized() {
         .reasons
         .iter()
         .any(|r| r.code == AdmissionCode::AuthorizedPremise));
+
+    // an untyped key proves too, but its comparison premise stays external when authorized
+    let opts = untyped_keyed();
+    let result = prove_equivalent(left, right, &opts);
+    assert!(result.proven());
+    assert_eq!(
+        assess(left, right, &result, &opts).outcome,
+        ProofOutcome::Conditional
+    );
+    let premise = assess(left, right, &result, &opts)
+        .premises
+        .into_iter()
+        .find(|p| p.text == exact_value_premise())
+        .expect("the comparison premise is listed");
+    assert_eq!(premise.kind, PremiseKind::Unrecognized);
+    assert_eq!(premise.discharge, Discharge::External);
+    let admission = result.admission(left, right, &opts, &authorized());
+    assert!(!admission.permitted, "{admission:?}");
+    assert!(admission
+        .reasons
+        .iter()
+        .any(|r| r.code == AdmissionCode::ExternalPremise && r.detail == exact_value_premise()));
 }
 
 #[test]
@@ -425,6 +463,21 @@ fn a_conditional_rewrite_is_refused_by_default_and_permitted_when_authorized() {
     let permitted = verify_rewrite_admitting(before, after, None, &keyed(), &authorized());
     assert_eq!(permitted.status, VerificationStatus::Proven);
     assert!(permitted.trusted());
+
+    // without the key's type the comparison premise is still refused
+    let untyped = verify_rewrite_admitting(before, after, None, &untyped_keyed(), &authorized());
+    assert_eq!(untyped.status, VerificationStatus::Unproven);
+    assert!(!untyped.trusted());
+    assert!(
+        untyped
+            .admission
+            .reasons
+            .iter()
+            .any(|r| r.code == AdmissionCode::ExternalPremise
+                && r.detail.contains(&exact_value_premise())),
+        "{:?}",
+        untyped.admission
+    );
 }
 
 #[test]
@@ -596,6 +649,21 @@ fn the_optimizer_needs_authorization_for_catalog_facts() {
         .keys
         .insert("orders".into(), vec![vec!["id".to_string()]]);
     let sql = "SELECT DISTINCT id FROM orders";
+    // an untyped key also rests on the premise that it compares by exact value (F-01), which
+    // authorizing the catalog's facts does not cover
+    let untyped = optimize(
+        sql,
+        &catalog,
+        &OptimizeOptions {
+            admission: authorized(),
+            ..OptimizeOptions::default()
+        },
+    );
+    assert!(untyped.sql.is_none(), "{untyped:?}");
+    catalog.types.insert(
+        "orders".into(),
+        [("id".to_string(), "INT64".to_string())].into(),
+    );
     let strict = optimize(sql, &catalog, &OptimizeOptions::default());
     assert!(strict.sql.is_none(), "{strict:?}");
     let trusting = optimize(
