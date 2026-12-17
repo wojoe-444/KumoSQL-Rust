@@ -174,7 +174,7 @@ theorem insert_perm (le : α → α → Bool) (x : α) : ∀ l : List α, (inser
     · exact List.Perm.refl _
     · exact ((insert_perm le x ys).cons y).trans (List.Perm.swap x y ys)
 
-/-- R-REL-13: ORDER BY without LIMIT keeps the bag. -/
+/-- R-EXPR-13: ORDER BY without LIMIT keeps the bag. -/
 theorem order_dropped (le : α → α → Bool) : ∀ l : List α, (sort le l).Perm l
   | [] => List.Perm.refl _
   | x :: xs => (insert_perm le x _).trans ((order_dropped le xs).cons x)
@@ -198,7 +198,7 @@ theorem distinct_nodup [BEq α] [LawfulBEq α] :
     simp only [bne_iff_ne, ne_eq]
     exact fun e => h.1 (e ▸ hy)
 
-/-- R-REL-09 (redundant DISTINCT): when the output columns hold a key, the
+/-- R-REL-12 (redundant DISTINCT): when the output columns hold a key, the
     output rows are distinct and DISTINCT changes nothing. -/
 theorem distinct_by_key [BEq β] [LawfulBEq β] (key : α → β) (out : α → β)
     (rows : List α) (unique : rows.Pairwise fun a b => key a ≠ key b)
@@ -211,7 +211,7 @@ theorem distinct_by_key [BEq β] [LawfulBEq β] (key : α → β) (out : α → 
 /-- Negative control: without the key DISTINCT removes a duplicate. -/
 theorem distinct_counterexample : distinct [1, 1] ≠ [1, 1] := by decide
 
-/-- R-REL-07: GROUP BY without aggregates is DISTINCT over the keys. -/
+/-- R-REL-11: GROUP BY without aggregates is DISTINCT over the keys. -/
 def groupKeys [BEq β] (key : α → β) : List α → List β
   | [] => []
   | x :: xs => key x :: (groupKeys key xs).filter (· != key x)
@@ -222,7 +222,7 @@ theorem group_is_distinct [BEq β] (key : α → β) (rows : List α) :
   | nil => rfl
   | cons x xs ih => simp only [groupKeys, distinct, List.map_cons, ih]
 
-/-- R-REL-08: a global aggregate over no rows returns one row: COUNT(*) is 0
+/-- R-REL-10: a global aggregate over no rows returns one row: COUNT(*) is 0
     and SUM is NULL. -/
 def sumOpt : List Int → Option Int
   | [] => none
