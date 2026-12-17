@@ -1,0 +1,218 @@
+//! Statement and script proofs check the premises their composition needs: the written object's
+//! columns (VP-05.O2), determinism of identical statements (VP-06.O1), declared facts that earlier
+//! statements of the script may break (VP-07.O2), and fact-free proofs for stored views (VP-05.O1).
+//! Each reproducer was proven before these checks existed.
+
+use kumosql_prover::{
+    prove_statements, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+};
+
+fn keyed() -> ProveOptions {
+    ProveOptions {
+        schema: Some(
+            ProverSchema::new().with_table(
+                "t",
+                TableSchema::new(["k", "a"])
+                    .with_types([("k", "INT64"), ("a", "INT64")])
+                    .with_unique_key(["k"]),
+            ),
+        ),
+        ..ProveOptions::default()
+    }
+}
+
+fn assert_unknown(left: &str, right: &str, opts: &ProveOptions, why: &str) {
+    for (l, r) in [(left, right), (right, left)] {
+        let result = prove_statements(l, r, opts);
+        assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+        assert!(result.reason.contains(why), "{result:#?}");
+    }
+}
+
+fn assert_proven(left: &str, right: &str, opts: &ProveOptions) {
+    let result = prove_statements(left, right, opts);
+    assert!(result.proven(), "{result:#?}");
+}
+
+// ------------------------------------------------------------------ VP-05.O2
+
+#[test]
+fn written_column_names_must_agree_even_when_names_are_not_compared() {
+    // With compare_names = false the inner proof ignores names, but the tables differ.
+    let opts = ProveOptions {
+        compare_names: false,
+        ..keyed()
+    };
+    assert_unknown(
+        "CREATE TABLE d.out AS SELECT a AS x FROM t",
+        "CREATE TABLE d.out AS SELECT a AS y FROM t",
+        &opts,
+        "name of output column 1",
+    );
+    // The inner path compares names case-insensitively; the stored column names differ.
+    assert_unknown(
+        "CREATE TABLE d.out AS SELECT a AS x FROM t",
+        "CREATE TABLE d.out AS SELECT a AS X FROM t",
+        &keyed(),
+        "name of output column 1",
+    );
+    // INSERT writes by position: names do not matter, types do.
+    assert_proven(
+        "INSERT INTO d.out (v) SELECT a AS x FROM t",
+        "INSERT INTO d.out (v) SELECT a AS y FROM t",
+        &opts,
+    );
+}
+
+#[test]
+fn written_column_types_must_be_known_to_agree() {
+    // The predicate proof rewrites `a` to `1`. Both are INT64 when `a` is declared INT64...
+    assert_proven(
+        "CREATE TABLE d.out AS SELECT a AS x FROM t WHERE a = 1",
+        "CREATE TABLE d.out AS SELECT 1 AS x FROM t WHERE a = 1",
+        &keyed(),
+    );
+    // ...and the same projections over the same sources, or bare references to the same column,
+    // need no declared types.
+    for (l, r) in [
+        (
+            "INSERT INTO d.x (a) SELECT a FROM t WHERE a > 1 AND a > 0",
+            "INSERT INTO d.x (a) SELECT a FROM t WHERE a > 1",
+        ),
+        (
+            "CREATE TABLE d.x AS SELECT t.a, u.b FROM t JOIN u ON t.k = u.k WHERE t.a > 1 AND t.a > 0",
+            "CREATE TABLE d.x AS SELECT t.a, u.b FROM u JOIN t ON t.k = u.k WHERE t.a > 1",
+        ),
+    ] {
+        assert_proven(l, r, &ProveOptions::default());
+    }
+}
+
+// ------------------------------------------------------------------ VP-06.O1
+
+#[test]
+fn identical_volatile_statements_are_not_proven() {
+    for sql in [
+        "UPDATE t SET a = CAST(RAND() * 10 AS INT64) WHERE TRUE",
+        "INSERT INTO t (k, a) VALUES (1, CAST(RAND() * 10 AS INT64))",
+        "DELETE FROM t WHERE RAND() < 0.5",
+        "INSERT INTO t (k, a) VALUES ((SELECT ANY_VALUE(k) FROM t), 1)",
+        "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM t LIMIT 1)",
+        "BEGIN DELETE FROM t WHERE RAND() < 0.5; END",
+        "EXECUTE IMMEDIATE 'DELETE FROM t WHERE RAND() < 0.5'",
+    ] {
+        let result = prove_statements(sql, sql, &keyed());
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+        assert!(result.reason.contains("deterministic"), "{result:#?}");
+        let script = format!("SELECT 1 AS one; {sql}");
+        let result = prove_statements(&script, &script, &keyed());
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+    }
+    // Deterministic identical statements stay proven; stable calls and routines are disclosed.
+    for sql in [
+        "UPDATE t SET a = a + 1 WHERE k > 1",
+        "INSERT INTO t (k, a) VALUES (1, 2)",
+        "DELETE FROM t WHERE k = 1",
+        "TRUNCATE TABLE t",
+        "DROP TABLE IF EXISTS d.old",
+    ] {
+        let result = prove_statements(sql, sql, &keyed());
+        assert!(result.proven(), "{sql}: {result:#?}");
+        assert!(result.assumptions.is_empty(), "{result:#?}");
+    }
+    let result = prove_statements(
+        "UPDATE t SET a = 1 WHERE CURRENT_DATE() > '2020-01-01'",
+        "UPDATE t SET a = 1 WHERE CURRENT_DATE() > '2020-01-01'",
+        &keyed(),
+    );
+    assert!(result.proven(), "{result:#?}");
+    assert!(result
+        .assumptions
+        .iter()
+        .any(|a| a.contains("CURRENT_DATE")));
+    let result = prove_statements("CALL d.p()", "CALL d.p()", &keyed());
+    assert!(result.proven(), "{result:#?}");
+    assert!(result
+        .assumptions
+        .iter()
+        .any(|a| a == kumosql_prover::canonical::ROUTINE_ASSUMPTION));
+}
+
+// ------------------------------------------------------------------ VP-07.O2
+
+#[test]
+fn facts_broken_by_earlier_statements_are_not_used() {
+    // The INSERT can duplicate `k`, so the later DISTINCT may no longer be redundant.
+    let left = "INSERT INTO t (k, a) VALUES (1, 1); CREATE TABLE d.out AS SELECT DISTINCT k FROM t";
+    let right = "INSERT INTO t (k, a) VALUES (1, 1); CREATE TABLE d.out AS SELECT k FROM t";
+    for (l, r) in [(left, right), (right, left)] {
+        let result = prove_statements(l, r, &keyed());
+        assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+        assert!(result.reason.starts_with("statement 2"), "{result:#?}");
+        assert!(
+            result.diagnostics.iter().any(|d| d.contains("(t)")),
+            "{result:#?}"
+        );
+    }
+    // Alone, or after statements that write other relations, the key is used.
+    assert_proven(
+        "CREATE TABLE d.out AS SELECT DISTINCT k FROM t",
+        "CREATE TABLE d.out AS SELECT k FROM t",
+        &keyed(),
+    );
+    assert_proven(
+        "INSERT INTO u (k) VALUES (1); CREATE TABLE d.out AS SELECT DISTINCT k FROM t",
+        "INSERT INTO u (k) VALUES (1); CREATE TABLE d.out AS SELECT k FROM t",
+        &keyed(),
+    );
+    // A statement that may write anything drops every fact.
+    assert_unknown(
+        "CALL d.p(); CREATE TABLE d.out AS SELECT DISTINCT k FROM t",
+        "CALL d.p(); CREATE TABLE d.out AS SELECT k FROM t",
+        &keyed(),
+        "statement 2",
+    );
+    // Column types survive an INSERT: the CTAS columns are still typed.
+    assert_proven(
+        "INSERT INTO t (k, a) VALUES (1, 1); CREATE TABLE d.out AS SELECT a AS x FROM t WHERE a = 1",
+        "INSERT INTO t (k, a) VALUES (1, 1); CREATE TABLE d.out AS SELECT 1 AS x FROM t WHERE a = 1",
+        &keyed(),
+    );
+}
+
+// ------------------------------------------------------------------ VP-05.O1
+
+#[test]
+fn stored_views_need_proofs_without_declared_facts() {
+    let result = prove_statements(
+        "CREATE VIEW d.v AS SELECT DISTINCT k FROM t",
+        "CREATE VIEW d.v AS SELECT k FROM t",
+        &keyed(),
+    );
+    // Without the key the views differ on some database: a refutation of the stored definitions.
+    assert_ne!(result.status, EquivalenceStatus::Proven, "{result:#?}");
+    assert!(result
+        .diagnostics
+        .iter()
+        .any(|d| d == kumosql_prover::equivalence::VIEW_FACTS_NOTE));
+    // The same pair as a table is a snapshot of today's data, where the key holds.
+    assert_proven(
+        "CREATE TABLE d.v AS SELECT DISTINCT k FROM t",
+        "CREATE TABLE d.v AS SELECT k FROM t",
+        &keyed(),
+    );
+    // A view proof that needs no fact stays proven.
+    assert_proven(
+        "CREATE OR REPLACE VIEW d.v AS SELECT a FROM t WHERE NOT (a = 1 OR a = 2)",
+        "CREATE OR REPLACE VIEW d.v AS SELECT a FROM t WHERE a NOT IN (1, 2)",
+        &keyed(),
+    );
+}

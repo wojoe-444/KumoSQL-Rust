@@ -1351,6 +1351,7 @@ dependencies = [
  "kumosql-core",
  "kumosql-eval",
  "kumosql-sql",
+ "kumosql-types",
  "rand 0.8.8",
  "regex",
  "rust_decimal",

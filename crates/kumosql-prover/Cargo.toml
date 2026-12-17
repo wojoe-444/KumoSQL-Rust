@@ -10,6 +10,7 @@ description = "Sound BigQuery SQL equivalence proving for KumoSQL-Rust: canonica
 [dependencies]
 kumosql-core.workspace = true
 kumosql-sql.workspace = true
+kumosql-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
