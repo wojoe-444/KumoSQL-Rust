@@ -5,18 +5,33 @@
       "prover/sqlx:pair",
       "prover/smt:dynamic_identity",
       "prover/smt:dynamic_identity_within"
+    ],
+    "model": [
+      "IdentityProof.dynamic_iff",
+      "IdentityProof.route_iff",
+      "IdentityProof.observations"
     ]
   },
   "R-GATE-02": {
     "obligation": "proof.input",
     "entry": [
       "prover/equivalence:single_query"
+    ],
+    "model": [
+      "GateRuleProof.single_iff",
+      "GateRuleProof.script_counterexample"
     ]
   },
   "R-GATE-03": {
     "obligation": "proof.input",
     "entry": [
       "prover/canonical:precheck"
+    ],
+    "model": [
+      "GateRuleProof.reorder_one",
+      "GateRuleProof.positional_counterexample",
+      "GateRuleProof.rename_lookup",
+      "GateRuleProof.reserved_counterexample"
     ]
   },
   "R-GATE-04": {
@@ -24,18 +39,30 @@
     "entry": [
       "prover/volatile:scan_query",
       "prover/smt:nondeterminism_with_keys"
+    ],
+    "model": [
+      "VolatilityProof.clear_iff",
+      "InputProof.accepted_calls"
     ]
   },
   "R-GATE-05": {
     "obligation": "proof.input",
     "entry": [
       "prover/smt:nondeterminism_with_keys"
+    ],
+    "model": [
+      "Disclosure.context_disclosed",
+      "Disclosure.contextual_iff"
     ]
   },
   "R-GATE-06": {
     "obligation": "proof.input",
     "entry": [
       "prover/smt:nondeterminism_with_keys"
+    ],
+    "model": [
+      "Disclosure.routine_disclosed",
+      "Disclosure.routine_iff"
     ]
   },
   "R-GATE-07": {
@@ -43,30 +70,52 @@
     "entry": [
       "prover/smt:nondeterminism_with_keys",
       "prover/tie_determinism:check_query_ties_with_keys"
+    ],
+    "model": [
+      "InputProof.accepted_deterministic",
+      "TieProof.admitted"
     ]
   },
   "R-GATE-08": {
     "obligation": "proof.input",
     "entry": [
       "prover/smt:nondeterminism_with_keys"
+    ],
+    "model": [
+      "VolatilityProof.clear_iff",
+      "TieProof.judge_sound"
     ]
   },
   "R-GATE-09": {
     "obligation": "proof.input",
     "entry": [
       "prover/smt:nondeterminism_with_keys"
+    ],
+    "model": [
+      "VolatilityProof.clear_iff",
+      "InputProof.accepted_iff",
+      "TieProof.tie_counterexample"
     ]
   },
   "R-GATE-10": {
     "obligation": "proof.input",
     "entry": [
       "prover/smt:checked_forms"
+    ],
+    "model": [
+      "InputProof.label_accepted",
+      "InputProof.arity_refuted"
     ]
   },
   "R-GATE-11": {
     "obligation": "proof.input",
     "entry": [
       "prover/smt:static_proof_with"
+    ],
+    "model": [
+      "GateRuleProof.ordered_equal",
+      "GateRuleProof.tie_counterexample",
+      "GateRuleProof.unordered_counterexample"
     ]
   },
   "R-GATE-12": {
@@ -76,6 +125,10 @@
       "prover/smt:dynamic_identity",
       "prover/smt:prove_queries_with_keys",
       "prover/smt:settle_deadline"
+    ],
+    "model": [
+      "DeadlineProof.expired_result",
+      "DeadlineProof.settled_iff"
     ]
   },
   "R-ARRAY-01": {
@@ -84,6 +137,15 @@
       "prover/canonical/unnest:check_expansion",
       "prover/canonical/unnest:membership",
       "prover/smt:nondeterminism_with_keys"
+    ],
+    "model": [
+      "ArrayRuleProof.membership_filter",
+      "ArrayRuleProof.in_literals",
+      "ArrayRuleProof.expand_count",
+      "ArrayRuleProof.expand_offsets",
+      "ArrayRuleProof.not_counterexample",
+      "ArrayRuleProof.projection_counterexample",
+      "ArrayRuleProof.join_counterexample"
     ]
   },
   "R-RES-01": {
@@ -91,30 +153,54 @@
     "entry": [
       "prover/canonical:inline_ctes",
       "prover/canonical:substitute_ctes"
+    ],
+    "model": [
+      "ResolveProof.inline_eval",
+      "ResolveProof.subst_eval",
+      "ResolveProof.shadow_counterexample"
     ]
   },
   "R-RES-02": {
     "obligation": "proof.resolve",
     "entry": [
       "prover/canonical:resolve_factor"
+    ],
+    "model": [
+      "ResolveProof.fresh_preserves",
+      "ResolveProof.shared_alias"
     ]
   },
   "R-RES-03": {
     "obligation": "proof.resolve",
     "entry": [
       "prover/canonical:lookup"
+    ],
+    "model": [
+      "ResolveProof.lookup_sound",
+      "ResolveProof.unknown_unresolved"
     ]
   },
   "R-RES-04": {
     "obligation": "proof.resolve",
     "entry": [
       "prover/canonical:resolve_twj"
+    ],
+    "model": [
+      "ResolveRuleProof.using_merged",
+      "ResolveRuleProof.right_owner_counterexample",
+      "ResolveRuleProof.lossy_counterexample",
+      "ResolveRuleProof.owner_counterexample"
     ]
   },
   "R-RES-05": {
     "obligation": "proof.resolve",
     "entry": [
       "prover/canonical:expand_star"
+    ],
+    "model": [
+      "ResolveRuleProof.star_declared",
+      "ResolveRuleProof.extra_column_counterexample",
+      "ResolveRuleProof.join_star_counterexample"
     ]
   },
   "R-RES-06": {
@@ -122,12 +208,24 @@
     "entry": [
       "prover/canonical:resolve_group_key",
       "prover/canonical:resolve_alias_refs"
+    ],
+    "model": [
+      "ResolveRuleProof.ordinal_sound",
+      "ResolveRuleProof.ordinal_star_counterexample",
+      "ResolveRuleProof.alias_unique",
+      "ResolveRuleProof.same_column",
+      "ResolveRuleProof.alias_column_counterexample"
     ]
   },
   "R-RES-07": {
     "obligation": "proof.resolve",
     "entry": [
       "prover/schema:resolve_key"
+    ],
+    "model": [
+      "SchemaProof.resolution",
+      "Qualified.found_iff",
+      "Qualified.ambiguous_iff"
     ]
   },
   "R-EXPR-01": {
@@ -135,30 +233,60 @@
     "entry": [
       "prover/canonical:norm_function",
       "prover/canonical:norm_case"
+    ],
+    "model": [
+      "ExprRuleProof.if_case",
+      "ExprRuleProof.simple_case",
+      "ExprRuleProof.ifnull_coalesce",
+      "ExprRuleProof.simple_case_null_counterexample"
     ]
   },
   "R-EXPR-02": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:norm_coalesce"
+    ],
+    "model": [
+      "ExprRuleProof.coalesce_drop",
+      "ExprRuleProof.coalesce_stop",
+      "ExprRuleProof.prune_int",
+      "ExprRuleProof.prune_type_counterexample"
     ]
   },
   "R-EXPR-03": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:norm_expr"
+    ],
+    "model": [
+      "ExprRuleProof.between_range",
+      "ExprRuleProof.in_items",
+      "ExprRuleProof.in_one",
+      "ExprRuleProof.between_domain_counterexample"
     ]
   },
   "R-EXPR-04": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:push_not"
+    ],
+    "model": [
+      "ExprRuleProof.not_andAll",
+      "ExprRuleProof.not_orAll",
+      "ExprRuleProof.not_equality",
+      "ExprRuleProof.not_ordered",
+      "ExprRuleProof.nan_counterexample"
     ]
   },
   "R-EXPR-05": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:norm_logic"
+    ],
+    "model": [
+      "ExprRuleProof.norm_and",
+      "ExprRuleProof.norm_or",
+      "ExprRuleProof.error_order_counterexample"
     ]
   },
   "R-EXPR-06": {
@@ -166,6 +294,12 @@
     "entry": [
       "prover/canonical:norm_binary",
       "prover/canonical:fold_comparison"
+    ],
+    "model": [
+      "ExprRuleProof.orient",
+      "ExprRuleProof.null_comparison",
+      "ExprRuleProof.fold_comparison",
+      "ExprRuleProof.null_error_counterexample"
     ]
   },
   "R-EXPR-07": {
@@ -173,6 +307,10 @@
     "entry": [
       "prover/canonical:fold_arithmetic",
       "prover/canonical:norm_literal"
+    ],
+    "model": [
+      "ExprRuleProof.fold_sound",
+      "ExprRuleProof.wrap_counterexample"
     ]
   },
   "R-EXPR-08": {
@@ -180,24 +318,41 @@
     "entry": [
       "prover/exact:normalize",
       "prover/canonical:exact_normalize"
+    ],
+    "model": [
+      "ExactArithmetic.sound",
+      "ExactArithmetic.projection"
     ]
   },
   "R-EXPR-09": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:reassociate_offsets"
+    ],
+    "model": [
+      "ExprRuleProof.offsets",
+      "ExprRuleProof.offsets_sign_counterexample"
     ]
   },
   "R-EXPR-10": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:drop_implied_not_null"
+    ],
+    "model": [
+      "ExprRuleProof.drop_not_null",
+      "ExprRuleProof.comparison_rejects",
+      "ExprRuleProof.projection_counterexample"
     ]
   },
   "R-EXPR-11": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:propagate_constants"
+    ],
+    "model": [
+      "CanonicalProof.propagate",
+      "CanonicalProof.coarse_equality_counterexample"
     ]
   },
   "R-EXPR-12": {
@@ -205,6 +360,11 @@
     "entry": [
       "prover/canonical:norm_function",
       "prover/canonical:count_not_null"
+    ],
+    "model": [
+      "ExprRuleProof.count_literal",
+      "ExprRuleProof.count_not_null",
+      "ExprRuleProof.count_padded_counterexample"
     ]
   },
   "R-EXPR-13": {
@@ -212,6 +372,10 @@
     "entry": [
       "prover/canonical:canonicalize_query",
       "prover/canonical:norm_query"
+    ],
+    "model": [
+      "CanonicalProof.order_dropped",
+      "CanonicalProof.order_limit_counterexample"
     ]
   },
   "R-REL-01": {
@@ -219,6 +383,13 @@
     "entry": [
       "prover/canonical:left_to_inner_by_rejection",
       "prover/canonical:rejects_null_row"
+    ],
+    "model": [
+      "JoinRuleProof.left_to_inner",
+      "JoinRuleProof.truth_sound",
+      "JoinRuleProof.rejects_null_row",
+      "JoinRuleProof.is_null_counterexample",
+      "JoinRuleProof.nonstrict_counterexample"
     ]
   },
   "R-REL-02": {
@@ -226,6 +397,9 @@
     "entry": [
       "prover/canonical:left_to_inner_by_foreign_key",
       "prover/canonical:foreign_key_match"
+    ],
+    "model": [
+      "ForeignKeyProof.left_to_inner"
     ]
   },
   "R-REL-03": {
@@ -233,6 +407,13 @@
     "entry": [
       "prover/canonical:eliminate_joins",
       "prover/canonical:removable_join"
+    ],
+    "model": [
+      "JoinRuleProof.remove_left",
+      "JoinRuleProof.remove_inner",
+      "JoinRuleProof.coercion_counterexample",
+      "JoinRuleProof.duplicate_key_counterexample",
+      "JoinRuleProof.missing_parent_counterexample"
     ]
   },
   "R-REL-04": {
@@ -240,6 +421,9 @@
     "entry": [
       "prover/canonical:flatten_inner_joins",
       "prover/canonical:norm_select"
+    ],
+    "model": [
+      "CanonicalProof.inner_flatten"
     ]
   },
   "R-REL-05": {
@@ -248,18 +432,38 @@
       "prover/canonical:absorb_one",
       "prover/canonical:mergeable",
       "prover/canonical:mergeable_joined"
+    ],
+    "model": [
+      "RelRewriteProof.merge",
+      "RelRewriteProof.merge_query",
+      "RelRewriteProof.merge_distinct_counterexample",
+      "RelRewriteProof.merge_limit_counterexample",
+      "RelRewriteProof.merge_window_counterexample"
     ]
   },
   "R-REL-06": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:absorb_join_operand"
+    ],
+    "model": [
+      "RelRewriteProof.right_merge",
+      "RelRewriteProof.fill_read",
+      "RelRewriteProof.preserved_merge",
+      "RelRewriteProof.computed_column_counterexample",
+      "RelRewriteProof.right_filter_in_where_counterexample"
     ]
   },
   "R-REL-07": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:merge_limited_projection"
+    ],
+    "model": [
+      "RelRewriteProof.limited_projection",
+      "RelRewriteProof.limited_filter_counterexample",
+      "RelRewriteProof.limited_distinct_counterexample",
+      "RelRewriteProof.limited_output_name_counterexample"
     ]
   },
   "R-REL-08": {
@@ -267,6 +471,11 @@
     "entry": [
       "prover/canonical:identity_inner",
       "prover/canonical:norm_query"
+    ],
+    "model": [
+      "RelRewriteProof.identity",
+      "RelRewriteProof.identity_duplicate_counterexample",
+      "RelRewriteProof.identity_order_counterexample"
     ]
   },
   "R-REL-09": {
@@ -275,24 +484,49 @@
       "prover/canonical:norm_query",
       "prover/canonical:norm_expr",
       "prover/canonical:provably_empty"
+    ],
+    "model": [
+      "RelRewriteProof.exists_select_one",
+      "RelRewriteProof.exists_aggregate_counterexample",
+      "RelRewriteProof.provably_empty",
+      "RelRewriteProof.exists_empty",
+      "RelRewriteProof.in_empty",
+      "RelRewriteProof.in_error_counterexample"
     ]
   },
   "R-REL-10": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:aggregates_over_nothing"
+    ],
+    "model": [
+      "CanonicalProof.aggregates_over_nothing",
+      "RelRewriteProof.grand_total_counterexample"
     ]
   },
   "R-REL-11": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:group_by_and_distinct"
+    ],
+    "model": [
+      "CanonicalProof.group_is_distinct",
+      "SetRuleProof.distinct_over_groups",
+      "SetRuleProof.one_row_distinct",
+      "SetRuleProof.uncovered_counterexample",
+      "SetRuleProof.grouped_aggregate_counterexample"
     ]
   },
   "R-REL-12": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical:group_by_and_distinct"
+    ],
+    "model": [
+      "CanonicalProof.distinct_by_key",
+      "CanonicalProof.distinct_counterexample",
+      "FdRewriteProof.distinct_by_closure",
+      "SetRuleProof.collated_key_counterexample"
     ]
   },
   "R-REL-13": {
@@ -300,6 +534,25 @@
     "entry": [
       "prover/canonical:norm_set_expr",
       "prover/canonical:canonical_set_op"
+    ],
+    "model": [
+      "SetRuleProof.sort_unionAll",
+      "SetRuleProof.sort_unionD",
+      "SetRuleProof.sort_interAll",
+      "SetRuleProof.sort_interD",
+      "SetRuleProof.flatten_unionAll",
+      "SetRuleProof.flatten_unionD",
+      "SetRuleProof.flatten_interAll",
+      "SetRuleProof.flatten_interD",
+      "SetRuleProof.dedup_unionD",
+      "SetRuleProof.dedup_interD",
+      "SetRuleProof.single_unionD",
+      "SetRuleProof.sort_names",
+      "SetRuleProof.unionAll_dup_counterexample",
+      "SetRuleProof.mixed_union_counterexample",
+      "SetRuleProof.mixed_intersect_counterexample",
+      "SetRuleProof.except_counterexample",
+      "SetRuleProof.names_counterexample"
     ]
   },
   "R-REL-14": {
@@ -307,18 +560,39 @@
     "entry": [
       "prover/canonical/join_rules:semi_or_anti",
       "prover/canonical/join_rules:unique_on"
+    ],
+    "model": [
+      "JoinRuleProof.semi_join",
+      "JoinRuleProof.exists_groups",
+      "JoinRuleProof.semi_duplicate_counterexample"
     ]
   },
   "R-REL-15": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical/join_rules:semi_or_anti"
+    ],
+    "model": [
+      "JoinRuleProof.anti_join",
+      "JoinRuleProof.anti_nullable_counterexample",
+      "JoinRuleProof.representative_counterexample"
     ]
   },
   "R-REL-16": {
     "obligation": "proof.canonical",
     "entry": [
       "prover/canonical/union_rules:pull_up_union_aggregates"
+    ],
+    "model": [
+      "CanonicalProof.union_count",
+      "SetRuleProof.pull_up",
+      "SetRuleProof.pull_up_groups",
+      "SetRuleProof.count_pull_up",
+      "SetRuleProof.min_pull_up",
+      "SetRuleProof.max_pull_up",
+      "SetRuleProof.global_counterexample",
+      "SetRuleProof.count_distinct_counterexample",
+      "SetRuleProof.key_aggregate_counterexample"
     ]
   },
   "R-REL-17": {
@@ -326,12 +600,24 @@
     "entry": [
       "prover/canonical/union_rules:prune_union_columns",
       "prover/canonical/union_rules:droppable"
+    ],
+    "model": [
+      "RelRewriteProof.prune_union",
+      "RelRewriteProof.prune_branch",
+      "RelRewriteProof.grand_total_prune_counterexample",
+      "RelRewriteProof.group_all_prune_counterexample",
+      "RelRewriteProof.failing_prune_counterexample",
+      "RelRewriteProof.union_distinct_prune_counterexample"
     ]
   },
   "R-LOGIC-01": {
     "obligation": "proof.predicates",
     "entry": [
       "prover/logic:filter_equivalent"
+    ],
+    "model": [
+      "VerdictProof.filter_step",
+      "BoolCertificate.unsatisfiable"
     ]
   },
   "R-LOGIC-02": {
@@ -341,12 +627,25 @@
       "prover/logic:never_true",
       "prover/logic:disjoint",
       "prover/logic:equivalent_3vl"
+    ],
+    "model": [
+      "SolverRuleProof.implies_sound",
+      "SolverRuleProof.never_true_sound",
+      "SolverRuleProof.disjoint_sound",
+      "SolverRuleProof.equivalent_3vl_sound",
+      "SolverRuleProof.filter_not_3vl",
+      "SolverRuleProof.facts_counterexample"
     ]
   },
   "R-LOGIC-03": {
     "obligation": "proof.predicates",
     "entry": [
       "prover/smt:facts_for"
+    ],
+    "model": [
+      "FactsProof.usable_sound",
+      "FactsProof.preserved_fact",
+      "FactsProof.supplied_fact"
     ]
   },
   "R-LOGIC-04": {
@@ -354,6 +653,13 @@
     "entry": [
       "prover/logic:konst",
       "prover/logic:compare_consts"
+    ],
+    "model": [
+      "SolverRuleProof.compare_sound",
+      "SolverRuleProof.const_value_order",
+      "SolverRuleProof.sort_counterexample",
+      "SolverRuleProof.rank_counterexample",
+      "SolverRuleProof.collation_counterexample"
     ]
   },
   "R-LOGIC-05": {
@@ -361,30 +667,51 @@
     "entry": [
       "prover/smt:align_impl",
       "prover/smt:slots_select"
+    ],
+    "model": [
+      "VerdictProof.aligned_slots"
     ]
   },
   "R-SEARCH-01": {
     "obligation": "proof.search",
     "entry": [
       "prover/search:find_counterexample"
+    ],
+    "model": [
+      "SearchProof.found_sound",
+      "SearchProof.refutes"
     ]
   },
   "R-SEARCH-02": {
     "obligation": "proof.search",
     "entry": [
       "prover/smt:candidates"
+    ],
+    "model": [
+      "SolverRuleProof.not_null_check",
+      "SolverRuleProof.unique_check",
+      "SolverRuleProof.fk_check",
+      "SolverRuleProof.null_key_counterexample",
+      "SolverRuleProof.fk_null_counterexample"
     ]
   },
   "R-SEARCH-03": {
     "obligation": "proof.search",
     "entry": [
       "prover/smt:conditional_proof"
+    ],
+    "model": [
+      "SearchProof.conditional_sound",
+      "SearchProof.minimized"
     ]
   },
   "R-SEARCH-04": {
     "obligation": "proof.search",
     "entry": [
       "prover/equivalence:consult_oracle"
+    ],
+    "model": [
+      "SearchProof.oracle_no_proof"
     ]
   },
   "R-TIE-01": {
@@ -392,24 +719,41 @@
     "entry": [
       "prover/tie_determinism:check_query_ties_with_keys",
       "prover/tie_determinism:window_key"
+    ],
+    "model": [
+      "TieProof.judge_sound",
+      "TieProof.output_key_input",
+      "TieProof.removal_breaks_key"
     ]
   },
   "R-TIE-02": {
     "obligation": "proof.ties",
     "entry": [
       "prover/tie_determinism:query"
+    ],
+    "model": [
+      "TieProof.judge_sound",
+      "TieProof.admitted"
     ]
   },
   "R-TIE-03": {
     "obligation": "proof.ties",
     "entry": [
       "prover/volatile:order_decides"
+    ],
+    "model": [
+      "Disclosure.order_iff",
+      "TieProof.harmless_site"
     ]
   },
   "R-TIE-04": {
     "obligation": "proof.ties",
     "entry": [
       "prover/smt:nondeterminism_with_keys"
+    ],
+    "model": [
+      "TieProof.premises_iff",
+      "InputProof.tie_refused"
     ]
   },
   "R-MOD-01": {
@@ -417,18 +761,27 @@
     "entry": [
       "prover/containment:prove_contained",
       "prover/containment:stronger_filter"
+    ],
+    "model": [
+      "ContainmentRules.sound"
     ]
   },
   "R-MOD-02": {
     "obligation": "proof.difference",
     "entry": [
       "prover/difference_surface:find_difference_surface"
+    ],
+    "model": [
+      "DifferenceProof.surface_sound"
     ]
   },
   "R-MOD-03": {
     "obligation": "proof.closed",
     "entry": [
       "prover/closed:prove_closed"
+    ],
+    "model": [
+      "ClosedProof.prove_iff"
     ]
   },
   "R-MOD-04": {
@@ -436,6 +789,11 @@
     "entry": [
       "prover/lift_subqueries:lift_subqueries",
       "prover/lift_subqueries:verified"
+    ],
+    "model": [
+      "LiftProof.lift_eval",
+      "LiftProof.verified_eval",
+      "LiftProof.hidden_counterexample"
     ]
   },
   "R-BACK-01": {
@@ -443,24 +801,36 @@
     "entry": [
       "prover/sqlsolver:prove_equivalent_sqlsolver",
       "prover/sqlsolver:translate_query"
+    ],
+    "model": [
+      "ExternalBackends.sqlsolver_only"
     ]
   },
   "R-BACK-02": {
     "obligation": "proof.backend",
     "entry": [
       "prover/sqlsolver:prove_equivalent_with_backend"
+    ],
+    "model": [
+      "ExternalBackends.auto_route"
     ]
   },
   "R-BACK-03": {
     "obligation": "proof.backend",
     "entry": [
       "prover/z3:prove_equivalent_z3"
+    ],
+    "model": [
+      "Z3Encoding.z3_sound"
     ]
   },
   "R-DOWN-01": {
     "obligation": "proof.consumer",
     "entry": [
       "refactor/pipeline_equivalence:prover_schema"
+    ],
+    "model": [
+      "ConsumerProof.facts_partition"
     ]
   },
   "R-DOWN-02": {
@@ -468,6 +838,9 @@
     "entry": [
       "mcp/tools/compare:prove_pair",
       "mcp/tools/compare:find_needed"
+    ],
+    "model": [
+      "ConsumerProof.mcp_scope"
     ]
   },
   "R-DOWN-03": {
@@ -475,6 +848,9 @@
     "entry": [
       "analysis/model_reuse:prove",
       "analysis/model_reuse:merge_derived"
+    ],
+    "model": [
+      "ConsumerProof.reuse_scope"
     ]
   },
   "U-01": {
