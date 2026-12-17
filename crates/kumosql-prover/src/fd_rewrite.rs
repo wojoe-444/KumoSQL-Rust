@@ -9,7 +9,7 @@
 //! | `GROUP BY k, dep` | `dep` is in the closure of the other grouping columns | `GROUP BY k`, every use of `dep` outside an aggregate becomes `MAX(dep)` (or `ANY_VALUE(dep)`), output names kept |
 //! | `PARTITION BY k, dep` | same | `PARTITION BY k` |
 //! | `SELECT DISTINCT k, dep` | same, and the select reads plain columns only | `SELECT k, MAX(dep) AS dep ... GROUP BY k` |
-//! | `SELECT DISTINCT cols` | the closure of `cols` determines **every column of every source through a unique key** | `SELECT cols`, the rows are already distinct |
+//! | `SELECT DISTINCT cols` | the closure of the columns of `cols` with a declared type whose grouping is value identity (not `STRING`, `FLOAT64` or unknown) determines **every column of every source through a unique key** | `SELECT cols`, the rows are already distinct |
 //!
 //! # What is never done
 //!
@@ -42,6 +42,7 @@ use std::collections::BTreeSet;
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::query_to_sql_compact;
 
+use crate::comparison::{compare, Domain, Relation};
 use crate::fd::{self, FdSet, SourceFacts};
 use crate::schema::{ProverSchema, TableSchema};
 use crate::util::{contains_aggregate, contains_subquery, contains_window};
@@ -666,8 +667,30 @@ impl Ctx<'_> {
         if elems.is_empty() || elems.iter().collect::<BTreeSet<_>>().len() != elems.len() {
             return;
         }
-        // a key: the projected columns determine every source through a unique key
-        let closure = env.fds.closure(elems.clone());
+        // a key: the projected columns determine every source through a unique key. DISTINCT
+        // compares them under their collation or float classes, which neither a key nor a
+        // dependency bounds, so only columns with a declared type whose grouping reflects value
+        // identity may reach the key (F-01). A STRING column may carry an undeclared collation.
+        let mut types = Vec::new();
+        let exact: Vec<String> = elems
+            .iter()
+            .filter(|e| {
+                let Some(ty) = env.type_of(e) else {
+                    return false;
+                };
+                let d = Domain::from_base_type(&ty);
+                let identity = d != Domain::Float64
+                    && compare(d, d, d, Relation::Grouping)
+                        .reflects_identity
+                        .established();
+                if identity {
+                    types.push(crate::schema::column_type_premise(e, &ty));
+                }
+                identity
+            })
+            .cloned()
+            .collect();
+        let closure = env.fds.closure(exact);
         let sources_determined = !env.aliases.is_empty()
             && env
                 .aliases
@@ -676,11 +699,13 @@ impl Ctx<'_> {
         if sources_determined {
             let goals: Vec<String> = env.aliases.iter().map(|a| format!("{a}.*")).collect();
             s.distinct = false;
+            let mut premises = closure.explain(&goals);
+            premises.extend(types);
             self.applied.push(AppliedRewrite {
                 kind: RewriteKind::DistinctRemovedByKey,
                 location: label.to_string(),
                 detail: "DISTINCT removed: the selected columns determine a unique key of every source, so no two rows are equal".into(),
-                premises: closure.explain(&goals),
+                premises,
             });
             return;
         }
@@ -1189,6 +1214,49 @@ mod tests {
         // without the key columns the rows may repeat
         let r = simplify("SELECT DISTINCT x, y FROM u");
         assert!(r.sql().contains("DISTINCT"));
+    }
+
+    #[test]
+    fn distinct_stays_over_a_key_without_an_identity_type() {
+        // DISTINCT may merge 'A' and 'a' under an undeclared collation, so a key of unknown,
+        // STRING or FLOAT64 type does not make the rows distinct (F-01)
+        for ty in [None, Some("STRING"), Some("FLOAT64")] {
+            let mut t = TableSchema::new(["k", "x"]).with_unique_key(["k"]);
+            if let Some(ty) = ty {
+                t = t.with_types([("k", ty)]);
+            }
+            let s = ProverSchema::new().with_table("v", t);
+            let r = simplify_sql(
+                "SELECT DISTINCT k, x FROM v",
+                &s,
+                &SimplifyOptions::default(),
+            )
+            .unwrap();
+            assert!(
+                r.applied
+                    .iter()
+                    .all(|a| a.kind != RewriteKind::DistinctRemovedByKey),
+                "{ty:?}: {}",
+                r.sql()
+            );
+        }
+        let s = ProverSchema::new().with_table(
+            "v",
+            TableSchema::new(["k", "x"])
+                .with_unique_key(["k"])
+                .with_types([("k", "INT64")]),
+        );
+        let r = simplify_sql(
+            "SELECT DISTINCT k, x FROM v",
+            &s,
+            &SimplifyOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(r.sql(), "SELECT k, x FROM v");
+        assert!(r.applied[0]
+            .premises
+            .iter()
+            .any(|p| p.contains("holds INT64 values")));
     }
 
     #[test]

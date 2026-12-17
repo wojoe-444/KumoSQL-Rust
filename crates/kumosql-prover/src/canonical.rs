@@ -48,6 +48,7 @@ use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact, table_factor_to_sql};
 use regex::Regex;
 
+use crate::comparison::{compare, Domain, Relation};
 use crate::schema::ProverSchema;
 use crate::util::{
     and_all, bool_lit, cannot_fail, column_parts, contains_aggregate, contains_window, is_constant,
@@ -3259,12 +3260,37 @@ impl<'a> Canon<'a> {
                     .all(|i| matches!(i, SelectItem::Expr { expr, .. } if !contains_aggregate(expr) && !contains_window(expr)));
                 if simple {
                     if let Some((key_name, table)) = self.table_of(&alias) {
-                        if let Some(key) = table.key_within(&projected).cloned() {
+                        // DISTINCT groups under the column's collation or float classes, which
+                        // a declared key does not bound. Require a declared exact type whose
+                        // grouping reflects value identity (F-01).
+                        let exact = |c: &String| {
+                            let ty = table.base_type_of(c)?;
+                            let d = Domain::from_base_type(&ty);
+                            (d != Domain::Float64
+                                && compare(d, d, d, Relation::Grouping)
+                                    .reflects_identity
+                                    .established())
+                            .then(|| {
+                                crate::schema::column_type_premise(&format!("{key_name}.{c}"), &ty)
+                            })
+                        };
+                        let found = table
+                            .unique_keys
+                            .iter()
+                            .filter(|key| key.iter().all(|k| projected.contains(k)))
+                            .find_map(|key| {
+                                let types: Option<Vec<String>> = key.iter().map(exact).collect();
+                                Some((key.clone(), types?))
+                            });
+                        if let Some((key, types)) = found {
                             s.distinct = false;
                             self.assume(format!(
                                 "({}) is unique in {key_name} (declared key)",
                                 key.join(", ")
                             ));
+                            for t in types {
+                                self.assume(t);
+                            }
                             self.step("DISTINCT over a declared key removed");
                         }
                     }
@@ -5290,7 +5316,7 @@ mod tests {
             .with_table(
                 "orders",
                 TableSchema::new(["id", "customer_id", "amount"])
-                    .with_types([("customer_id", "INT64")])
+                    .with_types([("id", "INT64"), ("customer_id", "INT64")])
                     .with_not_null(["id", "customer_id"])
                     .with_unique_key(["id"])
                     .with_foreign_key(["customer_id"], "customers", ["id"]),
@@ -5327,6 +5353,38 @@ mod tests {
         let a = canonicalize_sql("SELECT DISTINCT id, amount FROM orders", &opts).unwrap();
         let b = canonicalize_sql("SELECT id, amount FROM orders", &opts).unwrap();
         assert_eq!(a.text, b.text);
+    }
+
+    #[test]
+    fn distinct_over_a_declared_key_needs_an_exact_type() {
+        use crate::schema::TableSchema;
+        // DISTINCT groups STRING keys under the column's collation ('A' and 'a' merge under
+        // und:ci) and the schema has no collation field. A key of unknown type may be either.
+        for (ty, removed) in [
+            (Some("INT64"), true),
+            (Some("DATE"), true),
+            (Some("STRING"), false),
+            (Some("FLOAT64"), false),
+            (None, false),
+        ] {
+            let mut table = TableSchema::new(["k", "v"]).with_unique_key(["k"]);
+            if let Some(ty) = ty {
+                table = table.with_types([("k", ty)]);
+            }
+            let schema = ProverSchema::new().with_table("t", table);
+            let opts = CanonOptions {
+                schema: Some(&schema),
+                ..CanonOptions::default()
+            };
+            let a = canonicalize_sql("SELECT DISTINCT k, v FROM t", &opts).unwrap();
+            let b = canonicalize_sql("SELECT k, v FROM t", &opts).unwrap();
+            assert_eq!(a.text == b.text, removed, "{ty:?}");
+            assert_eq!(
+                a.assumptions.iter().any(|x| x.contains("is unique in")),
+                removed,
+                "{ty:?}"
+            );
+        }
     }
 
     #[test]

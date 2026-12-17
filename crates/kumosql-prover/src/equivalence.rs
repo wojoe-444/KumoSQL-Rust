@@ -209,9 +209,14 @@ impl ProveOptions {
     /// A proof that uses it is conditional on that key holding in the data.
     ///
     /// ```
-    /// use kumosql_prover::{prove_equivalent, ProveOptions};
+    /// use kumosql_prover::{prove_equivalent, ProveOptions, ProverSchema, TableSchema};
     ///
-    /// let opts = ProveOptions::default().with_unique_key("orders", ["id"]);
+    /// // Dropping DISTINCT over the key also needs the key's declared type.
+    /// let schema = ProverSchema::new()
+    ///     .with_table("orders", TableSchema::default().with_types([("id", "INT64")]));
+    /// let opts = ProveOptions::default()
+    ///     .with_schema(schema)
+    ///     .with_unique_key("orders", ["id"]);
     /// let result = prove_equivalent("SELECT DISTINCT id FROM orders", "SELECT id FROM orders", &opts);
     /// assert!(result.proven());
     /// assert!(result.assumptions.iter().any(|a| a.contains("(id) is unique in orders")));

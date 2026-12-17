@@ -12,7 +12,7 @@ The rewrite registries contribute 17 transformations with open obligations.
 Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 2 exact, 38 partial, 0 absent. A model theorem is not an implementation proof.
 
 Of 249 Lean source files, 133 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 10,049 functions, 462 have individual links and 9,587 have only a family obligation. Of 18,174 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 10,049 functions, 462 have individual links and 9,587 have only a family obligation. Of 18,176 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -45,7 +45,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 547 | 255 | 516 | 0 | 3 | 544 |
 | pipeline | 52 | 1699 | 648 | 2773 | 0 | 12 | 1687 |
 | protocol | 1 | 10 | 4 | 11 | 0 | 0 | 10 |
-| prover | 39 | 926 | 258 | 2893 | 411 | 241 | 685 |
+| prover | 39 | 926 | 258 | 2895 | 411 | 241 | 685 |
 | python | 3 | 38 | 1 | 0 | 0 | 1 | 37 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
