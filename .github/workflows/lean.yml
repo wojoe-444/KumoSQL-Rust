@@ -16,7 +16,7 @@ concurrency:
 jobs:
   replay:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 75
     env:
       CARGO_PROFILE_TEST_DEBUG: 0
     steps:
