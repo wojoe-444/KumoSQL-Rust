@@ -44,7 +44,7 @@ duckdb = ["sql", "dep:kumosql-duckdb"]
 # The offline BigQuery types, settings and caches, with the built-in service-account signer.
 # No HTTP client: requests need a caller-supplied `BqTransport` or the `bigquery` feature.
 bq = ["dep:kumosql-bq", "kumosql-bq/rs256"]
-types = ["sql", "dep:kumosql-types"]
+types = ["sql", "dep:kumosql-types", "kumosql-prover?/types"]
 pipeline = ["facts", "prover", "sql", "types", "dep:kumosql-pipeline"]
 rewrite = ["eval", "pipeline", "prover", "sql", "dep:kumosql-rewrite"]
 analysis = ["duckdb", "eval", "facts", "pipeline", "prover", "sql", "dep:kumosql-analysis"]

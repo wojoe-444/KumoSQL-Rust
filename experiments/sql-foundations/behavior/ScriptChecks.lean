@@ -13,7 +13,11 @@ the modeled Rust check establishes those premises itself:
 * `columns_agree`: a CREATE TABLE AS or CREATE VIEW pair is proven only when
   the written columns agree, names and types; an INSERT pair only when the
   types agree (it writes by position). The check is a parameter, sound on the
-  databases that meet the facts it was given (`ColsSound`).
+  databases that meet the facts it was given (`ColsSound`). Inferring column
+  types needs the `types` feature of kumosql-prover; without it the check
+  accepts fewer pairs, and a column whose type is unknown is refused
+  (`colsSound_mono`, `colsSound_refuse`), so every result below holds for
+  both builds.
 * a CREATE VIEW pair is proven by the inner prover and the column check with
   no declared facts, so the stored definitions agree on every database.
 * `statement_nondeterminism`: an identical pair of statements the prover does
@@ -180,8 +184,9 @@ def ProveSound (sem : Sem V Q S) (fx : Facts ι V Q) (prove : List ι → Q → 
   ∀ fs, SoundUnder sem (AllHold fx fs) (prove fs)
 
 /-- `columns_agree` is sound under the facts it is given (identical queries,
-    the same item over the same sources, the same base column, or equal
-    complete inferred types: the type checker is trusted). -/
+    the same item over the same sources, the same base column, or, with the
+    `types` feature, equal complete inferred types: the type checker is
+    trusted). -/
 def ColsSound (sem : Sem V Q S) (fx : Facts ι V Q) (cols : List ι → Bool → Q → Q → Bool) : Prop :=
   ∀ fs names a b, cols fs names a b = true → ∀ d, AllHold fx fs d → ∀ r s,
     sem.eval a d = some r → sem.eval b d = some s → ColsMatch names r s
@@ -513,9 +518,27 @@ theorem scriptC_sound (cong : Congruent sem) (qcols : QueryCols sem fx prove)
         (by rw [keep_empty]; exact fd) de x y
   · rw [if_pos n] at ok; cases ok
 
+omit [DecidableEq Q] [DecidableEq S] in
+/-- Refusing more stays sound: a column check that accepts only pairs a sound
+    check accepts is sound. Without the `types` feature of kumosql-prover,
+    `columns_agree` drops the inferred-type rule and refuses a column whose
+    type is unknown, so `pairC_sound` and `scriptC_sound` hold for it as for
+    the full check. -/
+theorem colsSound_mono {c c' : List ι → Bool → Q → Q → Bool} (h : ColsSound sem fx c)
+    (le : ∀ fs names a b, c' fs names a b = true → c fs names a b = true) :
+    ColsSound sem fx c' :=
+  fun fs names a b k => h fs names a b (le fs names a b k)
+
+omit [DecidableEq Q] [DecidableEq S] in
+/-- The check that knows no column types and refuses every pair is sound. -/
+theorem colsSound_refuse : ColsSound sem fx (fun _ _ _ _ => false) :=
+  fun _ _ _ _ k => by simp at k
+
 end
 
 #print axioms step_frame
+#print axioms colsSound_mono
+#print axioms colsSound_refuse
 #print axioms view_equiv
 #print axioms pairC_sound
 #print axioms pairsC_sound
