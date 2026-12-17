@@ -27,6 +27,22 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing model"):
             ledger.evidence(self.claims)
 
+    def test_every_obligation_cites_a_model(self):
+        self.assertTrue(all(c["model"] for c in self.claims))
+        self.by_id["readonly.ast"]["model"].clear()
+        with self.assertRaisesRegex(ValueError, "readonly.ast: no Lean model theorem"):
+            ledger.evidence(self.claims)
+
+    def test_misspelled_model_theorem_fails(self):
+        self.by_id["proof.closed"]["model"].append("ClosedProof.no_such_theorem")
+        with self.assertRaisesRegex(ValueError, "missing model result"):
+            ledger.evidence(self.claims)
+
+    def test_progress_refuses_incomplete_coverage(self):
+        stats = dict(lean_own_obligation_level={"partial": 39, "absent": 1})
+        with self.assertRaisesRegex(ValueError, "incomplete Lean model coverage"):
+            ledger.progress({}, self.claims, stats, {}, {}, {}, {})
+
     def test_rule_model_paths_are_confined(self):
         self.assertEqual(ledger.model_path("rules/FilterAggregate"),
                          ledger.HERE.parent / "rule-research/FilterAggregate.lean")
