@@ -338,6 +338,12 @@ class Controls(unittest.TestCase):
         ob["lean"]["level"] = "exact"
         self.assertDetected("VP-03/VP-03.O7: exact correspondence needs a recorded binding")
 
+    def test_absent_obligation_fails_coverage(self) -> None:
+        paths = {p["id"]: p for p in self.copy.inventory["paths"]}
+        ob = paths["VP-08"]["obligations"][0]
+        ob["lean"] = {"level": "absent"}
+        self.assertDetected(f"VP-08/{ob['id']}: no Lean model (absent)")
+
     def test_inherited_obligations_drive_the_level(self) -> None:
         paths = {p["id"]: p for p in self.copy.inventory["paths"]}
         paths["VP-04"]["inherits_obligations_of"] = []

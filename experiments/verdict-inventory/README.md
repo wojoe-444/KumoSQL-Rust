@@ -20,7 +20,7 @@ The first command exits with zero for a match, one for drift and two for an unre
 - An **occurrence** identifies verdict vocabulary by file, enclosing item, source text and token. Following text can distinguish identical lines. Every occurrence must be classified. Predicate-level `Decision::Holds` has a separate count.
 - A **route function** is a pinned item including its signature, or a whole file marked `*`. SHA-256 covers the text after removing comments and collapsing whitespace. This catches changes to inputs and gates even when a success line stays identical. The repository inventory also fingerprints full source files.
 - A **path** describes a public route to success. VP-01 follows dynamic SQLX identity. VP-02 covers closed evaluation. VP-03 and VP-04 cover canonical and predicate proofs. VP-05 through VP-07 cover statement wrappers, identity and script composition. VP-08 and VP-09 cover external backends.
-- An **obligation** states a semantic claim that a path depends on. The path level includes inherited obligations. Partial credit requires a theorem or lemma and an explicit gap. CI refuses every exact label until an implementation correspondence checker exists.
+- An **obligation** states a semantic claim that a path depends on. The path level includes inherited obligations. Partial credit requires a theorem or lemma and an explicit gap. Every obligation must name a Lean model, so `absent` fails the check. CI refuses every exact label until an implementation correspondence checker exists.
 
 ## Trust and limits
 
