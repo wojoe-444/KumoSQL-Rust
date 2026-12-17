@@ -440,11 +440,18 @@
         {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "\"both statements write the same object with the same options; {}\""}
       ],
       "obligations": [
-        {"id": "VP-05.O1", "statement": "Equal headers plus queries with equal result bags give equal effects: the same rows written to the same object with the same options. For CREATE VIEW, the stored definitions stay equivalent on every later database.", "lean": {"level": "absent"}},
-        {"id": "VP-05.O2", "statement": "The written object's schema matches. CREATE TABLE AS and INSERT by position depend on output column types, and on names when compare_names is false, which the inner path does not certify (X-06).", "audit_refs": ["X-06"], "lean": {"level": "absent"}}
+        {"id": "VP-05.O1", "statement": "Equal headers plus queries with equal result bags give equal effects: the same rows written to the same object with the same options. For CREATE VIEW, the stored definitions stay equivalent on every later database.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "shell_sound"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "pair_sound"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "view_needs_universal"}
+        ], "gap": "Models statement_pair with the header as (kind, target, options) and an abstract inner prover. Equal headers with an inner proof give equivalent database effects when the semantics is congruent (bag rows, transparent views), output columns agree and, for CREATE VIEW, the inner proof holds on every database. view_needs_universal shows the last premise is needed: a proof valid only under declared facts stores views that differ later. Rust does not check it. Option semantics, the parser and header extraction are not modeled."}},
+        {"id": "VP-05.O2", "statement": "The written object's schema matches. CREATE TABLE AS and INSERT by position depend on output column types, and on names when compare_names is false, which the inner path does not certify (X-06).", "audit_refs": ["X-06"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "shell_sound"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "types_matter"}
+        ], "gap": "shell_sound needs the ColsAgree premise, that proven pairs agree on output names and types. types_matter shows it is needed: a sound bag-only proof of two CREATE TABLE AS statements that differ in a column type writes different tables. Rust does not compare the types, so the obligation is shown necessary, not discharged."}}
       ],
       "high_risk_boundaries": ["Output types are not compared outside VP-02. A CREATE TABLE AS that differs only in a column's type could be proven equivalent (by inspection, not run).", "With compare_names=false (not the default), CREATE TABLE AS pairs with different column names rest on the inner proof alone."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "The level describes the composition step only. The inner path's own level applies in addition."
     },
     {
@@ -460,11 +467,19 @@
         {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "let mut out = EquivalenceResult::unknown(\"the statements are identical\");"}
       ],
       "obligations": [
-        {"id": "VP-06.O1", "statement": "Identical statements have identical effects on identical states. This requires the statement to be deterministic, but no nondeterminism gate runs on this path (contrast R-GATE-04 on the query paths).", "audit_refs": ["R-GATE-04"], "lean": {"level": "absent"}},
-        {"id": "VP-06.O2", "statement": "When the statements contain masked SQLX expressions, equal sentinels compile to equal SQL. VP-01 records this as an assumption. This path records nothing.", "audit_refs": ["R-GATE-01"], "lean": {"level": "absent"}}
+        {"id": "VP-06.O1", "statement": "Identical statements have identical effects on identical states. This requires the statement to be deterministic, but no nondeterminism gate runs on this path (contrast R-GATE-04 on the query paths).", "audit_refs": ["R-GATE-04"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "identical_sound"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "identical_records_nothing"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "volatile_identical"}
+        ], "gap": "Identical opaque statements give equal outcomes only under RunRespects (deterministic execution that respects equivalent states). identical_records_nothing shows the pair records no assumption, and volatile_identical shows an identical volatile statement proven with different outcomes. No gate checks determinism on this path."}},
+        {"id": "VP-06.O2", "statement": "When the statements contain masked SQLX expressions, equal sentinels compile to equal SQL. VP-01 records this as an assumption. This path records nothing.", "audit_refs": ["R-GATE-01"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "masked_identical"},
+          {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "masked_contexts"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "identical_records_nothing"}
+        ], "gap": "Equal masked statements whose reference maps agree on their sentinels restore to the same text and compile to the same SQL under one compile function in one context. masked_contexts shows that different compilation contexts break this. The pair records nothing, so the assumption VP-01 records is missing here. The Dataform compiler and the agreement of the reference maps are trusted."}}
       ],
       "high_risk_boundaries": ["By inspection, not run: two identical volatile statements (for example UPDATE t SET x = RAND()) are proven with no assumption, although two identical volatile queries are refused by the gate.", "By inspection, not run: identical non-query statements in a masked SQLX script are proven without the 'masked Dataform expression' assumption that VP-01 records."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "Syntactic equality of the parsed AST only."
     },
     {
@@ -482,13 +497,26 @@
         {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "out.proof_method = Some(\"statement by statement\".into());"}
       ],
       "obligations": [
-        {"id": "VP-07.O1", "statement": "Pairwise equivalence in order gives script equivalence: by induction, each pair starts from the same state when every earlier pair had the same effect.", "lean": {"level": "absent"}},
-        {"id": "VP-07.O2", "statement": "The declared facts each statement's proof uses still hold in the state that earlier statements of the same script produced. Every statement is proved against the same ProveOptions schema.", "audit_refs": ["F-03"], "lean": {"level": "absent"}},
-        {"id": "VP-07.O3", "statement": "Equal SQLX non-SQL blocks give equal compiled behavior.", "lean": {"level": "absent"}},
-        {"id": "VP-07.O4", "statement": "Script-local function definitions and every occurrence resolve consistently under the case-sensitive call comparison.", "lean": {"level": "absent"}}
+        {"id": "VP-07.O1", "statement": "Pairwise equivalence in order gives script equivalence: by induction, each pair starts from the same state when every earlier pair had the same effect.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "script_ok"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "script_sound"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "pair_sound"}
+        ], "gap": "script_ok characterizes the verdict as a nonempty, equal-length script with every pair proven in order. script_sound proves equal script outcomes by induction under the pair premises (congruence, deterministic opaque statements, agreeing columns, universal view proofs) and preserved facts. Deduplication of premises, diagnostics, Input::pair and the single-query branch are not modeled."}},
+        {"id": "VP-07.O2", "statement": "The declared facts each statement's proof uses still hold in the state that earlier statements of the same script produced. Every statement is proved against the same ProveOptions schema.", "audit_refs": ["F-03"], "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "script_sound"},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "facts_invalidated"}
+        ], "gap": "script_sound takes as a premise that every statement preserves the declared facts (Preserves). facts_invalidated shows it is needed: an identical INSERT breaks a unique key that the next statement's DISTINCT proof uses, and the proven scripts write different bags. Rust does not check fact preservation."}},
+        {"id": "VP-07.O3", "statement": "Equal SQLX non-SQL blocks give equal compiled behavior.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "action_sound"},
+          {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "masked_contexts"}
+        ], "gap": "Models a Dataform action as pre operations, a shell with the query and post operations, all compiled from equal non-SQL blocks by one compile function. Equal blocks and an inner proof give equal outcomes under the script premises. The compiler is a parameter, and masked_contexts shows that different compilation contexts break the claim."}},
+        {"id": "VP-07.O4", "statement": "Script-local function definitions and every occurrence resolve consistently under the case-sensitive call comparison.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "calls_consistent"},
+          {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "folded_unsafe"}
+        ], "gap": "When script_routine_calls_match succeeds and every script-local routine is created in the scripts, each statement pair resolves the same script-local callees, for any resolver that keys local routines by the case-folded name. folded_unsafe shows a case-folded comparison would accept scripts whose calls resolve differently. Name resolution and the parser are trusted."}}
       ],
       "high_risk_boundaries": ["A statement that changes a table can invalidate a unique key or NOT NULL fact that a later statement's proof uses. The composition does not check this.", "Statement results (bare SELECTs in a script) are compared as bags. Which result a caller observes is not modeled."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "Composition step only. Each statement's own path level applies in addition."
     },
     {
@@ -507,12 +535,22 @@
       ],
       "audit_refs": ["R-BACK-01", "R-BACK-02", "F-10", "F-13"],
       "obligations": [
-        {"id": "VP-08.O1", "statement": "The translation to Calcite SQL keeps BigQuery bag semantics for everything it does not refuse.", "lean": {"level": "absent"}},
-        {"id": "VP-08.O2", "statement": "SQLSolver is sound for bag equivalence on that input, and the empty-wrapper controls detect inputs it cannot read.", "lean": {"level": "absent"}},
-        {"id": "VP-08.O3", "statement": "Untyped columns can be treated as INT without changing the verdict.", "lean": {"level": "absent"}}
+        {"id": "VP-08.O1", "statement": "The translation to Calcite SQL keeps BigQuery bag semantics for everything it does not refuse.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "flat_injective"},
+          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "flatten_clash"}
+        ], "gap": "Only the table renaming of the Calcite translation is modeled: when flat_tables accepts a schema, flattened names are injective and every renamed reference reads its table. flatten_clash shows the clash check is needed. The parser, printer, render_calcite, casts and SQLSolver's reading of Calcite SQL are trusted."}},
+        {"id": "VP-08.O2", "statement": "SQLSolver is sound for bag equivalence on that input, and the empty-wrapper controls detect inputs it cannot read.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "controls_sound"},
+          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "controls_needed"},
+          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "sqlsolver_only"}
+        ], "gap": "SQLSolver's soundness on input it can read is a premise. Given that, and that it fails open on unreadable input, an EQ answer with both empty-wrapper controls non-EQ means it read both queries and they are equivalent. controls_needed shows a blind solver passes without the controls. sqlsolver_only shows a success carries exactly the SQLSolver assumptions, so the check_inputs assumptions are not carried."}},
+        {"id": "VP-08.O3", "statement": "Untyped columns can be treated as INT without changing the verdict.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "int_transfer"},
+          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "nan_breaks"}
+        ], "gap": "For a generic query fragment (scan, projection, equality and null filters, products), bag equivalence over INT gives bag equivalence over any type that embeds injectively into INT. Ordering, arithmetic, casts and comparisons are not covered. nan_breaks shows FLOAT64 NaN is a counterexample, so the transfer fails for floats."}}
       ],
       "high_risk_boundaries": ["Trusts an external Java program and its bundled Z3, installed by the caller.", "NaN, collation, ignore_row_order and compare_names are not inputs (F-10).", "The tie, routine and stable-call assumptions from check_inputs are not carried into the result's assumption list (by inspection)."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "Opt-in external library backend. Runtime and translation are trusted."
     },
     {
@@ -531,12 +569,26 @@
       ],
       "audit_refs": ["R-BACK-03", "F-10"],
       "obligations": [
-        {"id": "VP-09.O1", "statement": "The SMT-LIB encoding is faithful for the fragment: three-valued logic as (is-null, value) pairs, INT64 overflow checks, and opaque sorts for untyped columns.", "lean": {"level": "absent"}},
-        {"id": "VP-09.O2", "statement": "Keeping every row combination alike and computing the same output row implies bag equality for the same FROM tables in the same order.", "lean": {"level": "absent"}},
-        {"id": "VP-09.O3", "statement": "Z3's unsat answers are correct, and the sanity controls detect a broken run.", "lean": {"level": "absent"}}
+        {"id": "VP-09.O1", "statement": "The SMT-LIB encoding is faithful for the fragment: three-valued logic as (is-null, value) pairs, INT64 overflow checks, and opaque sorts for untyped columns.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "int_faithful"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "bool_faithful"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "sameOut_iff"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "row_faithful"}
+        ], "gap": "Models INT64 columns and literals, +, -, *, negation, comparisons, IS NULL, AND, OR and NOT as (is-null, value) pairs with the overflow flags, against checked three-valued evaluation, including lazy short circuit. CASE, IF, IN, BETWEEN, COALESCE, division, strings, opaque sorts, several ON conditions and the textual SMT-LIB output are not modeled."}},
+        {"id": "VP-09.O2", "statement": "Keeping every row combination alike and computing the same output row implies bag equality for the same FROM tables in the same order.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "same_results"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "tables_matter"}
+        ], "gap": "For one SELECT over the same row combinations in the same order, per-row agreement on errors, kept rows and output gives the same bag or both errors. tables_matter shows different FROM combinations break this. Producing the combinations from FROM, joins and ON is not modeled."}},
+        {"id": "VP-09.O3", "statement": "Z3's unsat answers are correct, and the sanity controls detect a broken run.", "lean": {"level": "partial", "refs": [
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "decision_sound"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "constant_refused"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "vacuous_refused"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "control_refused"},
+          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "z3_sound"}
+        ], "gap": "Z3's answers are a premise (Correct). The decision rule is proven sound under it, and constant, vacuous, unknown and control-satisfiable runs are refused. read_verdicts parsing, the z3 executable and the correspondence of the emitted SMT-LIB to the model are trusted."}}
       ],
       "high_risk_boundaries": ["Z3_ASSUMPTION_STRINGS asserts that no column carries a COLLATE, which the schema cannot express (F-10).", "Trusts the caller's z3 executable."],
-      "lean_path_level": "absent",
+      "lean_path_level": "partial",
       "limits": "Library-only."
     }
   ],

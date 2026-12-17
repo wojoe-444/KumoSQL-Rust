@@ -5,11 +5,11 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 10,044 function sites in 397 source files, including 3,856 with explicit public visibility. It also records 2,336 enum variants, 201 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 15 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 29 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 225 Lean source files, 134 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 233 Lean source files, 134 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 10,044 functions, 462 have individual links and 9,582 have only a family obligation. Of 18,170 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
@@ -631,8 +631,9 @@ The Rust checker recomputes the claim independently of search but shares lowerin
 
 Rechecking group and DISTINCT certificates preserves the supported layout and value domain.
 
-Rust independently rechecks the supplied certificate against SQL and schema. Lowering and the checker itself remain unverified.
+Rust independently rechecks the supplied certificate against SQL and schema. Lowering and the checker itself remain unverified. The model shows grouping by the key equals DISTINCT as a bag and that a replayed record certifies only its own column.
 
+- **Model theorems** `GroupDistinct.group_eq_distinct`, `GroupDistinct.replay_sound`, `GroupDistinct.column_matters`
 - **Certificate controls** `group_distinct_rechecks_every_field_in_both_directions`
 
 ### proof.resolve
@@ -655,24 +656,27 @@ Partition coverage, output keys, functional dependencies and stable calls are cl
 
 Equal statement shells and equivalent queries compose in the same evolving script environment.
 
-Rust identifies headers, routine dependencies, state effects and opaque identical statements.
+Rust identifies headers, routine dependencies, state effects and opaque identical statements. The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. They show composition is sound only under congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, which Rust does not check; negative controls show each of these is needed.
 
+- **Model theorems** `ScriptComposition.pair_ok`, `ScriptComposition.identical_records_nothing`, `ScriptComposition.shell_sound`, `ScriptComposition.identical_sound`, `ScriptComposition.pair_sound`, `ScriptComposition.script_ok`, `ScriptComposition.script_sound`, `ScriptComposition.action_sound`, `ScriptComposition.facts_invalidated`, `ScriptComposition.types_matter`, `ScriptComposition.view_needs_universal`, `ScriptComposition.volatile_identical`, `ScriptRoutines.calls_consistent`, `ScriptRoutines.folded_unsafe`, `ScriptRoutines.masked_identical`, `ScriptRoutines.masked_contexts`
 - **Open prerequisites** `parser.script`, `proof.predicates`, `proof.closed`, `proof.identity`
 
 ### proof.search
 
 Counterexamples satisfy the declared constraints. A conditional success requires a sound proof under all reported conditions.
 
-Generation, shrinking, oracle comparison and condition minimization are trusted. Bounded search cannot establish equivalence.
+Generation, shrinking, oracle comparison and condition minimization are trusted. Bounded search cannot establish equivalence. The models cover the reporting logic over an abstract evaluator: found and shrunk counterexamples refute, greedy minimization keeps a proof and is minimal only for monotone provers, and the oracle never proves.
 
+- **Model theorems** `SearchProof.found_sound`, `SearchProof.refutes`, `SearchProof.shrink_needs_facts`, `SearchProof.greedy_proves`, `SearchProof.minimized`, `SearchProof.minimal_needs_monotone`, `SearchProof.conditional_sound`, `SearchProof.oracle_no_proof`
 - **Open prerequisites** `proof.predicates`, `eval.query`
 
 ### proof.difference
 
 Reported difference regions have the claimed relationship to the original two queries.
 
-Reconstruction, range classification and verification scope are supplied by Rust.
+Reconstruction, range classification and verification scope are supplied by Rust. The models cover the predicate algebra over an abstract three-valued row evaluator; SQL parsing, the SMT check behind verifies and real join semantics remain trusted.
 
+- **Model theorems** `DifferenceProof.verifies_iff`, `DifferenceProof.surface_sound`, `DifferenceProof.exact_witness`, `DifferenceProof.xor_surface`, `DifferenceProof.missing_row`, `DifferenceProof.join_surface`
 - **Open prerequisites** `proof.predicates`
 
 ### proof.lift
@@ -687,16 +691,18 @@ Freshness, correlation classification and the re-canonicalization test are trust
 
 Every successful external or fallback route preserves the requested equivalence mode and premises.
 
-Fragment admission, translation, solver semantics and result parsing remain trusted.
+Fragment admission, translation, solver semantics and result parsing remain trusted. The models cover backend routing, SQLSolver control logic, flat-name injectivity, the untyped-as-INT transfer for an equality/null fragment, and the Z3 encoding of a simplified INT64 fragment with its decision rule; the solvers' answers are premises.
 
+- **Model theorems** `ExternalBackends.z3_only`, `ExternalBackends.algebraic_native`, `ExternalBackends.sqlsolver_only`, `ExternalBackends.auto_route`, `ExternalBackends.controls_sound`, `ExternalBackends.controls_needed`, `ExternalBackends.flat_injective`, `ExternalBackends.int_transfer`, `ExternalBackends.nan_breaks`, `Z3Encoding.int_faithful`, `Z3Encoding.bool_faithful`, `Z3Encoding.same_results`, `Z3Encoding.decision_sound`, `Z3Encoding.control_refused`, `Z3Encoding.z3_sound`
 - **Open prerequisites** `proof.input`, `proof.resolve`
 
 ### proof.consumer
 
 Schema construction, retries and consumers preserve scope and surface every assumption behind a success.
 
-Model identity, schema provenance, derived table merging and policy selection are supplied by Rust.
+Model identity, schema provenance, derived table merging and policy selection are supplied by Rust. The models cover how the MCP retry, model reuse and pipeline fact folding keep scope and assumptions; schemas, statuses and proofs are abstract.
 
+- **Model theorems** `ConsumerProof.mcp_scope`, `ConsumerProof.mcp_refutation_marked`, `ConsumerProof.reuse_scope`, `ConsumerProof.facts_partition`, `ConsumerProof.denied_withholds`
 - **Open prerequisites** `proof.authorize`
 
 ### rewrite.sqlfluff
