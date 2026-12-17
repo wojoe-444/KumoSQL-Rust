@@ -9,7 +9,7 @@ The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 di
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 232 Lean source files, 134 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 239 Lean source files, 133 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 10,044 functions, 462 have individual links and 9,582 have only a family obligation. Of 18,170 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
@@ -486,8 +486,9 @@ Lean assumes allocated keys, classified literal tables and valid matches. Rust c
 
 Restoration of diagnostics, premises and tokens preserves source identity and quoting.
 
-Separate substitution paths may conflate literal and generated text. The central restoration proof does not cover them.
+The model restores piecewise: printed text is literal text, sentinels and backtick-quoted sentinels. It proves that restoring a masked or requoted body gives the original, that restore_equivalence restores every field alike and fingerprints the restored queries, and that token restoration drops zero-width tokens with their roles and respells kept tokens from source. That Rust's sequential replacement acts piecewise is a premise, supported by refusing sentinels already present. A sentinel collision is shown to conflate text. The Offsets model covers the coordinate map. Separate substitution paths may conflate literal and generated text; neither model covers them, nor SMT text or the compiled replacement.
 
+- **Model theorems** `SqlxMetadata.lookup_names`, `SqlxMetadata.restore_mask`, `SqlxMetadata.restore_quoted`, `SqlxMetadata.restore_requoted`, `SqlxMetadata.restore_fields`, `SqlxMetadata.restore_tokens`, `Offsets.origin`, `Offsets.monotone`, `Offsets.after`, `Offsets.tail_exact`, `Offsets.span_bounded`, `Offsets.gap_exact`, `Offsets.inside`, `Offsets.sentinel`
 - **Open prerequisites** `sqlx.pair`
 
 ### readonly.ast
@@ -709,8 +710,9 @@ Model identity, schema provenance, derived table merging and policy selection ar
 
 Each proposed source edit preserves bindings, output order and multiplicity under the supplied schemas and keys. Skip unresolved edits and restore surviving literal SQLX calls.
 
-The caller supplies complete ordered schemas and true unique keys. Rust resolves scopes, checks comparison direction and ordinal mapping, and splices source ranges. Applied codes report edits without issuing equivalence verdicts.
+The model proves that splicing refuses overlap and applies sorted edits back to front, that the rule loop keeps the query parseable and reports a sublist of the rules with no codes for an unchanged query, that a part's codes are reported only when its restored text differs and never for computed interpolations, that removing an unused LEFT JOIN on a unique key keeps left rows and multiplicity, and that ST09's comparison flip preserves three-valued results. The caller supplies complete ordered schemas and true unique keys. Parsing, scope resolution, ordinal mapping, the rules' candidate texts and SQLX masking and restoration remain trusted. Applied codes report edits without issuing equivalence verdicts.
 
+- **Model theorems** `SqlfluffFix.chain_le`, `SqlfluffFix.applyRev_eq`, `SqlfluffFix.splice_spec`, `SqlfluffFix.splice_overlap`, `SqlfluffFix.loop_spec`, `SqlfluffFix.fixPart_spec`, `SqlfluffFix.at_most_one`, `SqlfluffFix.unused_join`, `SqlfluffFix.flip_cmp`
 - **Open prerequisites** `rewrite.rules`
 
 ### rewrite.rules
@@ -754,7 +756,9 @@ Development-only stronger gate. Production does not run this recheck. The model 
 
 The generated query counts each overlapping unordered pair of well-formed half-open periods once per entity and reports malformed rows separately.
 
-Endpoint ordering, NULL policy, duplicate identity, SQL emission and aggregate counts need verification.
+The model evaluates the query shape (ordered CASE classification, Kleene comparisons, a join that keeps TRUE pairs, DIV(pairs - versions, 2)) over a bag of rows with integer bounds. It proves that an entity is reported with count n exactly when n is its positive number of overlapping unordered pairs of well-formed half-open versions, that malformed rows are grouped and counted separately by status, and that the report is empty exactly when every row is well formed and no two versions of an entity share an instant. Emitted SQL text, BigQuery evaluation, incomparable values such as NaN, identifier validation and typed table lookups remain trusted. Examples are finite controls.
+
+- **Model theorems** `PeriodOverlap.valid_facts`, `PeriodOverlap.before_true`, `PeriodOverlap.overlap_iff`, `PeriodOverlap.self_overlap`, `PeriodOverlap.overlaps_comm`, `PeriodOverlap.empty_not_self`, `PeriodOverlap.same_entity_iff`, `PeriodOverlap.pairs_eq`, `PeriodOverlap.unordered_zero_iff`, `PeriodOverlap.mem_dedup`, `PeriodOverlap.countEq_pos`, `PeriodOverlap.mem_groupCount`, `PeriodOverlap.joined_eq`, `PeriodOverlap.pair_count`, `PeriodOverlap.overlap_reported`, `PeriodOverlap.malformed_reported`, `PeriodOverlap.empty_iff`
 
 ### checks.reconciliation
 
@@ -768,36 +772,43 @@ Lean models evaluated rows over exact integers. The generated SQL, key matching,
 
 Report exactly the in-scope children whose parent match count lies outside the specified inclusive bounds, preserving counts and requested row identity.
 
-Predicate scope, NULL matching, grouping, reference evaluation and emitted SQL correspondence are open. Small instance tests are finite.
+The model evaluates the grouped LEFT JOIN and CASE over bags of projected key tuples with Kleene `=` and two-valued IS NOT DISTINCT FROM. It proves that each child joins at most one parent group, that the joined count and reason equal the reference count and reason, that per-row output equals the modeled reference `evaluate`, and that grouped output counts exactly the matching in-scope children. Scope predicates are applied alike on both sides by assumption. That the modeled reference matches Rust's `evaluate`, column projection, repeated key columns, side validation, emitted SQL text and BigQuery type coercion remain trusted. Examples are finite controls.
+
+- **Model theorems** `RelationalChecks.agree_iff`, `RelationalChecks.countEq_filter`, `RelationalChecks.filter_unique`, `RelationalChecks.groups_nodup`, `RelationalChecks.groups_len`, `RelationalChecks.matched_groups`, `RelationalChecks.joined_count`, `RelationalChecks.null_arm`, `RelationalChecks.allows_zero`, `RelationalChecks.reason_core`, `RelationalChecks.reason_agrees`, `RelationalChecks.identity_exact`, `RelationalChecks.grouped_exact`, `RelationalChecks.null_key`
 
 ### checks.disjoint
 
 Report exactly the shared in-scope key tuples with the correct multiplicities on both sides.
 
-Predicate scope, NULL matching, grouping, reference evaluation and emitted SQL correspondence are open. Small instance tests are finite.
+The model evaluates the JOIN of the two grouped sides over bags of projected key tuples and proves that it reports each shared in-scope key tuple once with both sides' multiplicities, and nothing when no tuple is shared. NULL keys are shared only under null-safe matching. Scope predicates are applied alike on both sides by assumption. Column projection, fact round trips, side validation, emitted SQL text and BigQuery type coercion remain trusted. Examples are finite controls.
+
+- **Model theorems** `RelationalChecks.agree_iff`, `RelationalChecks.countEq_filter`, `RelationalChecks.groups_nodup`, `RelationalChecks.groups_len`, `RelationalChecks.matched_groups`, `RelationalChecks.null_key`, `RelationalChecks.filterMap_ext`, `RelationalChecks.inScope_len`, `RelationalChecks.disjoint_mem`, `RelationalChecks.disjoint_once`, `RelationalChecks.disjoint_empty_iff`
 
 ### contracts.withdrawal
 
 The two runs differ only in the selected contract. A pair is changed only when its verdict moves the way an added premise explains, and a traceable gained proof cites that contract. Summaries, report lines and errors carry no SQL, literal or premise.
 
-Prover verdicts, timeouts and premise texts, attribution by exact premise match and the monotonicity of verdicts in admitted premises come from Rust. A changed verdict is not evidence that data meets the contract.
+The model keeps the prover and bridge abstract, so both runs share policy, context and options by construction. It proves that comparison refuses exactly when validation does and that validation sees only pair names and sizes; that `changed` holds only when both runs finished, no other fact moved and the verdict rose, with a gained proof citing the contract unless untraceable; that nothing is changed when disabling the label leaves the bridge facts unchanged; and that report lines depend only on redacted fields. Prover verdicts, timeouts and premise texts, attribution by exact premise match, the monotonicity of verdicts in admitted premises and the byte and control-character tests come from Rust. A changed verdict is not evidence that data meets the contract.
 
+- **Model theorems** `ContractWithdrawal.changed_iff`, `ContractWithdrawal.changed_direction`, `ContractWithdrawal.changed_cites`, `ContractWithdrawal.unchanged_iff`, `ContractWithdrawal.cites_true`, `ContractWithdrawal.refused_iff`, `ContractWithdrawal.validate_redacted`, `ContractWithdrawal.outcome_names`, `ContractWithdrawal.same_inputs`, `ContractWithdrawal.excluded_iff`, `ContractWithdrawal.changed_sound`, `ContractWithdrawal.lines_redacted`, `ContractWithdrawal.lines_ignore_results`
 - **Open prerequisites** `proof.facts`, `proof.authorize`
 
 ### facade.query
 
 The Rust facade preserves query source, analysis scope and SQLX interpolation identity and publishes only authorized optimizations.
 
-Cache identity, schema conversion, combined report coherence, formatting and rewrite dispatch remain open.
+The model keeps section splitting, masking, parsing, formatting, restoration and the rewrite pipeline abstract. It proves that every analysis of a query sees its source text and creation context, that caching never changes a result, that `analyze` is the report of `query`, that `format` keeps SQLX blocks and refuses computed interpolations, and that `optimize` publishes a change only when the pipeline's verification admits it. Engine correctness, schema conversion, OnceLock behaviour and the compiled dispatch remain trusted.
 
+- **Model theorems** `FacadeQuery.query_coherent`, `FacadeQuery.cached_eq`, `FacadeQuery.cached_twice`, `FacadeQuery.analyze_scope`, `FacadeQuery.formatParts_spec`, `FacadeQuery.format_spec`, `FacadeQuery.format_refuses_computed`, `FacadeQuery.optimize_sound`, `FacadeQuery.published_evidence`, `FacadeQuery.planner_only_refused`, `RewriteEvidence.changed`
 - **Open prerequisites** `sqlx.restore`, `rewrite.gate`
 
 ### sqlx.convert
 
 Conversion preserves action order, scopes references to prior targets, keeps model identities unique and refuses unsafe or ambiguous outputs atomically.
 
-Decoding, statement spans, DDL recognition, destination normalization, generated names, dependency ordering, SQLX escaping and host dispatch remain open. Conversion warnings and output require review.
+The model starts after decoding and statement classification. It proves that conversion is atomic, emits one file per action in order with each file depending on the previous one, that erasing inserted refs restores the query and every ref names an available or earlier model target, and that generated names avoid every declared model and each other, so output identities are unique. Lower-casing, the allowed target characters and the generated base name are premises. Decoding, statement spans, DDL recognition, table-position detection, destination normalization, config rendering, SQLX escaping and host dispatch remain open. Conversion warnings and output require review.
 
+- **Model theorems** `SqlxConvert.references_restore`, `SqlxConvert.references_avail`, `SqlxConvert.le_maxLen`, `SqlxConvert.pad_free`, `SqlxConvert.pad_shape`, `SqlxConvert.atomic`, `SqlxConvert.emit_length`, `SqlxConvert.emit_order`, `SqlxConvert.refs_scoped`, `SqlxConvert.generated_name`, `SqlxConvert.strip_underscores`, `SqlxConvert.checkTargets_spec`, `SqlxConvert.generated_distinct`, `SqlxConvert.generated_not_declared`, `SqlxConvert.emit_targets`, `SqlxConvert.mem_targets`, `SqlxConvert.identity_generated`, `SqlxConvert.targets_unique`, `SqlxConvert.convert_unique`
 - **Open prerequisites** `sqlx.sections`
 
 ### facts.union
