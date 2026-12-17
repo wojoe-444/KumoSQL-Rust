@@ -381,12 +381,24 @@ def model_path(module):
     return HERE.parent / roots[prefix] / (name + ".lean")
 
 
-def model_index(claims, vi):
+def require_theorem(key, ref):
+    module, _, theorem = ref.partition(".")
+    path = model_path(module)
+    require(re.fullmatch(r"\w+", theorem) and path.is_file() and
+            re.search(rf"^(?:theorem|lemma)\s+{re.escape(theorem)}(?=\s|:)", read(path), re.M),
+            f"{key}: missing model result {ref}")
+
+
+def model_index(claims, vi, rules):
     modules = {relative(path): [] for path in sorted(HERE.parent.rglob("*.lean"))}
     for c in claims:
         for ref in c["model"]:
             module, theorem = ref.split(".")
             modules[relative(model_path(module))].append(dict(theorem=theorem, obligation=c["id"]))
+    for key, rule in rules.items():
+        for ref in rule.get("model", []):
+            module, theorem = ref.split(".")
+            modules[relative(model_path(module))].append(dict(theorem=theorem, rule=key))
     for route in vi["paths"]:
         for ob in route["obligations"]:
             for ref in ob["lean"].get("refs", []):
@@ -500,10 +512,7 @@ def evidence(claims):
                     and len(set(c[field])) == len(c[field]), f"{key}: invalid {field}")
         require(c["implementation"] == [], f"{key}: no verified implementation binding registered")
         for ref in c["model"]:
-            module, theorem = ref.split(".")
-            path = model_path(module)
-            require(re.search(rf"^(?:theorem|lemma)\s+{re.escape(theorem)}(?=\s|:)", read(path), re.M),
-                    f"{key}: missing model result {ref}")
+            require_theorem(key, ref)
         for stage in c["replay"]:
             require(stage in stages & called, f"{key}: disconnected replay {stage}")
         require(("schema_registry" in c["replay"]) == (key == "proof.schema"),
@@ -578,8 +587,18 @@ def audited_rules(paths, links, claims):
             f"semantic rule mappings changed: {sorted(rules.keys() ^ links.keys())}")
     require((refs.keys() | routes.keys()) <= rules.keys(), "unknown rule in verdict ledger")
     for key, link in links.items():
-        require(set(link) == {"entry", "obligation"} and link["entry"] and
-                link["obligation"] in claims, f"{key}: invalid semantic rule mapping")
+        semantic = key.startswith("R-")
+        require(set(link) == {"entry", "obligation"} | ({"model"} if semantic else set()) and
+                link["entry"] and link["obligation"] in claims, f"{key}: invalid semantic rule mapping")
+        if semantic:
+            # A semantic rule needs its own Lean theorems: one that states the
+            # rule's transformation or check, plus negative controls.
+            model = link["model"]
+            require(isinstance(model, list) and model, f"{key}: no Lean rule theorem")
+            require(all(isinstance(r, str) for r in model) and len(set(model)) == len(model),
+                    f"{key}: invalid rule model")
+            for ref in model:
+                require_theorem(key, ref)
         rules[key].update(link)
     return rules
 
@@ -637,7 +656,6 @@ def inventory():
     vi = verdict.load(VERDICTS / "inventory.json")
     problems, stats = verdict.check(ROOT, vi)
     require(not problems, "\n".join(problems))
-    models = model_index(claims, vi)
     routes = data["verdict_routes"]
     require(routes.get("VP-02") == "proof.closed", "closed route misassigned")
     require(routes.get("VP-01") == "proof.identity", "dynamic identity route misassigned")
@@ -688,6 +706,7 @@ def inventory():
                 attach(name, pid, "verdict_routes")
                 attach(name, routes[pid])
     rules = audited_rules(vi["paths"], json.loads(read(HERE / "rules.json")), ids)
+    models = model_index(claims, vi, rules)
     for key, rule in rules.items():
         for name in rule["entry"]:
             attach(name, key, "rules")
@@ -758,6 +777,9 @@ def progress(totals, claims, stats, rules, registry, families, models):
         f"cite a model theorem. Verdict obligations: {levels.get('exact', 0)} exact, "
         f"{levels.get('partial', 0)} partial, {levels.get('absent', 0)} absent. "
         "A model theorem is not an implementation proof.",
+        f"Rules with Lean theorems: {sum(bool(r.get('model')) for r in semantic)}/{len(semantic)} "
+        "semantic rules cite theorems that state the rule, with negative controls for dropped "
+        "conditions. Historical review items need none.",
         "",
         f"Of {len(models)} Lean source files, {sum(not refs for refs in models.values())} have no "
         "direct theorem link in either ledger. Some are supporting modules. Inspect the exported "
@@ -799,6 +821,15 @@ def progress(totals, claims, stats, rules, registry, families, models):
                   "Translated entries have a checked Lean projection with a trusted translator. "
                   "No compiled Rust correspondence is claimed. "
                   "See [obligations.json](obligations.json) for Rust entry points and prerequisite edges.", ""])
+    lines.extend(["## Semantic rule models", "",
+                  "Each semantic rule of the [rule audit](../../docs/prover-rule-audit.md) and the Lean "
+                  "theorems that model it. The models are trusted translations of the Rust rule.", "",
+                  "| Rule | Obligation | Model theorems |", "| --- | --- | --- |"])
+    for key, r in rules.items():
+        if r["category"] == "rule":
+            lines.append(f"| {key} | {r['obligation']} | " +
+                         ", ".join(f"\x60{x}\x60" for x in r.get("model", [])) + " |")
+    lines.extend(["", "## Obligation details", ""])
     for c in claims:
         lines.extend([f"### {c['id']}", "", c["rule"], "", c["trust"], ""])
         for key, label in [("reviewed_dispatch", "Open operation rules"),
