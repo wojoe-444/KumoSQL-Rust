@@ -104,3 +104,52 @@ fn expired_dynamic_identity_cannot_prove_or_authorize() {
     assert!(!deadline::hit());
     assert!(prove_equivalent(TEMPLATE, TEMPLATE, &ProveOptions::default()).proven());
 }
+
+/// Identical statements the prover does not read as queries (VP-06) take the same
+/// compilation premise as a dynamic query when they hold a masked SQLX expression.
+#[test]
+fn masked_identical_statements_disclose_the_compile_premise() {
+    use kumosql_prover::prove_statements;
+
+    let masked = [
+        "DELETE FROM t WHERE x > ${dataform.projectConfig.vars.min}",
+        "UPDATE t SET a = 1 ${when(incremental(), \"WHERE x > 1\")}",
+        "INSERT INTO t (a) VALUES (${dataform.projectConfig.vars.min})",
+        "SET @@query_label = ${constants.label}",
+        "DELETE FROM t WHERE x > 1; DELETE FROM t WHERE x > ${constants.min}",
+    ];
+    for sql in masked {
+        let options = ProveOptions::default();
+        let result = prove_statements(sql, sql, &options);
+        assert!(result.proven(), "{sql}: {result:?}");
+        assert!(
+            result.assumptions.iter().any(|a| a == PREMISE),
+            "{sql}: {:?}",
+            result.assumptions
+        );
+        assert!(result
+            .diagnostics
+            .iter()
+            .any(|d| d == "masked SQLX expression"));
+        let report = assess(sql, sql, &result, &options);
+        assert_eq!(report.outcome, ProofOutcome::Conditional, "{sql}");
+        for authorized_facts in [false, true] {
+            for accept_error_scope in [false, true] {
+                let policy = AdmissionPolicy {
+                    authorized_facts,
+                    accept_error_scope,
+                };
+                assert!(!decide(&report, &policy).permitted, "{sql}");
+            }
+        }
+    }
+    // A static reference resolves through the reference map, so it needs no compile premise.
+    for sql in [
+        "DELETE FROM t WHERE x > 1",
+        "DELETE FROM t WHERE x IN (SELECT x FROM ${ref(\"u\")})",
+    ] {
+        let result = prove_statements(sql, sql, &ProveOptions::default());
+        assert!(result.proven(), "{sql}: {result:?}");
+        assert!(!result.assumptions.iter().any(|a| a == PREMISE), "{sql}");
+    }
+}

@@ -206,6 +206,18 @@ The compilation premise is absent from every modeled registry, including schemas
 
 The projection starts from prepared inputs, parser results and supplied side analyses. It assumes correct AST equality, effective options, input validation, output inference and primitive operations. The admission proof derives selection of the plain registry for every dynamic success, even for an arbitrary restored registry. It assumes assessment of the same prepared pair, report and options. The direct SMT API, statement wrappers and external backends have separate obligations.
 
+## Scripts and statement pairs
+
+The [script extractor](src/admission/script.rs) matches `prove_statements`, `statement_pair`, `script_routine_calls_match`, `EquivalenceResult::proven` and `Function::upper_name` token for token and translates only their guards: script length, emptiness, the routine check and the single-statement case; header equality, the fact-free view test, statement identity, the nondeterminism blockers and the dynamic disclosure; and the emptiness test, membership test and final comparison of the routine check. The [generated model](../sql-foundations/behavior/RustScript.lean) keeps successful verdicts and their assumptions. The parser, statement dispatch, `prove_parsed`, `columns_agree`, `statement_nondeterminism`, `written`, `restrict` and restoration are parameters.
+
+[ScriptProof](../sql-foundations/behavior/ScriptProof.lean) proves three things over this projection:
+
+- `routines_sound` (VP-07.O4): when the routine check passes, each statement pair reaches the same script-local functions in the same order, for any resolver that reaches a script function only through a folded name the scripts create.
+- `script_sound` (VP-07.O1): a successful script check composes sound pair verdicts into equivalent script runs. A run is sequential and stops at the first error. Each pair is sound from a state that meets the facts it was given, and those facts survive the earlier statements (VP-07.O2).
+- `pair_discloses`, `script_discloses` and `masked_refused` (VP-06.O2): identical statements in a dynamic SQLX file used to be proven without the compilation premise that the dynamic query route records. [A regression test](../../crates/kumosql-prover/tests/dynamic_identity.rs) reproduced this for DELETE, UPDATE, INSERT ... VALUES, SET and a two-statement script. `statement_pair` now records the premise. Every successful pair and script of a dynamic file carries it, and no admission policy accepts it.
+
+The verdict ledger marks VP-07.O1 and VP-07.O4 `exact` with source-projection bindings. Pair soundness, fact survival and BigQuery name resolution are named premises. VP-06.O2 stays partial, because Dataform compilation is disclosed rather than proven.
+
 ## Volatility and dynamic success
 
 The [volatility projection](src/admission/volatility.rs) checks the scanner callbacks, the call classifier, the construction of hard and tie-dependent diagnostics and the control flow of `nondeterminism_with_keys`. It extracts the seven relevant name lists and the guards for sampling, arrays, inner limits, windows, unordered outer limits and the tie policy. The [generated model](../sql-foundations/behavior/RustVolatility.lean) retains whether the blocker vector is nonempty and the ordered assumption list. It omits blocker text and multiplicity.
@@ -345,6 +357,7 @@ The first command regenerates all projections in memory and compares them with t
 - Four disclosure mutations reverse the ordering witness, suppress the shared time or routine premise or change the session function name.
 - Nine volatility mutations remove fresh key generation, overlap approximation and stable calls, change approximation spelling, reverse sampling, skip array, inner LIMIT, window or unordered LIMIT checks, or reverse the tie policy.
 - Seven dynamic identity mutations change arity or name rejection, invert the blocker or structural test, broaden arithmetic disclosure, reverse query equality or replace the compilation premise with a registered NaN assumption.
+- Six script mutations compare unequal routine calls, invert the routine emptiness or membership test, accept scripts of different lengths, invert the dynamic disclosure or replace the compilation premise with a registered NaN assumption. Dropping a write or the disclosure must fail during extraction.
 - Eight read mutations reverse recursive visibility, ignore qualification, compare case sensitively, count only local reads, double increments, reverse target or multiplicity tests or overwrite an existing dynamic flag.
 - Eleven result mutations change null handling, row width, schema fallback, token filtering, completion defaults, row order, the limit boundary, either polling time check or parameter, billed count precedence or the cache default.
 - Twelve bounded-query mutations change the status or error key test, count parsing or precedence, planning success, statement type, estimate comparison, option limits, dry-run or legacy flags, or the billed cap. Removing local validation must fail during extraction.

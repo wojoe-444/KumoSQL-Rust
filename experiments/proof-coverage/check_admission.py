@@ -35,6 +35,7 @@ READ_TREE = BEHAVIOR / "RustReadTree.lean"
 READS = BEHAVIOR / "RustReads.lean"
 VOLATILITY = BEHAVIOR / "RustVolatility.lean"
 IDENTITY = BEHAVIOR / "RustIdentity.lean"
+SCRIPT = BEHAVIOR / "RustScript.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
@@ -51,7 +52,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             WAREHOUSE_LEX: "--warehouse", BOUNDED: "--bounded", PAGES: "--pages",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
-            CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline"}
+            CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
+            SCRIPT: "--script"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -169,6 +171,7 @@ def challenge(lean, compiled):
     challenge_read_tree(lean, compiled)
     challenge_substitution(lean, compiled)
     challenge_identity(lean, compiled)
+    challenge_script(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
 
@@ -217,6 +220,25 @@ def challenge_identity(lean, compiled):
     ], BEHAVIOR / "IdentityProof.lean", IDENTITY)
     print("Dynamic identity controls rejected seven translated mutations")
 
+
+def challenge_script(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (EQUIVALENCE, AST)}
+    verify_mutations(lean, compiled, sources, [
+        (EQUIVALENCE, "calls(a) == calls(b)", "calls(a) != calls(b)", "routines_agree"),
+        (EQUIVALENCE, "if created.is_empty() {", "if !created.is_empty() {", "routines_agree"),
+        (EQUIVALENCE, "if created.contains(&f.upper_name()) {",
+         "if !created.contains(&f.upper_name()) {", "localCalls_agree"),
+        (EQUIVALENCE, "if ls.len() != rs.len() {", "if ls.len() == rs.len() {", "script_sound"),
+        (EQUIVALENCE, "if dynamic {\n                        // As for a dynamic query",
+         "if !dynamic {\n                        // As for a dynamic query", "pair_discloses"),
+        (EQUIVALENCE, "a masked Dataform expression compiles to the same deterministic SQL on both sides",
+         "FLOAT64 values are never NaN", "premise_eq"),
+    ], BEHAVIOR / "ScriptProof.lean", SCRIPT)
+    for old in ("        writes.extend(crate::statement_premises::written(b));\n",
+                "out.assumptions.push(MASKED_PREMISE.into());"):
+        verify_mutations(lean, compiled, sources, [(EQUIVALENCE, old, "", None)],
+                         BEHAVIOR / "ScriptProof.lean", SCRIPT, "unsupported Rust in")
+    print("Script controls rejected six translated mutations and two unsupported bypasses")
 
 def challenge_substitution(lean, compiled):
     sql = "crates/kumosql-sql/src/sqlx.rs"

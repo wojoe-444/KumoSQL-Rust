@@ -156,6 +156,9 @@ gives the same type. Otherwise the pair is `Unknown`. A view's queries are
 proven without the declared facts, because later reads can see data where
 those facts fail. Identical statements that the prover does not read must
 pass the nondeterminism gate. A `CALL` relies on the routine assumption.
+When the SQLX source holds a masked expression that is not a resolved table
+reference, an identical statement also records the masked-expression
+compilation premise, as an identical dynamic query does.
 In a script, a statement's proof ignores declared facts about relations that
 earlier statements might write. Facts are matched by base name. After a
 `CALL`, `EXECUTE IMMEDIATE` or unmodeled statement, no facts are used. Facts
