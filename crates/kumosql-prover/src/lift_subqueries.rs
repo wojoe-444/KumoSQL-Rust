@@ -269,7 +269,11 @@ fn lift_text(sql: &str, offset: usize) -> LiftResult {
     result
 }
 
-/// The lifted statement reads the same as the original (when the canonicalizer can tell).
+/// A cross-check of a lift, which can only refuse it: the canonicalizer inlines the new CTEs back
+/// before comparing, so equal texts rule out a new name capturing a read but cannot reveal a
+/// subquery that reads an enclosing scope, and a side the canonicalizer refuses is accepted.
+/// The lift is sound because of the structural conditions `Lifter` checks (fresh names, no read
+/// of an enclosing select, a sibling or a nested CTE), not because of this check.
 fn verified(
     before: &Statement,
     after: &Statement,
@@ -318,6 +322,13 @@ fn statement_query(s: &mut Statement) -> Option<&mut Query> {
 
 struct Lifter<'d> {
     used: HashSet<String>,
+    /// Every identifier and alias the statement spells: the new name of an unaliased subquery
+    /// becomes a range variable of its select, so it must not capture any of them.
+    spelled: HashSet<String>,
+    /// The outermost scope (an index into `enclosing`) that a qualified name read since the last
+    /// reset binds to, and the qualifiers no scope binds.
+    min_scope: usize,
+    unbound: HashSet<String>,
     pending: Vec<Cte>,
     lifted: usize,
     diags: &'d mut Vec<LiftDiagnostic>,
@@ -357,6 +368,32 @@ fn names_in(q: &Query) -> HashSet<String> {
     n.0
 }
 
+/// Every identifier, qualifier and alias a query spells, lower-cased.
+fn spelled_in(q: &Query) -> HashSet<String> {
+    struct Spelled(HashSet<String>);
+    impl Visitor for Spelled {
+        fn visit_expr(&mut self, e: &Expr) {
+            match e {
+                Expr::Identifier(id) => {
+                    self.0.insert(id.value.to_lowercase());
+                }
+                Expr::CompoundIdentifier(parts) => {
+                    self.0.extend(parts.iter().map(|p| p.value.to_lowercase()));
+                }
+                _ => {}
+            }
+        }
+        fn visit_table_factor(&mut self, f: &TableFactor) {
+            if let Some(a) = f.alias() {
+                self.0.insert(a.value.to_lowercase());
+            }
+        }
+    }
+    let mut n = Spelled(names_in(q));
+    walk_query(q, &mut n);
+    n.0
+}
+
 fn lift_query(root: &mut Query, diags: &mut Vec<LiftDiagnostic>) -> usize {
     if root.is_pipe() {
         diags.push(diag("pipe_syntax", "pipe syntax queries are not lifted"));
@@ -371,6 +408,9 @@ fn lift_query(root: &mut Query, diags: &mut Vec<LiftDiagnostic>) -> usize {
     }
     let mut lifter = Lifter {
         used: names_in(root),
+        spelled: spelled_in(root),
+        min_scope: usize::MAX,
+        unbound: HashSet::new(),
         pending: Vec::new(),
         lifted: 0,
         diags,
@@ -409,7 +449,10 @@ impl Lifter<'_> {
             .unwrap_or_else(|| "subquery".to_string());
         let mut name = base.clone();
         let mut n = 1;
-        while self.used.contains(&name) || kumosql_sql::token::is_reserved_keyword(&name) {
+        while self.used.contains(&name)
+            || (alias.is_none() && self.spelled.contains(&name))
+            || kumosql_sql::token::is_reserved_keyword(&name)
+        {
             name = format!("{base}_{n}");
             n += 1;
         }
@@ -561,7 +604,24 @@ impl Lifter<'_> {
         }
     }
 
+    /// Note where the qualifier `first` of a name read in the scopes `enclosing` binds: the
+    /// innermost scope whose FROM names it.
+    fn read(&mut self, first: &str, enclosing: &[HashSet<String>]) {
+        let first = first.to_lowercase();
+        match enclosing.iter().rposition(|scope| scope.contains(&first)) {
+            Some(i) => self.min_scope = self.min_scope.min(i),
+            None => {
+                self.unbound.insert(first);
+            }
+        }
+    }
+
     fn exprs(&mut self, e: &mut Expr, enclosing: &[HashSet<String>], nested: &[HashSet<String>]) {
+        crate::util::visit_shallow(e, &mut |x| {
+            if let Expr::CompoundIdentifier(parts) = x {
+                self.read(&parts[0].value, enclosing);
+            }
+        });
         let _ = crate::canonical::expr_queries_mut(e, &mut |q| {
             self.query(q, enclosing, nested);
             Ok(())
@@ -577,7 +637,14 @@ impl Lifter<'_> {
         nested: &[HashSet<String>],
     ) {
         match f {
-            TableFactor::Table { system_time, .. } => {
+            TableFactor::Table {
+                name, system_time, ..
+            } => {
+                // `FROM o.arr` may read the array of a range variable `o`
+                let parts = name.parts();
+                if parts.len() > 1 {
+                    self.read(&parts[0], enclosing);
+                }
                 if let Some(e) = system_time {
                     self.exprs(e, enclosing, nested);
                 }
@@ -647,7 +714,13 @@ impl Lifter<'_> {
                 sample,
             } => {
                 // a derived table does not see its siblings, but must not read them either
+                let saved_scope = std::mem::replace(&mut self.min_scope, usize::MAX);
+                let saved_unbound = std::mem::take(&mut self.unbound);
                 self.query(subquery, outer, nested);
+                let reads_outer = self.min_scope < outer.len();
+                let free = std::mem::replace(&mut self.unbound, saved_unbound);
+                self.min_scope = self.min_scope.min(saved_scope);
+                self.unbound.extend(free.iter().cloned());
                 if sample.is_some() {
                     return;
                 }
@@ -657,7 +730,12 @@ impl Lifter<'_> {
                     .filter(|(k, count)| own.as_deref() != Some(k.as_str()) || **count > 1)
                     .map(|(k, _)| k.clone())
                     .collect();
-                if correlated(subquery, outer, &siblings) {
+                // a qualifier is read where an enclosing select binds it, even when a nested scope
+                // of the subquery binds the same alias elsewhere
+                if reads_outer
+                    || free.iter().any(|n| siblings.contains(n))
+                    || correlated(subquery, outer, &siblings)
+                {
                     self.diags.push(diag(
                         "correlated_subquery",
                         "a FROM subquery reads a relation of an enclosing query and stays in place",
@@ -858,6 +936,53 @@ mod tests {
             names.iter().filter(|n| n.starts_with("s_")).count() == 1,
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn a_correlated_read_hidden_by_an_inner_alias_stays() {
+        // `o.a` reads the enclosing `t AS o`; another scope inside the subquery also binds `o`,
+        // which once hid the read, so the lift moved it where no `o` is in scope
+        for sql in [
+            "SELECT * FROM t AS o WHERE EXISTS (SELECT 1 FROM (SELECT u.k FROM u WHERE u.k = o.a AND EXISTS (SELECT 1 FROM v AS o)) AS d)",
+            "SELECT * FROM t AS s, (SELECT u.k FROM u WHERE u.k = s.a AND EXISTS (SELECT 1 FROM v AS s)) AS d",
+            // the array of an enclosing range variable
+            "SELECT * FROM t AS o WHERE EXISTS (SELECT 1 FROM (SELECT x FROM o.arr AS x) AS d)",
+        ] {
+            let r = lift_subqueries(sql);
+            assert_eq!(r.lifted_subqueries, 0, "{sql}: {r:?}");
+            assert!(!r.success());
+            assert!(r.diagnostics.iter().any(|d| d.code == "correlated_subquery"));
+        }
+        // an inner alias that only shadows an enclosing one is internal to the subquery
+        for sql in [
+            "SELECT o.a FROM t AS o JOIN (SELECT o.id FROM orders AS o) AS agg ON agg.id = o.a",
+            "SELECT * FROM t AS o WHERE EXISTS (SELECT 1 FROM (SELECT o.k FROM u AS o WHERE EXISTS (SELECT 1 FROM v WHERE v.k = o.k)) AS d)",
+        ] {
+            let r = lift_subqueries(sql);
+            assert!(r.success() && r.lifted_subqueries == 1, "{sql}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_an_unaliased_subquery_captures_nothing() {
+        // `FROM (SELECT ...)` becomes `FROM <name>`, a range variable of the select: it must not
+        // be a name the statement already reads (a column, an alias)
+        for sql in [
+            "SELECT subquery FROM t, (SELECT 1 AS x)",
+            "SELECT subquery.a FROM t AS subquery, (SELECT 1 AS x)",
+        ] {
+            let r = lift_subqueries(sql);
+            assert!(r.success(), "{r:?}");
+            let q = kumosql_sql::parse_query(&r.sql).unwrap();
+            let names: Vec<String> = q
+                .with
+                .unwrap()
+                .ctes
+                .iter()
+                .map(|c| c.name.value.clone())
+                .collect();
+            assert_eq!(names, vec!["subquery_1".to_string()], "{sql}");
+        }
     }
 
     #[test]

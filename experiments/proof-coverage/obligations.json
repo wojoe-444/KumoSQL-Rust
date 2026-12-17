@@ -715,7 +715,7 @@
         "prover/smt:static_proof_with"
       ],
       "rule": "Every canonicalization step preserves observations before comparing structures.",
-      "trust": "CanonicalForm proves that a pipeline of steps, each preserving observations under the premises it records, makes equal canonical forms agree wherever the recorded premises hold, and that a merging step breaks this. Individual rewrites are proved on list models: constant propagation, inner join flattening, UNION ALL counts and order, ORDER BY without LIMIT, DISTINCT and GROUP BY, empty aggregates, and the FD rewrites. That each Rust step implements its model, AST identity, declared constraints, column resolution, the normalization trace and the unmodeled rewrites are trusted.",
+      "trust": "CanonicalForm proves that a pipeline of steps, each preserving observations under the premises it records, makes equal canonical forms agree wherever the recorded premises hold, and that a merging step breaks this. Individual rewrites are proved on list models: constant propagation, inner join flattening, UNION ALL counts and order, ORDER BY without LIMIT, DISTINCT and GROUP BY, empty aggregates, and the FD rewrites. RelRewrite proves, under the conditions Rust checks and with negative controls for dropped conditions: merging a plain derived table into the reading select or into a LEFT or INNER join chain (NULL-extended reads of plain columns included), moving a row-wise projection into an ordered LIMIT, removing identity projections, EXISTS selecting 1, soundness of provably_empty with the EXISTS and IN folds (a failing IN operand excluded), and UNION ALL column pruning by droppable_from, errors included. That each Rust step implements its model, AST identity, declared constraints, column resolution, the normalization trace, evaluation errors outside cannot_fail (X-01) and the unmodeled rewrites are trusted.",
       "requires": [
         "proof.input",
         "proof.exact",
@@ -746,7 +746,40 @@
         "FdRewriteProof.drop_determined",
         "FdRewriteProof.drop_counterexample",
         "FdRewriteProof.map_agree",
-        "FdRewriteProof.distinct_by_closure"
+        "FdRewriteProof.distinct_by_closure",
+        "RelRewriteProof.merge",
+        "RelRewriteProof.merge_query",
+        "RelRewriteProof.merge_distinct_counterexample",
+        "RelRewriteProof.merge_limit_counterexample",
+        "RelRewriteProof.merge_window_counterexample",
+        "RelRewriteProof.right_merge",
+        "RelRewriteProof.fill_read",
+        "RelRewriteProof.computed_column_counterexample",
+        "RelRewriteProof.filter_through",
+        "RelRewriteProof.preserved_merge",
+        "RelRewriteProof.right_filter_in_where_counterexample",
+        "RelRewriteProof.limited_projection",
+        "RelRewriteProof.limited_filter_counterexample",
+        "RelRewriteProof.limited_distinct_counterexample",
+        "RelRewriteProof.limited_output_name_counterexample",
+        "RelRewriteProof.identity",
+        "RelRewriteProof.identity_duplicate_counterexample",
+        "RelRewriteProof.identity_order_counterexample",
+        "RelRewriteProof.exists_select_one",
+        "RelRewriteProof.exists_aggregate_counterexample",
+        "RelRewriteProof.provably_empty",
+        "RelRewriteProof.grand_total_counterexample",
+        "RelRewriteProof.grouping_total_counterexample",
+        "RelRewriteProof.except_right_counterexample",
+        "RelRewriteProof.exists_empty",
+        "RelRewriteProof.in_empty",
+        "RelRewriteProof.in_error_counterexample",
+        "RelRewriteProof.prune_branch",
+        "RelRewriteProof.prune_union",
+        "RelRewriteProof.grand_total_prune_counterexample",
+        "RelRewriteProof.group_all_prune_counterexample",
+        "RelRewriteProof.failing_prune_counterexample",
+        "RelRewriteProof.union_distinct_prune_counterexample"
       ],
       "replay": [],
       "certificate": [],
@@ -844,7 +877,7 @@
         "prover/sqlx:schema"
       ],
       "rule": "Only admissible facts on the same physical relation and output scope are used.",
-      "trust": "FactScope proves that a fact surviving row removal holds on an alias's rows when it is admitted and true of its catalog key, the alias resolves to that key and every scope conjunct filters the alias, and that outer joins keep preserved-side and supplied-row facts but not NULL-supplied ones. That admitted facts are true, that a catalog key names the physical relation read, caller declarations, propagation, selection policy, schema rebinding, foreign keys and Rust's textual scope match remain external.",
+      "trust": "FactScope proves that a fact surviving row removal holds on an alias's rows when it is admitted and true of its catalog key, the alias resolves to that key and every scope conjunct filters the alias, and that outer joins keep preserved-side and supplied-row facts but not NULL-supplied ones. ForeignFacts writes NOT NULL, column types, functional dependencies (null-safe and SQL matching) and row conditions as such facts, and proves that an admitted MATCH SIMPLE foreign key turns LEFT JOIN into INNER JOIN under foreign_key_match's conditions (ON only the declared column pairs, each once; the parent alias an unfiltered base read of the resolved parent key; the child alias preserved with declared NOT NULL key columns), with negative controls for a nullable key column, a residual ON filter, mispaired composite columns and another parent table. That admitted facts are true, that a catalog key names the physical relation read, caller declarations, propagation, selection policy, schema rebinding, the join_comparison type guard and Rust's textual scope match remain external.",
       "requires": [
         "sqlx.pair"
       ],
@@ -857,7 +890,19 @@
         "FactsProof.left_mem",
         "FactsProof.preserved_fact",
         "FactsProof.supplied_fact",
-        "FactsProof.null_supplied"
+        "FactsProof.null_supplied",
+        "ForeignKeyProof.holds_child",
+        "ForeignKeyProof.onPairs_perm",
+        "ForeignKeyProof.parent_rows",
+        "ForeignKeyProof.matched",
+        "ForeignKeyProof.left_is_inner",
+        "ForeignKeyProof.left_to_inner",
+        "ForeignKeyProof.nullable_counterexample",
+        "ForeignKeyProof.filtered_parent_counterexample",
+        "ForeignKeyProof.mispaired_counterexample",
+        "ForeignKeyProof.other_parent_counterexample",
+        "ForeignKeyProof.fd_usable",
+        "ForeignKeyProof.fd_matching_counterexample"
       ],
       "replay": [],
       "certificate": [],
@@ -2400,7 +2445,7 @@
         "prover/lift_subqueries:verified"
       ],
       "rule": "Lifting a subquery preserves bindings, multiplicity and correlation under the reported conditions.",
-      "trust": "LiftScope proves that WITH n AS (d) C[n] returns the original when substituting d back gives the original, no inner binding rebinds n and d reads no name bound inside C. Freshness and correlation classification are trusted. The re-canonicalization test compares text only, ignores the canonical premises, and accepts the lift when either side cannot be canonicalized, so those cases rest on lift_eval and the trusted structural checks.",
+      "trust": "LiftScope proves that WITH n AS (d) C[n] returns the original when substituting d back gives the original, no inner binding rebinds n and no enclosing binding supplies a name d reads freely, judged scope by scope (lift_free). The re-canonicalization test (verified) can only refuse a lift: it inlines the new CTE back, which gives the original whenever the substitution does, so it cannot detect a read of an enclosing scope, and it accepts when either side cannot be canonicalized. hidden_counterexample is the defect this exposed: correlated() treated a qualifier as internal when any scope inside the subquery bound that alias, so such lifts reported success; Lifter::read now resolves each qualified read and FROM path against its own scopes, and an unaliased subquery's new name avoids every name the statement spells (collision_counterexample). Soundness rests on these structural checks. That they compute free names and fresh names as modeled, unqualified column reads (which need the schema), parsing, printing, splicing and SQLX masking are trusted.",
       "requires": [
         "proof.canonical"
       ],
@@ -2411,7 +2456,12 @@
         "LiftProof.lift_eval",
         "LiftProof.nested_counterexample",
         "LiftProof.collision_counterexample",
-        "LiftProof.verified_eval"
+        "LiftProof.verified_eval",
+        "LiftProof.free_names",
+        "LiftProof.eval_free",
+        "LiftProof.subst_free",
+        "LiftProof.lift_free",
+        "LiftProof.hidden_counterexample"
       ],
       "replay": [],
       "certificate": [],
