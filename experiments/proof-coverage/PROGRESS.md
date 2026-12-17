@@ -5,11 +5,11 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 10,044 function sites in 397 source files, including 3,856 with explicit public visibility. It also records 2,336 enum variants, 201 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 15 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 26 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Of 232 Lean source files, 133 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 239 Lean source files, 133 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 10,044 functions, 462 have individual links and 9,582 have only a family obligation. Of 18,170 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
@@ -100,8 +100,9 @@ Supplied monotonic clock samples and representability, thread-local state, prope
 
 Every accepted original and simplified query is deterministic in the disclosed scope and has compatible outputs.
 
-Structural-only, output-key reliance, tie safety, volatility and known labels come from Rust. Deadline settlement assumes faithful time observations and scoped execution.
+InputProof models checked_forms over supplied scanner flags, the projected volatility trace, output labels and deadline settlement, and composes VolatilityGate.Clear, TieGate.admitted and ProverTime.parsed_iff: a settled success needs a live deadline and an accepted gate on both compared forms. The window-tie flag is bound to the tie model only by the faithful hypothesis of accepted_deterministic. Scanner flags, site extraction, output_columns, unresolved_label, the array and inner LIMIT reports and FD-rewritten forms come from Rust. Deadline settlement assumes faithful time observations and scoped execution.
 
+- **Model theorems** `InputProof.scan_iff`, `InputProof.accepted_iff`, `InputProof.input_success`, `InputProof.input_fallback`, `InputProof.accepted_deterministic`, `InputProof.accepted_calls`, `InputProof.arity_refuted`, `InputProof.tie_refused`
 - **Open prerequisites** `proof.ties`, `proof.volatility`, `proof.deadline`
 
 ### proof.volatility
@@ -214,8 +215,9 @@ Supplied schemas and rectangular evaluator outputs in the closed domain. Closure
 
 Every canonicalization step preserves observations before comparing structures.
 
-AST identity, declared constraints, column resolution and the normalization trace are trusted.
+CanonicalForm proves that a pipeline of steps, each preserving observations under the premises it records, makes equal canonical forms agree wherever the recorded premises hold, and that a merging step breaks this. Individual rewrites are proved on list models: constant propagation, inner join flattening, UNION ALL counts and order, ORDER BY without LIMIT, DISTINCT and GROUP BY, empty aggregates, and the FD rewrites. That each Rust step implements its model, AST identity, declared constraints, column resolution, the normalization trace and the unmodeled rewrites are trusted.
 
+- **Model theorems** `CanonicalProof.run_preserves`, `CanonicalProof.equal_forms`, `CanonicalProof.case_fold_counterexample`, `CanonicalProof.fix_pinned`, `CanonicalProof.propagate`, `CanonicalProof.coarse_equality_counterexample`, `CanonicalProof.inner_flatten`, `CanonicalProof.union_count`, `CanonicalProof.union_comm`, `CanonicalProof.insert_perm`, `CanonicalProof.order_dropped`, `CanonicalProof.order_limit_counterexample`, `CanonicalProof.distinct_nodup`, `CanonicalProof.distinct_by_key`, `CanonicalProof.distinct_counterexample`, `CanonicalProof.group_is_distinct`, `CanonicalProof.aggregates_over_nothing`, `CanonicalProof.reduction_order`, `CanonicalProof.exact_sum_perm`, `FdRewriteProof.same_classes`, `FdRewriteProof.drop_determined`, `FdRewriteProof.drop_counterexample`, `FdRewriteProof.map_agree`, `FdRewriteProof.distinct_by_closure`
 - **Open prerequisites** `proof.input`, `proof.exact`, `proof.facts`, `proof.resolve`
 
 ### proof.exact
@@ -243,8 +245,9 @@ The translated alignment guard and zip consume supplied masked ASTs, printed tex
 
 Only admissible facts on the same physical relation and output scope are used.
 
-Caller declarations, propagation, selection policy and schema rebinding remain external.
+FactScope proves that a fact surviving row removal holds on an alias's rows when it is admitted and true of its catalog key, the alias resolves to that key and every scope conjunct filters the alias, and that outer joins keep preserved-side and supplied-row facts but not NULL-supplied ones. That admitted facts are true, that a catalog key names the physical relation read, caller declarations, propagation, selection policy, schema rebinding, foreign keys and Rust's textual scope match remain external.
 
+- **Model theorems** `FactsProof.restrict_sublist`, `FactsProof.usable_sound`, `FactsProof.unscoped_counterexample`, `FactsProof.scoped_usable`, `FactsProof.ambiguous_unbound`, `FactsProof.left_mem`, `FactsProof.preserved_fact`, `FactsProof.supplied_fact`, `FactsProof.null_supplied`
 - **Open prerequisites** `sqlx.pair`
 
 ### proof.float
@@ -640,16 +643,18 @@ Rust independently rechecks the supplied certificate against SQL and schema. Low
 
 Name resolution, column expansion and alias substitution preserve ownership and scope.
 
-The separate catalog proof covers dotted key normalization, exact match priority and unique suffix selection for foreign keys. Catalog completeness, alias qualification, CTE shadowing and column ownership in the actual query remain open.
+BoundSchema.resolution covers exact match priority and unique suffix selection of catalog keys. NameScope proves bottom-up CTE inlining over chains of single bindings, that unqualified lookup qualifies a column only with the source SQL binds it to when declared columns are true, and that injective fresh aliases keep ownership. Catalog completeness, qualified names, USING merges, UNNEST values, struct fields, select-list aliases, ordinals and the AST traversal remain open.
 
+- **Model theorems** `ResolveProof.subst_flat`, `ResolveProof.inline_flat`, `ResolveProof.subst_eval`, `ResolveProof.inline_eval`, `ResolveProof.shadow_counterexample`, `ResolveProof.filter_known`, `ResolveProof.sql_empty`, `ResolveProof.sql_some`, `ResolveProof.lookup_sound`, `ResolveProof.unknown_unresolved`, `ResolveProof.fresh_preserves`, `ResolveProof.shared_alias`, `SchemaProof.resolution`
 - **Open prerequisites** `sqlx.pair`
 
 ### proof.ties
 
 Every admitted order-sensitive site is deterministic or has an explicit tie premise.
 
-Partition coverage, output keys, functional dependencies and stable calls are classified by Rust.
+TieGate models a site as its covered columns, read columns, input keys and dependencies, and an admissible arrangement as a permutation sorted by any preorder whose mutual comparisons only relate rows that agree on the cover. Under true keys and dependencies on the site's rows, a judged site is deterministic and an unjudged one is a listed premise. Values are integers with NULL compared null-safely. Rust's extraction of sites, partition and order columns, keys through CTEs, subqueries, joins and QUALIFY, scoped and null-supplied dependency rules, collation and float equality (U-05) remain trusted.
 
+- **Model theorems** `TieProof.step_sound`, `TieProof.closure_sound`, `TieProof.covered_no_tie`, `TieProof.arranged_map`, `TieProof.unique_eq`, `TieProof.determined_site`, `TieProof.harmless_site`, `TieProof.judge_sound`, `TieProof.admitted`, `TieProof.premises_iff`, `TieProof.tie_counterexample`, `TieProof.dependency_not_key`
 - **Open prerequisites** `proof.facts`
 
 ### proof.statements
@@ -680,8 +685,9 @@ Reconstruction, range classification and verification scope are supplied by Rust
 
 Lifting a subquery preserves bindings, multiplicity and correlation under the reported conditions.
 
-Freshness, correlation classification and the re-canonicalization test are trusted.
+LiftScope proves that WITH n AS (d) C[n] returns the original when substituting d back gives the original, no inner binding rebinds n and d reads no name bound inside C. Freshness and correlation classification are trusted. The re-canonicalization test compares text only, ignores the canonical premises, and accepts the lift when either side cannot be canonicalized, so those cases rest on lift_eval and the trusted structural checks.
 
+- **Model theorems** `LiftProof.set_comm`, `LiftProof.eval_agree`, `LiftProof.subst_safe`, `LiftProof.lift_eval`, `LiftProof.nested_counterexample`, `LiftProof.collision_counterexample`, `LiftProof.verified_eval`
 - **Open prerequisites** `proof.canonical`
 
 ### proof.backend
