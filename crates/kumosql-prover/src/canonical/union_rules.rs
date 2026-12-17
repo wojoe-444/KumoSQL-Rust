@@ -119,6 +119,17 @@ fn droppable(e: &Expr) -> bool {
     }
 }
 
+/// A projected expression that can leave branch `b` without changing which rows `b` returns: it
+/// cannot fail, and the branch's row shape does not depend on it. `GROUP BY ALL` groups by the
+/// projected columns that are not aggregates, and an aggregate makes a select without `GROUP BY`
+/// or `HAVING` return one grand-total row (`SELECT 1 AS k, COUNT(*) AS c FROM t` is one row,
+/// `SELECT 1 AS k FROM t` one row per row of `t`), so neither may be dropped there.
+fn droppable_from(b: &Select, e: &Expr) -> bool {
+    droppable(e)
+        && !matches!(b.group_by, Some(GroupBy::All))
+        && (b.group_by.is_some() || b.having.is_some() || !contains_aggregate(e))
+}
+
 /// A call without `DISTINCT`, null treatment, `HAVING`, ordering, limit or window.
 fn is_plain_call(f: &Function) -> bool {
     !f.distinct
@@ -359,7 +370,8 @@ impl Canon<'_> {
             };
             let mut keep: Vec<bool> = (0..names.len())
                 .map(|p| {
-                    read.contains(&names[p]) || !branches.iter().all(|b| droppable(item_expr(b, p)))
+                    read.contains(&names[p])
+                        || !branches.iter().all(|b| droppable_from(b, item_expr(b, p)))
                 })
                 .collect();
             if keep.iter().all(|k| *k) {

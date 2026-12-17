@@ -521,6 +521,33 @@ fn a_union_column_that_may_fail_or_is_read_is_kept() {
 }
 
 #[test]
+fn a_union_column_that_decides_the_rows_of_its_branch_is_kept() {
+    // the only aggregate of an ungrouped branch makes it one row: without it the branch returns
+    // one row per row of w (2 rows against 2 * |w|)
+    let total = "SELECT COUNT(*) FROM (SELECT 1 AS k, COUNT(*) AS c FROM w UNION ALL SELECT 2 AS k, MAX(y) AS c FROM w) AS d";
+    assert!(!proves(
+        total,
+        "SELECT COUNT(*) FROM (SELECT 1 AS k FROM w UNION ALL SELECT 2 AS k FROM w) AS d",
+    ));
+    // GROUP BY ALL groups by the projected columns, so dropping y merges groups
+    let all = "SELECT COUNT(*) FROM (SELECT k, y FROM w GROUP BY ALL UNION ALL SELECT k, y FROM w GROUP BY ALL) AS d";
+    assert!(!fired(all, PRUNE));
+    assert!(!proves(
+        all,
+        "SELECT COUNT(*) FROM (SELECT k FROM w GROUP BY ALL UNION ALL SELECT k FROM w GROUP BY ALL) AS d",
+    ));
+    // an aggregate of a grouped branch, or of a branch that HAVING keeps one row, still goes
+    assert!(proves(
+        "SELECT COUNT(*) FROM (SELECT k, COUNT(*) AS c FROM w GROUP BY k UNION ALL SELECT k, MIN(y) AS c FROM w GROUP BY k) AS d",
+        "SELECT COUNT(*) FROM (SELECT k FROM w GROUP BY k UNION ALL SELECT k FROM w GROUP BY k) AS d",
+    ));
+    assert!(proves(
+        "SELECT COUNT(*) FROM (SELECT 1 AS k, COUNT(*) AS c FROM w HAVING COUNT(*) > 0 UNION ALL SELECT 2 AS k, COUNT(*) AS c FROM w HAVING COUNT(*) > 0) AS d",
+        "SELECT COUNT(*) FROM (SELECT 1 AS k FROM w HAVING COUNT(*) > 0 UNION ALL SELECT 2 AS k FROM w HAVING COUNT(*) > 0) AS d",
+    ));
+}
+
+#[test]
 fn near_misses_of_the_union_pull_up_stay_as_written() {
     let outer = |inner: &str| format!("SELECT d.k, SUM(d.c) FROM ({inner}) AS d GROUP BY d.k");
     // a global SUM of counts over no rows is NULL, a COUNT is 0
