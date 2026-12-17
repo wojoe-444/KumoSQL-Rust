@@ -2285,9 +2285,13 @@
         "prover/plan/certificate/group_distinct:replay"
       ],
       "rule": "Rechecking group and DISTINCT certificates preserves the supported layout and value domain.",
-      "trust": "Rust independently rechecks the supplied certificate against SQL and schema. Lowering and the checker itself remain unverified.",
+      "trust": "Rust independently rechecks the supplied certificate against SQL and schema. Lowering and the checker itself remain unverified. The model shows grouping by the key equals DISTINCT as a bag and that a replayed record certifies only its own column.",
       "requires": [],
-      "model": [],
+      "model": [
+        "GroupDistinct.group_eq_distinct",
+        "GroupDistinct.replay_sound",
+        "GroupDistinct.column_matters"
+      ],
       "replay": [],
       "certificate": [
         "group_distinct_rechecks_every_field_in_both_directions"
@@ -2362,14 +2366,31 @@
         "prover/equivalence:header"
       ],
       "rule": "Equal statement shells and equivalent queries compose in the same evolving script environment.",
-      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements.",
+      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements. The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. They show composition is sound only under congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, which Rust does not check; negative controls show each of these is needed.",
       "requires": [
         "parser.script",
         "proof.predicates",
         "proof.closed",
         "proof.identity"
       ],
-      "model": [],
+      "model": [
+        "ScriptComposition.pair_ok",
+        "ScriptComposition.identical_records_nothing",
+        "ScriptComposition.shell_sound",
+        "ScriptComposition.identical_sound",
+        "ScriptComposition.pair_sound",
+        "ScriptComposition.script_ok",
+        "ScriptComposition.script_sound",
+        "ScriptComposition.action_sound",
+        "ScriptComposition.facts_invalidated",
+        "ScriptComposition.types_matter",
+        "ScriptComposition.view_needs_universal",
+        "ScriptComposition.volatile_identical",
+        "ScriptRoutines.calls_consistent",
+        "ScriptRoutines.folded_unsafe",
+        "ScriptRoutines.masked_identical",
+        "ScriptRoutines.masked_contexts"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []
@@ -2382,12 +2403,21 @@
         "prover/equivalence:consult_oracle"
       ],
       "rule": "Counterexamples satisfy the declared constraints. A conditional success requires a sound proof under all reported conditions.",
-      "trust": "Generation, shrinking, oracle comparison and condition minimization are trusted. Bounded search cannot establish equivalence.",
+      "trust": "Generation, shrinking, oracle comparison and condition minimization are trusted. Bounded search cannot establish equivalence. The models cover the reporting logic over an abstract evaluator: found and shrunk counterexamples refute, greedy minimization keeps a proof and is minimal only for monotone provers, and the oracle never proves.",
       "requires": [
         "proof.predicates",
         "eval.query"
       ],
-      "model": [],
+      "model": [
+        "SearchProof.found_sound",
+        "SearchProof.refutes",
+        "SearchProof.shrink_needs_facts",
+        "SearchProof.greedy_proves",
+        "SearchProof.minimized",
+        "SearchProof.minimal_needs_monotone",
+        "SearchProof.conditional_sound",
+        "SearchProof.oracle_no_proof"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []
@@ -2399,11 +2429,18 @@
         "prover/difference_surface:verifies"
       ],
       "rule": "Reported difference regions have the claimed relationship to the original two queries.",
-      "trust": "Reconstruction, range classification and verification scope are supplied by Rust.",
+      "trust": "Reconstruction, range classification and verification scope are supplied by Rust. The models cover the predicate algebra over an abstract three-valued row evaluator; SQL parsing, the SMT check behind verifies and real join semantics remain trusted.",
       "requires": [
         "proof.predicates"
       ],
-      "model": [],
+      "model": [
+        "DifferenceProof.verifies_iff",
+        "DifferenceProof.surface_sound",
+        "DifferenceProof.exact_witness",
+        "DifferenceProof.xor_surface",
+        "DifferenceProof.missing_row",
+        "DifferenceProof.join_surface"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []
@@ -2440,12 +2477,28 @@
         "prover/z3:prove_equivalent_z3"
       ],
       "rule": "Every successful external or fallback route preserves the requested equivalence mode and premises.",
-      "trust": "Fragment admission, translation, solver semantics and result parsing remain trusted.",
+      "trust": "Fragment admission, translation, solver semantics and result parsing remain trusted. The models cover backend routing, SQLSolver control logic, flat-name injectivity, the untyped-as-INT transfer for an equality/null fragment, and the Z3 encoding of a simplified INT64 fragment with its decision rule; the solvers' answers are premises.",
       "requires": [
         "proof.input",
         "proof.resolve"
       ],
-      "model": [],
+      "model": [
+        "ExternalBackends.z3_only",
+        "ExternalBackends.algebraic_native",
+        "ExternalBackends.sqlsolver_only",
+        "ExternalBackends.auto_route",
+        "ExternalBackends.controls_sound",
+        "ExternalBackends.controls_needed",
+        "ExternalBackends.flat_injective",
+        "ExternalBackends.int_transfer",
+        "ExternalBackends.nan_breaks",
+        "Z3Encoding.int_faithful",
+        "Z3Encoding.bool_faithful",
+        "Z3Encoding.same_results",
+        "Z3Encoding.decision_sound",
+        "Z3Encoding.control_refused",
+        "Z3Encoding.z3_sound"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []
@@ -2458,11 +2511,17 @@
         "analysis/model_reuse:prove"
       ],
       "rule": "Schema construction, retries and consumers preserve scope and surface every assumption behind a success.",
-      "trust": "Model identity, schema provenance, derived table merging and policy selection are supplied by Rust.",
+      "trust": "Model identity, schema provenance, derived table merging and policy selection are supplied by Rust. The models cover how the MCP retry, model reuse and pipeline fact folding keep scope and assumptions; schemas, statuses and proofs are abstract.",
       "requires": [
         "proof.authorize"
       ],
-      "model": [],
+      "model": [
+        "ConsumerProof.mcp_scope",
+        "ConsumerProof.mcp_refutation_marked",
+        "ConsumerProof.reuse_scope",
+        "ConsumerProof.facts_partition",
+        "ConsumerProof.denied_withholds"
+      ],
       "replay": [],
       "certificate": [],
       "implementation": []
