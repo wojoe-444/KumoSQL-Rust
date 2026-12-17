@@ -715,6 +715,27 @@ AST readings are inputs, not checked against Rust.
   projections over an ordered LIMIT, identity projections, EXISTS and
   provably empty subqueries, and UNION ALL column pruning. A negative control
   accompanies each dropped condition.
+* Rule-level models cover the remaining semantic rules of the
+  [prover rule audit](../../../docs/prover-rule-audit.md). Each states the
+  rule under the conditions Rust checks, with a negative control per dropped
+  condition. [GateRuleProof](GateRuleProof.lean) covers one query per side,
+  positional parameters and reserved aliases, and ordered mode with ties
+  (R-GATE-02, R-GATE-03, R-GATE-11).
+  [ResolveRuleProof](ResolveRuleProof.lean) covers `USING`, star expansion,
+  ordinals and select aliases (R-RES-04 to R-RES-06).
+  [ExprRuleProof](ExprRuleProof.lean) covers the expression normalizations
+  (R-EXPR-01 to R-EXPR-07, R-EXPR-09, R-EXPR-10, R-EXPR-12).
+  [JoinRuleProof](JoinRuleProof.lean) covers NULL-rejecting `LEFT` to `INNER`,
+  join removal and the semi and anti joins (R-REL-01, R-REL-03, R-REL-14,
+  R-REL-15). [SetRuleProof](SetRuleProof.lean) covers `GROUP BY` and
+  `DISTINCT`, set operation algebra and the `UNION ALL` aggregate pull-up
+  (R-REL-11, R-REL-13, R-REL-16) and the collation control for R-REL-12.
+  [ArrayRuleProof](ArrayRuleProof.lean) covers `UNNEST` membership and
+  expansion (R-ARRAY-01). [SolverRuleProof](SolverRuleProof.lean) covers the
+  predicate solver's entry points, literal comparison and the search
+  conditions' check queries (R-LOGIC-02, R-LOGIC-04, R-SEARCH-02).
+  [rules.json](../../proof-coverage/rules.json) lists the theorems for every
+  rule.
 
 Related general results cover [SQLX masking and recovery](../../lean-sqlx/),
 [NULL logic, joins and certificates](../../lean-joins/),

@@ -615,6 +615,39 @@ class Controls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "mappings changed"):
             ledger.audited_rules([], links, self.by_id)
 
+    def test_semantic_rule_needs_a_theorem(self):
+        for change in (lambda link: link.pop("model"), lambda link: link["model"].clear()):
+            links = json.loads(ledger.read(ledger.HERE / "rules.json"))
+            change(links["R-EXPR-07"])
+            with self.assertRaisesRegex(ValueError, "R-EXPR-07: (invalid semantic rule mapping|no Lean rule theorem)"):
+                ledger.audited_rules([], links, self.by_id)
+
+    def test_rule_theorem_must_exist(self):
+        for ref in ("ExprRuleProof.no_such_theorem", "ExprRuleProof.Truth", "NoSuchModule.fold_sound",
+                    "rules/../ExprRuleProof.fold_sound", "ExprRuleProof"):
+            links = json.loads(ledger.read(ledger.HERE / "rules.json"))
+            links["R-EXPR-07"]["model"].append(ref)
+            with self.assertRaisesRegex(ValueError, "missing model result|invalid module"):
+                ledger.audited_rules([], links, self.by_id)
+
+    def test_rule_theorems_are_unique(self):
+        links = json.loads(ledger.read(ledger.HERE / "rules.json"))
+        links["R-EXPR-07"]["model"].append(links["R-EXPR-07"]["model"][0])
+        with self.assertRaisesRegex(ValueError, "R-EXPR-07: invalid rule model"):
+            ledger.audited_rules([], links, self.by_id)
+
+    def test_historical_items_take_no_model(self):
+        links = json.loads(ledger.read(ledger.HERE / "rules.json"))
+        links["U-01"]["model"] = ["ExprRuleProof.fold_sound"]
+        with self.assertRaisesRegex(ValueError, "U-01: invalid semantic rule mapping"):
+            ledger.audited_rules([], links, self.by_id)
+
+    def test_every_semantic_rule_has_theorems(self):
+        rules = ledger.audited_rules([], json.loads(ledger.read(ledger.HERE / "rules.json")), self.by_id)
+        semantic = [r for r in rules.values() if r["category"] == "rule"]
+        self.assertEqual(len(semantic), 73)
+        self.assertTrue(all(r["model"] for r in semantic))
+
     def test_reviewed_operation_site_cannot_disappear(self):
         del self.by_id["readonly.lex"]["reviewed_dispatch"]
         with self.assertRaisesRegex(ValueError, "reviewed dispatch sites changed"):
