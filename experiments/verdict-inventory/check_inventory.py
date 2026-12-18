@@ -37,7 +37,9 @@ What it checks:
   `exact` needs a structured source-projection binding (check_binding): a
   regenerated translation of the Rust decision, cited statements over it,
   and every theorem hypothesis bound as an input, a claim or a premise on a
-  named trusted primitive. Prose bindings are refused.
+  named trusted primitive. A binder whose type reads as a proposition cannot
+  be an input, and the hypotheses of the conclusion (`A → B → C`) are bound
+  in order, by their text. Prose bindings are refused.
 
 Test scope: inline #[cfg(test)] modules are skipped to their matching brace;
 a file is skipped only if every `mod` declaration reaching it (#[path]
@@ -439,10 +441,10 @@ BINDER_ROLES = {"input", "claim", "premise"}
 BINDING_CHECKER = "source-projection"
 
 
-def lean_signature(body: str, name: str) -> tuple[list[tuple[str, list[str]]], str] | None:
+def lean_signature(body: str, name: str) -> tuple[list[tuple[str, list[str], str]], str] | None:
     """Binder groups and conclusion of `theorem name`, or None for syntax this reader refuses.
 
-    Each group is (bracket, names). The conclusion runs to the first top-level `:=`.
+    Each group is (bracket, names, type). The conclusion runs to the first top-level `:=`.
     """
     m = re.search(rf"^theorem\s+{re.escape(name)}(?=\s)", body, re.M)
     if not m:
@@ -475,7 +477,7 @@ def lean_signature(body: str, name: str) -> tuple[list[tuple[str, list[str]]], s
             names = inner[:top].split()
             if not names or not all(re.fullmatch(r"[A-Za-z_][\w']*", n) for n in names):
                 return None
-            groups.append((c, names))
+            groups.append((c, names, inner[top + 1:]))
             i = j + 1
         elif c == ":" and body[i + 1:i + 2] != "=":
             depth, j = 0, i + 1
@@ -488,6 +490,43 @@ def lean_signature(body: str, name: str) -> tuple[list[tuple[str, list[str]]], s
             return None
         else:
             return None
+
+
+# A binder type that states something (a relation, a connective or a quantifier) is a
+# hypothesis: it may restrict the claim or rest on a primitive, but it is never an input.
+PROPOSITION = re.compile(r"[=\u2260\u2264\u2265<>\u2208\u2209\u2200\u2203\u2227\u2228\u00ac\u2194]|\b(?:True|False)\b")
+
+
+def conclusion_hypotheses(conclusion: str) -> list[str] | None:
+    """The hypotheses `A`, `B` of a conclusion `A → B → C`, whitespace collapsed.
+
+    Arrows count at bracket depth zero until a part opens with a quantifier, which scopes
+    over the rest. None when an iff at depth zero meets such an arrow (precedence this
+    reader does not resolve).
+    """
+    parts, depth, start, i = [], 0, 0, 0
+    text = conclusion
+    iff = False
+    while i < len(text):
+        ch = text[i]
+        if ch in OPEN:
+            depth += 1
+        elif ch in OPEN.values():
+            depth -= 1
+        elif depth == 0 and ch == "\u2194":
+            iff = True
+        elif depth == 0 and (ch == "\u2192" or text.startswith("->", i)):
+            part = " ".join(text[start:i].split())
+            if part.startswith(("\u2200", "\u2203", "fun ", "\u03bb")):
+                break
+            parts.append(part)
+            i += 1 if ch == "\u2192" else 2
+            start = i
+            continue
+        i += 1
+    if iff and parts:
+        return None
+    return parts
 
 
 def check_binding(root: Path, lean_dir: Path, inventory: dict, pid: str, ob: dict) -> list[str]:
@@ -556,7 +595,8 @@ def check_binding(root: Path, lean_dir: Path, inventory: dict, pid: str, ob: dic
         groups, conclusion = signature
         if not defs & set(re.findall(r"\w+", conclusion)):
             problems.append(f"{where}: {name} states nothing about {lean_file.stem}")
-        names = [n for _, ns in groups for n in ns]
+        names = [n for _, ns, _ in groups for n in ns]
+        types = {n: ty for _, ns, ty in groups for n in ns}
         binders = st.get("binders", {})
         if len(set(names)) != len(names):
             problems.append(f"{where}: {name} repeats a binder name")
@@ -566,8 +606,24 @@ def check_binding(root: Path, lean_dir: Path, inventory: dict, pid: str, ob: dic
                 problems.append(f"{where}: binder {n} of {name} is not bound to the Rust decision")
             elif b["role"] == "premise" and b.get("trust") not in trusted:
                 problems.append(f"{where}: premise {n} of {name} names no trusted primitive")
+            elif b["role"] == "input" and PROPOSITION.search(types[n]):
+                problems.append(f"{where}: binder {n} of {name} is a hypothesis, not an input")
         for n in sorted(set(binders) - set(names)):
             problems.append(f"{where}: {name} has no binder {n}")
+        hypotheses = conclusion_hypotheses(conclusion)
+        bound = st.get("hypotheses", [])
+        if hypotheses is None:
+            problems.append(f"{where}: cannot read the hypotheses of the conclusion of {name}")
+        elif [h.get("text") for h in bound] != hypotheses:
+            problems.append(f"{where}: the conclusion of {name} has hypotheses {hypotheses}, "
+                            f"bound: {[h.get('text') for h in bound]}")
+        for h in bound:
+            if h.get("role") not in {"claim", "premise"} or not str(h.get("meaning", "")).strip():
+                problems.append(f"{where}: hypothesis {h.get('text')!r} of {name} is not bound "
+                                "to the Rust decision")
+            elif h["role"] == "premise" and h.get("trust") not in trusted:
+                problems.append(f"{where}: hypothesis {h.get('text')!r} of {name} names no "
+                                "trusted primitive")
     return problems
 
 

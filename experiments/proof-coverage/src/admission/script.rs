@@ -39,6 +39,39 @@ fn guards<'a>(file: &'a File, name: &str) -> Result<Vec<&'a Expr>> {
 
 /// Pin a function: its body must equal `expected` with the slots filled
 /// from the source itself.
+/// The pinned `header()` of `equivalence.rs`. rustfmt would wrap an arm of it in a block,
+/// which changes its tokens.
+#[rustfmt::skip]
+fn header_template() -> syn::ItemFn {
+    syn::parse_quote!(
+        fn header(statement: &Statement) -> Option<(Statement, Query)> {
+            let placeholder = || {
+                Box::new(Query::from_select(Select::new(vec![SelectItem::expr(
+                    Expr::Literal(Literal::int(1)),
+                    None,
+                )])))
+            };
+            let mut s = statement.clone();
+            let q = match &mut s {
+                Statement::CreateTable(c) => {
+                    let q = c.query.take()?;
+                    c.query = Some(placeholder());
+                    *q
+                }
+                Statement::CreateView(c) => std::mem::replace(&mut c.query, placeholder())
+                    .as_ref()
+                    .clone(),
+                Statement::Insert(i) => match &mut i.source {
+                    InsertSource::Query(q) => std::mem::replace(q, placeholder()).as_ref().clone(),
+                    InsertSource::Values(_) => return None,
+                },
+                _ => return None,
+            };
+            Some((s, q))
+        }
+    )
+}
+
 fn pin(file: &File, owner: &str, expected: syn::ItemFn) -> Result<()> {
     let name = expected.sig.ident.to_string();
     let body = function(file, owner, &name, &text(&expected.sig))?;
@@ -137,6 +170,39 @@ pub fn run() -> Result<()> {
             }
         ),
     )?;
+    // Dotted names keep their spelling: a quoted part holding dots is split, nothing is folded.
+    pin(
+        &ast,
+        "ObjectName",
+        syn::parse_quote!(
+            fn dotted(&self) -> String {
+                self.parts().join(".")
+            }
+        ),
+    )?;
+    pin(
+        &ast,
+        "ObjectName",
+        syn::parse_quote!(
+            fn parts(&self) -> Vec<String> {
+                let mut parts = Vec::new();
+                for ident in &self.0 {
+                    if ident.quoted && ident.value.contains('.') {
+                        parts.extend(
+                            ident
+                                .value
+                                .split('.')
+                                .filter(|p| !p.is_empty())
+                                .map(str::to_string),
+                        );
+                    } else {
+                        parts.push(ident.value.clone());
+                    }
+                }
+                parts
+            }
+        ),
+    )?;
     pin(
         &equivalence,
         "EquivalenceResult",
@@ -147,6 +213,8 @@ pub fn run() -> Result<()> {
         ),
     )?;
 
+    // `header()`: the statement with its query replaced by `SELECT 1` (the dispatch primitive).
+    pin(&equivalence, "", header_template())?;
     let routine = guards(&equivalence, "script_routine_calls_match")?;
     let [empty, _, contains] = routine.as_slice() else {
         return Err("unsupported Rust in script_routine_calls_match control flow".into());
@@ -402,7 +470,9 @@ pub fn run() -> Result<()> {
                     let restricted = opts
                         .schema
                         .as_ref()
-                        .map(|schema| crate::statement_premises::restrict(schema, &writes))
+                        .map(|schema| {
+                            crate::statement_premises::restrict(schema, &left.aliased_writes(&writes))
+                        })
                         .filter(|restricted| Some(restricted) != opts.schema.as_ref());
                     let pair_opts = restricted.map(|schema| ProveOptions {
                         schema: Some(schema),

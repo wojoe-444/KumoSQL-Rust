@@ -363,6 +363,41 @@ class Controls(unittest.TestCase):
                           "    (identity s q first ps n v).status")
         self.assertDetected("VP-01/VP-01.O3: binder late of identity_iff is not bound")
 
+    def test_hypothesis_in_the_conclusion_fails_exact(self) -> None:
+        """An antecedent of the conclusion is a hypothesis too: it cannot hide there."""
+        self.copy.replace("experiments/sql-foundations/behavior/DeadlineProof.lean",
+                          "    (first_le : first ≤ n) (order : ∀ t ∈ readsAll ps, t ≤ n) :\n"
+                          "    (identity s q first ps n v).status",
+                          "    (first_le : first ≤ n) (order : ∀ t ∈ readsAll ps, t ≤ n) :\n"
+                          "    n = 0 → ((identity s q first ps n v).status")
+        self.copy.replace("experiments/sql-foundations/behavior/DeadlineProof.lean",
+                          "= k ↔ Live s q n ∧ v.status = k := by\n  rw [← parser_iff s q (.direct",
+                          "= k ↔ Live s q n ∧ v.status = k) := by\n  rw [← parser_iff s q (.direct")
+        self.assertDetected("VP-01/VP-01.O3: the conclusion of identity_iff has hypotheses ['n = 0']")
+        # An arrow that meets an iff at depth zero is not read at all: it fails too.
+        self.copy.replace("experiments/sql-foundations/behavior/DeadlineProof.lean",
+                          "    n = 0 → ((identity s q first ps n v).status",
+                          "    n = 0 → (identity s q first ps n v).status")
+        self.copy.replace("experiments/sql-foundations/behavior/DeadlineProof.lean",
+                          "= k ↔ Live s q n ∧ v.status = k) := by\n  rw [← parser_iff s q (.direct",
+                          "= k ↔ Live s q n ∧ v.status = k := by\n  rw [← parser_iff s q (.direct")
+        self.assertDetected("VP-01/VP-01.O3: cannot read the hypotheses of the conclusion of identity_iff")
+
+    def test_bound_hypothesis_text_is_pinned(self) -> None:
+        hyp = self.binding("VP-07.O4")["statements"][1]["hypotheses"][0]
+        self.assertEqual(hyp["text"], "RustScript.routinesMatch l r = true")
+        hyp["text"] = "RustScript.routinesMatch r l = true"
+        self.assertDetected("VP-07/VP-07.O4: the conclusion of routines_sound has hypotheses")
+
+    def test_bound_hypothesis_needs_a_role(self) -> None:
+        self.binding("VP-07.O4")["statements"][1]["hypotheses"][0]["role"] = "input"
+        self.assertDetected("hypothesis 'RustScript.routinesMatch l r = true' of routines_sound is not bound")
+
+    def test_proposition_is_not_an_input(self) -> None:
+        self.binding("VP-01.O3")["statements"][0]["binders"]["start"] = {
+            "role": "input", "meaning": "The installation reading."}
+        self.assertDetected("binder start of identity_iff is a hypothesis, not an input")
+
     def test_premise_needs_a_trusted_primitive(self) -> None:
         self.binding("VP-01.O3")["statements"][0]["binders"]["start"]["trust"] = "reviewed"
         self.assertDetected("premise start of identity_iff names no trusted primitive")

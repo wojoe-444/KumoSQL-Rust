@@ -248,6 +248,9 @@ def challenge_script(lean, compiled):
         (EQUIVALENCE, "if created.contains(&f.upper_name()) {",
          "if !created.contains(&f.upper_name()) {", "localCalls_agree"),
         (EQUIVALENCE, "if ls.len() != rs.len() {", "if ls.len() == rs.len() {", "script_sound"),
+        (EQUIVALENCE, "if !script_routine_calls_match(&ls, &rs) {",
+         "if script_routine_calls_match(&ls, &rs) {", "script_routines"),
+        (EQUIVALENCE, "if ls.len() == 1 {", "if true {", "script_sound"),
         (EQUIVALENCE, "if dynamic {\n                        // As for a dynamic query",
          "if !dynamic {\n                        // As for a dynamic query", "pair_discloses"),
         (EQUIVALENCE, "a masked Dataform expression compiles to the same deterministic SQL on both sides",
@@ -257,13 +260,22 @@ def challenge_script(lean, compiled):
         (EQUIVALENCE, "let inner_opts = if view && opts.schema.is_some() {",
          "let inner_opts = if view && opts.schema.is_none() {", "header_sound"),
         (EQUIVALENCE, "if !blockers.is_empty() {", "if blockers.is_empty() {", "header_sound"),
+        (EQUIVALENCE, "if lh != rh {", "if lh == rh {", "header_sound"),
     ], BEHAVIOR / "HeaderProof.lean", SCRIPT)
-    for old in ("        writes.extend(crate::statement_premises::written(b));\n",
-                "out.assumptions.push(MASKED_PREMISE.into());",
-                "                inner.assumptions.extend(premises);\n"):
-        verify_mutations(lean, compiled, sources, [(EQUIVALENCE, old, "", None)],
+    placeholder = "            let q = c.query.take()?;\n            c.query = Some(placeholder());\n"
+    dotted = "    pub fn dotted(&self) -> String {\n        self.parts().join(\".\")\n"
+    for path, old, new in (
+        (EQUIVALENCE, "        writes.extend(crate::statement_premises::written(b));\n", ""),
+        (EQUIVALENCE, "out.assumptions.push(MASKED_PREMISE.into());", ""),
+        (EQUIVALENCE, "                inner.assumptions.extend(premises);\n", ""),
+        # the header must keep the statement's options (dispatch primitive)
+        (EQUIVALENCE, placeholder, placeholder + "            c.options.clear();\n"),
+        # routine names are compared as spelled (folded_unsafe)
+        (AST, dotted, dotted.replace('join(\".\")', 'join(\".\").to_lowercase()')),
+    ):
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)],
                          BEHAVIOR / "ScriptProof.lean", SCRIPT, "unsupported Rust in")
-    print("Script controls rejected eight translated mutations and three unsupported bypasses")
+    print("Script controls rejected eleven translated mutations and five unsupported bypasses")
 
 def challenge_canonical(lean, compiled):
     sources = {SMT: (ROOT / SMT).read_text(encoding="utf-8")}
@@ -272,13 +284,21 @@ def challenge_canonical(lean, compiled):
          "if lc.text == rc.text || lc.query == rc.query {", "canonical_sound"),
         (SMT, "(l.order_by.is_empty() || r.order_by.is_empty())",
          "(l.order_by.is_empty() && r.order_by.is_empty())", "canonical_sound"),
+        # Rust's == on queries ignores identifier quoting: the text keeps such forms apart
+        (SMT, "if lc.text == rc.text && lc.query == rc.query {",
+         "if lc.text != rc.text && lc.query == rc.query {", "canonical_sound"),
     ], BEHAVIOR / "CanonicalRoute.lean", CANONICAL_EXIT)
-    verify_mutations(lean, compiled, sources, [(SMT, "assumptions.extend(proof.assumptions);", "", None)],
-                     BEHAVIOR / "CanonicalRoute.lean", CANONICAL_EXIT, "unsupported Rust in")
-    print("Canonical exit controls rejected two translated mutations and one unsupported bypass")
+    for old, new in (("assumptions.extend(proof.assumptions);", ""),
+                     # both passes must compare l with r
+                     ("let plain = static_proof_with(l, r, schema, opts, false);",
+                      "let plain = static_proof_with(l, l, schema, opts, false);")):
+        verify_mutations(lean, compiled, sources, [(SMT, old, new, None)],
+                         BEHAVIOR / "CanonicalRoute.lean", CANONICAL_EXIT, "unsupported Rust in")
+    print("Canonical exit controls rejected three translated mutations and two unsupported bypasses")
 
 def challenge_fd_rewrite(lean, compiled):
-    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (FD_REWRITE_SRC, SCHEMA)}
+    sources = {name: (ROOT / name).read_text(encoding="utf-8")
+               for name in (FD_REWRITE_SRC, SCHEMA, VOLATILE)}
     route = BEHAVIOR / "FdRewriteRoute.lean"
     mutations = [
         (FD_REWRITE_SRC, "if kept.len() == 1 {\n                // never a GROUP BY",
@@ -302,6 +322,14 @@ def challenge_fd_rewrite(lean, compiled):
          "canonicalCall_some"),
         (FD_REWRITE_SRC, "if !closure.contains(&el) {", "if closure.contains(&el) {",
          "canonicalCall_some"),
+        (FD_REWRITE_SRC, "KeyComparison::Exact(p) | KeyComparison::Assumed(p) => premises.push(p),",
+         "KeyComparison::Exact(p) => premises.push(p),\n                KeyComparison::Assumed(p) => {}",
+         "exactComparison_mem"),
+        # MAX must be defined on the stand-in's type
+        (FD_REWRITE_SRC, '    "BYTES",\n];', '    "BYTES",\n    "GEOGRAPHY",\n];',
+         "representative_max_defined"),
+        (FD_REWRITE_SRC, '(Representative::Auto, _) => Ok("ANY_VALUE"),',
+         '(Representative::Auto, _) => Ok("MAX"),', "representative_max_defined"),
     ]
     verify_mutations(lean, compiled, sources, mutations, route, FD_REWRITE)
     bypasses = [
@@ -313,8 +341,12 @@ def challenge_fd_rewrite(lean, compiled):
     for old in bypasses:
         verify_mutations(lean, compiled, sources, [(FD_REWRITE_SRC, old, "", None)], route,
                          FD_REWRITE, "unsupported Rust in")
+    # a window call counted as an aggregate would let MIN(b) OVER () be read as MAX(b) OVER ()
+    verify_mutations(lean, compiled, sources, [
+        (VOLATILE, "    f.over.is_none() && is_aggregate_name(&f.upper_name())",
+         "    is_aggregate_name(&f.upper_name())", None)], route, FD_REWRITE, "unsupported Rust in")
     print(f"FD rewrite controls rejected {len(mutations)} translated mutations and "
-          f"{len(bypasses)} unsupported bypasses")
+          f"{len(bypasses) + 1} unsupported bypasses")
 def challenge_writes(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (PREMISES, AST, SCHEMA)}
     module = BEHAVIOR / "WritesProof.lean"
@@ -341,6 +373,12 @@ def challenge_writes(lean, compiled):
     print("Write controls rejected eight translated mutations and two unsupported bypasses")
 
 
+FACTS_OTHER_TYPES = "                _ => {}\n            }\n        }\n        if rows {"
+FACTS_NUMERIC = ("                    facts.exact.insert(term);\n                    texts.push(format!(\n"
+                 "                        \"{key}.{c} holds exact NUMERIC values (declared type)\"\n"
+                 "                    ));")
+
+
 def challenge_facts(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (CANONICAL, SMT, AST)}
     module = BEHAVIOR / "FactsSlots.lean"
@@ -363,12 +401,32 @@ def challenge_facts(lean, compiled):
         (SMT, "let nullable = null_supplied(s);", "let nullable = HashSet::new();", "where_facts"),
         (SMT, "let mut extended: HashSet<String> = crate::canonical::null_supplied_inside(&t.relation);",
          "let mut extended: HashSet<String> = HashSet::new();", "on_facts"),
+        (SMT, "JoinKind::Left => extended.extend(right.iter().cloned()),", "JoinKind::Left => {}",
+         "on_loop"),
+        (SMT, "                JoinKind::Full => {\n                    extended.extend(seen.iter().cloned());\n"
+         "                    extended.extend(right.iter().cloned());",
+         "                JoinKind::Full => {\n                    extended.extend(right.iter().cloned());",
+         "on_loop"),
+        (CANONICAL, "            JoinKind::Full => {\n                out.extend(left.iter().cloned());\n"
+         "                out.extend(right.iter().cloned());",
+         "            JoinKind::Full => {\n                out.extend(left.iter().cloned());", "joined_good"),
+        (SMT, FACTS_OTHER_TYPES, FACTS_OTHER_TYPES.replace(
+            "_ => {}", "_ => {\n                    facts.exact.insert(term);\n                }"), "exact_sound"),
     ], module, FACTS)
-    for path, old in ((SMT, "            extended.extend(crate::canonical::null_supplied_inside(&j.relation));\n"),
-                      (CANONICAL, "        null_supplied_nested(&j.relation, out);\n")):
-        verify_mutations(lean, compiled, sources, [(path, old, "", None)], module, FACTS,
+    for path, old, new in (
+        (SMT, "            extended.extend(crate::canonical::null_supplied_inside(&j.relation));\n", ""),
+        (CANONICAL, "        null_supplied_nested(&j.relation, out);\n", ""),
+        # a fact inserted inside the diagnostic text the translator skips
+        (SMT, FACTS_OTHER_TYPES, FACTS_OTHER_TYPES.replace(
+            "_ => {}", "_ => {\n                    texts.push({\n                        facts.exact.insert(term);\n"
+            "                        String::new()\n                    });\n                }")),
+        (SMT, FACTS_NUMERIC, "                    texts.push({\n                        facts.integer.insert(term.clone());\n"
+         "                        format!(\"{key}.{c} holds exact NUMERIC values (declared type)\")\n"
+         "                    });\n                    facts.exact.insert(term);"),
+    ):
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)], module, FACTS,
                          "unsupported Rust in")
-    print("Fact provenance controls rejected ten translated mutations and two unsupported bypasses")
+    print("Fact provenance controls rejected fourteen translated mutations and four unsupported bypasses")
 
 
 def challenge_substitution(lean, compiled):
@@ -738,6 +796,9 @@ def challenge_pages(lean, compiled):
     print(f"Result loop controls rejected {len(mutations)} translated mutations")
 
 
+MASKED_EXIT = '    out.diagnostics.push("masked SQLX expression".into());\n    out\n}'
+
+
 def challenge_deadline(lean, compiled):
     clock = "crates/kumosql-prover/src/deadline.rs"
     sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (SMT, clock)}
@@ -779,10 +840,35 @@ def challenge_deadline(lean, compiled):
          "{\n    let _ = dynamic_identity_within;\n    prove_queries_with_keys(l, r, opts, &[])\n}"),
         ("storage access", clock, "pub fn hit() -> bool {",
          "pub fn reset() {\n    HIT.set(false);\n}\n\npub fn hit() -> bool {"),
+        # a producer call the syntax visitor does not enter: a macro body or a child module file
+        ("producer calls", SMT, "#[derive(Default)]\nstruct ArrayUse {",
+         "pub fn identity_now(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquivalenceResult {\n"
+         "    vec![dynamic_identity_within(l, r, opts)].remove(0)\n}\n\n"
+         "#[derive(Default)]\nstruct ArrayUse {"),
+        ("producer modules", SMT, "#[derive(Default)]\nstruct ArrayUse {",
+         "mod quick;\n\n#[derive(Default)]\nstruct ArrayUse {"),
+        # a guard reached through a renamed import or built inside a macro
+        ("scope import", SMT, MASKED_EXIT, MASKED_EXIT.replace(
+            "    out\n", "    use crate::deadline as dl;\n    let held = dl::scope(opts.timeout);\n"
+            "    drop(held);\n    out\n")),
+        ("guard in macro", SMT, MASKED_EXIT, MASKED_EXIT.replace(
+            "    out\n", "    let held = vec![crate::deadline::scope(opts.timeout)];\n"
+            "    drop(held);\n    out\n")),
+        # a guard built outside scope(), or copied, restores a bound of its own on drop
+        ("guard constructor", clock, "/// Whether the deadline has passed (reads the clock).",
+         "impl Scope {\n    /// A guard that clears every deadline when dropped.\n"
+         "    pub fn detached() -> Scope {\n        Scope {\n            installed: true,\n"
+         "            previous: None,\n            previous_hit: false,\n"
+         "            _thread_bound: PhantomData,\n        }\n    }\n}\n\n"
+         "/// Whether the deadline has passed (reads the clock)."),
+        ("guard type", clock,
+         "/// Keeps a deadline installed; dropping it restores the previous one.\n",
+         "/// Keeps a deadline installed; dropping it restores the previous one.\n"
+         "#[derive(Clone)]\n"),
     ]:
         verify_mutations(lean, compiled, sources, [(path, old, new, None)], proof, DEADLINE,
                          f"unsupported Rust in deadline {unit}")
-    print(f"Deadline controls rejected {len(mutations)} translated mutations and nine bypasses")
+    print(f"Deadline controls rejected {len(mutations)} translated mutations and fifteen bypasses")
 
 
 def challenge_closed_syntax(lean, compiled):

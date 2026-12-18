@@ -102,3 +102,33 @@ fn builders_merge_facts_without_inventing_a_column_inventory() {
     assert!(schema.table("sales.orders").is_none());
     assert!(schema.table("other.sales.Orders").is_none());
 }
+
+#[test]
+fn a_snapshot_read_gets_no_declared_facts() {
+    // The declarations describe the current table. FOR SYSTEM_TIME AS OF reads an earlier
+    // snapshot, which they need not describe.
+    let opts = int64("orders", &["id"])
+        .with_unique_key("orders", ["id"])
+        .with_not_null("orders", ["id"]);
+    for (left, right) in [
+        ("SELECT DISTINCT id FROM orders", "SELECT id FROM orders"),
+        (
+            "SELECT id FROM orders WHERE id IS NOT NULL",
+            "SELECT id FROM orders",
+        ),
+        (
+            "SELECT COUNT(id) AS n FROM orders",
+            "SELECT COUNT(*) AS n FROM orders",
+        ),
+    ] {
+        assert!(prove_equivalent(left, right, &opts).proven(), "{left}");
+        let snapshot = |sql: &str| {
+            sql.replace(
+                "FROM orders",
+                "FROM orders FOR SYSTEM_TIME AS OF TIMESTAMP '2020-01-01'",
+            )
+        };
+        let result = prove_equivalent(&snapshot(left), &snapshot(right), &opts);
+        assert!(!result.proven(), "{left}: {result:?}");
+    }
+}

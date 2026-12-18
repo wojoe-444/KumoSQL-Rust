@@ -454,7 +454,12 @@ impl Analyzer {
 
     fn factor(&mut self, f: &TableFactor, out: &mut Vec<Source>, location: &str) {
         match f {
-            TableFactor::Table { name, alias, .. } => {
+            TableFactor::Table {
+                name,
+                alias,
+                system_time,
+                ..
+            } => {
                 let a = alias
                     .as_ref()
                     .map(|x| x.value.to_lowercase())
@@ -479,8 +484,28 @@ impl Analyzer {
                     }
                     None => {
                         let label = name.dotted();
-                        let table = self.schema.table(&label);
-                        let facts = SourceFacts::base(a.clone(), label, table);
+                        // A snapshot need not meet the declarations about the current table.
+                        let table = if system_time.is_some() {
+                            None
+                        } else {
+                            self.schema.table(&label)
+                        };
+                        let mut facts = SourceFacts::base(a.clone(), label, table);
+                        // Ties, groups, partitions and join matches compare values the way
+                        // BigQuery does, which makes distinct FLOAT64, INTERVAL or collated
+                        // values peers: a key or dependency through such a column says nothing
+                        // about rows that compare equal.
+                        let types = facts.types.clone();
+                        let inexact = |c: &String| {
+                            types.get(c).is_some_and(|t| {
+                                crate::schema::key_comparison(c, Some(t))
+                                    == crate::schema::KeyComparison::Inexact
+                            })
+                        };
+                        facts.keys.retain(|(cols, _)| !cols.iter().any(inexact));
+                        facts
+                            .declared
+                            .retain(|d| !d.determinant.iter().any(inexact));
                         let keys = facts
                             .keys
                             .iter()
@@ -869,6 +894,8 @@ impl Analyzer {
                         .filter(|o| o.collate.is_none())
                         .map(|o| element(&o.expr, sources)),
                 );
+                // So can a declared FLOAT64, INTERVAL or collated type.
+                covered.retain(|el| !compares_inexactly(el, sources));
                 let closure = fds.closure(covered.iter().cloned());
                 // Tied rows are interchangeable when every column the query reads is determined by
                 // the PARTITION BY / ORDER BY columns. A query that reads nothing beyond those
@@ -1260,6 +1287,20 @@ fn is_global_aggregate(s: &Select) -> bool {
         && s.projection.iter().all(
             |i| matches!(i, SelectItem::Expr { expr, .. } if crate::util::contains_aggregate(expr)),
         )
+}
+
+/// Whether `el` is a column of a base table whose declared type makes distinct values compare
+/// equal (FLOAT64, INTERVAL, a non-binary collation): rows tied on it need not hold its value.
+fn compares_inexactly(el: &str, sources: &[Source]) -> bool {
+    let Some((alias, column)) = el.split_once('.') else {
+        return false;
+    };
+    sources.iter().any(|s| {
+        s.alias == alias
+            && s.facts.types.get(column).is_some_and(|t| {
+                crate::schema::key_comparison(el, Some(t)) == crate::schema::KeyComparison::Inexact
+            })
+    })
 }
 
 /// An expression as a key element: columns as `alias.column`.
@@ -1842,6 +1883,73 @@ mod tests {
         assert!(
             check_tie_determinism_with(&format!("{repeated}, o.other_id"), &facts).deterministic()
         );
+    }
+
+    #[test]
+    fn a_key_through_a_column_that_compares_inexactly_does_not_break_ties() {
+        // 'a' and 'A' are distinct key values that tie under und:ci, as 0.0 and -0.0 (or two
+        // NaNs) do under FLOAT64 ordering: which row is numbered first, or kept by the LIMIT,
+        // is up to BigQuery.
+        let sqls = [
+            "SELECT x, ROW_NUMBER() OVER (ORDER BY k) AS rn FROM w",
+            "SELECT x, ROW_NUMBER() OVER (PARTITION BY k ORDER BY g) AS rn FROM w",
+            "SELECT k, x FROM w ORDER BY k LIMIT 1",
+            "SELECT x, ROW_NUMBER() OVER (ORDER BY k) AS rn FROM (SELECT k, x FROM w)",
+        ];
+        let facts = |ty: &str| TieFacts {
+            unique_keys: keys(&[("w", &["k"])]),
+            types: [("w".into(), [("k".into(), ty.into())].into())].into(),
+            ..TieFacts::default()
+        };
+        for sql in sqls {
+            assert!(
+                check_tie_determinism_with(sql, &facts("STRING")).deterministic(),
+                "{sql}"
+            );
+            for ty in ["STRING COLLATE 'und:ci'", "FLOAT64"] {
+                let r = check_tie_determinism_with(sql, &facts(ty));
+                assert!(!r.deterministic(), "{ty}: {sql}: {r:?}");
+            }
+        }
+        let fd = TieFacts {
+            functional_dependencies: [(
+                "w".to_string(),
+                vec![crate::fd::FunctionalDependency::new(["k"], ["x"])],
+            )]
+            .into(),
+            ..facts("STRING COLLATE 'und:ci'")
+        };
+        let sql = "SELECT x, ROW_NUMBER() OVER (ORDER BY k) AS rn FROM w";
+        assert!(!check_tie_determinism_with(sql, &fd).deterministic());
+        // Rows tied on (g, k) agree on g and so on x, but not on the collated k they show.
+        let fd = TieFacts {
+            functional_dependencies: [(
+                "w".to_string(),
+                vec![crate::fd::FunctionalDependency::new(["g"], ["x"])],
+            )]
+            .into(),
+            types: [(
+                "w".into(),
+                [
+                    ("k".into(), "STRING COLLATE 'und:ci'".into()),
+                    ("g".into(), "INT64".into()),
+                ]
+                .into(),
+            )]
+            .into(),
+            ..TieFacts::default()
+        };
+        let sql = "SELECT g, k, x, ROW_NUMBER() OVER (ORDER BY g, k) AS rn FROM w";
+        let plain = TieFacts {
+            types: [(
+                "w".into(),
+                [("k".into(), "STRING".into()), ("g".into(), "INT64".into())].into(),
+            )]
+            .into(),
+            ..fd.clone()
+        };
+        assert!(check_tie_determinism_with(sql, &plain).deterministic());
+        assert!(!check_tie_determinism_with(sql, &fd).deterministic());
     }
 
     #[test]

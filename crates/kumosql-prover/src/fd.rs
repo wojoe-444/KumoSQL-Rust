@@ -817,6 +817,12 @@ pub fn canonical_conjunct(e: &Expr) -> Option<String> {
 /// The canonical text of a declared scope conjunct (SQL over a table's unqualified columns).
 pub(crate) fn canonical_scope_text(text: &str) -> Option<String> {
     let e = kumosql_sql::parse_expr(text).ok()?;
+    // A declared scope is a fact about the table's own rows. A routine call would also make it a
+    // fact about the routine, which an earlier statement of a script can replace without writing
+    // the table (VP-07.O2): such a scope is never matched.
+    if !crate::volatile::scan_expr(&e).routines.is_empty() {
+        return None;
+    }
     canonical_conjunct(&e)
 }
 

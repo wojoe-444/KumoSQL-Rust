@@ -361,14 +361,20 @@ impl Ctx<'_> {
 
     fn sources(&self, f: &TableFactor, out: &mut Vec<(SourceFacts, Option<TableSchema>)>) {
         match f {
-            TableFactor::Table { name, alias, .. } => {
+            TableFactor::Table {
+                name,
+                alias,
+                system_time,
+                ..
+            } => {
                 let alias = alias
                     .as_ref()
                     .map(|a| a.value.to_lowercase())
                     .unwrap_or_else(|| name.base_name().to_lowercase());
                 let parts = name.parts();
                 let shadowed = parts.len() == 1 && self.ctes.contains(&parts[0].to_lowercase());
-                let table = if shadowed {
+                // A snapshot need not meet the declarations about the current table.
+                let table = if shadowed || system_time.is_some() {
                     None
                 } else {
                     self.schema.table(&name.dotted()).cloned()
