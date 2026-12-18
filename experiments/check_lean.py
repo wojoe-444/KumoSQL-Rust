@@ -1706,13 +1706,17 @@ def check(tmp):
 
     sys.path.insert(0, str(HERE / "proof-coverage"))
     import check_admission
+    import check_kernel
 
     check_admission.verify()
+    # Kernel modules translated with --kernel must equal the current Rust's translation.
+    check_kernel.verify()
     regenerate(Path(LEAN), tmp)
     sources = sorted(HERE.rglob("*.lean"))
     special = [p for p in sources if p.parent.name == "prometheus" or p.stem == "PrometheusBridge"]
     build([p for p in sources if p not in special] + [tmp / "Darwin.lean"], tmp, [tmp])
     check_admission.challenge(LEAN, tmp)
+    check_kernel.challenge(LEAN, tmp)
     active_customer_challenge(LEAN, tmp)
     # Prometheus and JoinTrial both define a module named Replay.
     other = tmp / "prometheus"

@@ -61,6 +61,8 @@ The [physical read traversal](#physical-reads) now includes pipe inputs and samp
 
 ## Closed query comparison
 
+The closed decision is now also translated as a whole by `--kernel` ([KERNEL.md](KERNEL.md)). The function this section's extractor matches is `legacy_prove_closed`, whose body is unchanged. `prove_closed` runs it and then requires the kernel decision `closed_lower::decide_queries`, so the projections below remain sound descriptions of a necessary condition for a closed success.
+
 [VP-02.O2](../verdict-inventory/inventory.json) now has a partial model. The [extractor](src/admission/closed.rs) matches nine function bodies across `closed.rs`, `eval.rs` and `value.rs`. The [projection](../sql-foundations/behavior/RustClosed.lean) starts at the results of inference and evaluation. Failure on either side yields no success. For a result, Lean computes output types, the name guard, tagged row keys, multiplicities and non-null runtime kinds. It receives no Rust bag-equality decision.
 
 [ClosedProof](../sql-foundations/behavior/ClosedProof.lean) uses [BagObservation](../sql-foundations/bags/BagObservation.lean) to relate equality of counts on the combined support to permutation. Nonempty, distinct cell encodings without a raw U+001F separator make the joined key uniquely decodable. This assumes injective decimal and Debug rendering without that separator. Under those assumptions, success is equivalent to matching finalized types, matching widths, any required name agreement and a permutation of typed rows. Its reported count equals both lengths. Each count fits the bound on the source vector length.

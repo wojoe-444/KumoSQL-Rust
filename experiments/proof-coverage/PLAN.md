@@ -66,7 +66,7 @@ Shared blockers, in order of how many obligations they unblock:
 
 VP-02 is first because it composes no other route and its BigQuery fragment is small and documented. VP-05 and VP-07 compose four to six routes each, so they cannot finish first.
 
-- [ ] Kernel translator, KERNEL.md, drift check, mutation harness. Closed-route decision moved into a kernel module. Branch `lean/kernel-translator`.
+- [x] Kernel translator, KERNEL.md, drift check, mutation harness. Closed-route decision moved into a kernel module. Branch `lean/kernel-translator`.
 - [ ] BigQuery semantics of the closed fragment (`sql-foundations/bigquery`, namespace `BqClosed`). Branch `lean/bq-closed-spec`.
 - [ ] Implementation-evidence schema in coverage.py and check_inventory.py. This replaces `implementation == []` with checked entries (generated module, kernel functions, theorems, mutations). Lead.
 - [ ] Refinement proof: the translated kernel decision implies BigQuery equivalence (VP-02.O1, O2). VP-02.O3 is lifted from tier 2 to tier 3.
@@ -85,3 +85,4 @@ Reuse the M1 pipeline in dependency order: VP-06, then VP-01 with the gate (bloc
 Record closures, blockers removed and next steps at least every two active hours.
 
 - **2026-12-18, start.** Baseline as above. Open-ended review rounds stopped. M1 started with two agents (kernel translator, BigQuery closed spec). A third agent (`lean/promote-exact-2`) is finishing tier 2 work on VP-03.O5, VP-03.O8 and VP-09.O2.
+- **2026-12-18, kernel translator.** `--kernel` (KERNEL.md) translates `closed_kernel.rs` (IR, inference, evaluation, bag comparison, `decide`) and `closed_lower.rs` (lowering from `kumosql_sql::ast`, mirrored) to `sql-foundations/kernel/ClosedKernel.lean` and `ClosedLower.lean`. No kernel definition is hand-written. `check_kernel.py` runs the drift check, 15 theorem-rejection mutations and 4 translator refusals, and `check_lean.py` calls it. `prove_closed` succeeds only through `closed_lower::decide_queries`. The legacy evaluator still runs first, for the step budget, the deadline and the existing projection chain. Next: the implementation-evidence schema (lead), then the refinement proof against `BqClosed`.
