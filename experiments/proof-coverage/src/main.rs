@@ -330,6 +330,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--identity") => return admission::identity::run(),
         Some("--script") => return admission::script::run(),
         Some("--canonical") => return admission::canonical::run(),
+        Some("--fd-rewrite") => return admission::fd_rewrite::run(),
         Some(_) => return Err("unsupported inventory command".into()),
         None => {}
     }

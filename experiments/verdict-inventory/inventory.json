@@ -159,7 +159,7 @@
     {"id": "RF-TIE-DETERMINISM-FILE", "file": "tie_determinism.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "60af43f67014f9a0854f41dd0d5128def4d840079f06f864bd8645e400cc7889"},
     {"id": "RF-EVAL-FILE", "file": "eval.rs", "item": "*", "paths": ["VP-02"], "sha256": "6b8fbede82d45a21879af1e93f1bd2e53787dd350fb1c042644543cfcbad7374"},
     {"id": "RF-CANONICAL-RULES-FILE", "file": "canonical.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "11dc133389bb27f4e6a4a8a7fd0df65f0b33359205ee95c1b28257573348221d"},
-    {"id": "RF-FD-REWRITE-FILE", "file": "fd_rewrite.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "4fc8bafa0599d87c46c78044631e5e6579b824242ec928a738ad88b0d42a8bfc"},
+    {"id": "RF-FD-REWRITE-FILE", "file": "fd_rewrite.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "78bef88efb9f7158c03e1627292f85176c09b09f4839fcd9eb81284bf9e4ff91"},
     {"id": "RF-ROW-CONDITIONS-FILE", "file": "row_conditions.rs", "item": "*", "paths": ["VP-04"], "sha256": "074261dd81b673f27afe0a7073bd8eaa020e74f7026970fe49a5c6f25b38677d"},
     {"id": "RF-LOGIC-FILE", "file": "logic.rs", "item": "*", "paths": ["VP-04"], "sha256": "a7d0138487ef7835dcd59e0c513d41f36c22db2289f18b56f9f2ba84f8f7214c"},
     {"id": "RF-SCHEMA-FILE", "file": "schema.rs", "item": "*", "paths": ["VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "354c8e2219196da87a69b6c6468730976e6b3efd5b548589e802e60935262e81"},
@@ -171,7 +171,7 @@
     {"id": "RF-DEADLINE-FILE", "file": "deadline.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "eef10a81980e35eade9c66cfb0fd0f4bec4c066538304ddee84a205b4bc34074"},
     {"id": "RF-EVAL-RESHAPE-FILE", "file": "eval/reshape.rs", "item": "*", "paths": ["VP-02"], "sha256": "d642b1eb25901bd04efcad133adfe0a5bceb05d4918a279e4e104784c353225d"},
     {"id": "RF-EXACT-FILE", "file": "exact.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "653827de655e2f4ce5cecf548da116effd7d30bdddb89ef71d5d75cc46ecae39"},
-    {"id": "RF-FD-FILE", "file": "fd.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "1e0de2e54cdfeaa023f402e9b4d2da2b9df3876919d964436959e4840740d83b"}
+    {"id": "RF-FD-FILE", "file": "fd.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "5f498ae5d0a4036846fbc2ace30d4ab9e05ae7e920a653ea438555ed06415ec3"}
   ],
   "occurrences": [
     {"id": "OCC-EQ-VARIANT", "file": "equivalence.rs", "item": "enum EquivalenceStatus", "token": "T-SUCCESS", "snippet": "Proven,", "role": "declaration"},
@@ -381,8 +381,925 @@
         {"id": "VP-03.O8", "statement": "LEFT JOIN to INNER JOIN when WHERE rejects the NULL-extended row.", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn left_to_inner_by_rejection(&mut self, s: &mut Select) {"}], "audit_refs": ["R-REL-01", "G-06"], "lean": {"level": "partial", "refs": [{"file": "GuardedFilter.lean", "name": "where_left_eq_inner"}], "gap": "Lean covers one predicate shape: a nullable integer from the parent compared with '>' to a threshold. Rust accepts any predicate that its strict-function list (nullness) shows can never be TRUE on an all-NULL right row. That list has no per-function check (G-06). Blocks exact: for each function on the strict list, that BigQuery never returns TRUE on an all-NULL right row is a per-function fact about BigQuery (G-06)."}},
         {"id": "VP-03.O9", "statement": "A join to a derived table grouped or DISTINCT on the compared columns reads as EXISTS (semi join), and LEFT JOIN ... WHERE d.m IS NULL reads as NOT EXISTS (anti join).", "source_anchors": [{"file": "crates/kumosql-prover/src/canonical/join_rules.rs", "contains": "fn semi_or_anti("}], "audit_refs": ["R-REL-14", "R-REL-15", "U-04"], "lean": {"level": "partial", "refs": [{"file": "SemiJoin.lean", "name": "projectedInner_eq_exists"}, {"file": "SemiJoin.lean", "name": "unmatchedLeft_eq_notExists"}, {"file": "GroupUnique.lean", "name": "group_unique"}], "gap": "Single key only, with no types (Rust requires equal exact declared types), no ROLLUP or GROUPING SETS (#137), and no check that the tested column is the one the model's absent parent stands for. Blocks exact: BigQuery equality on the compared declared types and the semantics of ROLLUP and GROUPING SETS are external. Recognition of the semi and anti join shapes is untranslated."}},
         {"id": "VP-03.O10", "statement": "The other relational rewrites keep the bag: inner-join flattening, merging derived tables, LIMIT projection, identity projection, EXISTS and empty subqueries, aggregates over no rows, GROUP BY and DISTINCT, set operations, UNION ALL pull-up and pruning.", "audit_refs": ["R-REL-04", "R-REL-05", "R-REL-06", "R-REL-07", "R-REL-08", "R-REL-09", "R-REL-10", "R-REL-11", "R-REL-12", "R-REL-13", "R-REL-16", "R-REL-17", "U-03"], "source_anchors": [{"file": "crates/kumosql-prover/src/canonical.rs", "contains": "fn group_by_and_distinct(&mut self, s: &mut Select) {"}], "lean": {"level": "partial", "refs": [{"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "inner_flatten"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "union_count"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "union_comm"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "order_dropped"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "order_limit_counterexample"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "distinct_by_key"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "distinct_counterexample"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "exact_key_sound"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "untyped_key_sound_under_premise"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "untyped_key_needs_premise"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "inexact_counterexample"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "group_is_distinct"}, {"file": "../sql-foundations/behavior/CanonicalProof.lean", "name": "aggregates_over_nothing"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "merge"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "merge_distinct_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "merge_window_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "right_merge"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "fill_read"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "computed_column_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "preserved_merge"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "right_filter_in_where_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "limited_projection"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "limited_filter_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "limited_output_name_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "identity"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "identity_duplicate_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "exists_select_one"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "exists_aggregate_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "provably_empty"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "grand_total_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "in_empty"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "in_error_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "prune_union"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "grand_total_prune_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "group_all_prune_counterexample"}, {"file": "../sql-foundations/behavior/RelRewriteProof.lean", "name": "failing_prune_counterexample"}], "gap": "List models prove inner join as the filtered product (R-REL-04), aggregates over no rows (R-REL-10), GROUP BY without aggregates as DISTINCT and DISTINCT over a key (R-REL-11, R-REL-12), UNION ALL branch order and filtered counts (R-REL-13 for UNION ALL only, R-REL-16 simplified to COUNT), and that ORDER BY without LIMIT keeps the bag while ORDER BY with LIMIT does not. RelRewrite adds, each under the conditions Rust checks with negative controls: merging a plain derived table keeps the list of rows every later clause reads (R-REL-05; DISTINCT, LIMIT and window inputs refused), a derived LEFT JOIN operand merges with its filter in ON and reads NULL exactly when its columns are NULL on the all-NULL row, as plain columns are, and a preserved operand's filter commutes with later INNER and LEFT joins (R-REL-06), a row-wise outer projection moves into an ordered LIMIT read by table columns (R-REL-07), an identity projection over unique names in order is the subquery (R-REL-08), EXISTS ignores a non-aggregate select list, provably_empty is sound and folding IN to FALSE needs an operand that cannot fail, NULL included (R-REL-09), and pruning UNION ALL columns keeps every branch's rows and errors under droppable_from (R-REL-17). The R-REL-17 model exposed that Rust pruned the only aggregate of an ungrouped branch and columns under GROUP BY ALL, proving queries with different row counts equal; droppable_from now refuses both (regression test a_union_column_that_decides_the_rows_of_its_branch_is_kept). Rows, predicates and projections are abstract and errors are modeled only for cannot_fail checks (X-01). DISTINCT over a declared key depends on how each key column compares (F-01): a declared type whose grouping reflects value identity (STRING with no collation other than binary included) proves; a column whose type does not say proves under the disclosed premise that it compares by exact value; FLOAT64, INTERVAL and a non-binary collation keep DISTINCT. DistinctKeyProof proves each class (exact_key_sound, untyped_key_sound_under_premise with untyped_key_needs_premise, inexact_counterexample) over small value models; the mapping of declared type names onto the classes stays trusted (regression tests distinct_over_a_declared_key_needs_an_exact_comparison, distinct_key_types.rs). UNION DISTINCT, INTERSECT and EXCEPT algebra, MIN and MAX pull-up, other collation effects (U-03) and the AST recognition of each rewrite remain unmodeled."}},
-        {"id": "VP-03.O12", "statement": "Each functional-dependency rewrite keeps the bag: dropping a determined GROUP BY or PARTITION BY column (reading it as MAX or ANY_VALUE), DISTINCT to GROUP BY over a determined column, and dropping DISTINCT when the closure reaches a unique key of every source. Each depends on the listed premises.", "source_anchors": [{"file": "crates/kumosql-prover/src/fd_rewrite.rs", "contains": "pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {"}], "lean": {"level": "partial", "refs": [{"file": "../sql-foundations/behavior/FdRewriteProof.lean", "name": "same_classes"}, {"file": "../sql-foundations/behavior/FdRewriteProof.lean", "name": "drop_determined"}, {"file": "../sql-foundations/behavior/FdRewriteProof.lean", "name": "drop_counterexample"}, {"file": "../sql-foundations/behavior/FdRewriteProof.lean", "name": "distinct_by_closure"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "determinant_classes"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "collated_determinant_counterexample"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "untyped_key_sound_under_premise"}, {"file": "../sql-foundations/behavior/DistinctKeyProof.lean", "name": "inexact_counterexample"}], "gap": "Dropping determined PARTITION BY or GROUP BY columns keeps the same classes. GROUP BY k, h equals GROUP BY k reading h from the group when k determines h, and fails without the dependency. DISTINCT over output columns whose closure reaches a unique key is a no-op. drop_determined builds on HiddenKeys.commute, and HiddenKeys.exactLaw (sql-foundations/grouping) covers GROUP BY k, h against DISTINCT k. Scoped dependencies, joins of several sources (a key of every source), MAX against ANY_VALUE readings with NULL, and SQL types are not modeled. Grouping is value identity in these models; F-01 adds the column's comparison. Rust classifies every column a rewrite keeps grouping by, and every selected column that reaches a key, as DistinctKeyProof does: exact types are used, a column whose type does not say is used under the listed premise that it compares by exact value, and FLOAT64, INTERVAL or a non-binary collation declines the rewrite. determinant_classes shows that grouping by (k, d) and by k agree under that premise, and collated_determinant_counterexample that they differ under und:ci (regression tests distinct_over_a_key_depends_on_how_the_key_compares, distinct_to_group_by_needs_a_determinant_that_compares_exactly)."}},
-        {"id": "VP-03.O13", "statement": "When an FD rewrite applied, a pass of the nondeterminism and tie gate on the rewritten forms also certifies the original queries. Determinism of ROW_NUMBER, ANY_VALUE or an inner LIMIT judged through dependency closure transfers back to the originals.", "source_anchors": [{"file": "crates/kumosql-prover/src/schema.rs", "contains": "pub fn tie_facts(&self) -> crate::tie_determinism::TieFacts {"}], "audit_refs": ["U-05", "U-06"], "lean": {"level": "partial", "refs": [{"file": "../sql-foundations/behavior/TieProof.lean", "name": "closure_mono"}, {"file": "../sql-foundations/behavior/TieProof.lean", "name": "judge_transfer"}, {"file": "../sql-foundations/behavior/TieProof.lean", "name": "closure_sound"}], "gap": "Dependencies are facts about base tables, so closure_sound applies to the original rows too, and a site judged on a rewritten form whose cover is a subset of the original cover is judged the same way on the original (closure monotonicity). Rewrites that change a site's input rows, read columns or keys, and the correspondence between rewritten and original sites, are not modeled. Blocks exact: an untranslated rewrite, not an external fact. fd_rewrite::simplify_query is untranslated, so no Lean statement maps a rewritten site to its original. Running the gate on the original queries as well is no substitute. This lane tried it, and it refuses a correct proof: SELECT a, ANY_VALUE(b) FROM t GROUP BY a with a -> b is judged deterministic only on its rewritten form (functional_dependencies.rs, any_value_min_and_max_of_a_determined_column_compare_equal)."}},
+        {"id": "VP-03.O12", "statement": "Each functional-dependency rewrite keeps the bag: dropping a determined GROUP BY or PARTITION BY column (reading it as MAX or ANY_VALUE), DISTINCT to GROUP BY over a determined column, and dropping DISTINCT when the closure reaches a unique key of every source. Each depends on the listed premises.", "source_anchors": [{"file": "crates/kumosql-prover/src/fd_rewrite.rs", "contains": "pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {"}], "lean": {
+          "level": "exact",
+          "refs": [
+            {
+              "file": "../sql-foundations/behavior/FdRewriteProof.lean",
+              "name": "same_classes"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteProof.lean",
+              "name": "drop_determined"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteProof.lean",
+              "name": "drop_counterexample"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteProof.lean",
+              "name": "distinct_by_closure"
+            },
+            {
+              "file": "../sql-foundations/behavior/DistinctKeyProof.lean",
+              "name": "determinant_classes"
+            },
+            {
+              "file": "../sql-foundations/behavior/DistinctKeyProof.lean",
+              "name": "collated_determinant_counterexample"
+            },
+            {
+              "file": "../sql-foundations/behavior/DistinctKeyProof.lean",
+              "name": "untyped_key_sound_under_premise"
+            },
+            {
+              "file": "../sql-foundations/behavior/DistinctKeyProof.lean",
+              "name": "inexact_counterexample"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "group_by_keeps"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "distinct_to_group_by_keeps"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "distinct_removed_keeps"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "partition_keeps"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "canonical_keeps"
+            }
+          ],
+          "binding": {
+            "checker": "source-projection",
+            "projection": {
+              "command": "--fd-rewrite",
+              "lean": "../sql-foundations/behavior/RustFdRewrite.lean",
+              "registered": {
+                "file": "experiments/proof-coverage/check_admission.py",
+                "contains": "FD_REWRITE: \"--fd-rewrite\""
+              }
+            },
+            "rust": [
+              {
+                "file": "crates/kumosql-prover/src/fd_rewrite.rs",
+                "contains": "pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {"
+              },
+              {
+                "file": "crates/kumosql-prover/src/fd_rewrite.rs",
+                "contains": "let Ok(comparison) = env.exact_comparison(&group) else {"
+              },
+              {
+                "file": "experiments/proof-coverage/src/admission/fd_rewrite.rs",
+                "contains": "matched(&file, &text(&i.self_ty), &f.sig, &f.block, &mut slots)?;"
+              },
+              {
+                "file": "experiments/proof-coverage/src/admission/fd_rewrite.rs",
+                "contains": "check(slots.len() == 15, \"fd-rewrite slots\")?;"
+              }
+            ],
+            "route_functions": [
+              "RF-FD-REWRITE-FILE",
+              "RF-FD-FILE",
+              "RF-CHECKED-FORMS"
+            ],
+            "statements": [
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "group_by_keeps",
+                "binders": {
+                  "V": {
+                    "role": "input",
+                    "meaning": "The type of column values; any type."
+                  },
+                  "O": {
+                    "role": "input",
+                    "meaning": "The type of what the rest of the select computes; any type."
+                  },
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "mode": {
+                    "role": "input",
+                    "meaning": "opts.representative."
+                  },
+                  "ty": {
+                    "role": "input",
+                    "meaning": "Env::type_of: the declared base type of a column, or none."
+                  },
+                  "blocked": {
+                    "role": "input",
+                    "meaning": "Whether Ctx::grouping_blocker(s) refuses the select."
+                  },
+                  "allows": {
+                    "role": "input",
+                    "meaning": "order_by_allows together with the ordinal check of group_by, or the shadowing check of distinct, on the kept items and the stand-ins."
+                  },
+                  "elems": {
+                    "role": "input",
+                    "meaning": "The GROUP BY or PARTITION BY items as Env::element resolves them (after fd::grouping_expr for GROUP BY): a column element or none."
+                  },
+                  "plan": {
+                    "role": "input",
+                    "meaning": "The rewrite group_by or distinct returns: the kept and dropped item indices, the stand-ins and the recorded premises."
+                  },
+                  "holds": {
+                    "role": "input",
+                    "meaning": "What a recorded premise text says about the database; any interpretation."
+                  },
+                  "rows": {
+                    "role": "input",
+                    "meaning": "The input rows of the select on a database, as functions from column elements to values."
+                  },
+                  "geqE": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a column under its BigQuery comparison (collation, float classes); any relation."
+                  },
+                  "geqX": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a GROUP BY or PARTITION BY item that is not a plain column; any relation."
+                  },
+                  "aggregate": {
+                    "role": "input",
+                    "meaning": "What BigQuery returns for an aggregate (ANY_VALUE, MIN or MAX) of a column over a group."
+                  },
+                  "pick": {
+                    "role": "input",
+                    "meaning": "The row BigQuery reads a selected column from in a group of the original select; any choice."
+                  },
+                  "ev": {
+                    "role": "input",
+                    "meaning": "What the rest of the select computes from a group (or a row and its partition) and its column readings; any function."
+                  },
+                  "dependencies": {
+                    "role": "premise",
+                    "trust": "dependencies",
+                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
+                  },
+                  "grouping": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "Rows that hold the same value of a column compare equal on it."
+                  },
+                  "compares": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "A column whose comparison is Exact, or Assumed with its premise holding, compares two rows equal only when they hold the same value."
+                  },
+                  "aggregates": {
+                    "role": "premise",
+                    "trust": "aggregates",
+                    "meaning": "ANY_VALUE, MIN and MAX of a column over a nonempty group return a value some row of the group holds."
+                  },
+                  "picks": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "A column read from a nonempty group is the value of some row of the group."
+                  }
+                }
+              },
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "distinct_to_group_by_keeps",
+                "binders": {
+                  "V": {
+                    "role": "input",
+                    "meaning": "The type of column values; any type."
+                  },
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "det": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).determines_source(a): whether the closure of xs reaches a unique key of source a."
+                  },
+                  "aliases": {
+                    "role": "input",
+                    "meaning": "env.aliases: the aliases of the select's sources."
+                  },
+                  "mode": {
+                    "role": "input",
+                    "meaning": "opts.representative."
+                  },
+                  "ty": {
+                    "role": "input",
+                    "meaning": "Env::type_of: the declared base type of a column, or none."
+                  },
+                  "blocked": {
+                    "role": "input",
+                    "meaning": "Whether Ctx::grouping_blocker(s) refuses the select."
+                  },
+                  "allows": {
+                    "role": "input",
+                    "meaning": "order_by_allows together with the ordinal check of group_by, or the shadowing check of distinct, on the kept items and the stand-ins."
+                  },
+                  "sh": {
+                    "role": "input",
+                    "meaning": "What the passes read of the select: DISTINCT, GROUP BY, HAVING, QUALIFY, an aggregate in the projection, and a WINDOW clause."
+                  },
+                  "elems": {
+                    "role": "input",
+                    "meaning": "The selected column elements: every item of the projection is a plain column."
+                  },
+                  "plan": {
+                    "role": "input",
+                    "meaning": "The rewrite group_by or distinct returns: the kept and dropped item indices, the stand-ins and the recorded premises."
+                  },
+                  "holds": {
+                    "role": "input",
+                    "meaning": "What a recorded premise text says about the database; any interpretation."
+                  },
+                  "rows": {
+                    "role": "input",
+                    "meaning": "The input rows of the select on a database, as functions from column elements to values."
+                  },
+                  "geqE": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a column under its BigQuery comparison (collation, float classes); any relation."
+                  },
+                  "geqX": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a GROUP BY or PARTITION BY item that is not a plain column; any relation."
+                  },
+                  "aggregate": {
+                    "role": "input",
+                    "meaning": "What BigQuery returns for an aggregate (ANY_VALUE, MIN or MAX) of a column over a group."
+                  },
+                  "pick": {
+                    "role": "input",
+                    "meaning": "The row BigQuery reads a selected column from in a group of the original select; any choice."
+                  },
+                  "dependencies": {
+                    "role": "premise",
+                    "trust": "dependencies",
+                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
+                  },
+                  "grouping": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "Rows that hold the same value of a column compare equal on it."
+                  },
+                  "compares": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "A column whose comparison is Exact, or Assumed with its premise holding, compares two rows equal only when they hold the same value."
+                  },
+                  "aggregates": {
+                    "role": "premise",
+                    "trust": "aggregates",
+                    "meaning": "ANY_VALUE, MIN and MAX of a column over a nonempty group return a value some row of the group holds."
+                  },
+                  "picks": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "A column read from a nonempty group is the value of some row of the group."
+                  }
+                }
+              },
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "distinct_removed_keeps",
+                "binders": {
+                  "V": {
+                    "role": "input",
+                    "meaning": "The type of column values; any type."
+                  },
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "det": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).determines_source(a): whether the closure of xs reaches a unique key of source a."
+                  },
+                  "aliases": {
+                    "role": "input",
+                    "meaning": "env.aliases: the aliases of the select's sources."
+                  },
+                  "rep": {
+                    "role": "input",
+                    "meaning": "The representative aggregate of a dropped column (Ctx::representative), or none; any function."
+                  },
+                  "blocked": {
+                    "role": "input",
+                    "meaning": "Whether Ctx::grouping_blocker(s) refuses the select."
+                  },
+                  "allows": {
+                    "role": "input",
+                    "meaning": "order_by_allows together with the ordinal check of group_by, or the shadowing check of distinct, on the kept items and the stand-ins."
+                  },
+                  "sh": {
+                    "role": "input",
+                    "meaning": "What the passes read of the select: DISTINCT, GROUP BY, HAVING, QUALIFY, an aggregate in the projection, and a WINDOW clause."
+                  },
+                  "elems": {
+                    "role": "input",
+                    "meaning": "The selected column elements: every item of the projection is a plain column."
+                  },
+                  "premises": {
+                    "role": "input",
+                    "meaning": "The premises distinct records when it removes DISTINCT."
+                  },
+                  "holds": {
+                    "role": "input",
+                    "meaning": "What a recorded premise text says about the database; any interpretation."
+                  },
+                  "rows": {
+                    "role": "input",
+                    "meaning": "The input rows of the select on a database, as functions from column elements to values."
+                  },
+                  "geqE": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a column under its BigQuery comparison (collation, float classes); any relation."
+                  },
+                  "geqX": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a GROUP BY or PARTITION BY item that is not a plain column; any relation."
+                  },
+                  "pick": {
+                    "role": "input",
+                    "meaning": "The row BigQuery reads a selected column from in a group of the original select; any choice."
+                  },
+                  "keys": {
+                    "role": "premise",
+                    "trust": "keys",
+                    "meaning": "When the closure of xs reaches a unique key of every source and its explanations hold, no two input rows agree on xs."
+                  },
+                  "compares": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "A column whose comparison is Exact, or Assumed with its premise holding, compares two rows equal only when they hold the same value."
+                  },
+                  "picks": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "A column read from a nonempty group is the value of some row of the group."
+                  }
+                }
+              },
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "partition_keeps",
+                "binders": {
+                  "V": {
+                    "role": "input",
+                    "meaning": "The type of column values; any type."
+                  },
+                  "O": {
+                    "role": "input",
+                    "meaning": "The type of what the rest of the select computes; any type."
+                  },
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "sh": {
+                    "role": "input",
+                    "meaning": "What the passes read of the select: DISTINCT, GROUP BY, HAVING, QUALIFY, an aggregate in the projection, and a WINDOW clause."
+                  },
+                  "elems": {
+                    "role": "input",
+                    "meaning": "The GROUP BY or PARTITION BY items as Env::element resolves them (after fd::grouping_expr for GROUP BY): a column element or none."
+                  },
+                  "kept": {
+                    "role": "input",
+                    "meaning": "The indices of the PARTITION BY items the pass keeps."
+                  },
+                  "premises": {
+                    "role": "input",
+                    "meaning": "The premises partition_by records for the window."
+                  },
+                  "holds": {
+                    "role": "input",
+                    "meaning": "What a recorded premise text says about the database; any interpretation."
+                  },
+                  "rows": {
+                    "role": "input",
+                    "meaning": "The input rows of the select on a database, as functions from column elements to values."
+                  },
+                  "geqE": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a column under its BigQuery comparison (collation, float classes); any relation."
+                  },
+                  "geqX": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a GROUP BY or PARTITION BY item that is not a plain column; any relation."
+                  },
+                  "ev": {
+                    "role": "input",
+                    "meaning": "What the rest of the select computes from a group (or a row and its partition) and its column readings; any function."
+                  },
+                  "dependencies": {
+                    "role": "premise",
+                    "trust": "dependencies",
+                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
+                  },
+                  "grouping": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "Rows that hold the same value of a column compare equal on it."
+                  },
+                  "compares": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "A column whose comparison is Exact, or Assumed with its premise holding, compares two rows equal only when they hold the same value."
+                  }
+                }
+              },
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "canonical_keeps",
+                "binders": {
+                  "V": {
+                    "role": "input",
+                    "meaning": "The type of column values; any type."
+                  },
+                  "O": {
+                    "role": "input",
+                    "meaning": "The type of what the rest of the select computes; any type."
+                  },
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "ty": {
+                    "role": "input",
+                    "meaning": "Env::type_of: the declared base type of a column, or none."
+                  },
+                  "sh": {
+                    "role": "input",
+                    "meaning": "What the passes read of the select: DISTINCT, GROUP BY, HAVING, QUALIFY, an aggregate in the projection, and a WINDOW clause."
+                  },
+                  "group": {
+                    "role": "input",
+                    "meaning": "The column elements of the GROUP BY items canonical_aggregates resolves (empty with no GROUP BY)."
+                  },
+                  "comparison": {
+                    "role": "input",
+                    "meaning": "The premises of exact_comparison of the grouping."
+                  },
+                  "calls": {
+                    "role": "input",
+                    "meaning": "The aggregate calls in the projection and HAVING."
+                  },
+                  "holds": {
+                    "role": "input",
+                    "meaning": "What a recorded premise text says about the database; any interpretation."
+                  },
+                  "rows": {
+                    "role": "input",
+                    "meaning": "The input rows of the select on a database, as functions from column elements to values."
+                  },
+                  "geqE": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a column under its BigQuery comparison (collation, float classes); any relation."
+                  },
+                  "groups": {
+                    "role": "input",
+                    "meaning": "The groups BigQuery forms."
+                  },
+                  "value": {
+                    "role": "input",
+                    "meaning": "What BigQuery returns for an aggregate call by name over a group."
+                  },
+                  "null": {
+                    "role": "input",
+                    "meaning": "NULL."
+                  },
+                  "ev": {
+                    "role": "input",
+                    "meaning": "What the rest of the select computes from a group and its aggregate values; any function."
+                  },
+                  "dependencies": {
+                    "role": "premise",
+                    "trust": "dependencies",
+                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
+                  },
+                  "compares": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "A column whose comparison is Exact, or Assumed with its premise holding, compares two rows equal only when they hold the same value."
+                  },
+                  "members": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "Rows of one group are input rows and compare equal on every grouping column."
+                  },
+                  "aggregates": {
+                    "role": "premise",
+                    "trust": "aggregates",
+                    "meaning": "ANY_VALUE, MIN and MAX of a column over a nonempty group return a value some row of the group holds."
+                  }
+                }
+              }
+            ],
+            "trusted": {
+              "translator": "The --fd-rewrite translator (experiments/proof-coverage/src/admission/fd_rewrite.rs) matches every function on the path of fd_rewrite::simplify_query token for token against its template and translates only fifteen decision slots, ORDERABLE and the KeyComparison and Representative variants. The Lean text it emits for a match is trusted, including that the drop loops, the key search and the premise lists it fixes mirror the matched Rust.",
+              "dependencies": "fd.rs builds the closure from facts that hold by value on the select's input: rows that agree on a set of columns agree on every column its closure contains when the premises it explains hold. Its FLOAT64 and collation exclusions (F-01) are what this rests on.",
+              "grouping": "BigQuery puts two rows in one GROUP BY group, DISTINCT class or partition when they compare equal on every item, and a column read from a group comes from one of its rows. Rows that hold the same value compare equal.",
+              "comparison": "schema::key_comparison: a column classified Exact compares by value identity, and one classified Assumed does when its recorded premise holds (DistinctKeyProof, untyped_key_sound_under_premise).",
+              "evaluation": "A select's result is a function of its groups (or rows and partitions) and its column readings, and composes over the query tree: a rewrite that keeps each select's result keeps the query's. apply_targets replaces a dropped column only outside aggregates, by its stand-in.",
+              "compiler": "rustc and the standard library execute the matched source as written. No compiled-code correspondence is checked.",
+              "aggregates": "ANY_VALUE, MIN and MAX of a column over a nonempty group return a value some row holds, and NULL over an empty group.",
+              "keys": "determines_source(a) holds only when the closure reaches a declared or derived unique key of source a, and no two input rows of a join of keyed sources agree on keys of every source."
+            },
+            "scope": "Each pass of simplify_query on one select, on every database on which the premises it records hold: group_by, distinct (to GROUP BY or removed by a key), partition_by for each window, and canonical_aggregates, which fd_forms runs for comparison (SimplifyOptions::for_comparison). A pass that declines leaves the select alone. Passes and selects compose by transitivity under evaluation. Grouping is BigQuery's, through each column's comparison, so it may merge distinct values (F-01). Translating the pass found three unsound rewrites, now fixed and covered by regression tests in functional_dependencies.rs: MIN or ANY_VALUE read as MAX under a collated or FLOAT64 GROUP BY (min_and_max_of_a_determined_column_need_a_grouping_that_compares_exactly), a FLOAT64 argument fixed by an equality filter (min_and_max_of_a_float_fixed_by_a_filter_are_not_interchangeable), and dependencies derived from FLOAT64 equality (a_float_equality_filter_is_not_a_dependency)."
+          }
+        }},
+        {"id": "VP-03.O13", "statement": "When an FD rewrite applied, a pass of the nondeterminism and tie gate on the rewritten forms also certifies the original queries. Determinism of ROW_NUMBER, ANY_VALUE or an inner LIMIT judged through dependency closure transfers back to the originals.", "source_anchors": [{"file": "crates/kumosql-prover/src/schema.rs", "contains": "pub fn tie_facts(&self) -> crate::tie_determinism::TieFacts {"}], "audit_refs": ["U-05", "U-06"], "lean": {
+          "level": "exact",
+          "refs": [
+            {
+              "file": "../sql-foundations/behavior/TieProof.lean",
+              "name": "closure_mono"
+            },
+            {
+              "file": "../sql-foundations/behavior/TieProof.lean",
+              "name": "judge_transfer"
+            },
+            {
+              "file": "../sql-foundations/behavior/TieProof.lean",
+              "name": "closure_sound"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "site_transfer"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "any_value_determined"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "window_transfer"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "group_site_transfer"
+            }
+          ],
+          "binding": {
+            "checker": "source-projection",
+            "projection": {
+              "command": "--fd-rewrite",
+              "lean": "../sql-foundations/behavior/RustFdRewrite.lean",
+              "registered": {
+                "file": "experiments/proof-coverage/check_admission.py",
+                "contains": "FD_REWRITE: \"--fd-rewrite\""
+              }
+            },
+            "rust": [
+              {
+                "file": "crates/kumosql-prover/src/fd_rewrite.rs",
+                "contains": "pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {"
+              },
+              {
+                "file": "crates/kumosql-prover/src/fd_rewrite.rs",
+                "contains": "let Ok(comparison) = env.exact_comparison(&group) else {"
+              },
+              {
+                "file": "experiments/proof-coverage/src/admission/fd_rewrite.rs",
+                "contains": "matched(&file, &text(&i.self_ty), &f.sig, &f.block, &mut slots)?;"
+              },
+              {
+                "file": "experiments/proof-coverage/src/admission/fd_rewrite.rs",
+                "contains": "check(slots.len() == 15, \"fd-rewrite slots\")?;"
+              }
+            ],
+            "route_functions": [
+              "RF-FD-REWRITE-FILE",
+              "RF-FD-FILE",
+              "RF-CHECKED-FORMS"
+            ],
+            "statements": [
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "window_transfer",
+                "binders": {
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "sh": {
+                    "role": "input",
+                    "meaning": "What the passes read of the select: DISTINCT, GROUP BY, HAVING, QUALIFY, an aggregate in the projection, and a WINDOW clause."
+                  },
+                  "elems": {
+                    "role": "input",
+                    "meaning": "The GROUP BY or PARTITION BY items as Env::element resolves them (after fd::grouping_expr for GROUP BY): a column element or none."
+                  },
+                  "kept": {
+                    "role": "input",
+                    "meaning": "The indices of the PARTITION BY items the pass keeps."
+                  },
+                  "premises": {
+                    "role": "input",
+                    "meaning": "The premises partition_by records for the window."
+                  },
+                  "col": {
+                    "role": "input",
+                    "meaning": "The position of a column element in the gate's rows."
+                  },
+                  "order": {
+                    "role": "input",
+                    "meaning": "The window's ORDER BY columns, which the rewrite keeps."
+                  },
+                  "s": {
+                    "role": "input",
+                    "meaning": "The gate's site on the rewritten form: cover, reads and facts."
+                  },
+                  "reads": {
+                    "role": "input",
+                    "meaning": "The columns the site reads in the original query."
+                  },
+                  "n": {
+                    "role": "input",
+                    "meaning": "The closure rounds of the gate."
+                  },
+                  "le": {
+                    "role": "input",
+                    "meaning": "The order the site arranges its rows by; any relation."
+                  },
+                  "rowsQ": {
+                    "role": "input",
+                    "meaning": "The rows the site sees in the original query."
+                  },
+                  "rowsR": {
+                    "role": "input",
+                    "meaning": "The rows the site sees in the rewritten form."
+                  },
+                  "cover": {
+                    "role": "premise",
+                    "trust": "gate",
+                    "meaning": "The gate covers the rewritten site with its kept PARTITION BY or GROUP BY columns (and the window's ORDER BY)."
+                  },
+                  "hr": {
+                    "role": "premise",
+                    "trust": "rewrite",
+                    "meaning": "The original site reads what the rewritten site reads, or columns of its own PARTITION BY or GROUP BY: the passes only delete items, rename aggregates and wrap dependents."
+                  },
+                  "tie": {
+                    "role": "premise",
+                    "trust": "windows",
+                    "meaning": "Rows the original site ties on its order agree on its PARTITION BY or GROUP BY columns and ORDER BY: they share a partition or group."
+                  },
+                  "perm": {
+                    "role": "premise",
+                    "trust": "bag",
+                    "meaning": "The site sees the same rows, up to order, in the original and in the rewritten form (VP-03.O12)."
+                  },
+                  "valid": {
+                    "role": "premise",
+                    "trust": "gate",
+                    "meaning": "The facts the gate uses for the site hold on the rows it sees in the rewritten form."
+                  }
+                }
+              },
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "group_site_transfer",
+                "binders": {
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "rep": {
+                    "role": "input",
+                    "meaning": "The representative aggregate of a dropped column (Ctx::representative), or none; any function."
+                  },
+                  "blocked": {
+                    "role": "input",
+                    "meaning": "Whether Ctx::grouping_blocker(s) refuses the select."
+                  },
+                  "allows": {
+                    "role": "input",
+                    "meaning": "order_by_allows together with the ordinal check of group_by, or the shadowing check of distinct, on the kept items and the stand-ins."
+                  },
+                  "elems": {
+                    "role": "input",
+                    "meaning": "The GROUP BY or PARTITION BY items as Env::element resolves them (after fd::grouping_expr for GROUP BY): a column element or none."
+                  },
+                  "plan": {
+                    "role": "input",
+                    "meaning": "The rewrite group_by or distinct returns: the kept and dropped item indices, the stand-ins and the recorded premises."
+                  },
+                  "col": {
+                    "role": "input",
+                    "meaning": "The position of a column element in the gate's rows."
+                  },
+                  "s": {
+                    "role": "input",
+                    "meaning": "The gate's site on the rewritten form: cover, reads and facts."
+                  },
+                  "reads": {
+                    "role": "input",
+                    "meaning": "The columns the site reads in the original query."
+                  },
+                  "n": {
+                    "role": "input",
+                    "meaning": "The closure rounds of the gate."
+                  },
+                  "le": {
+                    "role": "input",
+                    "meaning": "The order the site arranges its rows by; any relation."
+                  },
+                  "rowsQ": {
+                    "role": "input",
+                    "meaning": "The rows the site sees in the original query."
+                  },
+                  "rowsR": {
+                    "role": "input",
+                    "meaning": "The rows the site sees in the rewritten form."
+                  },
+                  "cover": {
+                    "role": "premise",
+                    "trust": "gate",
+                    "meaning": "The gate covers the rewritten site with its kept PARTITION BY or GROUP BY columns (and the window's ORDER BY)."
+                  },
+                  "hr": {
+                    "role": "premise",
+                    "trust": "rewrite",
+                    "meaning": "The original site reads what the rewritten site reads, or columns of its own PARTITION BY or GROUP BY: the passes only delete items, rename aggregates and wrap dependents."
+                  },
+                  "tie": {
+                    "role": "premise",
+                    "trust": "windows",
+                    "meaning": "Rows the original site ties on its order agree on its PARTITION BY or GROUP BY columns and ORDER BY: they share a partition or group."
+                  },
+                  "perm": {
+                    "role": "premise",
+                    "trust": "bag",
+                    "meaning": "The site sees the same rows, up to order, in the original and in the rewritten form (VP-03.O12)."
+                  },
+                  "valid": {
+                    "role": "premise",
+                    "trust": "gate",
+                    "meaning": "The facts the gate uses for the site hold on the rows it sees in the rewritten form."
+                  }
+                }
+              },
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "any_value_determined",
+                "binders": {
+                  "V": {
+                    "role": "input",
+                    "meaning": "The type of column values; any type."
+                  },
+                  "cl": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).contains(e): whether the FD closure of the columns xs, built by fd.rs from the declared and derived facts of the select's sources, contains the column e."
+                  },
+                  "explain": {
+                    "role": "input",
+                    "meaning": "env.fds.closure(xs).explain(goals): the premises the closure records for reaching goals."
+                  },
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "ty": {
+                    "role": "input",
+                    "meaning": "Env::type_of: the declared base type of a column, or none."
+                  },
+                  "sh": {
+                    "role": "input",
+                    "meaning": "What the passes read of the select: DISTINCT, GROUP BY, HAVING, QUALIFY, an aggregate in the projection, and a WINDOW clause."
+                  },
+                  "group": {
+                    "role": "input",
+                    "meaning": "The column elements of the GROUP BY items canonical_aggregates resolves (empty with no GROUP BY)."
+                  },
+                  "comparison": {
+                    "role": "input",
+                    "meaning": "The premises of exact_comparison of the grouping."
+                  },
+                  "c": {
+                    "role": "input",
+                    "meaning": "One aggregate call the visitor of canonical_aggregates sees."
+                  },
+                  "el": {
+                    "role": "input",
+                    "meaning": "The column the call reads."
+                  },
+                  "ps": {
+                    "role": "input",
+                    "meaning": "The premises the closure explains for that column."
+                  },
+                  "holds": {
+                    "role": "input",
+                    "meaning": "What a recorded premise text says about the database; any interpretation."
+                  },
+                  "rows": {
+                    "role": "input",
+                    "meaning": "The input rows of the select on a database, as functions from column elements to values."
+                  },
+                  "geqE": {
+                    "role": "input",
+                    "meaning": "Whether two rows compare equal on a column under its BigQuery comparison (collation, float classes); any relation."
+                  },
+                  "g": {
+                    "role": "input",
+                    "meaning": "One group of the select."
+                  },
+                  "dependencies": {
+                    "role": "premise",
+                    "trust": "dependencies",
+                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
+                  },
+                  "compares": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "A column whose comparison is Exact, or Assumed with its premise holding, compares two rows equal only when they hold the same value."
+                  },
+                  "members": {
+                    "role": "premise",
+                    "trust": "grouping",
+                    "meaning": "Rows of one group are input rows and compare equal on every grouping column."
+                  }
+                }
+              }
+            ],
+            "trusted": {
+              "translator": "The --fd-rewrite translator (experiments/proof-coverage/src/admission/fd_rewrite.rs) matches every function on the path of fd_rewrite::simplify_query token for token against its template and translates only fifteen decision slots, ORDERABLE and the KeyComparison and Representative variants. The Lean text it emits for a match is trusted, including that the drop loops, the key search and the premise lists it fixes mirror the matched Rust.",
+              "dependencies": "fd.rs builds the closure from facts that hold by value on the select's input: rows that agree on a set of columns agree on every column its closure contains when the premises it explains hold. Its FLOAT64 and collation exclusions (F-01) are what this rests on.",
+              "grouping": "BigQuery puts two rows in one GROUP BY group, DISTINCT class or partition when they compare equal on every item, and a column read from a group comes from one of its rows. Rows that hold the same value compare equal.",
+              "comparison": "schema::key_comparison: a column classified Exact compares by value identity, and one classified Assumed does when its recorded premise holds (DistinctKeyProof, untyped_key_sound_under_premise).",
+              "evaluation": "A select's result is a function of its groups (or rows and partitions) and its column readings, and composes over the query tree: a rewrite that keeps each select's result keeps the query's. apply_targets replaces a dropped column only outside aggregates, by its stand-in.",
+              "compiler": "rustc and the standard library execute the matched source as written. No compiled-code correspondence is checked.",
+              "gate": "The tie gate's judgement of an order-sensitive site is TieGate.judge over its cover, reads and facts, and the facts it uses hold on the rows it sees (VP-03.O1, TieProof.judge_sound). A window's site covers its PARTITION BY and ORDER BY columns and an ANY_VALUE's its GROUP BY columns.",
+              "rewrite": "The passes only delete GROUP BY, DISTINCT and PARTITION BY items, wrap a dropped dependent in its stand-in and rename MIN or ANY_VALUE to MAX. A site of the original reads what its rewritten site reads or columns it groups or partitions by, and the sites correspond one to one.",
+              "windows": "Rows a window or group arranges and ties share its partition or group: they agree on its PARTITION BY or GROUP BY columns and on its ORDER BY.",
+              "bag": "The input of every site is the same bag in the original and in the rewritten form: VP-03.O12, composed over the passes and selects under evaluation."
+            },
+            "scope": "The tie gate run by checked_forms on the rewritten forms. A window whose PARTITION BY partition_by shortened, and a site grouped by a GROUP BY group_by shortened, is judged on the original with its full cover: the cover only grows back, the reads are the rewritten site's or covered, and the rows are the same bag (VP-03.O12), so judge_sound transfers. An ANY_VALUE or MIN that canonical_aggregates read as MAX reads a column every row of its group holds the same value of. Sites no pass changes (an inner LIMIT, an ORDER BY) have the same cover and reads in both forms and transfer through site_transfer. Running the gate on the originals instead would refuse SELECT a, ANY_VALUE(b) FROM t GROUP BY a with a -> b (any_value_min_and_max_of_a_determined_column_compare_equal)."
+          }
+        }},
         {
           "id": "VP-03.O11",
           "statement": "Equal canonical text and AST imply the same result bag (the same sequence, up to ties, in ordered mode). This requires the canonical form not to merge semantically different queries, for example by case, quoting or renamed aliases.",
