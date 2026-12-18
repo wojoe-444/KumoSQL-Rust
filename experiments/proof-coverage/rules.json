@@ -212,9 +212,10 @@
     "model": [
       "ResolveRuleProof.ordinal_sound",
       "ResolveRuleProof.ordinal_star_counterexample",
-      "ResolveRuleProof.alias_unique",
-      "ResolveRuleProof.same_column",
-      "ResolveRuleProof.alias_column_counterexample"
+      "ResolveRuleProof.row_alias",
+      "ResolveRuleProof.group_alias",
+      "ResolveRuleProof.column_first_counterexample",
+      "ResolveRuleProof.nested_alias_error"
     ]
   },
   "R-RES-07": {

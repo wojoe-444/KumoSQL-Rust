@@ -307,6 +307,9 @@ pub fn run() -> Result<()> {
                     group: Some(group.clone()),
                 });
                 if let Some(h) = &s.having {
+                    if names_shadowing_alias(s, h) {
+                        return unsupported("a HAVING name that is also a select alias");
+                    }
                     if self.truth(h, &e2)? != Some(true) {
                         continue;
                     }
