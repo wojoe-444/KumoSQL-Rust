@@ -405,11 +405,11 @@ theorem on_facts {R V T : Type} (keyOf : String → Option String)
       (baseType t c = some "INT64" → isNull (cell x c) ∨ isInt (cell x c)) ∧
       (baseType t c = some "INT64" ∨ baseType t c = some "NUMERIC" ∨
         baseType t c = some "BIGNUMERIC" → isNull (cell x c) ∨ isExact (cell x c)))
-    (from_ : List Twj) (t : Twj) (c : Env R) (q : Facts × (Env R → Prop))
-    (slot : q ∈ (onFacts keyOf tableOf columns isNotNull baseType from_ t).zip
-      (onRows leaf t.joins (factorRows leaf t.relation c)))
-    (m : Env R) (row : q.2 m) :
-    Holds cell isNull isInt isExact q.1 m := by
+    (from_ : List Twj) (t : Twj) (c : Env R) (q : Facts × (Env R → Prop)) (m : Env R) :
+    q ∈ (onFacts keyOf tableOf columns isNotNull baseType from_ t).zip
+      (onRows leaf t.joins (factorRows leaf t.relation c)) →
+    q.2 m → Holds cell isNull isInt isExact q.1 m := by
+  intro slot row
   simp only [onFacts] at slot
   exact on_loop reads declared _ t.joins _ t.relation.aliases (nestedSupplied t.relation) _
     (fun l hl => factor_good reads t.relation c l hl) (fun _ h => h) q slot m row

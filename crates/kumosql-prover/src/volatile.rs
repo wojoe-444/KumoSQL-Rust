@@ -530,10 +530,27 @@ pub fn scan_expr(expr: &Expr) -> Nondeterminism {
 /// the outermost queries it holds (returned for the query gate). Statements nested in control
 /// flow are not scanned, nor are the bodies of the views and routines a statement only stores.
 pub fn scan_statement(statement: &Statement) -> (Nondeterminism, Vec<Query>) {
+    let shallow = scan_shallow(statement);
+    (shallow.found, shallow.queries)
+}
+
+/// What [`scan_statement`] finds, with two reads the query gate does not judge for a statement:
+/// the queries whose rows an `ARRAY(...)` outside queries collects in an order the statement
+/// keeps, and the system variables (`@@current_job_id`) read at any depth.
+pub(crate) struct Shallow {
+    pub found: Nondeterminism,
+    pub queries: Vec<Query>,
+    pub arrays: Vec<Query>,
+    pub system: Vec<String>,
+}
+
+pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
     struct Outside<'a> {
         scanner: Scanner<'a>,
         depth: usize,
         queries: Vec<Query>,
+        arrays: Vec<Query>,
+        system: Vec<String>,
     }
     impl Visitor for Outside<'_> {
         fn visit_query(&mut self, query: &Query) {
@@ -546,7 +563,13 @@ pub fn scan_statement(statement: &Statement) -> (Nondeterminism, Vec<Query>) {
             self.depth -= 1;
         }
         fn visit_expr(&mut self, expr: &Expr) {
+            if let Expr::Parameter(Parameter::System(name)) = expr {
+                self.system.push(format!("@@{name}"));
+            }
             if self.depth == 0 {
+                if let Expr::ArraySubquery(q) = expr {
+                    self.arrays.push((**q).clone());
+                }
                 self.scanner.visit_expr(expr);
             }
         }
@@ -559,8 +582,15 @@ pub fn scan_statement(statement: &Statement) -> (Nondeterminism, Vec<Query>) {
     let mut shallow = statement.clone();
     match &mut shallow {
         Statement::CreateView(_) | Statement::CreateTableFunction(_) => {
-            return (Nondeterminism::default(), Vec::new())
+            return Shallow {
+                found: Nondeterminism::default(),
+                queries: Vec::new(),
+                arrays: Vec::new(),
+                system: Vec::new(),
+            }
         }
+        // assigned, not read
+        Statement::Set { targets, .. } => targets.clear(),
         Statement::CreateFunction(f) => f.body = FunctionBody::None,
         Statement::CreateProcedure(p) => {
             p.body.clear();
@@ -597,10 +627,17 @@ pub fn scan_statement(statement: &Statement) -> (Nondeterminism, Vec<Query>) {
         scanner: Scanner { found: &mut found },
         depth: 0,
         queries: Vec::new(),
+        arrays: Vec::new(),
+        system: Vec::new(),
     };
     walk_statement(&shallow, &mut v);
-    let queries = v.queries;
-    (found, queries)
+    let (queries, arrays, system) = (v.queries, v.arrays, v.system);
+    Shallow {
+        found,
+        queries,
+        arrays,
+        system,
+    }
 }
 
 fn count_inner_limits(query: &Query, root: bool) -> usize {

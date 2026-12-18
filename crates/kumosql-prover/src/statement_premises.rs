@@ -445,10 +445,15 @@ pub(crate) fn columns_agree(
 
 const ORDERED_LIMIT: &str =
     "ORDER BY ... LIMIT in a statement can select different tied rows on each run";
+const PIPE_LIMIT: &str = "a pipe LIMIT in a statement can select different rows on each run";
+const ROW_ORDER: &str =
+    "ARRAY(SELECT ...) or FOR ... IN in a statement can read the rows in a different order on each run";
 
 /// What blocks treating two identical statements as having the same effect, and what doing so
 /// assumes: the nondeterminism gate of the query paths, run on every query the statement holds
-/// and on its expressions outside queries. A nested statement is judged without the facts the
+/// and on its expressions outside queries, with the row orders a statement keeps (an ordered or
+/// pipe LIMIT at the top of its queries, `ARRAY(SELECT ...)` outside them, a `FOR ... IN` loop)
+/// and the system variables it reads. A nested statement is judged without the facts the
 /// statements that may run before it write (earlier statements of its block, the block an
 /// exception handler interrupts, earlier iterations of its loop), and so is a loop's condition.
 pub(crate) fn statement_nondeterminism(
@@ -478,7 +483,17 @@ pub(crate) fn statement_nondeterminism(
         Statement::Call { .. } => assumptions.push(ROUTINE_ASSUMPTION.to_string()),
         _ => {}
     }
-    let (outside, queries) = crate::volatile::scan_statement(statement);
+    let crate::volatile::Shallow {
+        found: outside,
+        queries,
+        arrays,
+        system,
+    } = crate::volatile::scan_shallow(statement);
+    blocking.extend(
+        system
+            .iter()
+            .map(|v| format!("system variable {v} can differ between runs")),
+    );
     blocking.extend(outside.hard_blocking());
     let ties = outside.tie_dependent();
     if same_tie_breaking {
@@ -520,6 +535,40 @@ pub(crate) fn statement_nondeterminism(
             } else {
                 blocking.push(ORDERED_LIMIT.to_string());
             }
+        }
+        // The query gate reads only `q.limit` at the top; a pipe LIMIT there picks rows too.
+        if q.pipes.iter().any(|p| matches!(p, PipeOperator::Limit(_))) {
+            blocking.push(PIPE_LIMIT.to_string());
+        }
+    }
+    // A statement keeps the order an ARRAY outside its queries collects rows in, and a FOR ... IN
+    // loop runs its body over the rows in order: the order must be total.
+    let ordered = match statement {
+        Statement::ForIn { query, .. } => Some(query.as_ref()),
+        _ => None,
+    };
+    for q in arrays.iter().chain(ordered) {
+        let probe = Query::from_select(Select::new(vec![SelectItem::Expr {
+            expr: Expr::ArraySubquery(Box::new(q.clone())),
+            alias: None,
+        }]));
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(&probe, &facts);
+        let tied = report
+            .findings
+            .iter()
+            .any(|f| f.kind == crate::tie_determinism::TieKind::Array);
+        if report.unsupported.is_some() || q.is_pipe() {
+            blocking.push(ROW_ORDER.to_string());
+        } else if !tied {
+            assumptions.extend(report.judged_assuming);
+        } else if same_tie_breaking {
+            assumptions.push(format!(
+                "{}: {ROW_ORDER}",
+                crate::smt::SAME_TIE_BREAKING_ASSUMPTION
+            ));
+        } else {
+            blocking.push(ROW_ORDER.to_string());
         }
     }
     for (mut before, run) in runs(statement) {
