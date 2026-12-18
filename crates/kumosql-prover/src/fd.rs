@@ -612,6 +612,22 @@ impl SourceFacts {
             facts.declared = t.functional_dependencies.clone();
             facts.not_null = t.not_null.iter().cloned().collect();
             facts.types = t.types.clone().into_iter().collect();
+            // Groups, partitions, ties and `IS NOT DISTINCT FROM` compare values the way BigQuery
+            // does, which makes distinct FLOAT64, INTERVAL or collated values peers (`0.0` and
+            // `-0.0`, `'A'` and `'a'` under `und:ci`). A key or dependency through such a column
+            // says nothing about rows that only compare equal on it: neither is used. A dependent
+            // of that kind is kept; rows that agree on it can still show different values.
+            let types = facts.types.clone();
+            let inexact = |c: &String| {
+                types.get(&c.to_lowercase()).is_some_and(|t| {
+                    crate::schema::key_comparison(c, Some(t))
+                        == crate::schema::KeyComparison::Inexact
+                })
+            };
+            facts.keys.retain(|(cols, _)| !cols.iter().any(inexact));
+            facts
+                .declared
+                .retain(|d| !d.determinant.iter().any(inexact));
         }
         facts
     }

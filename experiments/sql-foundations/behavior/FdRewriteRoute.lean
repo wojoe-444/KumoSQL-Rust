@@ -89,11 +89,13 @@ section loops
 variable {V : Type} (cl : List String → String → Bool)
   (explain : List String → List String → List String) (elems : List (Option String))
   (holds : String → Prop) (rows : List (String → V))
+  (geqE : String → (String → V) → (String → V) → Bool)
 
-/-- Rows that agree on the elements of `ks` agree on every element. -/
+/-- Rows that compare equal on the elements of `ks` compare equal on every
+    element, as BigQuery compares each column. -/
 def Agreement (ks : List Nat) : Prop :=
-  ∀ a ∈ rows, ∀ b ∈ rows, (∀ e ∈ elementsAt elems ks, a e = b e) →
-    ∀ e ∈ elementsAt elems (List.range elems.length), a e = b e
+  ∀ a ∈ rows, ∀ b ∈ rows, (∀ e ∈ elementsAt elems ks, geqE e a b = true) →
+    ∀ e ∈ elementsAt elems (List.range elems.length), geqE e a b = true
 
 /-- The invariant of a drop loop over `elems`. -/
 structure Inv (stops : Bool) (d : Drop) : Prop where
@@ -102,7 +104,7 @@ structure Inv (stops : Bool) (d : Drop) : Prop where
   nodup : d.kept.Nodup
   nonempty : stops = true → d.kept ≠ []
   dropped : ∀ x ∈ d.dropped, ∃ e, elems.getD x.1 none = some e
-  agree : (∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p) → Agreement elems rows d.kept
+  agree : (∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p) → Agreement elems rows geqE d.kept
 
 theorem getD_some_lt {i : Nat} {e : String} (h : elems.getD i none = some e) :
     i < elems.length := by
@@ -112,7 +114,7 @@ theorem getD_some_lt {i : Nat} {e : String} (h : elems.getD i none = some e) :
   | some x => exact (List.getElem?_eq_some_iff.mp hi).1
 
 theorem inv_start (stops : Bool) (n : stops = true → 0 < elems.length) :
-    Inv elems holds rows stops (start elems.length) where
+    Inv elems holds rows geqE stops (start elems.length) where
   sub j h := by simpa [start] using h
   cover j h := Or.inl (by simpa [start] using h)
   nodup := List.nodup_range
@@ -124,10 +126,10 @@ theorem inv_start (stops : Bool) (n : stops = true → 0 < elems.length) :
   agree _ a _ b _ h := h
 
 theorem inv_step (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain xs [e], holds p) →
-      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, a x = b x) → a e = b e)
+      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, geqE x a b = true) → geqE e a b = true)
     {stops : Bool} {f : Drop → Nat → Drop} (hf : Cases cl explain elems stops f)
-    {d : Drop} (inv : Inv elems holds rows stops d) (i : Nat) :
-    Inv elems holds rows stops (f d i) := by
+    {d : Drop} (inv : Inv elems holds rows geqE stops d) (i : Nat) :
+    Inv elems holds rows geqE stops (f d i) := by
   rcases hf d i with e | e | ⟨el, hel, hcl, hstop, e⟩ <;> rw [e]
   · exact inv
   · exact ⟨inv.sub, inv.cover, inv.nodup, inv.nonempty, inv.dropped, inv.agree⟩
@@ -191,18 +193,19 @@ theorem inv_step (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain
       · exact agree e (mem_elementsAt.mpr ⟨j, by simpa [List.mem_filter, ji] using hj, hje⟩)
 
 theorem inv_loop (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain xs [e], holds p) →
-      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, a x = b x) → a e = b e)
+      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, geqE x a b = true) → geqE e a b = true)
     {stops : Bool} {f : Drop → Nat → Drop} (hf : Cases cl explain elems stops f)
     (n : stops = true → 0 < elems.length) :
-    Inv elems holds rows stops (loop f elems.length) := by
+    Inv elems holds rows geqE stops (loop f elems.length) := by
   unfold loop
-  have go : ∀ (is : List Nat) (d : Drop), Inv elems holds rows stops d →
-      Inv elems holds rows stops (is.foldl f d) := by
+  have go : ∀ (is : List Nat) (d : Drop), Inv elems holds rows geqE stops d →
+      Inv elems holds rows geqE stops (is.foldl f d) := by
     intro is
     induction is with
     | nil => exact fun _ h => h
-    | cons i is ih => exact fun d h => ih _ (inv_step cl explain elems holds rows dependencies hf h i)
-  exact go _ _ (inv_start elems holds rows stops n)
+    | cons i is ih =>
+      exact fun d h => ih _ (inv_step cl explain elems holds rows geqE dependencies hf h i)
+  exact go _ _ (inv_start elems holds rows geqE stops n)
 
 end loops
 
@@ -385,13 +388,30 @@ theorem collect_mem {rep : String → Option String} {skip : Bool} {det : List S
       · cases h
 
 /-- The aggregate `representative` names reads a value from the group. -/
-theorem representative_names {mode : Mode} {ty : Option String} {f : String} :
-    representative mode ty = some f → f = "MAX" ∨ f = "ANY_VALUE" := by
+theorem representative_names {mode : Mode} {c : Comparison} {ty : Option String} {f : String} :
+    representative mode c ty = some f → f = "MAX" ∨ f = "ANY_VALUE" := by
   unfold representative
   intro h
   dsimp only at h
   repeat' split at h
   all_goals simp_all
+
+/-- A comparison other than `inexact` records a premise. -/
+theorem comparable_cases {c : Comparison} (h : c ≠ .inexact) :
+    ∃ p, c = .exact p ∨ c = .assumed p := by
+  cases c with
+  | exact p => exact ⟨p, Or.inl rfl⟩
+  | assumed p => exact ⟨p, Or.inr rfl⟩
+  | inexact => exact absurd rfl h
+
+/-- `representative` reads only a dependent that compares by value, or does
+    under a premise: never a FLOAT64, INTERVAL or collated one. -/
+theorem representative_compares {mode : Mode} {c : Comparison} {ty : Option String} {f : String}
+    (h : representative mode c ty = some f) : ∃ p, c = .exact p ∨ c = .assumed p := by
+  apply comparable_cases
+  intro e
+  subst e
+  simp [representative] at h
 
 /-! ## The rewrites keep the bag (VP-03.O12) -/
 
@@ -402,33 +422,23 @@ variable {V : Type} {cl : List String → String → Bool}
   {geqE : String → (String → V) → (String → V) → Bool}
   {geqX : Nat → (String → V) → (String → V) → Bool}
 
-/-- Rows grouped together by the kept items agree on every element. -/
-theorem agree_of_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops d)
-    {comparison : List String}
-    (hcmp : exactComparison cmp (elementsAt elems d.kept) = some comparison)
-    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p) (compared : ∀ p ∈ comparison, holds p)
-    (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
-      ∀ a b, geqE e a b = true → a e = b e)
+/-- Rows grouped together by the kept items compare equal on every element. -/
+theorem agree_of_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows geqE stops d)
+    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p)
     {a b : String → V} (ha : a ∈ rows) (hb : b ∈ rows)
     (same : (d.kept.all fun i => itemEq geqE geqX elems i a b) = true) :
-    ∀ e ∈ elementsAt elems (List.range elems.length), a e = b e := by
+    ∀ e ∈ elementsAt elems (List.range elems.length), geqE e a b = true := by
   apply inv.agree dropped a ha b hb
   intro e he
   obtain ⟨j, hj, hje⟩ := mem_elementsAt.mp he
   have g : itemEq geqE geqX elems j a b = true := List.all_eq_true.mp same j hj
   unfold itemEq at g
   rw [hje] at g
-  obtain ⟨p, hp, c⟩ := exactComparison_mem hcmp e he
-  exact compares e p c (compared p hp) a b g
+  exact g
 
 /-- Grouping by the kept items relates the same rows as grouping by all. -/
-theorem same_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops d)
-    {comparison : List String}
-    (hcmp : exactComparison cmp (elementsAt elems d.kept) = some comparison)
-    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p) (compared : ∀ p ∈ comparison, holds p)
-    (grouping : ∀ e (a b : String → V), a e = b e → geqE e a b = true)
-    (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
-      ∀ a b, geqE e a b = true → a e = b e)
+theorem same_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows geqE stops d)
+    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p)
     {a b : String → V} (ha : a ∈ rows) (hb : b ∈ rows) :
     ((List.range elems.length).all fun i => itemEq geqE geqX elems i a b) =
       (d.kept.all fun i => itemEq geqE geqX elems i a b) := by
@@ -441,21 +451,15 @@ theorem same_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops d)
     rcases inv.cover j hj with k | some
     · exact kept j k
     · obtain ⟨e, he⟩ := Option.isSome_iff_exists.mp some
-      have agree := agree_of_kept inv hcmp dropped compared compares ha hb
+      have agree := agree_of_kept inv dropped ha hb
         (List.all_eq_true.mpr kept) e (mem_elementsAt.mpr ⟨j, List.mem_range.mpr hj, he⟩)
       unfold itemEq
       rw [he]
-      exact grouping e a b agree
+      exact agree
 
 /-- The groups of all items and of the kept items are the same. -/
-theorem grouped_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops d)
-    {comparison : List String}
-    (hcmp : exactComparison cmp (elementsAt elems d.kept) = some comparison)
-    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p) (compared : ∀ p ∈ comparison, holds p)
-    (grouping : ∀ e (a b : String → V), a e = b e → geqE e a b = true)
-    (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
-      ∀ a b, geqE e a b = true → a e = b e)
-    (n : elems ≠ []) (k : d.kept ≠ []) :
+theorem grouped_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows geqE stops d)
+    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p) (n : elems ≠ []) (k : d.kept ≠ []) :
     grouped (itemEq geqE geqX elems) (List.range elems.length) rows =
       grouped (itemEq geqE geqX elems) d.kept rows := by
   have range : (List.range elems.length).isEmpty = false := by
@@ -469,19 +473,20 @@ theorem grouped_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops
   unfold grouped
   rw [range, kept]
   exact classes_congr rows fun a ha b hb =>
-    same_kept inv hcmp dropped compared grouping compares ha hb
+    same_kept inv dropped ha hb
 
 /-- On a group of the kept items, a target read through a representative
-    aggregate has the value the original select read. -/
-theorem read_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops d)
-    {comparison : List String}
-    (hcmp : exactComparison cmp (elementsAt elems d.kept) = some comparison)
-    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p) (compared : ∀ p ∈ comparison, holds p)
+    aggregate has the value the original select read: the rows of the group
+    compare equal on it, and its comparison is by value. -/
+theorem read_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows geqE stops d)
+    (dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p)
     (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
       ∀ a b, geqE e a b = true → a e = b e)
     {rep : String → Option String} (names : ∀ e f, rep e = some f → f = "MAX" ∨ f = "ANY_VALUE")
+    (comparable : ∀ e f, rep e = some f → ∃ p, cmp e = .exact p ∨ cmp e = .assumed p)
     {skip : Bool} {targets : List (String × String)}
     (htargets : collect rep skip (elementsAt elems d.kept) elems [] d.dropped = some targets)
+    (typed : ∀ t ∈ targets, ∀ p, (cmp t.1 = .exact p ∨ cmp t.1 = .assumed p) → holds p)
     (aggregate : String → List (String → V) → String → V) (pick : List (String → V) → String → V)
     (aggregates : ∀ f ∈ ["ANY_VALUE", "MIN", "MAX"], ∀ (g : List (String → V)) c, g ≠ [] →
       ∃ r ∈ g, aggregate f g c = r c)
@@ -490,12 +495,13 @@ theorem read_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops d)
     (hg : g ∈ classes (fun a b => d.kept.all fun i => itemEq geqE geqX elems i a b) rows) :
     read aggregate targets (pick g) g = pick g := by
   obtain ⟨ne, h, hh, all⟩ := mem_classes rows hg
-  -- every row of the group agrees with its first row on every element
-  have toHead : ∀ a ∈ g, ∀ e ∈ elementsAt elems (List.range elems.length), h e = a e := by
-    intro a ha e he
+  -- every row of the group holds its first row's value of an element that compares by value
+  have toHead : ∀ a ∈ g, ∀ e ∈ elementsAt elems (List.range elems.length), ∀ p,
+      (cmp e = .exact p ∨ cmp e = .assumed p) → holds p → h e = a e := by
+    intro a ha e he p hc hp
     rcases (all a ha).2 with rfl | rel
     · rfl
-    · exact agree_of_kept inv hcmp dropped compared compares hh (all a ha).1 rel e he
+    · exact compares e p hc hp h a (agree_of_kept inv dropped hh (all a ha).1 rel e he)
   funext c
   unfold read
   split
@@ -514,9 +520,11 @@ theorem read_kept {stops : Bool} {d : Drop} (inv : Inv elems holds rows stops d)
       mem_elementsAt.mpr ⟨x.1, List.mem_range.mpr mem, he⟩
     have f : t.2 ∈ ["ANY_VALUE", "MIN", "MAX"] := by
       rcases names _ _ hrep with e | e <;> simp [e]
+    obtain ⟨p, hc⟩ := comparable _ _ hrep
+    have hp := typed t tm p hc
     obtain ⟨r, hr, hv⟩ := aggregates t.2 f g t.1 ne
     obtain ⟨r', hr', hv'⟩ := picks g t.1 ne
-    rw [hv, hv', ← toHead r hr t.1 el, ← toHead r' hr' t.1 el]
+    rw [hv, hv', ← toHead r hr t.1 el p hc hp, ← toHead r' hr' t.1 el p hc hp]
   · rfl
 
 end core
@@ -547,14 +555,15 @@ theorem group_by_keeps {V O : Type}
     (aggregate : String → List (String → V) → String → V)
     (pick : List (String → V) → String → V) (ev : (String → V) → List (String → V) → Option O)
     (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain xs [e], holds p) →
-      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, a x = b x) → a e = b e)
-    (grouping : ∀ e (a b : String → V), a e = b e → geqE e a b = true)
+      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, geqE x a b = true) → geqE e a b = true)
     (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
       ∀ a b, geqE e a b = true → a e = b e)
     (aggregates : ∀ f ∈ ["ANY_VALUE", "MIN", "MAX"], ∀ (g : List (String → V)) c, g ≠ [] →
       ∃ r ∈ g, aggregate f g c = r c)
-    (picks : ∀ (g : List (String → V)) c, g ≠ [] → ∃ r ∈ g, pick g c = r c) :
-    groupBy cl explain cmp (fun e => representative mode (ty e)) blocked allows elems = some plan →
+    (picks : ∀ (g : List (String → V)) c, g ≠ [] → ∃ r ∈ g, pick g c = r c)
+    (typed : ∀ t ∈ plan.targets, ∀ p, (cmp t.1 = .exact p ∨ cmp t.1 = .assumed p) → holds p) :
+    groupBy cl explain cmp (fun e => representative mode (cmp e) (ty e)) blocked allows elems =
+      some plan →
     (∀ p ∈ plan.premises, holds p) →
     blocked = false ∧
       (grouped (itemEq geqE geqX elems) (List.range elems.length) rows).filterMap
@@ -585,15 +594,14 @@ theorem group_by_keeps {V O : Type}
     have premises := dedup_all hp
     have dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p := fun x hx p m =>
       premises p (List.mem_append_left _ (List.mem_flatMap.mpr ⟨x, hx, m⟩))
-    have compared : ∀ p ∈ comparison, holds p := fun p m => premises p (List.mem_append_right _ m)
-    have inv : Inv elems holds rows true d :=
-      hd ▸ inv_loop cl explain elems holds rows dependencies (groupStep_cases cl explain elems)
+    have inv : Inv elems holds rows geqE true d :=
+      hd ▸ inv_loop cl explain elems holds rows geqE dependencies (groupStep_cases cl explain elems)
         fun _ => by omega
     have n : elems ≠ [] := by
       intro e
       simp [e] at few
     refine ⟨by simpa using unblocked, ?_⟩
-    rw [grouped_kept inv hcmp dropped compared grouping compares n (inv.nonempty rfl)]
+    rw [grouped_kept inv dropped n (inv.nonempty rfl)]
     have k : d.kept.isEmpty = false := by
       cases e : d.kept with
       | nil => exact absurd e (inv.nonempty rfl)
@@ -603,8 +611,8 @@ theorem group_by_keeps {V O : Type}
     apply filterMap_congr
     intro g hg
     dsimp only
-    rw [read_kept inv hcmp dropped compared compares
-      (fun _ _ => representative_names) htargets aggregate pick aggregates picks hg]
+    rw [read_kept inv dropped compares (fun _ _ => representative_names)
+      (fun _ _ => representative_compares) htargets typed aggregate pick aggregates picks hg]
   · cases h
 
 theorem classify_mem {cmp : String → Comparison} :
@@ -652,15 +660,15 @@ theorem distinct_to_group_by_keeps {V : Type}
     (aggregate : String → List (String → V) → String → V)
     (pick : List (String → V) → String → V)
     (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain xs [e], holds p) →
-      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, a x = b x) → a e = b e)
-    (grouping : ∀ e (a b : String → V), a e = b e → geqE e a b = true)
+      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, geqE x a b = true) → geqE e a b = true)
     (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
       ∀ a b, geqE e a b = true → a e = b e)
     (aggregates : ∀ f ∈ ["ANY_VALUE", "MIN", "MAX"], ∀ (g : List (String → V)) c, g ≠ [] →
       ∃ r ∈ g, aggregate f g c = r c)
-    (picks : ∀ (g : List (String → V)) c, g ≠ [] → ∃ r ∈ g, pick g c = r c) :
-    distinct cl explain cmp det aliases (fun e => representative mode (ty e)) blocked allows sh
-      (some elems) = some (.grouped plan) →
+    (picks : ∀ (g : List (String → V)) c, g ≠ [] → ∃ r ∈ g, pick g c = r c)
+    (typed : ∀ t ∈ plan.targets, ∀ p, (cmp t.1 = .exact p ∨ cmp t.1 = .assumed p) → holds p) :
+    distinct cl explain cmp det aliases (fun e => representative mode (cmp e) (ty e)) blocked
+      allows sh (some elems) = some (.grouped plan) →
     (∀ p ∈ plan.premises, holds p) →
     (sh.distinct = true ∧ sh.grouped = false ∧ sh.having = false ∧ sh.qualify = false ∧
         blocked = false) ∧
@@ -698,12 +706,11 @@ theorem distinct_to_group_by_keeps {V : Type}
     have premises := dedup_all hp
     have dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p := fun x hx p m =>
       premises p (List.mem_append_left _ (List.mem_flatMap.mpr ⟨x, hx, m⟩))
-    have compared : ∀ p ∈ comparison, holds p := fun p m => premises p (List.mem_append_right _ m)
     have ne : elems ≠ [] := by
       intro e
       simp [e] at few
-    have inv : Inv (elems.map some) holds rows true d := by
-      have := inv_loop cl explain (elems.map some) holds rows dependencies
+    have inv : Inv (elems.map some) holds rows geqE true d := by
+      have := inv_loop cl explain (elems.map some) holds rows geqE dependencies
         (distinctStep_cases cl explain (elems.map some)) fun _ => by
           cases elems with
           | nil => exact absurd rfl ne
@@ -715,8 +722,7 @@ theorem distinct_to_group_by_keeps {V : Type}
       simpa [and_assoc] using entry
     refine ⟨⟨flags.1, flags.2.1, flags.2.2.1, flags.2.2.2, by simpa using unblocked⟩, ?_⟩
     have n : elems.map some ≠ [] := by simpa using ne
-    have eq := grouped_kept (geqX := geqX) inv hcmp dropped compared grouping compares n
-      (inv.nonempty rfl)
+    have eq := grouped_kept (geqX := geqX) inv dropped n (inv.nonempty rfl)
     rw [List.length_map] at eq
     rw [eq]
     have k : d.kept.isEmpty = false := by
@@ -727,8 +733,8 @@ theorem distinct_to_group_by_keeps {V : Type}
     rw [k]
     apply List.map_congr_left
     intro g hg
-    rw [read_kept inv hcmp dropped compared compares
-      (fun _ _ => representative_names) htargets aggregate pick aggregates picks hg]
+    rw [read_kept inv dropped compares (fun _ _ => representative_names)
+      (fun _ _ => representative_compares) htargets typed aggregate pick aggregates picks hg]
   · cases h
 
 /-- VP-03.O12, DISTINCT removed: when the closure of the selected columns that
@@ -837,10 +843,7 @@ theorem partition_keeps {V O : Type}
     (geqX : Nat → (String → V) → (String → V) → Bool)
     (ev : (String → V) → List (String → V) → Option O)
     (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain xs [e], holds p) →
-      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, a x = b x) → a e = b e)
-    (grouping : ∀ e (a b : String → V), a e = b e → geqE e a b = true)
-    (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
-      ∀ a b, geqE e a b = true → a e = b e) :
+      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, geqE x a b = true) → geqE e a b = true) :
     partitionBy cl explain cmp sh elems = some (kept, premises) →
     (∀ p ∈ premises, holds p) →
     (sh.grouped = false ∧ sh.aggregates = false ∧ sh.windows = false) ∧
@@ -862,30 +865,24 @@ theorem partition_keeps {V O : Type}
   rename_i some_dropped
   split at h
   · cases h
-  rename_i comparison hcmp
   cases h
   have dropped : ∀ x ∈ d.dropped, ∀ p ∈ x.2, holds p := fun x hx p m =>
     hp p (List.mem_flatMap.mpr ⟨x, hx, List.mem_append_left _ m⟩)
-  have compared : ∀ p ∈ comparison, holds p := by
-    intro p m
-    cases e : d.dropped with
-    | nil => simp [e] at some_dropped
-    | cons x xs => exact hp p (List.mem_flatMap.mpr ⟨x, by simp [e], List.mem_append_right _ m⟩)
-  have inv : Inv elems holds rows false d :=
-    hd ▸ inv_loop cl explain elems holds rows dependencies (partitionStep_cases cl explain elems)
-      fun h => by cases h
+  have inv : Inv elems holds rows geqE false d :=
+    hd ▸ inv_loop cl explain elems holds rows geqE dependencies
+      (partitionStep_cases cl explain elems) fun h => by cases h
   refine ⟨by simpa [and_assoc] using entry, filterMap_congr fun r hr => ?_⟩
   congr 1
   exact List.filter_congr fun x hx =>
-    same_kept inv hcmp dropped compared grouping compares hr hx
+    same_kept inv dropped hr hx
 
 /-- What a call `canonical_aggregates` writes as MAX is. -/
 theorem canonicalCall_some {cl : List String → String → Bool}
-    {explain : List String → List String → List String} {ty : String → Option String}
+    {explain : List String → List String → List String} {cmp : String → Comparison}
     {group : List String} {c : Call} {el : String} {ps : List String}
-    (h : canonicalCall cl explain ty group c = some (el, ps)) :
+    (h : canonicalCall cl explain cmp group c = some (el, ps)) :
     c.name ∈ ["ANY_VALUE", "MIN", "MAX"] ∧ c.name ≠ "MAX" ∧ c.arg = some el ∧
-      cl group el = true ∧ ps = explain group [el] := by
+      cl group el = true ∧ cmp el ≠ .inexact ∧ ps = explain group [el] := by
   unfold canonicalCall at h
   split at h
   · cases h
@@ -899,64 +896,73 @@ theorem canonicalCall_some {cl : List String → String → Bool}
     rename_i closed
     split at h
     · cases h
+    rename_i comparable
     split at h
     · rename_i notmax
       cases h
       simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at named
-      exact ⟨by simpa using named.1, by simpa using notmax, rfl, by simpa using closed, rfl⟩
+      exact ⟨by simpa using named.1, by simpa using notmax, rfl, by simpa using closed, comparable,
+        rfl⟩
     · cases h
+
+/-- `canonical_aggregates` leaves a select with QUALIFY alone. QUALIFY reads
+    window values over the select's groups, which the pass does not model, so
+    the guard is part of the route rather than a decision a theorem may leave
+    open (FD-6). -/
+theorem canonical_qualify (cmp : String → Comparison) (sh : Shape) (group : Option (List String))
+    (h : sh.qualify = true) : canonical cmp sh group = none := by
+  unfold canonical
+  split
+  · rfl
+  · simp [h]
 
 /-- VP-03.O12, aggregates for comparison: `canonical_aggregates` writes
     ANY_VALUE(x) and MIN(x) as MAX(x) when every row of a group holds the same
     value of x, so every group gives each call the same value. -/
 theorem canonical_keeps {V O : Type}
     (cl : List String → String → Bool) (explain : List String → List String → List String)
-    (cmp : String → Comparison) (ty : String → Option String) (sh : Shape) (group : List String)
+    (cmp : String → Comparison) (sh : Shape) (group : List String)
     (comparison : List String) (calls : List Call) (holds : String → Prop)
     (rows : List (String → V)) (geqE : String → (String → V) → (String → V) → Bool)
     (groups : List (List (String → V))) (value : String → List (String → V) → String → V)
     (null : V) (ev : List V → List (String → V) → Option O)
     (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain xs [e], holds p) →
-      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, a x = b x) → a e = b e)
+      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, geqE x a b = true) → geqE e a b = true)
     (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
       ∀ a b, geqE e a b = true → a e = b e)
     (members : ∀ g ∈ groups, ∀ a ∈ g, a ∈ rows ∧ ∀ b ∈ g, ∀ e ∈ group, geqE e a b = true)
     (aggregates : ∀ f ∈ ["ANY_VALUE", "MIN", "MAX"], ∀ (g : List (String → V)) c,
-      (∃ r ∈ g, value f g c = r c) ∨ (g = [] ∧ value f g c = null)) :
+      (∃ r ∈ g, value f g c = r c) ∨ (g = [] ∧ value f g c = null))
+    (typed : ∀ c ∈ calls, ∀ el ps, canonicalCall cl explain cmp group c = some (el, ps) →
+      ∀ p, (cmp el = .exact p ∨ cmp el = .assumed p) → holds p) :
     canonical cmp sh (some group) = some comparison →
     (∀ p ∈ comparison, holds p) →
-    (∀ c ∈ calls, ∀ el ps, canonicalCall cl explain ty group c = some (el, ps) → ∀ p ∈ ps, holds p) →
+    (∀ c ∈ calls, ∀ el ps, canonicalCall cl explain cmp group c = some (el, ps) → ∀ p ∈ ps, holds p) →
     groups.filterMap (fun g => ev (calls.map fun c => value c.name g (c.arg.getD "")) g) =
       groups.filterMap (fun g => ev (calls.map fun c =>
-        value (if (canonicalCall cl explain ty group c).isSome then "MAX" else c.name) g
+        value (if (canonicalCall cl explain cmp group c).isSome then "MAX" else c.name) g
           (c.arg.getD "")) g) := by
-  intro hc compared hps
-  have hcmp : exactComparison cmp group = some comparison := by
-    simp only [canonical] at hc
-    split at hc
-    · cases hc
-    · exact hc
+  intro _ _ hps
   apply filterMap_congr
   intro g hg
   congr 1
   apply List.map_congr_left
   intro c hcall
-  cases hcc : canonicalCall cl explain ty group c with
+  cases hcc : canonicalCall cl explain cmp group c with
   | none => rfl
   | some r =>
     rcases r with ⟨el, ps⟩
     simp only [Option.isSome_some, if_true]
-    obtain ⟨name, -, harg, closed, rfl⟩ := canonicalCall_some hcc
+    obtain ⟨name, -, harg, closed, comparable, rfl⟩ := canonicalCall_some hcc
     rw [harg]
     simp only [Option.getD_some]
-    -- every row of the group holds the same value of the argument
+    -- the rows of the group compare equal on the argument, which compares by value
     have same : ∀ a ∈ g, ∀ b ∈ g, a el = b el := by
       intro a ha b hb
-      apply dependencies group el closed (hps c hcall el _ hcc) a
-        (members g hg a ha).1 b (members g hg b hb).1
-      intro e he
-      obtain ⟨p, hp, cp⟩ := exactComparison_mem hcmp e he
-      exact compares e p cp (compared p hp) a b ((members g hg a ha).2 b hb e he)
+      obtain ⟨p, hc⟩ := comparable_cases comparable
+      apply compares el p hc (typed c hcall el _ hcc p hc) a b
+      exact dependencies group el closed (hps c hcall el _ hcc) a (members g hg a ha).1 b
+        (members g hg b hb).1 fun e he => (members g hg a ha).2 b hb e he
     rcases aggregates _ name g el with ⟨r, hr, hv⟩ | ⟨e, hv⟩ <;>
       rcases aggregates "MAX" (by simp) g el with ⟨r', hr', hv'⟩ | ⟨e', hv'⟩
     · rw [hv, hv', same r hr r' hr']
@@ -971,32 +977,27 @@ theorem canonical_keeps {V O : Type}
     BigQuery takes, the original query observes the same value. -/
 theorem any_value_determined {V : Type}
     (cl : List String → String → Bool) (explain : List String → List String → List String)
-    (cmp : String → Comparison) (ty : String → Option String) (sh : Shape) (group : List String)
+    (cmp : String → Comparison) (sh : Shape) (group : List String)
     (comparison : List String) (c : Call) (el : String) (ps : List String)
     (holds : String → Prop) (rows : List (String → V))
     (geqE : String → (String → V) → (String → V) → Bool) (g : List (String → V))
     (dependencies : ∀ xs e, cl xs e = true → (∀ p ∈ explain xs [e], holds p) →
-      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, a x = b x) → a e = b e)
+      ∀ a ∈ rows, ∀ b ∈ rows, (∀ x ∈ xs, geqE x a b = true) → geqE e a b = true)
     (compares : ∀ e p, (cmp e = .exact p ∨ cmp e = .assumed p) → holds p →
       ∀ a b, geqE e a b = true → a e = b e)
-    (members : ∀ a ∈ g, a ∈ rows ∧ ∀ b ∈ g, ∀ e ∈ group, geqE e a b = true) :
+    (members : ∀ a ∈ g, a ∈ rows ∧ ∀ b ∈ g, ∀ e ∈ group, geqE e a b = true)
+    (typed : ∀ p, (cmp el = .exact p ∨ cmp el = .assumed p) → holds p) :
     canonical cmp sh (some group) = some comparison →
-    canonicalCall cl explain ty group c = some (el, ps) →
+    canonicalCall cl explain cmp group c = some (el, ps) →
     (∀ p ∈ comparison ++ ps, holds p) →
     c.name ≠ "MAX" ∧ c.arg = some el ∧ ∀ a ∈ g, ∀ b ∈ g, a el = b el := by
-  intro hc call hp
-  have hcmp : exactComparison cmp group = some comparison := by
-    simp only [canonical] at hc
-    split at hc
-    · cases hc
-    · exact hc
-  obtain ⟨-, notmax, harg, closed, rfl⟩ := canonicalCall_some call
+  intro _ call hp
+  obtain ⟨-, notmax, harg, closed, comparable, rfl⟩ := canonicalCall_some call
   refine ⟨notmax, harg, fun a ha b hb => ?_⟩
-  apply dependencies group el closed (fun p m => hp p (List.mem_append_right _ m)) a
-    (members a ha).1 b (members b hb).1
-  intro e he
-  obtain ⟨p, hp', cp⟩ := exactComparison_mem hcmp e he
-  exact compares e p cp (hp p (List.mem_append_left _ hp')) a b ((members a ha).2 b hb e he)
+  obtain ⟨p, hc⟩ := comparable_cases comparable
+  apply compares el p hc (typed p hc) a b
+  exact dependencies group el closed (fun p m => hp p (List.mem_append_right _ m)) a
+    (members a ha).1 b (members b hb).1 fun e he => (members a ha).2 b hb e he
 
 section transfer
 open TieGate
@@ -1047,8 +1048,8 @@ theorem kept_sub {cl : List String → String → Bool} {explain : List String �
     {elems : List (Option String)} {stops : Bool} {f : Drop → Nat → Drop}
     (hf : Cases cl explain elems stops f) (n : stops = true → 0 < elems.length) :
     ∀ j ∈ (loop f elems.length).kept, j < elems.length :=
-  (inv_loop (V := Unit) cl explain elems (fun _ => True) [] (fun _ _ _ _ a ha => by cases ha) hf
-    n).sub
+  (inv_loop (V := Unit) cl explain elems (fun _ => True) [] (fun _ _ _ => true)
+    (fun _ _ _ _ a ha => by cases ha) hf n).sub
 
 theorem elements_sub {elems : List (Option String)} {ks : List Nat}
     (h : ∀ j ∈ ks, j < elems.length) :
@@ -1135,7 +1136,8 @@ theorem group_site_transfer
     drops t.b, reads it as MAX and records the dependency and the comparison. -/
 example : groupBy (fun xs e => xs == ["t.a"] && e == "t.b") (fun _ _ => ["t.a -> t.b"])
     (fun _ => .exact "t.a holds INT64 values (declared type)")
-    (fun _ => representative .auto (some "INT64")) false (fun _ _ => true) [some "t.a", some "t.b"] =
+    (fun _ => representative .auto (.exact "t.b holds INT64 values (declared type)") (some "INT64"))
+    false (fun _ _ => true) [some "t.a", some "t.b"] =
     some ⟨[0], [1], [("t.b", "MAX")], ["t.a -> t.b", "t.a holds INT64 values (declared type)"]⟩ := by
   rfl
 
@@ -1149,8 +1151,8 @@ def maxTypes : List String :=
 
 /-- A stand-in `representative` reads through MAX has a type MAX is defined
     for, or an unknown type (which Rust records as an assumption). -/
-theorem representative_max_defined {mode : Mode} {ty : Option String} :
-    representative mode ty = some "MAX" → (ty = none ∧ mode = .max) ∨ ∃ t, ty = some t ∧ t ∈ maxTypes := by
+theorem representative_max_defined {mode : Mode} {c : Comparison} {ty : Option String} :
+    representative mode c ty = some "MAX" → (ty = none ∧ mode = .max) ∨ ∃ t, ty = some t ∧ t ∈ maxTypes := by
   have sub : ∀ t ∈ orderable, t ∈ maxTypes := by decide
   unfold representative
   intro h
@@ -1215,6 +1217,8 @@ theorem group_order_site_transfer
 #print axioms distinct_removed_keeps
 #print axioms partition_keeps
 #print axioms canonicalCall_some
+#print axioms canonical_qualify
+#print axioms representative_compares
 #print axioms canonical_keeps
 #print axioms any_value_determined
 #print axioms site_transfer

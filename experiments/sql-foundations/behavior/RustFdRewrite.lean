@@ -9,6 +9,7 @@ inductive Comparison
   | exact (premise : String)
   | assumed (premise : String)
   | inexact
+  deriving DecidableEq
 
 /-- `Env::exact_comparison`: the premises under which every element groups by
     value, or none. -/
@@ -31,10 +32,10 @@ inductive Mode
 def orderable : List String :=
   ["INT64", "NUMERIC", "BIGNUMERIC", "STRING", "BOOL", "DATE", "TIMESTAMP", "DATETIME", "TIME", "BYTES"]
 
-/-- `Ctx::representative`: the aggregate that reads a dependent of declared
-    type `ty` from its group, or none. -/
-def representative (mode : Mode) (ty : Option String) : Option String :=
-  if ty == some "FLOAT64" then none else
+/-- `Ctx::representative`: the aggregate that reads a dependent of
+    comparison `c` and declared base type `ty` from its group, or none. -/
+def representative (mode : Mode) (c : Comparison) (ty : Option String) : Option String :=
+  if c = .inexact then none else
   let ordered := ty.any orderable.contains
   if mode == .anyValue then some "ANY_VALUE" else
   if mode == .auto && ordered then some "MAX" else
@@ -241,13 +242,13 @@ def canonical (cmp : String → Comparison) (sh : Shape) (group : Option (List S
 /-- The visitor of `canonical_aggregates`: the element and premises of a call
     it writes as MAX. -/
 def canonicalCall (cl : List String → String → Bool) (explain : List String → List String → List String)
-    (ty : String → Option String) (group : List String) (c : Call) : Option (String × List String) :=
+    (cmp : String → Comparison) (group : List String) (c : Call) : Option (String × List String) :=
   if ((!["ANY_VALUE", "MIN", "MAX"].contains c.name) || !c.plain) then none else
   match c.arg with
   | none => none
   | some el =>
     if (!cl group el) then none else
-    if ty el == some "FLOAT64" then none else
+    if cmp el = .inexact then none else
     if c.name != "MAX" then some (el, explain group [el]) else none
 
 end RustFdRewrite

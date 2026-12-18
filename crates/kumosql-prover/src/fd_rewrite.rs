@@ -34,8 +34,12 @@
 //!   subqueries in the projection are left alone.
 //! * Unexpanded projection stars and unresolved SELECT aliases in `GROUP BY`, `HAVING` or
 //!   `ORDER BY` prevent rewrites, including comparison-only aggregate normalization.
-//! * A dependent of type `FLOAT64` is left alone: values that group together (`0.0`, `-0.0`) can
-//!   still be told apart. When a column's type is unknown the proof assumes they cannot, and says so.
+//! * A dependent of type `FLOAT64`, `INTERVAL` or a non-binary collation is left alone: values that
+//!   group together (`0.0` and `-0.0`, `'A'` and `'a'`) can still be told apart. When a column's
+//!   type is unknown the proof assumes they cannot, and says so. Keys and declared dependencies
+//!   through such a column are not used (`fd::SourceFacts::base`).
+//! * A column read without its qualifier next to a join is not rewritten: only `alias.column` is
+//!   attributed to a source, so the rewrite could not wrap it.
 //!
 //! # Premises
 //!
@@ -265,8 +269,19 @@ impl Env {
         self.tables[idx].as_ref()?.base_type_of(column)
     }
 
+    /// The type as declared, `COLLATE` included: `STRING(10) COLLATE 'und:ci'` has the base type
+    /// `STRING` but does not compare by value.
+    fn declared(&self, element: &str) -> Option<String> {
+        let (alias, column) = element.split_once('.')?;
+        let idx = self.aliases.iter().position(|a| a == alias)?;
+        self.tables[idx]
+            .as_ref()?
+            .type_of(column)
+            .map(str::to_string)
+    }
+
     fn comparison(&self, element: &str) -> KeyComparison {
-        key_comparison(element, self.type_of(element).as_deref())
+        key_comparison(element, self.declared(element).as_deref())
     }
 
     /// The premises under which `DISTINCT`, `GROUP BY` and `PARTITION BY` compare `elements` by
@@ -289,7 +304,7 @@ impl Env {
 }
 
 /// The assumption a rewrite records when it reads a dependent column of unknown type from a group.
-const UNKNOWN_DEPENDENT: &str = "dependent columns of unknown type hold values that cannot be told apart when they compare equal (no FLOAT64 0.0/-0.0)";
+const UNKNOWN_DEPENDENT: &str = "dependent columns of unknown type hold values that cannot be told apart when they compare equal (no FLOAT64 0.0/-0.0, no collation)";
 
 const ORDERABLE: &[&str] = &[
     "INT64",
@@ -552,13 +567,14 @@ impl Ctx<'_> {
     /// The type and representative aggregate of a column that leaves the grouping.
     fn representative(&mut self, env: &Env, element: &str) -> Result<&'static str, String> {
         let ty = env.type_of(element);
-        if ty.as_deref() == Some("FLOAT64") {
-            return Err(format!(
-                "{element} is FLOAT64: values that group together (0.0 and -0.0) can still be told apart"
-            ));
-        }
-        if ty.is_none() {
-            self.assumptions.push(UNKNOWN_DEPENDENT.to_string());
+        match env.comparison(element) {
+            KeyComparison::Inexact => {
+                return Err(format!(
+                    "{element} is FLOAT64, INTERVAL or collated: values that group together (0.0 and -0.0, 'A' and 'a') can still be told apart"
+                ))
+            }
+            KeyComparison::Assumed(_) => self.assumptions.push(UNKNOWN_DEPENDENT.to_string()),
+            KeyComparison::Exact(_) => {}
         }
         let orderable = ty.as_deref().is_some_and(|t| ORDERABLE.contains(&t));
         match (self.opts.representative, ty.as_deref()) {
@@ -962,13 +978,15 @@ impl Ctx<'_> {
             if !closure.contains(&el) {
                 return;
             }
-            // as for a dependent leaving a GROUP BY: 0.0 and -0.0 compare equal but differ
-            let ty = env.type_of(&el);
-            if ty.as_deref() == Some("FLOAT64") {
-                return;
-            }
+            // as for a dependent leaving a GROUP BY: 0.0 and -0.0 ('A' and 'a' under und:ci)
+            // compare equal but differ
+            let assumed = match env.comparison(&el) {
+                KeyComparison::Inexact => return,
+                KeyComparison::Assumed(_) => true,
+                KeyComparison::Exact(_) => false,
+            };
             if name != "MAX" {
-                untyped |= ty.is_none();
+                untyped |= assumed;
                 notes.push((el.clone(), closure.explain(std::slice::from_ref(&el))));
                 func.name = ObjectName::new(["MAX"]);
             }
@@ -1018,6 +1036,11 @@ fn order_by_allows(
     targets: &[(String, Expr, &'static str)],
     env: &Env,
 ) -> Result<(), String> {
+    if let Some(reference) = unresolved_target(order, s, targets, env) {
+        return Err(format!(
+            "{reference} may read a dependent column but does not name it as alias.column, so it cannot be rewritten"
+        ));
+    }
     let names: BTreeSet<&String> = targets.iter().map(|(el, _, _)| el).collect();
     for o in order {
         let mut mentioned = false;
@@ -1053,6 +1076,70 @@ fn order_by_allows(
         }
     }
     Ok(())
+}
+
+/// A reference outside aggregate calls that may read a target column without resolving to it: with
+/// a join, a column written without its alias (`name` for `c.name`), or a path through the column
+/// (`b.f`, `t.b.f`). `apply_targets` rewrites only references that resolve, so the rewritten
+/// select would read such a column outside its `GROUP BY`. A bare `ORDER BY` name of an output
+/// column reads the output, which keeps its name.
+fn unresolved_target(
+    order: &[OrderByExpr],
+    s: &Select,
+    targets: &[(String, Expr, &'static str)],
+    env: &Env,
+) -> Option<String> {
+    fn scan(e: &Expr, columns: &BTreeSet<String>, env: &Env, found: &mut Option<String>) {
+        match e {
+            Expr::Function(f) if is_aggregate_call(f) => {}
+            Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
+                let parts: Vec<String> = match e {
+                    Expr::Identifier(i) => vec![i.value.to_lowercase()],
+                    Expr::CompoundIdentifier(p) => {
+                        p.iter().map(|i| i.value.to_lowercase()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if env.element(e).is_none() && parts.iter().any(|p| columns.contains(p)) {
+                    found.get_or_insert_with(|| parts.join("."));
+                }
+            }
+            other => {
+                for child in crate::util::children(other) {
+                    scan(child, columns, env, found);
+                }
+            }
+        }
+    }
+    let columns: BTreeSet<String> = targets
+        .iter()
+        .filter_map(|(el, _, _)| el.split_once('.').map(|(_, c)| c.to_string()))
+        .collect();
+    let outputs: BTreeSet<String> = s
+        .projection
+        .iter()
+        .filter_map(|i| match i {
+            SelectItem::Expr { expr, alias } => alias.clone().or_else(|| column_name(expr)),
+            _ => None,
+        })
+        .map(|n| n.value.to_lowercase())
+        .collect();
+    let mut found = None;
+    for item in &s.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            scan(expr, &columns, env, &mut found);
+        }
+    }
+    if let Some(h) = &s.having {
+        scan(h, &columns, env, &mut found);
+    }
+    for o in order {
+        match o.expr.unnested() {
+            Expr::Identifier(id) if outputs.contains(&id.value.to_lowercase()) => {}
+            e => scan(e, &columns, env, &mut found),
+        }
+    }
+    found
 }
 
 /// Replace the target columns outside aggregate calls by `AGG(col)` in the projection and `HAVING`,
@@ -1381,13 +1468,8 @@ mod tests {
                         "{ty:?}: {:?}",
                         a.premises
                     ),
-                    _ => assert!(
-                        r.declined
-                            .iter()
-                            .any(|d| d.reason.contains("groups distinct values together")),
-                        "{ty:?}: {:?}",
-                        r.declined
-                    ),
+                    // the dependency through k is not used (fd::SourceFacts::base)
+                    _ => assert!(!r.changed(), "{ty:?}: {}", r.sql()),
                 }
             }
         }

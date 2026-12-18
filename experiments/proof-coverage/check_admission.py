@@ -330,16 +330,34 @@ def challenge_fd_rewrite(lean, compiled):
          "representative_max_defined"),
         (FD_REWRITE_SRC, '(Representative::Auto, _) => Ok("ANY_VALUE"),',
          '(Representative::Auto, _) => Ok("MAX"),', "representative_max_defined"),
+        # FD-6: canonical_aggregates leaves a select with QUALIFY alone
+        (FD_REWRITE_SRC, "if s.qualify.is_some() {\n            return;\n        }\n"
+         "        // The rows of a group agree",
+         "if s.having.is_some() {\n            return;\n        }\n"
+         "        // The rows of a group agree", "canonical_qualify"),
     ]
     verify_mutations(lean, compiled, sources, mutations, route, FD_REWRITE)
     bypasses = [
-        "let Ok(comparison) = env.exact_comparison(&group) else {\n            return;\n        };",
-        'if ty.as_deref() == Some("FLOAT64") {\n                return;\n            }',
-        "if let Some(why) = Self::grouping_blocker(s) {\n            self.decline(label, "
-        'format!("GROUP BY left alone: {why}"));\n            return;\n        }',
+        ("let Ok(comparison) = env.exact_comparison(&group) else {\n            return;\n        };",
+         ""),
+        # a FLOAT64, INTERVAL or collated dependent read through MAX, or written as MAX
+        ("            KeyComparison::Inexact => {\n                return Err(format!(\n"
+         '                    "{element} is FLOAT64, INTERVAL or collated: values that group '
+         "together (0.0 and -0.0, 'A' and 'a') can still be told apart\"\n"
+         "                ))\n            }\n", ""),
+        ("KeyComparison::Inexact => return,", "KeyComparison::Inexact => false,"),
+        # the declared type, COLLATE included, classifies a column
+        ("key_comparison(element, self.declared(element).as_deref())",
+         "key_comparison(element, self.type_of(element).as_deref())"),
+        # a dependent read without its qualifier is refused
+        ("    if let Some(reference) = unresolved_target(order, s, targets, env) {\n"
+         "        return Err(format!(\n", "    if let Some(reference) = None::<String> {\n"
+         "        return Err(format!(\n"),
+        ("if let Some(why) = Self::grouping_blocker(s) {\n            self.decline(label, "
+         'format!("GROUP BY left alone: {why}"));\n            return;\n        }', ""),
     ]
-    for old in bypasses:
-        verify_mutations(lean, compiled, sources, [(FD_REWRITE_SRC, old, "", None)], route,
+    for old, new in bypasses:
+        verify_mutations(lean, compiled, sources, [(FD_REWRITE_SRC, old, new, None)], route,
                          FD_REWRITE, "unsupported Rust in")
     # a window call counted as an aggregate would let MIN(b) OVER () be read as MAX(b) OVER ()
     verify_mutations(lean, compiled, sources, [

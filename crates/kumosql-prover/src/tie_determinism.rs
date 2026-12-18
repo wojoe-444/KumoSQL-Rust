@@ -490,22 +490,21 @@ impl Analyzer {
                         } else {
                             self.schema.table(&label)
                         };
+                        // Without keys or dependencies through a FLOAT64, INTERVAL or collated
+                        // column: ties compare values the way BigQuery does, which makes distinct
+                        // values of those types peers. Nor are such columns dependents here: tied
+                        // rows that agree on one ('A' and 'a') can still show different values.
                         let mut facts = SourceFacts::base(a.clone(), label, table);
-                        // Ties, groups, partitions and join matches compare values the way
-                        // BigQuery does, which makes distinct FLOAT64, INTERVAL or collated
-                        // values peers: a key or dependency through such a column says nothing
-                        // about rows that compare equal.
                         let types = facts.types.clone();
-                        let inexact = |c: &String| {
-                            types.get(c).is_some_and(|t| {
-                                crate::schema::key_comparison(c, Some(t))
-                                    == crate::schema::KeyComparison::Inexact
-                            })
-                        };
-                        facts.keys.retain(|(cols, _)| !cols.iter().any(inexact));
-                        facts
-                            .declared
-                            .retain(|d| !d.determinant.iter().any(inexact));
+                        for d in &mut facts.declared {
+                            d.dependent.retain(|c| {
+                                types.get(&c.to_lowercase()).is_none_or(|t| {
+                                    crate::schema::key_comparison(c, Some(t))
+                                        != crate::schema::KeyComparison::Inexact
+                                })
+                            });
+                        }
+                        facts.declared.retain(|d| !d.dependent.is_empty());
                         let keys = facts
                             .keys
                             .iter()

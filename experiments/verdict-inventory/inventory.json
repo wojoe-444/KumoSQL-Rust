@@ -156,10 +156,10 @@
     {"id": "RF-KEYED-GATE", "file": "smt.rs", "item": "fn nondeterminism_with_keys", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "c17c11fa22b4adfa3f59cab913048b8ed5c26f00b988a8fe3778c47bf695b1cb"},
     {"id": "RF-ROUTINES", "file": "equivalence.rs", "item": "fn script_routine_calls_match", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "43ef787a48e92dbe50ae3865ffab8ae4073a9105ea002450916deb6300a8cf7b"},
     {"id": "RF-BIND", "file": "equivalence.rs", "item": "fn bound_options", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07"], "sha256": "5c4e7a65b26aa8edf6b87a92854db9658dc99bc4907998a7b7afb5b2845e15f4"},
-    {"id": "RF-TIE-DETERMINISM-FILE", "file": "tie_determinism.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "eb9722115b785cbdaea74c824624127291e72b502a6a107dfa267dfd84a16a07"},
+    {"id": "RF-TIE-DETERMINISM-FILE", "file": "tie_determinism.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "a21e66f3d35300cabc004e847428365accfcc9a383276e972bfecb82d1142d1d"},
     {"id": "RF-EVAL-FILE", "file": "eval.rs", "item": "*", "paths": ["VP-02"], "sha256": "6b8fbede82d45a21879af1e93f1bd2e53787dd350fb1c042644543cfcbad7374"},
     {"id": "RF-CANONICAL-RULES-FILE", "file": "canonical.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "eefc5ad95e4d322a6703af2917864da14c41613741dbf75c994fc21eab226c96"},
-    {"id": "RF-FD-REWRITE-FILE", "file": "fd_rewrite.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "57cd0d95297a6c02bceccb28007cfb6eb7c792277eb17481a99311f8b219b583"},
+    {"id": "RF-FD-REWRITE-FILE", "file": "fd_rewrite.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "34643fa697d9d7fed2c2570ff4b2975c072225e25305d114252fc31c947dfd36"},
     {"id": "RF-ROW-CONDITIONS-FILE", "file": "row_conditions.rs", "item": "*", "paths": ["VP-04"], "sha256": "074261dd81b673f27afe0a7073bd8eaa020e74f7026970fe49a5c6f25b38677d"},
     {"id": "RF-LOGIC-FILE", "file": "logic.rs", "item": "*", "paths": ["VP-04"], "sha256": "a7d0138487ef7835dcd59e0c513d41f36c22db2289f18b56f9f2ba84f8f7214c"},
     {"id": "RF-SCHEMA-FILE", "file": "schema.rs", "item": "*", "paths": ["VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "0bb80e514beef465a10edbc6db62539a0e29e1aacec7f790352c1b6ff643fdb5"},
@@ -171,7 +171,7 @@
     {"id": "RF-DEADLINE-FILE", "file": "deadline.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "eef10a81980e35eade9c66cfb0fd0f4bec4c066538304ddee84a205b4bc34074"},
     {"id": "RF-EVAL-RESHAPE-FILE", "file": "eval/reshape.rs", "item": "*", "paths": ["VP-02"], "sha256": "d642b1eb25901bd04efcad133adfe0a5bceb05d4918a279e4e104784c353225d"},
     {"id": "RF-EXACT-FILE", "file": "exact.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "653827de655e2f4ce5cecf548da116effd7d30bdddb89ef71d5d75cc46ecae39"},
-    {"id": "RF-FD-FILE", "file": "fd.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "19a3739f8bfc4be44f324d384418d5b275d1cb347e3ccf3e93decf41810ebc98"}
+    {"id": "RF-FD-FILE", "file": "fd.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "006b1854fa8ac0331ac09b43645ee3dfe49ee0b02289b69f214832ce471c92d6"}
   ],
   "occurrences": [
     {"id": "OCC-EQ-VARIANT", "file": "equivalence.rs", "item": "enum EquivalenceStatus", "token": "T-SUCCESS", "snippet": "Proven,", "role": "declaration"},
@@ -480,7 +480,7 @@
                 "name": "group_by_keeps",
                 "hypotheses": [
                   {
-                    "text": "groupBy cl explain cmp (fun e => representative mode (ty e)) blocked allows elems = some plan",
+                    "text": "groupBy cl explain cmp (fun e => representative mode (cmp e) (ty e)) blocked allows elems = some plan",
                     "role": "claim",
                     "meaning": "group_by applied and returned plan."
                   },
@@ -509,7 +509,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "mode": {
                     "role": "input",
@@ -563,15 +563,15 @@
                     "role": "input",
                     "meaning": "What the rest of the select computes from a group (or a row and its partition) and its column readings; any function."
                   },
+                  "typed": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "The comparison premise of every dependent the plan reads through a stand-in holds: its declared type (Exact) or, with no type declared, that it compares by exact value (Assumed; the rewrite records the unknown-dependent assumption). representative refuses a FLOAT64, INTERVAL or collated dependent."
+                  },
                   "dependencies": {
                     "role": "premise",
                     "trust": "dependencies",
-                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
-                  },
-                  "grouping": {
-                    "role": "premise",
-                    "trust": "grouping",
-                    "meaning": "Rows that hold the same value of a column compare equal on it."
+                    "meaning": "Rows of the input that compare equal on xs, as BigQuery compares each column, compare equal on every column the closure of xs contains, when the premises the closure explains hold."
                   },
                   "compares": {
                     "role": "premise",
@@ -595,7 +595,7 @@
                 "name": "distinct_to_group_by_keeps",
                 "hypotheses": [
                   {
-                    "text": "distinct cl explain cmp det aliases (fun e => representative mode (ty e)) blocked allows sh (some elems) = some (.grouped plan)",
+                    "text": "distinct cl explain cmp det aliases (fun e => representative mode (cmp e) (ty e)) blocked allows sh (some elems) = some (.grouped plan)",
                     "role": "claim",
                     "meaning": "distinct rewrote DISTINCT to GROUP BY with plan."
                   },
@@ -620,7 +620,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "det": {
                     "role": "input",
@@ -682,15 +682,15 @@
                     "role": "input",
                     "meaning": "The row BigQuery reads a selected column from in a group of the original select; any choice."
                   },
+                  "typed": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "The comparison premise of every dependent the plan reads through a stand-in holds: its declared type (Exact) or, with no type declared, that it compares by exact value (Assumed; the rewrite records the unknown-dependent assumption). representative refuses a FLOAT64, INTERVAL or collated dependent."
+                  },
                   "dependencies": {
                     "role": "premise",
                     "trust": "dependencies",
-                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
-                  },
-                  "grouping": {
-                    "role": "premise",
-                    "trust": "grouping",
-                    "meaning": "Rows that hold the same value of a column compare equal on it."
+                    "meaning": "Rows of the input that compare equal on xs, as BigQuery compares each column, compare equal on every column the closure of xs contains, when the premises the closure explains hold."
                   },
                   "compares": {
                     "role": "premise",
@@ -739,7 +739,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "det": {
                     "role": "input",
@@ -844,7 +844,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "sh": {
                     "role": "input",
@@ -885,17 +885,7 @@
                   "dependencies": {
                     "role": "premise",
                     "trust": "dependencies",
-                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
-                  },
-                  "grouping": {
-                    "role": "premise",
-                    "trust": "grouping",
-                    "meaning": "Rows that hold the same value of a column compare equal on it."
-                  },
-                  "compares": {
-                    "role": "premise",
-                    "trust": "comparison",
-                    "meaning": "A column whose comparison is Exact, or Assumed with its premise holding, compares two rows equal only when they hold the same value."
+                    "meaning": "Rows of the input that compare equal on xs, as BigQuery compares each column, compare equal on every column the closure of xs contains, when the premises the closure explains hold."
                   }
                 }
               },
@@ -914,7 +904,7 @@
                     "meaning": "The comparison premises hold on the database."
                   },
                   {
-                    "text": "(∀ c ∈ calls, ∀ el ps, canonicalCall cl explain ty group c = some (el, ps) → ∀ p ∈ ps, holds p)",
+                    "text": "(∀ c ∈ calls, ∀ el ps, canonicalCall cl explain cmp group c = some (el, ps) → ∀ p ∈ ps, holds p)",
                     "role": "claim",
                     "meaning": "The premises recorded for each call it reads as MAX hold on the database."
                   }
@@ -938,11 +928,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
-                  },
-                  "ty": {
-                    "role": "input",
-                    "meaning": "Env::type_of: the declared base type of a column, or none."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "sh": {
                     "role": "input",
@@ -988,10 +974,15 @@
                     "role": "input",
                     "meaning": "What the rest of the select computes from a group and its aggregate values; any function."
                   },
+                  "typed": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "The comparison premise of the column each call written as MAX reads holds: its declared type (Exact) or, with no type declared, that it compares by exact value (Assumed; the pass records the unknown-dependent assumption). The pass leaves a FLOAT64, INTERVAL or collated argument alone."
+                  },
                   "dependencies": {
                     "role": "premise",
                     "trust": "dependencies",
-                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
+                    "meaning": "Rows of the input that compare equal on xs, as BigQuery compares each column, compare equal on every column the closure of xs contains, when the premises the closure explains hold."
                   },
                   "compares": {
                     "role": "premise",
@@ -1015,7 +1006,7 @@
                 "name": "representative_max_defined",
                 "hypotheses": [
                   {
-                    "text": "representative mode ty = some \"MAX\"",
+                    "text": "representative mode c ty = some \"MAX\"",
                     "role": "claim",
                     "meaning": "The stand-in of a dropped column reads it through MAX."
                   }
@@ -1024,6 +1015,10 @@
                   "mode": {
                     "role": "input",
                     "meaning": "opts.representative."
+                  },
+                  "c": {
+                    "role": "input",
+                    "meaning": "Env::comparison of the dropped column."
                   },
                   "ty": {
                     "role": "input",
@@ -1034,15 +1029,15 @@
             ],
             "trusted": {
               "translator": "The --fd-rewrite translator (experiments/proof-coverage/src/admission/fd_rewrite.rs) matches every function on the path of fd_rewrite::simplify_query token for token against its template and translates only fifteen decision slots, ORDERABLE and the KeyComparison and Representative variants. The Lean text it emits for a match is trusted, including that the drop loops, the key search and the premise lists it fixes mirror the matched Rust. It also matches volatile::is_aggregate_call, which keeps window calls out of the aggregates canonical_aggregates reads and rewrite_outside_aggregates skips.",
-              "dependencies": "fd.rs builds the closure from facts that hold by value on the select's input: rows that agree on a set of columns agree on every column its closure contains when the premises it explains hold. Its FLOAT64 and collation exclusions (F-01) are what this rests on.",
+              "dependencies": "fd.rs builds the closure from facts that hold on the select's input as BigQuery compares values: rows that compare equal on a set of columns compare equal on every column its closure contains when the premises it explains hold. A declared dependency is checked that way (violation_sql groups by the determinant and counts the distinct values of each dependent), a declared or derived unique key holds as its columns compare, and equality filters and equi-joins to a key are used only on columns of exact scalar types. Keys and declared dependencies through a FLOAT64, INTERVAL or collated column are not used (fd::SourceFacts::base). A rewrite takes value identity only from comparison, for the columns it reads (F-01).",
               "grouping": "BigQuery puts two rows in one GROUP BY group, DISTINCT class or partition when they compare equal on every item, and a column read from a group comes from one of its rows. Rows that hold the same value compare equal.",
               "comparison": "schema::key_comparison: a column classified Exact compares by value identity, and one classified Assumed does when its recorded premise holds (DistinctKeyProof, untyped_key_sound_under_premise).",
-              "evaluation": "A select's result is a function of its groups (or rows and partitions) and its column readings, and composes over the query tree: a rewrite that keeps each select's result keeps the query's. apply_targets replaces a dropped column only outside aggregates, by its stand-in; a reference it cannot resolve (with a join, a dependent written without its qualifier) is left alone, and BigQuery then rejects the rewritten select rather than reading it differently. The ORDER BY check (order_by_allows) and the util.rs helpers the pinned functions call (contains_aggregate, contains_window) are matched where they are called but not translated.",
+              "evaluation": "A select's result is a function of its groups (or rows and partitions) and its column readings, and composes over the query tree: a rewrite that keeps each select's result keeps the query's. apply_targets replaces a dropped column only outside aggregates, by its stand-in; a reference that may read a dropped column but does not name it as alias.column (with a join, a dependent written without its qualifier, or a field path through it) makes order_by_allows refuse the rewrite (unresolved_target; a_dependent_read_without_its_qualifier_keeps_the_group_by). The ORDER BY check (order_by_allows) and the util.rs helpers the pinned functions call (contains_aggregate, contains_window) are matched where they are called but not translated.",
               "compiler": "rustc and the standard library execute the matched source as written. No compiled-code correspondence is checked.",
               "aggregates": "ANY_VALUE, MIN and MAX of a column over a nonempty group return a value some row holds, and NULL over an empty group. MAX is defined on the types FdRewriteRoute.maxTypes lists (BigQuery's orderable types other than ARRAY), and representative_max_defined shows a stand-in reads through MAX only a column of such a type, or of no declared type under Representative::Max.",
               "keys": "determines_source(a) holds only when the closure reaches a declared or derived unique key of source a, and no two input rows of a join of keyed sources agree on keys of every source."
             },
-            "scope": "Each pass of simplify_query on one select, on every database on which the premises it records hold: group_by, distinct (to GROUP BY or removed by a key), partition_by for each window, and canonical_aggregates, which fd_forms runs for comparison (SimplifyOptions::for_comparison). A pass that declines leaves the select alone. Passes and selects compose by transitivity under evaluation. Grouping is BigQuery's, through each column's comparison, so it may merge distinct values (F-01). Translating the pass found three unsound rewrites, now fixed and covered by regression tests in functional_dependencies.rs: MIN or ANY_VALUE read as MAX under a collated or FLOAT64 GROUP BY (min_and_max_of_a_determined_column_need_a_grouping_that_compares_exactly), a FLOAT64 argument fixed by an equality filter (min_and_max_of_a_float_fixed_by_a_filter_are_not_interchangeable), and dependencies derived from FLOAT64 equality (a_float_equality_filter_is_not_a_dependency)."
+            "scope": "Each pass of simplify_query on one select, on every database on which the premises it records hold: group_by, distinct (to GROUP BY or removed by a key), partition_by for each window, and canonical_aggregates, which fd_forms runs for comparison (SimplifyOptions::for_comparison). A pass that declines leaves the select alone. Passes and selects compose by transitivity under evaluation. Grouping is BigQuery's, through each column's comparison, so it may merge distinct values (F-01). Translating the pass found three unsound rewrites, now fixed and covered by regression tests in functional_dependencies.rs: MIN or ANY_VALUE read as MAX under a collated or FLOAT64 GROUP BY (min_and_max_of_a_determined_column_need_a_grouping_that_compares_exactly), a FLOAT64 argument fixed by an equality filter (min_and_max_of_a_float_fixed_by_a_filter_are_not_interchangeable), and dependencies derived from FLOAT64 equality (a_float_equality_filter_is_not_a_dependency). Review round 3 found four more, now refused and covered by a_dependent_or_key_that_compares_inexactly_proves_and_rewrites_nothing and a_dependent_read_without_its_qualifier_keeps_the_group_by: a FLOAT64, INTERVAL or collated dependent read through MAX or written as MAX, whose rows compare equal but can hold different values; a key or declared dependency through such a column chained into a closure; a parameterized collated type (STRING(10) COLLATE 'und:ci') classified by its base type; and, with a join, a dependent read without its qualifier, which left invalid SQL. The dependencies premise now says rows compare equal, not that they hold equal values."
           }
         }},
         {"id": "VP-03.O13", "statement": "When an FD rewrite applied, a pass of the nondeterminism and tie gate on the rewritten forms also certifies the original queries. Determinism of ROW_NUMBER, ANY_VALUE or an inner LIMIT judged through dependency closure transfers back to the originals.", "source_anchors": [{"file": "crates/kumosql-prover/src/schema.rs", "contains": "pub fn tie_facts(&self) -> crate::tie_determinism::TieFacts {"}], "audit_refs": ["U-05", "U-06"], "lean": {
@@ -1079,6 +1074,10 @@
             {
               "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
               "name": "group_order_site_transfer"
+            },
+            {
+              "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+              "name": "canonical_qualify"
             }
           ],
           "binding": {
@@ -1141,7 +1140,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "sh": {
                     "role": "input",
@@ -1244,7 +1243,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "rep": {
                     "role": "input",
@@ -1331,7 +1330,7 @@
                     "meaning": "canonical_aggregates accepted the select's grouping, recording comparison."
                   },
                   {
-                    "text": "canonicalCall cl explain ty group c = some (el, ps)",
+                    "text": "canonicalCall cl explain cmp group c = some (el, ps)",
                     "role": "claim",
                     "meaning": "It reads the call c as MAX, reading column el with premises ps."
                   },
@@ -1356,11 +1355,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
-                  },
-                  "ty": {
-                    "role": "input",
-                    "meaning": "Env::type_of: the declared base type of a column, or none."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "sh": {
                     "role": "input",
@@ -1402,10 +1397,15 @@
                     "role": "input",
                     "meaning": "One group of the select."
                   },
+                  "typed": {
+                    "role": "premise",
+                    "trust": "comparison",
+                    "meaning": "The comparison premise of the column each call written as MAX reads holds: its declared type (Exact) or, with no type declared, that it compares by exact value (Assumed; the pass records the unknown-dependent assumption). The pass leaves a FLOAT64, INTERVAL or collated argument alone."
+                  },
                   "dependencies": {
                     "role": "premise",
                     "trust": "dependencies",
-                    "meaning": "Rows of the input that agree on xs agree on every column the closure of xs contains, when the premises the closure explains hold."
+                    "meaning": "Rows of the input that compare equal on xs, as BigQuery compares each column, compare equal on every column the closure of xs contains, when the premises the closure explains hold."
                   },
                   "compares": {
                     "role": "premise",
@@ -1445,7 +1445,7 @@
                   },
                   "cmp": {
                     "role": "input",
-                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, Exact or Assumed with the premise to record, or Inexact."
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
                   },
                   "rep": {
                     "role": "input",
@@ -1525,21 +1525,43 @@
                     "meaning": "The facts the gate uses for the site hold on the rows it sees in the rewritten form."
                   }
                 }
+              },
+              {
+                "file": "../sql-foundations/behavior/FdRewriteRoute.lean",
+                "name": "canonical_qualify",
+                "binders": {
+                  "cmp": {
+                    "role": "input",
+                    "meaning": "Env::comparison: schema::key_comparison of a column under its declared type, COLLATE included (Env::declared), Exact or Assumed with the premise to record, or Inexact."
+                  },
+                  "sh": {
+                    "role": "input",
+                    "meaning": "What the passes read of the select: DISTINCT, GROUP BY, HAVING, QUALIFY, an aggregate in the projection, and a WINDOW clause."
+                  },
+                  "group": {
+                    "role": "input",
+                    "meaning": "The GROUP BY elements canonical_aggregates resolves, or none for GROUP BY ALL, ROLLUP and the like or an unresolved item."
+                  },
+                  "h": {
+                    "role": "claim",
+                    "meaning": "The select has a QUALIFY clause."
+                  }
+                }
               }
             ],
             "trusted": {
               "translator": "The --fd-rewrite translator (experiments/proof-coverage/src/admission/fd_rewrite.rs) matches every function on the path of fd_rewrite::simplify_query token for token against its template and translates only fifteen decision slots, ORDERABLE and the KeyComparison and Representative variants. The Lean text it emits for a match is trusted, including that the drop loops, the key search and the premise lists it fixes mirror the matched Rust. It also matches volatile::is_aggregate_call, which keeps window calls out of the aggregates canonical_aggregates reads and rewrite_outside_aggregates skips.",
-              "dependencies": "fd.rs builds the closure from facts that hold by value on the select's input: rows that agree on a set of columns agree on every column its closure contains when the premises it explains hold. Its FLOAT64 and collation exclusions (F-01) are what this rests on.",
+              "dependencies": "fd.rs builds the closure from facts that hold on the select's input as BigQuery compares values: rows that compare equal on a set of columns compare equal on every column its closure contains when the premises it explains hold. A declared dependency is checked that way (violation_sql groups by the determinant and counts the distinct values of each dependent), a declared or derived unique key holds as its columns compare, and equality filters and equi-joins to a key are used only on columns of exact scalar types. Keys and declared dependencies through a FLOAT64, INTERVAL or collated column are not used (fd::SourceFacts::base). A rewrite takes value identity only from comparison, for the columns it reads (F-01).",
               "grouping": "BigQuery puts two rows in one GROUP BY group, DISTINCT class or partition when they compare equal on every item, and a column read from a group comes from one of its rows. Rows that hold the same value compare equal.",
               "comparison": "schema::key_comparison: a column classified Exact compares by value identity, and one classified Assumed does when its recorded premise holds (DistinctKeyProof, untyped_key_sound_under_premise).",
-              "evaluation": "A select's result is a function of its groups (or rows and partitions) and its column readings, and composes over the query tree: a rewrite that keeps each select's result keeps the query's. apply_targets replaces a dropped column only outside aggregates, by its stand-in; a reference it cannot resolve (with a join, a dependent written without its qualifier) is left alone, and BigQuery then rejects the rewritten select rather than reading it differently.",
+              "evaluation": "A select's result is a function of its groups (or rows and partitions) and its column readings, and composes over the query tree: a rewrite that keeps each select's result keeps the query's. apply_targets replaces a dropped column only outside aggregates, by its stand-in; a reference that may read a dropped column but does not name it as alias.column (with a join, a dependent written without its qualifier, or a field path through it) makes order_by_allows refuse the rewrite (unresolved_target; a_dependent_read_without_its_qualifier_keeps_the_group_by).",
               "compiler": "rustc and the standard library execute the matched source as written. No compiled-code correspondence is checked.",
-              "gate": "The tie gate's judgement of an order-sensitive site is TieGate.judge over its cover, reads and facts, and the facts it uses hold on the rows it sees (VP-03.O1, TieProof.judge_sound). A window's site covers its PARTITION BY and ORDER BY columns, an ANY_VALUE's its GROUP BY columns, and an ordered aggregate's its GROUP BY columns and its ORDER BY. The gate does not count a column of FLOAT64, INTERVAL or collated declared type in a window's cover, and takes no key or dependency of a base table through such a column (a_key_through_a_column_that_compares_inexactly_does_not_break_ties).",
+              "gate": "The tie gate's judgement of an order-sensitive site is TieGate.judge over its cover, reads and facts, and the facts it uses hold on the rows it sees (VP-03.O1, TieProof.judge_sound). A window's site covers its PARTITION BY and ORDER BY columns, an ANY_VALUE's its GROUP BY columns, and an ordered aggregate's its GROUP BY columns and its ORDER BY. The gate does not count a column of FLOAT64, INTERVAL or collated declared type in a window's cover, takes no key or dependency of a base table through such a column (a_key_through_a_column_that_compares_inexactly_does_not_break_ties), and counts no such column as a dependent of a declared dependency, since tied rows that compare equal on it can show different values (a_dependent_or_key_that_compares_inexactly_proves_and_rewrites_nothing).",
               "rewrite": "The passes only delete GROUP BY, DISTINCT and PARTITION BY items, wrap a dropped dependent in its stand-in and rename MIN or ANY_VALUE to MAX. A site of the original reads what its rewritten site reads or columns it groups or partitions by. Every site of the rewritten form is a site of the original, and the only sites of the original a pass removes are the ANY_VALUE or MIN calls canonical_aggregates reads as MAX (any_value_determined).",
               "windows": "Rows a window or group arranges and ties share its partition or group: they agree, by value, on those of its PARTITION BY, GROUP BY and ORDER BY columns the gate counts in its cover, which compare by value identity (columns of FLOAT64, INTERVAL or collated declared type are not counted).",
               "bag": "The input of every site is the same bag in the original and in the rewritten form: VP-03.O12, composed over the passes and selects under evaluation."
             },
-            "scope": "The tie gate run by checked_forms on the rewritten forms. A window whose PARTITION BY partition_by shortened, and a site grouped by a GROUP BY group_by shortened, is judged on the original with its full cover: the cover only grows back, the reads are the rewritten site's or covered, and the rows are the same bag (VP-03.O12), so judge_sound transfers. An ANY_VALUE or MIN that canonical_aggregates read as MAX reads a column every row of its group holds the same value of. An ordered aggregate (ARRAY_AGG ... ORDER BY) of a shortened GROUP BY transfers through group_order_site_transfer. Sites no pass changes (an inner LIMIT, an ORDER BY) have the same cover and reads in both forms and transfer through site_transfer, which is cited but not bound: its hypotheses are then reflexive. Running the gate on the originals instead would refuse SELECT a, ANY_VALUE(b) FROM t GROUP BY a with a -> b (any_value_min_and_max_of_a_determined_column_compare_equal)."
+            "scope": "The tie gate run by checked_forms on the rewritten forms. A window whose PARTITION BY partition_by shortened, and a site grouped by a GROUP BY group_by shortened, is judged on the original with its full cover: the cover only grows back, the reads are the rewritten site's or covered, and the rows are the same bag (VP-03.O12), so judge_sound transfers. An ANY_VALUE or MIN that canonical_aggregates read as MAX reads a column every row of its group holds the same value of. An ordered aggregate (ARRAY_AGG ... ORDER BY) of a shortened GROUP BY transfers through group_order_site_transfer. Sites no pass changes (an inner LIMIT, an ORDER BY) have the same cover and reads in both forms and transfer through site_transfer, which is cited but not bound: its hypotheses are then reflexive. Running the gate on the originals instead would refuse SELECT a, ANY_VALUE(b) FROM t GROUP BY a with a -> b (any_value_min_and_max_of_a_determined_column_compare_equal). canonical_qualify pins the QUALIFY guard of canonical_aggregates, which no theorem constrained before (FD-6): replacing it is a translated mutation check_admission.py rejects."
           }
         }},
         {
