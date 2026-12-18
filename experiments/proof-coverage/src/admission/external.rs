@@ -3,7 +3,9 @@
 //! `Check::marker` and the checks `encode` asks for, and the end of
 //! `run_sqlsolver` after SQLSolver has run. Each function is matched token
 //! for token with its decision guards as slots; only those guards are
-//! translated. Every other change fails closed. The SMT-LIB encoding, the
+//! translated. The derives of `Check` and `Verdict` (their equality) and the
+//! control wrapper's constants are pinned too. Every other change fails
+//! closed. The SMT-LIB encoding, the
 //! Calcite translation, the solvers and the runners are parameters.
 use super::{check, function, text, Result};
 use quote::quote;
@@ -509,6 +511,49 @@ fn sqlsolver_template(g1: &Expr, g2: &Expr) -> syn::Block {
     })
 }
 
+/// The attributes of the enum `name` other than docs are exactly `derive`.
+/// The derived `PartialEq` is the equality `verdict_of`, the unknown check and
+/// the guards use, and the projection's `DecidableEq`. A hand-written impl
+/// would conflict with the derive, so pinning the derive pins the equality.
+fn derives(file: &File, name: &str, derive: syn::Attribute) -> Result<()> {
+    let found: Vec<_> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Enum(e) if e.ident == name => Some(e),
+            _ => None,
+        })
+        .collect();
+    let [e] = found.as_slice() else {
+        return Err(format!("missing or ambiguous enum {name}").into());
+    };
+    let rest: Vec<_> = e
+        .attrs
+        .iter()
+        .filter(|a| !a.path().is_ident("doc"))
+        .collect();
+    check(
+        rest.len() == 1 && text(rest[0]) == text(&derive),
+        &format!("{name} derives"),
+    )
+}
+
+/// The constant `name` of `file` is exactly `expected`.
+fn constant(file: &File, name: &str, expected: syn::ItemConst) -> Result<()> {
+    let found: Vec<_> = file
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Const(c) if c.ident == name => Some(c),
+            _ => None,
+        })
+        .collect();
+    let [c] = found.as_slice() else {
+        return Err(format!("missing or ambiguous {name}").into());
+    };
+    check(text(c) == text(&expected), name)
+}
+
 /// The statements of `encode` from the one that creates `checks` to the end.
 fn encode_tail(encode: &syn::Block) -> Result<&[Stmt]> {
     let start = encode
@@ -523,6 +568,16 @@ pub fn run() -> Result<()> {
     let z3 = source("crates/kumosql-prover/src/z3.rs")?;
     super::domain(&z3, "Check", "Domain,Control,Lazy,Errors,Rows")?;
     super::domain(&z3, "Verdict", "Sat,Unsat,Unknown")?;
+    derives(
+        &z3,
+        "Check",
+        syn::parse_quote!(#[derive(Debug, Clone, Copy, PartialEq, Eq)]),
+    )?;
+    derives(
+        &z3,
+        "Verdict",
+        syn::parse_quote!(#[derive(Debug, Clone, PartialEq, Eq)]),
+    )?;
 
     let marker = marker_template();
     let body = function(&z3, "Check", "marker", &text(&marker.sig))?;
@@ -586,6 +641,21 @@ pub fn run() -> Result<()> {
     );
 
     let sqlsolver = source("crates/kumosql-prover/src/sqlsolver.rs")?;
+    // the control closure's text, which the wrapper premise names
+    constant(
+        &sqlsolver,
+        "LIMITED_WRAPPER_PREFIX",
+        syn::parse_quote!(
+            const LIMITED_WRAPPER_PREFIX: &str = "SELECT * FROM (";
+        ),
+    )?;
+    constant(
+        &sqlsolver,
+        "LIMITED_WRAPPER_SUFFIX",
+        syn::parse_quote!(
+            const LIMITED_WRAPPER_SUFFIX: &str = ") AS kumosql_control WHERE 1 = 0";
+        ),
+    )?;
     let f = function(
         &sqlsolver,
         "",

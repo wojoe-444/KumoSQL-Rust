@@ -149,6 +149,7 @@
     {"id": "RF-BACKEND", "file": "sqlsolver.rs", "item": "fn prove_equivalent_with_backend", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "06e76ecfaeb988897bfd6147737e0cfb104a6d0ebc0c04afb67a33a83b614d1b"},
     {"id": "RF-BACKEND-WITHIN", "file": "sqlsolver.rs", "item": "fn backend_within", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "c19388895b5b6c396e9cb7077f7a03dfd50f8148ae4b0c3b915436cece0e42a3"},
     {"id": "RF-RUN-SQLSOLVER", "file": "sqlsolver.rs", "item": "fn run_sqlsolver", "paths": ["VP-08"], "sha256": "5aed1dce7d8532d78fcff5c75e38f061ba46bfec69e46e031622d780d8324aff"},
+    {"id": "RF-SQLSOLVER-RUNNER", "file": "sqlsolver.rs", "item": "fn run_in_folder", "paths": ["VP-08"], "sha256": "e5e0a86f7b8f92765797b8dc5bbb04e9b7da67b718bb3d922876150a2dd5b580"},
     {"id": "RF-Z3", "file": "z3.rs", "item": "fn prove_equivalent_z3", "paths": ["VP-09"], "sha256": "8563cf74867a07eaf001c9f2c59604ffd72f512452517f2f584c5f505f17a77d"},
     {"id": "RF-Z3-READ", "file": "z3.rs", "item": "fn read_verdicts", "paths": ["VP-09"], "sha256": "63f918cb470a1eae126f6a6e6d5e6d0b7c449c17e4770cbdb15e4af28c064f9f"},
     {"id": "RF-Z3-ENCODE", "file": "z3.rs", "item": "fn encode", "paths": ["VP-09"], "sha256": "22d35b1ff3950012d36003b671f48d30a783b97410ccdb6ba9fcfba80ea65536"},
@@ -2193,10 +2194,15 @@
                 {
                   "file": "experiments/proof-coverage/src/admission/external.rs",
                   "contains": "check(text(&f) == text(&expected), \"run_sqlsolver\")?;"
+                },
+                {
+                  "file": "experiments/proof-coverage/src/admission/external.rs",
+                  "contains": "fn constant(file: &File, name: &str, expected: syn::ItemConst) -> Result<()> {"
                 }
               ],
               "route_functions": [
-                "RF-RUN-SQLSOLVER"
+                "RF-RUN-SQLSOLVER",
+                "RF-SQLSOLVER-RUNNER"
               ],
               "statements": [
                 {
@@ -2275,11 +2281,11 @@
                 }
               ],
               "trusted": {
-                "translator": "The --external translator (experiments/proof-coverage/src/admission/external.rs) matches prove_equivalent_z3, read_verdicts, Check::marker, the Check and Verdict enums and encode from the statement that creates checks to its end token for token, and run_sqlsolver token for token. It translates only the decision guards: the control, lazy and errors guards and the rows arm of prove_equivalent_z3, and the control and EQ guards of run_sqlsolver. The Lean text it emits for a match is trusted.",
+                "translator": "The --external translator (experiments/proof-coverage/src/admission/external.rs) matches prove_equivalent_z3, read_verdicts, Check::marker, the Check and Verdict enums and encode from the statement that creates checks to its end token for token, and run_sqlsolver token for token. It also requires the derive attributes of Check and Verdict exactly, so their equality (what verdict_of, the unknown check and the guards compare with) is the derived one, and LIMITED_WRAPPER_PREFIX and LIMITED_WRAPPER_SUFFIX exactly, the text the wrapper premise names. It translates only the decision guards: the control, lazy and errors guards and the rows arm of prove_equivalent_z3, and the control and EQ guards of run_sqlsolver. The Lean text it emits for a match is trusted.",
                 "solver": "SQLSolver is sound for bag equivalence on queries it reads: an EQ answer means the two Calcite queries return the same bag on every database of the schema DDL. This is the correctness of an external solver, installed by the caller.",
                 "failure": "SQLSolver's documented failure mode: two queries that both fail its semantic checks compare EQ.",
                 "wrapper": "SELECT * FROM (q) AS kumosql_control WHERE 1 = 0 passes SQLSolver's semantic checks exactly when q does: the wrapper adds a derived table, a star and a constant filter, which it reads.",
-                "runner": "SqlSolverRunner::run returns SQLSolver's answers to the pairs in order. JavaRunner writes one pair per line (translate_query renders one line: render_calcite joins tokens with spaces and refuses string literals with control characters), reads one answer line per pair from result.txt and refuses another count; on a timeout every answer is TIMEOUT.",
+                "runner": "SqlSolverRunner::run returns SQLSolver's answers to the pairs in order. JavaRunner writes one pair per line (translate_query renders one line: render_calcite joins tokens with spaces and refuses string literals with control characters), reads one answer line per pair from result.txt and refuses another count; on a timeout every answer is TIMEOUT run_in_folder is pinned as RF-SQLSOLVER-RUNNER.",
                 "compiler": "rustc and the standard library execute the matched source as written. No compiled-code correspondence is checked."
               },
               "scope": "The Proven exit of run_sqlsolver. That the translated queries keep BigQuery bag semantics is VP-08.O1, and untyped columns read as INT is VP-08.O3. Backend routing and the gates before it are pinned separately."
@@ -2403,6 +2409,10 @@
                 {
                   "file": "experiments/proof-coverage/src/admission/external.rs",
                   "contains": "check(text(body) == text(&read.block), \"read_verdicts\")?;"
+                },
+                {
+                  "file": "experiments/proof-coverage/src/admission/external.rs",
+                  "contains": "fn derives(file: &File, name: &str, derive: syn::Attribute) -> Result<()> {"
                 }
               ],
               "route_functions": [
@@ -2485,7 +2495,7 @@
                 }
               ],
               "trusted": {
-                "translator": "The --external translator (experiments/proof-coverage/src/admission/external.rs) matches prove_equivalent_z3, read_verdicts, Check::marker, the Check and Verdict enums and encode from the statement that creates checks to its end token for token, and run_sqlsolver token for token. It translates only the decision guards: the control, lazy and errors guards and the rows arm of prove_equivalent_z3, and the control and EQ guards of run_sqlsolver. The Lean text it emits for a match is trusted.",
+                "translator": "The --external translator (experiments/proof-coverage/src/admission/external.rs) matches prove_equivalent_z3, read_verdicts, Check::marker, the Check and Verdict enums and encode from the statement that creates checks to its end token for token, and run_sqlsolver token for token. It also requires the derive attributes of Check and Verdict exactly, so their equality (what verdict_of, the unknown check and the guards compare with) is the derived one, and LIMITED_WRAPPER_PREFIX and LIMITED_WRAPPER_SUFFIX exactly, the text the wrapper premise names. It translates only the decision guards: the control, lazy and errors guards and the rows arm of prove_equivalent_z3, and the control and EQ guards of run_sqlsolver. The Lean text it emits for a match is trusted.",
                 "solver": "Z3 executes the script's commands in order. On this script (no :print-success option, and get-model only in the separate model run) it prints exactly one line for each echo, the echoed text, and one for each (check-sat), its answer. Its unsat answers are correct (no interpretation satisfies the assertions in scope) and so are its sat answers (one does). This is the soundness of an external SMT solver, run by the caller.",
                 "encoding": "That the SMT-LIB assertions encode emits mean the row domain, lazy overflow, differing errors and disagreeing rows of the two queries over the interpretations of the declared constants is the faithfulness of the encoding, the subject of VP-09.O1. This obligation is the decision over it.",
                 "representation": "lines is the Vec read_verdicts collects; &str equality and starts_with are String equality and String.startsWith; usize arithmetic does not overflow for these lengths; verdict_of is List.find? on the check; the strings read_verdicts attaches are empty without a model and are not read by the decision.",

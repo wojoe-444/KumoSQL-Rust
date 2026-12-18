@@ -1069,10 +1069,16 @@ def challenge_external(lean, compiled):
         (Z3, "checks.push(Check::Errors);", ""),
         (Z3, 'Check::Rows => "kumo:rows",', 'Check::Rows => "kumo:errors",'),
         (SQLSOLVER, "(left.clone(), control(&left)),", "(left.clone(), control(&right)),"),
+        # a hand-written equality in place of the derive (Unsat == Sat proves on all-unsat runs)
+        (Z3, "#[derive(Debug, Clone, PartialEq, Eq)]\nenum Verdict {",
+         "#[derive(Debug, Clone)]\nenum Verdict {"),
+        # a wrapper that comments the query out is read whether or not the query is
+        (SQLSOLVER, 'const LIMITED_WRAPPER_PREFIX: &str = "SELECT * FROM (";',
+         'const LIMITED_WRAPPER_PREFIX: &str = "SELECT 1 FROM t -- (";'),
     ):
         verify_mutations(lean, compiled, sources, [(path, old, new, None)],
                          BEHAVIOR / "ExternalProof.lean", EXTERNAL, "unsupported Rust in")
-    print("External backend controls rejected seven translated mutations and five unsupported bypasses")
+    print("External backend controls rejected seven translated mutations and seven unsupported bypasses")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT,
