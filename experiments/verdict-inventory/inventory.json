@@ -84,7 +84,7 @@
         "id": "TB-AST-EQ",
         "statement": "Derived AST equality preserves all semantic fields. Dynamic identity requires it alongside input checks. Statement identity and canonical and aligned comparisons also rely on it.",
         "paths": ["VP-01", "VP-03", "VP-04", "VP-05", "VP-06"],
-        "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "if l != r {"}, {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "                if l == r {\n                    let mut out = EquivalenceResult::unknown(\"the statements are identical\");"}, {"file": "crates/kumosql-prover/src/smt.rs", "contains": "query_to_sql_compact(&lq) != query_to_sql_compact(&rq) || lq != rq"}]
+        "source_anchors": [{"file": "crates/kumosql-prover/src/smt.rs", "contains": "if l != r {"}, {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "                if l == r {\n                    let (blocking, assumptions) ="}, {"file": "crates/kumosql-prover/src/smt.rs", "contains": "query_to_sql_compact(&lq) != query_to_sql_compact(&rq) || lq != rq"}]
       },
       {
         "id": "TB-PRINTER",
@@ -103,7 +103,8 @@
   "helpers": {
     "note": "Whole-file and function pins flag review needs. They do not prove helper semantics.",
     "items": [
-      {"id": "H-VOLATILE", "file": "volatile.rs", "role": "nondeterminism gate (per-row volatile functions, approximation, sampling)", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "pinned": "RF-VOLATILE-FILE"},
+      {"id": "H-VOLATILE", "file": "volatile.rs", "role": "nondeterminism gate (per-row volatile functions, approximation, sampling)", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-06", "VP-08", "VP-09"], "pinned": "RF-VOLATILE-FILE"},
+      {"id": "H-STATEMENT-PREMISES", "file": "statement_premises.rs", "role": "statement composition checks: written columns, identical-statement gate, writes and fact restriction", "paths": ["VP-05", "VP-06", "VP-07"], "pinned": "RF-STATEMENT-PREMISES-FILE", "source_anchors": [{"file": "crates/kumosql-prover/src/equivalence.rs", "contains": ".map(|schema| crate::statement_premises::restrict(schema, &writes))"}]},
       {"id": "H-INPUT-CHECKS", "file": "input_checks.rs", "role": "input gate used by check_inputs and checked_forms", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "pinned": "RF-INPUT-CHECKS-FILE"},
       {"id": "H-OUTPUT-COLUMNS", "file": "canonical.rs", "role": "output arity and names compared before a proof", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "pinned": "RF-OUTPUT-COLUMNS"},
       {"id": "H-CLOSED", "file": "closed.rs", "role": "closed-query whitelist (closed_expr, is_closed) and exact evaluation", "paths": ["VP-02"], "pinned": "RF-CLOSED-FILE"},
@@ -120,8 +121,8 @@
     {"id": "RF-PROVE-EQUIVALENT", "file": "equivalence.rs", "item": "fn prove_equivalent", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "fe56d5cd0f38f5a593b9b39af885941eede53b2040750251b7f66255769ecc0b"},
     {"id": "RF-PROVE-PARSED", "file": "equivalence.rs", "item": "fn prove_parsed", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "c4553e716f0c07532422d8937eff71048ab1728d465931338ee3b00e52e40354"},
     {"id": "RF-HEADER", "file": "equivalence.rs", "item": "fn header", "paths": ["VP-05", "VP-06"], "sha256": "3050ffdb0c05ada174271c5dfbd32c6762dcb26c76dbe246a725fa3cb33992b9"},
-    {"id": "RF-STATEMENT-PAIR", "file": "equivalence.rs", "item": "fn statement_pair", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "5825d678013859c520892c019ab2560e8d45ba4b4be46f3db16dd885a663c496"},
-    {"id": "RF-PROVE-STATEMENTS", "file": "equivalence.rs", "item": "fn prove_statements", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "17bc84a1f0937db711641f29bd490ace1ff1263bb58b5582d1c8e88aff9c69f6"},
+    {"id": "RF-STATEMENT-PAIR", "file": "equivalence.rs", "item": "fn statement_pair", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "718f162272377d2d5f00598691c25032cc0b63b1fd7d1b68e09a1fd6dd36a414"},
+    {"id": "RF-PROVE-STATEMENTS", "file": "equivalence.rs", "item": "fn prove_statements", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "afbdb6beba32596455c5bafd236e1c56065507534002e3ce053f19e6c62ac7c3"},
     {"id": "RF-PROVE-EQ-SMT", "file": "smt.rs", "item": "fn prove_equivalent_smt", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "9fc493c3bb578881cca35181dcb93848bed161023f9875d7180db935c47f9e37"},
     {"id": "RF-PROVE-EQ-SMT-EXTENDED", "file": "smt.rs", "item": "fn prove_equivalent_smt_extended", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "b92110923abec476f80281955b4745028603b799f525478b92c5bf584929cf2e"},
     {"id": "RF-PROVE-WITH-PARSER", "file": "smt.rs", "item": "fn prove_with_parser", "paths": ["VP-01", "VP-02", "VP-03", "VP-04"], "sha256": "58cb9c29bf1b7b3c2d71a11d37a48a2184065e4464dad50a65890971c20701b1"},
@@ -140,7 +141,8 @@
     {"id": "RF-SLOTS-SELECT", "file": "smt.rs", "item": "fn slots_select", "paths": ["VP-04"], "sha256": "ed509742e6f548587e4e034a0bddabc64f410a9c6306068988a850d13d2d4352"},
     {"id": "RF-FACTS-FOR", "file": "smt.rs", "item": "fn facts_for", "paths": ["VP-04"], "sha256": "56fb8d8cf091038f01e66fd576804fef70781e1f4653672aee13eaa699df1a72"},
     {"id": "RF-OUTPUT-COLUMNS", "file": "canonical.rs", "item": "fn output_columns", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "b937e6390ba7ddde76f327412af0c0e9689a3efd8aa4fe8ea5b85d7aa8cdda89"},
-    {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "3219b97cde32b54b9e7ed4bea4e0d1aa6bb20af1d7ae1d4e1228ffa90b39a8e4"},
+    {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-06", "VP-08", "VP-09"], "sha256": "f2d0e5bec115dfe269c79dd801ac8e8ecf612942696867ec546a76c89a940728"},
+    {"id": "RF-STATEMENT-PREMISES-FILE", "file": "statement_premises.rs", "item": "*", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "1478b5293bdc7ae5e620205a6e394913e46585fc9d0db3055c38ac2c7404e06c"},
     {"id": "RF-INPUT-CHECKS-FILE", "file": "input_checks.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "40cfaa8969d70240366dfb6215964234afe932b09106f20a4c99cd624c22d24d"},
     {"id": "RF-CLOSED-FILE", "file": "closed.rs", "item": "*", "paths": ["VP-02"], "sha256": "dbbde1ad11c8b2656615118d1b8d3758ae7baace4db3aaa53427730296ad5d19"},
     {"id": "RF-SQLSOLVER-ENTRY", "file": "sqlsolver.rs", "item": "fn prove_equivalent_sqlsolver", "paths": ["VP-08"], "sha256": "e7ac280ecd4a926b942388dab49ae4b99a362288611f211e54327e5c22415e7c"},
@@ -177,7 +179,7 @@
     {"id": "OCC-SMT-DYNAMIC", "file": "smt.rs", "item": "fn dynamic_identity_within", "token": "T-SUCCESS", "snippet": "out.status = SmtStatus::Proven;", "role": "producer"},
     {"id": "OCC-EQ-SMT-MAP", "file": "equivalence.rs", "item": "fn prove_parsed", "token": "T-SUCCESS", "snippet": "SmtStatus::Proven => EquivalenceStatus::Proven,", "role": "mapping"},
     {"id": "OCC-EQ-ORACLE-AGREES", "file": "equivalence.rs", "item": "fn consult_oracle", "token": "T-SUCCESS", "snippet": "ResultEquivalenceStatus::Equivalent => out.diagnostics.push(format!(", "role": "non-proof-evidence"},
-    {"id": "OCC-EQ-HEADER-PASS", "file": "equivalence.rs", "item": "fn statement_pair", "token": "T-GATE", "snippet": "if inner.proven() {", "role": "composition"},
+    {"id": "OCC-EQ-HEADER-PASS", "file": "equivalence.rs", "item": "fn statement_pair", "token": "T-GATE", "snippet": "if !inner.proven() {", "role": "composition"},
     {"id": "OCC-EQ-IDENTICAL-STATEMENT", "file": "equivalence.rs", "item": "fn statement_pair", "token": "T-SUCCESS", "snippet": "out.status = EquivalenceStatus::Proven;", "role": "producer"},
     {"id": "OCC-EQ-SCRIPT-EACH", "file": "equivalence.rs", "item": "fn prove_statements", "token": "T-GATE", "snippet": "if !r.proven() {", "role": "composition"},
     {"id": "OCC-EQ-SCRIPT", "file": "equivalence.rs", "item": "fn prove_statements", "token": "T-SUCCESS", "snippet": "out.status = EquivalenceStatus::Proven;", "role": "producer"},
@@ -434,25 +436,35 @@
       "entry_points": ["equivalence::prove_statements"],
       "terminal_occurrences": ["OCC-EQ-HEADER-PASS"],
       "composes": ["VP-01", "VP-02", "VP-03", "VP-04"],
-      "route": "statement_pair: when neither statement is a bare query and header() extracts a query from both, the headers (each statement with its query replaced by SELECT 1) must be equal. The inner query verdict is returned as is, and a success only gets a longer reason.",
+      "route": "statement_pair: when neither statement is a bare query and header() extracts a query from both, the headers (each statement with its query replaced by SELECT 1) must be equal. A CREATE VIEW pair's queries are proven with no declared facts. A successful inner verdict must then pass columns_agree: the written columns agree in type, and in exact name unless the statement is an INSERT. A refused check gives Unknown; otherwise the inner verdict is returned with a longer reason.",
       "method": "inherited from the inner path",
-      "recorded_assumptions": "Those of the inner path. Nothing is added for the header.",
+      "recorded_assumptions": "Those of the inner path. Nothing is added for the header. A view pair under declared facts carries a diagnostic that they were not used.",
       "source_anchors": [
         {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "fn header(statement: &Statement) -> Option<(Statement, Query)> {"},
-        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "\"both statements write the same object with the same options; {}\""}
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "\"both statements write the same object with the same options and columns; {}\""},
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "let names = !matches!(lh, Statement::Insert(_));"},
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "let view = matches!(lh, Statement::CreateView(_));"}
       ],
       "obligations": [
         {"id": "VP-05.O1", "statement": "Equal headers plus queries with equal result bags give equal effects: the same rows written to the same object with the same options. For CREATE VIEW, the stored definitions stay equivalent on every later database.", "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "shell_sound"},
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "pair_sound"},
-          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "view_needs_universal"}
-        ], "gap": "Models statement_pair with the header as (kind, target, options) and an abstract inner prover. Equal headers with an inner proof give equivalent database effects when the semantics is congruent (bag rows, transparent views), output columns agree and, for CREATE VIEW, the inner proof holds on every database. view_needs_universal shows the last premise is needed: a proof valid only under declared facts stores views that differ later. Rust does not check it. Option semantics, the parser and header extraction are not modeled."}},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "view_needs_universal"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "view_equiv"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "pairC_sound"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "view_refused"}
+        ], "gap": "ScriptChecks models statement_pair with its checks, the header as (kind, target, options) and an abstract inner prover sound under the facts it is given. A CREATE VIEW pair is proven with no facts, so view_equiv gives stored definitions equivalent on every database and pairC_sound gives equivalent effects with no view premise. view_refused shows every sound prover refuses the view_needs_universal pair. Remaining premises: a congruent semantics (bag rows, transparent views) and sound inner proofs. Option semantics, the parser and header extraction are not modeled."}},
         {"id": "VP-05.O2", "statement": "The written object's schema matches. CREATE TABLE AS and INSERT by position depend on output column types, and on names when compare_names is false, which the inner path does not certify (X-06).", "audit_refs": ["X-06"], "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "shell_sound"},
-          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "types_matter"}
-        ], "gap": "shell_sound needs the ColsAgree premise, that proven pairs agree on output names and types. types_matter shows it is needed: a sound bag-only proof of two CREATE TABLE AS statements that differ in a column type writes different tables. Rust does not compare the types, so the obligation is shown necessary, not discharged."}}
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "types_matter"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "pairC_sound"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "types_refused"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "types_pair_refused"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "colsSound_mono"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "colsSound_refuse"}
+        ], "gap": "statement_pair now runs columns_agree, modeled as a column check sound on the databases that meet the facts it was given (ColsSound): equal columns for CREATE TABLE AS and CREATE VIEW, equal column types for INSERT. pairC_sound uses it in place of ColsAgree. types_refused and types_pair_refused show that every sound check refuses the types_matter pair. That columns_agree meets ColsSound is trusted: identical queries, the same item over the same WITH and FROM, bare references to the same base column, or equal complete types from kumosql-types inference over the declared types. The inference rule needs the kumosql-prover feature types, which the kumosql proof profile leaves off; without it columns_agree accepts a subset of those pairs and refuses columns whose types are unknown, and colsSound_mono and colsSound_refuse show that such a check stays sound, so the results hold for both builds."}}
       ],
-      "high_risk_boundaries": ["Output types are not compared outside VP-02. A CREATE TABLE AS that differs only in a column's type could be proven equivalent (by inspection, not run).", "With compare_names=false (not the default), CREATE TABLE AS pairs with different column names rest on the inner proof alone."],
+      "high_risk_boundaries": ["Written column agreement rests on kumosql-types inference (with the kumosql-prover feature types) and on the same-scope and same-base-column rules of columns_agree (by inspection and unit tests in both builds, not modeled).", "A CREATE TABLE AS or CREATE VIEW that lists its columns still needs equal query column names (conservative)."],
       "lean_path_level": "partial",
       "limits": "The level describes the composition step only. The inner path's own level applies in addition."
     },
@@ -461,26 +473,29 @@
       "title": "Identical statements that are not queries the prover reads",
       "entry_points": ["equivalence::prove_statements"],
       "terminal_occurrences": ["OCC-EQ-IDENTICAL-STATEMENT"],
-      "route": "statement_pair: not both queries, and header() returns None for at least one (for example INSERT ... VALUES, UPDATE, DELETE, MERGE, DECLARE, SET, CALL, DDL without a query). If the parsed statements are equal (l == r), the pair is proven.",
+      "route": "statement_pair: not both queries, and header() returns None for at least one (for example INSERT ... VALUES, UPDATE, DELETE, MERGE, DECLARE, SET, CALL, DDL without a query). If the parsed statements are equal (l == r), statement_nondeterminism must admit them: the query gate on every outermost query they run, and outside queries per-row volatile calls, approximations, sampling and (without same_tie_breaking) tie-dependent calls block, as do EXECUTE IMMEDIATE and statements the parser does not model. Nested control-flow statements are checked the same way.",
       "method": "identical",
-      "recorded_assumptions": "None.",
+      "recorded_assumptions": "Those of the gate: the routine assumption for CALL and user-defined function calls, a same-time assumption for CURRENT_DATE-style calls, same tie-breaking when enabled, and the query gate's assumptions.",
       "source_anchors": [
         {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "InsertSource::Values(_) => return None,"},
+        {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "crate::statement_premises::statement_nondeterminism("},
         {"file": "crates/kumosql-prover/src/equivalence.rs", "contains": "let mut out = EquivalenceResult::unknown(\"the statements are identical\");"}
       ],
       "obligations": [
         {"id": "VP-06.O1", "statement": "Identical statements have identical effects on identical states. This requires the statement to be deterministic, but no nondeterminism gate runs on this path (contrast R-GATE-04 on the query paths).", "audit_refs": ["R-GATE-04"], "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "identical_sound"},
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "identical_records_nothing"},
-          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "volatile_identical"}
-        ], "gap": "Identical opaque statements give equal outcomes only under RunRespects (deterministic execution that respects equivalent states). identical_records_nothing shows the pair records no assumption, and volatile_identical shows an identical volatile statement proven with different outcomes. No gate checks determinism on this path."}},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "volatile_identical"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "pairC_sound"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "volatile_refused"}
+        ], "gap": "statement_pair now runs statement_nondeterminism on identical unread statements, modeled as a gate that records assumptions (GateSound): an admitted statement, with its recorded assumptions holding, has outcomes that depend only on the observable state of a database meeting the facts it was given. pairC_sound uses it in place of RunRespects, and its assumptions are part of the verdict. volatile_refused shows no sound gate admits the volatile_identical statement with holding assumptions. That the scan meets GateSound is trusted: it reuses the query gate and the volatility classification."}},
         {"id": "VP-06.O2", "statement": "When the statements contain masked SQLX expressions, equal sentinels compile to equal SQL. VP-01 records this as an assumption. This path records nothing.", "audit_refs": ["R-GATE-01"], "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "masked_identical"},
           {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "masked_contexts"},
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "identical_records_nothing"}
         ], "gap": "Equal masked statements whose reference maps agree on their sentinels restore to the same text and compile to the same SQL under one compile function in one context. masked_contexts shows that different compilation contexts break this. The pair records nothing, so the assumption VP-01 records is missing here. The Dataform compiler and the agreement of the reference maps are trusted."}}
       ],
-      "high_risk_boundaries": ["By inspection, not run: two identical volatile statements (for example UPDATE t SET x = RAND()) are proven with no assumption, although two identical volatile queries are refused by the gate.", "By inspection, not run: identical non-query statements in a masked SQLX script are proven without the 'masked Dataform expression' assumption that VP-01 records."],
+      "high_risk_boundaries": ["Identical statements rest on statement_nondeterminism reading every expression they run; an identical CALL is proven on the routine assumption.", "By inspection, not run: identical non-query statements in a masked SQLX script are proven without the 'masked Dataform expression' assumption that VP-01 records."],
       "lean_path_level": "partial",
       "limits": "Syntactic equality of the parsed AST only."
     },
@@ -491,7 +506,7 @@
       "terminal_occurrences": ["OCC-EQ-SCRIPT"],
       "route_occurrences": ["OCC-EQ-SCRIPT-EACH"],
       "composes": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06"],
-      "route": "Input::pair checks SQLX blocks, references and dynamic identity. Nonempty equal-length scripts must pass script_routine_calls_match. Multiple statements require every statement_pair to succeed in order. Premises and diagnostics are deduplicated and restored. A single query uses output_keys directly.",
+      "route": "Input::pair checks SQLX blocks, references and dynamic identity. Nonempty equal-length scripts must pass script_routine_calls_match. Multiple statements require every statement_pair to succeed in order, each proven with the declared facts restricted to those no earlier statement of either script may break (restrict over written). Premises and diagnostics are deduplicated and restored. A single query uses output_keys directly.",
       "method": "statement by statement",
       "recorded_assumptions": "The deduplicated union of the per-statement assumptions.",
       "source_anchors": [
@@ -502,12 +517,17 @@
         {"id": "VP-07.O1", "statement": "Pairwise equivalence in order gives script equivalence: by induction, each pair starts from the same state when every earlier pair had the same effect.", "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "script_ok"},
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "script_sound"},
-          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "pair_sound"}
-        ], "gap": "script_ok characterizes the verdict as a nonempty, equal-length script with every pair proven in order. script_sound proves equal script outcomes by induction under the pair premises (congruence, deterministic opaque statements, agreeing columns, universal view proofs) and preserved facts. Deduplication of premises, diagnostics, Input::pair and the single-query branch are not modeled."}},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "pair_sound"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "scriptC_sound"}
+        ], "gap": "Models the statements as a state semantics with an abstract inner prover. script_sound proves the composition under its premises; scriptC_sound proves the corrected check needs none beyond a congruent semantics, sound inner proofs and column checks, a sound gate, facts that describe stored tables and the writes of unread statements. Query statements' result columns stay the query path's obligation (QueryCols, X-06)."}},
         {"id": "VP-07.O2", "statement": "The declared facts each statement's proof uses still hold in the state that earlier statements of the same script produced. Every statement is proved against the same ProveOptions schema.", "audit_refs": ["F-03"], "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "script_sound"},
-          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "facts_invalidated"}
-        ], "gap": "script_sound takes as a premise that every statement preserves the declared facts (Preserves). facts_invalidated shows it is needed: an identical INSERT breaks a unique key that the next statement's DISTINCT proof uses, and the proven scripts write different bags. Rust does not check fact preservation."}},
+          {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "facts_invalidated"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "scriptC_sound"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "keep_step"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "step_frame"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "facts_refused"}
+        ], "gap": "prove_statements now proves each pair with the declared facts minus those an earlier statement may break: a fact is dropped when it reads a table an earlier statement may replace, or whose rows it may change unless the fact is only about column types. scriptC_sound needs no Preserves premise: keep_step shows the kept facts survive each step, step_frame shows the statements the prover reads write only what writes says, and Restricts admits Rust's coarser base-name matching. facts_refused shows the facts_invalidated scripts are refused. Remaining premises: declared facts describe stored tables (Local), and the writes of unread statements are over-approximated (FrameOther: CALL, EXECUTE IMMEDIATE, unmodeled statements and system variables may write anything)."}},
         {"id": "VP-07.O3", "statement": "Equal SQLX non-SQL blocks give equal compiled behavior.", "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "action_sound"},
           {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "masked_contexts"}
@@ -517,7 +537,7 @@
           {"file": "../sql-foundations/behavior/ScriptRoutines.lean", "name": "folded_unsafe"}
         ], "gap": "When script_routine_calls_match succeeds and every script-local routine is created in the scripts, each statement pair resolves the same script-local callees, for any resolver that keys local routines by the case-folded name. folded_unsafe shows a case-folded comparison would accept scripts whose calls resolve differently. Name resolution and the parser are trusted."}}
       ],
-      "high_risk_boundaries": ["A statement that changes a table can invalidate a unique key or NOT NULL fact that a later statement's proof uses. The composition does not check this.", "Statement results (bare SELECTs in a script) are compared as bags. Which result a caller observes is not modeled."],
+      "high_risk_boundaries": ["Declared facts are taken to describe stored tables: a fact declared for a view over a table an earlier statement writes is not dropped. Writes are matched by base name.", "Statement results (bare SELECTs in a script) are compared as bags. Which result a caller observes is not modeled."],
       "lean_path_level": "partial",
       "limits": "Composition step only. Each statement's own path level applies in addition."
     },

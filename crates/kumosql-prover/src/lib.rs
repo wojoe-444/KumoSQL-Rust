@@ -37,6 +37,15 @@
 //!   evaluator (`kumosql-eval`) can confirm or refute results;
 //! * [`eval`], [`search`]: the bounded evaluator and the counterexample search they rest on.
 //!
+//! ## Cargo features
+//!
+//! * `types` (off by default): [`prove_statements`] infers the output column types of
+//!   `CREATE TABLE ... AS`, `CREATE VIEW ... AS` and `INSERT ... SELECT` queries with
+//!   `kumosql-types` over the declared column types, to show that the written columns agree when
+//!   the queries differ. Without it, only the structural rules apply (identical queries, the same
+//!   item over the same sources, the same base column), and a pair whose written column types they
+//!   do not establish is Unknown, never Proven.
+//!
 //! ## Dataform SQLX
 //!
 //! Pass a complete SQLX model to the SQL entrypoints. KumoSQL reads the SQL body without
@@ -74,6 +83,7 @@ pub mod search;
 pub mod smt;
 pub mod sqlsolver;
 mod sqlx;
+mod statement_premises;
 pub mod synthetic;
 pub mod tie_determinism;
 pub mod util;

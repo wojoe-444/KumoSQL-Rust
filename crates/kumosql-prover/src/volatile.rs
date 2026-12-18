@@ -526,6 +526,83 @@ pub fn scan_expr(expr: &Expr) -> Nondeterminism {
     found
 }
 
+/// Scan what one statement itself runs: its expressions and table factors outside queries, and
+/// the outermost queries it holds (returned for the query gate). Statements nested in control
+/// flow are not scanned, nor are the bodies of the views and routines a statement only stores.
+pub fn scan_statement(statement: &Statement) -> (Nondeterminism, Vec<Query>) {
+    struct Outside<'a> {
+        scanner: Scanner<'a>,
+        depth: usize,
+        queries: Vec<Query>,
+    }
+    impl Visitor for Outside<'_> {
+        fn visit_query(&mut self, query: &Query) {
+            if self.depth == 0 {
+                self.queries.push(query.clone());
+            }
+            self.depth += 1;
+        }
+        fn leave_query(&mut self, _query: &Query) {
+            self.depth -= 1;
+        }
+        fn visit_expr(&mut self, expr: &Expr) {
+            if self.depth == 0 {
+                self.scanner.visit_expr(expr);
+            }
+        }
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            if self.depth == 0 {
+                self.scanner.visit_table_factor(factor);
+            }
+        }
+    }
+    let mut shallow = statement.clone();
+    match &mut shallow {
+        Statement::CreateView(_) | Statement::CreateTableFunction(_) => {
+            return (Nondeterminism::default(), Vec::new())
+        }
+        Statement::CreateFunction(f) => f.body = FunctionBody::None,
+        Statement::CreateProcedure(p) => {
+            p.body.clear();
+            p.exception = None;
+        }
+        Statement::BeginEnd {
+            body, exception, ..
+        } => {
+            body.clear();
+            *exception = None;
+        }
+        Statement::If {
+            branches,
+            else_branch,
+        }
+        | Statement::Case {
+            branches,
+            else_branch,
+            ..
+        } => {
+            for b in branches {
+                b.body.clear();
+            }
+            *else_branch = None;
+        }
+        Statement::Loop { body, .. }
+        | Statement::While { body, .. }
+        | Statement::ForIn { body, .. }
+        | Statement::Repeat { body, .. } => body.clear(),
+        _ => {}
+    }
+    let mut found = Nondeterminism::default();
+    let mut v = Outside {
+        scanner: Scanner { found: &mut found },
+        depth: 0,
+        queries: Vec::new(),
+    };
+    walk_statement(&shallow, &mut v);
+    let queries = v.queries;
+    (found, queries)
+}
+
 fn count_inner_limits(query: &Query, root: bool) -> usize {
     struct Limits(usize, bool);
     impl Visitor for Limits {

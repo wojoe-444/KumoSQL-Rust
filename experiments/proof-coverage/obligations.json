@@ -2412,10 +2412,14 @@
       "entry": [
         "prover/equivalence:prove_statements",
         "prover/equivalence:statement_pair",
-        "prover/equivalence:header"
+        "prover/equivalence:header",
+        "prover/statement_premises:columns_agree",
+        "prover/statement_premises:statement_nondeterminism",
+        "prover/statement_premises:written",
+        "prover/statement_premises:restrict"
       ],
       "rule": "Equal statement shells and equivalent queries compose in the same evolving script environment.",
-      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements. The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. They show composition is sound only under congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, which Rust does not check; negative controls show each of these is needed.",
+      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements. The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. ScriptComposition shows the unchecked composition needs congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, with negative controls for each. ScriptChecks models the checks Rust now runs (fact-free view proofs, columns_agree, the identical-statement gate, and facts restricted to those no earlier statement may break) and proves the checked composition sound without the last four premises; its controls show every sound prover, gate and column check refuses the counterexamples. Trusted: congruence, the inner proofs, that columns_agree (kumosql-types inference and its scope rules) and statement_nondeterminism meet their specifications, that declared facts describe stored tables, and the writes Rust assigns to statements it does not read.",
       "requires": [
         "parser.script",
         "proof.predicates",
@@ -2438,7 +2442,17 @@
         "ScriptRoutines.calls_consistent",
         "ScriptRoutines.folded_unsafe",
         "ScriptRoutines.masked_identical",
-        "ScriptRoutines.masked_contexts"
+        "ScriptRoutines.masked_contexts",
+        "ScriptChecks.step_frame",
+        "ScriptChecks.view_equiv",
+        "ScriptChecks.pairC_sound",
+        "ScriptChecks.pairsC_sound",
+        "ScriptChecks.scriptC_sound",
+        "ScriptChecks.facts_refused",
+        "ScriptChecks.view_refused",
+        "ScriptChecks.types_refused",
+        "ScriptChecks.types_pair_refused",
+        "ScriptChecks.volatile_refused"
       ],
       "replay": [],
       "certificate": [],

@@ -11,7 +11,7 @@ description = "Whole-pipeline analysis for Dataform projects and folders of BigQ
 kumosql-core.workspace = true
 kumosql-sql.workspace = true
 # Shared expression traversal and constant checks for table profiles.
-kumosql-prover.workspace = true
+kumosql-prover = { workspace = true, features = ["types"] }
 # Fact propagation rules (pure data; independent of project loading).
 kumosql-facts.workspace = true
 # Only the offline parts (schema fields, identity of tables): the HTTP transport stays out.

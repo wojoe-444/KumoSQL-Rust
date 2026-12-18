@@ -26,7 +26,7 @@ The first command exits with zero for a match, one for drift and two for an unre
 
 The earlier audit caught new functional dependency and row-condition stages without new terminal verdicts. The present audit follows SQLX input pairing, keyed tie checks, fallback handling and script routine matching. It also records authorization and containment uses of verdict vocabulary separately. All listed helper roots now have pins.
 
-Parser fidelity, AST equality, SQLX compilation and printer behavior remain assumptions. Review identity for volatile statements, output types in statement wrappers, invalidation of schema facts by earlier statements and external solver encodings. See each path's high-risk boundaries for scope. Certificate replay has separate obligations in the repository inventory and does not authorize a public verdict here.
+Parser fidelity, AST equality, SQLX compilation and printer behavior remain assumptions. Statement wrappers now check written columns, the determinism of identical statements, fact-free view proofs and the facts earlier statements may break (`statement_premises.rs`); review the scanners those checks rely on, masked identical statements and external solver encodings. See each path's high-risk boundaries for scope. Certificate replay has separate obligations in the repository inventory and does not authorize a public verdict here.
 
 This scanner uses text and indentation. It skips inline test modules and checks how external test modules are reached. It refuses ambiguous paths, unsupported includes and uncertain layouts. It can miss new vocabulary, macro-generated successes or semantic changes outside its pinned items. Text checks cannot establish equivalence, rule soundness or runtime reachability.
 

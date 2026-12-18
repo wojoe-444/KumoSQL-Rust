@@ -53,7 +53,7 @@ types internally, but `kumosql::bq` appears only when you ask for `bq` or `bigqu
 | `contracts` | `facts`, `prover` |
 | `eval` | `sql` |
 | `duckdb` | `sql` |
-| `types` | `sql` |
+| `types` | `sql`; with `prover`, the prover's written-column type inference (below) |
 | `bq` | the built-in service-account signer (`bq::RsaJwtSigner`) |
 | `pipeline` | `facts`, `prover`, `sql`, `types` |
 | `rewrite` | `eval`, `pipeline` and its modules |
@@ -98,6 +98,19 @@ it should not:
 * the proof profile builds no pipeline, evaluator, types or BigQuery crate;
 * the project profile builds no evaluator, DuckDB, analysis, rewrite or workbook (`zip`,
   `roxmltree`) crate, and no `rsa`.
+
+### Proofs without `types`
+
+`kumosql-prover` has its own `types` feature, off by default, which the `kumosql` features
+`types`, `pipeline` and everything built on them turn on (as do the command, the API and MCP
+crates and the Python bindings). With it, `prove_statements` infers the output column types of
+`CREATE TABLE ... AS`, `CREATE VIEW ... AS` and `INSERT ... SELECT` queries to show that the
+written columns agree. The proof profile builds no `kumosql-types`, so there only the structural
+rules apply: identical queries, the same item over the same sources, or the same base column. A
+pair whose written column types those rules do not establish, such as
+`SELECT a AS x ... WHERE a = 1` against `SELECT 1 AS x ... WHERE a = 1`, is `Unknown` in the proof
+profile and `Proven` with `types`. No profile proves a pair whose written columns are not shown to
+agree. Add the `types` feature to the proof profile to get the inferred cases.
 
 ## Example applications
 
