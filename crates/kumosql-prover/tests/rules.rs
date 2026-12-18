@@ -122,6 +122,65 @@ fn predicates_over_a_subquery_without_rows() {
 }
 
 #[test]
+fn an_order_by_aggregate_keeps_the_grand_total() {
+    // An aggregate in ORDER BY (or QUALIFY, or a named window) makes the select a grand total,
+    // like one in its select list: `SELECT 1 AS x FROM u ORDER BY COUNT(*)` returns one row
+    // whatever `u` holds, so neither the ORDER BY nor that row may go.
+    for (left, right) in [
+        (
+            "SELECT COUNT(*) AS c FROM (SELECT 1 AS x FROM u ORDER BY COUNT(*))",
+            "SELECT COUNT(*) AS c FROM u",
+        ),
+        (
+            "SELECT x FROM (SELECT 1 AS x FROM u ORDER BY COUNTIF(k > 0))",
+            "SELECT 1 AS x FROM u",
+        ),
+        // at the root, where the bag comparison drops an ORDER BY too
+        (
+            "SELECT 1 AS x FROM u ORDER BY COUNT(*)",
+            "SELECT 1 AS x FROM u",
+        ),
+        (
+            "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE FALSE ORDER BY COUNT(*))",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        (
+            "SELECT a FROM t WHERE a IN (SELECT 1 FROM u WHERE FALSE ORDER BY COUNT(*))",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        // in QUALIFY or a named window an aggregate makes the grand total as well
+        (
+            "SELECT a FROM t WHERE EXISTS \
+             (SELECT 1 FROM u WHERE FALSE QUALIFY MAX(COUNT(*)) OVER () >= 0)",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        (
+            "SELECT a FROM t WHERE a IN \
+             (SELECT 1 FROM u WHERE FALSE QUALIFY MAX(COUNT(*)) OVER () >= 0)",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        // the canonicalizer refuses named windows today; select_empty would not read this as
+        // empty if it got here
+        (
+            "SELECT a FROM t WHERE a NOT IN (SELECT RANK() OVER w FROM u WHERE FALSE \
+             WINDOW w AS (ORDER BY COUNT(*)))",
+            "SELECT a FROM t",
+        ),
+    ] {
+        assert!(!proves(left, right), "{left}");
+    }
+    // an ORDER BY that does not aggregate still goes
+    assert!(proves(
+        "SELECT COUNT(*) AS c FROM (SELECT k AS x FROM u ORDER BY k)",
+        "SELECT COUNT(*) AS c FROM u"
+    ));
+    assert!(proves(
+        "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE FALSE ORDER BY k)",
+        "SELECT a FROM t WHERE FALSE"
+    ));
+}
+
+#[test]
 fn aggregates_over_no_rows_return_one_row() {
     assert!(proves(
         "SELECT COUNT(*), SUM(k) FROM u WHERE FALSE",

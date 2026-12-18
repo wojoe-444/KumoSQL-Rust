@@ -377,7 +377,9 @@
     ],
     "model": [
       "CanonicalProof.order_dropped",
-      "CanonicalProof.order_limit_counterexample"
+      "CanonicalProof.order_limit_counterexample",
+      "RelRewriteProof.order_drop_keeps_select",
+      "RelRewriteProof.order_aggregate_counterexample"
     ]
   },
   "R-REL-01": {
@@ -493,7 +495,9 @@
       "RelRewriteProof.provably_empty",
       "RelRewriteProof.exists_empty",
       "RelRewriteProof.in_empty",
-      "RelRewriteProof.in_error_counterexample"
+      "RelRewriteProof.in_error_counterexample",
+      "RelRewriteProof.ungrouped_empty",
+      "RelRewriteProof.order_aggregate_counterexample"
     ]
   },
   "R-REL-10": {
