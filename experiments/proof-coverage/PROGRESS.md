@@ -13,7 +13,7 @@ Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obl
 Rules with Lean theorems: 73/73 semantic rules cite theorems that state the rule, with negative controls for dropped conditions. Historical review items need none.
 
 Of 274 Lean source files, 139 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 10,108 functions, 470 have individual links and 9,638 have only a family obligation. Of 18,311 dispatch labels, 651 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 10,108 functions, 470 have individual links and 9,638 have only a family obligation. Of 18,312 dispatch labels, 651 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -46,7 +46,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 548 | 255 | 516 | 0 | 3 | 545 |
 | pipeline | 52 | 1699 | 648 | 2773 | 0 | 12 | 1687 |
 | protocol | 1 | 10 | 4 | 11 | 0 | 0 | 10 |
-| prover | 40 | 984 | 265 | 3028 | 412 | 249 | 735 |
+| prover | 40 | 984 | 265 | 3029 | 412 | 249 | 735 |
 | python | 3 | 38 | 1 | 0 | 0 | 1 | 37 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |

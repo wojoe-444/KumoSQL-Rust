@@ -166,7 +166,7 @@
     {"id": "RF-TIE-DETERMINISM-FILE", "file": "tie_determinism.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "a21e66f3d35300cabc004e847428365accfcc9a383276e972bfecb82d1142d1d"},
     {"id": "RF-EVAL-FILE", "file": "eval.rs", "item": "*", "paths": ["VP-02"], "sha256": "57b1bb79261b58a3145d3348529c33cd3bbf0f238743782ebc7540dfe95e798f"},
     {"id": "RF-SPLIT-CONJUNCTS", "file": "util.rs", "item": "fn split_conjuncts", "paths": ["VP-03"], "sha256": "d5448971208c00b1af0a0875e86f662ad3cd7376a294862ec4a4397a4b20fdb8"},
-    {"id": "RF-CANONICAL-RULES-FILE", "file": "canonical.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "eefc5ad95e4d322a6703af2917864da14c41613741dbf75c994fc21eab226c96"},
+    {"id": "RF-CANONICAL-RULES-FILE", "file": "canonical.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "117c95feb7d0ff22e0c061ecd65c5c6e4e7f4743007b5d23515fe2ec0c84fd90"},
     {"id": "RF-FD-REWRITE-FILE", "file": "fd_rewrite.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "34643fa697d9d7fed2c2570ff4b2975c072225e25305d114252fc31c947dfd36"},
     {"id": "RF-ROW-CONDITIONS-FILE", "file": "row_conditions.rs", "item": "*", "paths": ["VP-04"], "sha256": "074261dd81b673f27afe0a7073bd8eaa020e74f7026970fe49a5c6f25b38677d"},
     {"id": "RF-LOGIC-FILE", "file": "logic.rs", "item": "*", "paths": ["VP-04"], "sha256": "a7d0138487ef7835dcd59e0c513d41f36c22db2289f18b56f9f2ba84f8f7214c"},

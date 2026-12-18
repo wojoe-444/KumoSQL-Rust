@@ -4601,6 +4601,8 @@ fn nullness(e: &Expr, alias: &str) -> Option<bool> {
         Expr::Identifier(id) if id.value == alias => Some(true),
         Expr::CompoundIdentifier(parts) if parts[0].value == alias => Some(true),
         Expr::Literal(Literal::Null) => Some(true),
+        // INTERVAL accepts an expression and propagates NULL from its value.
+        Expr::Literal(Literal::Interval(i)) => nullness(&i.value, alias),
         Expr::Literal(_) => Some(false),
         Expr::BinaryOp { left, op, right }
             if !matches!(op, BinaryOperator::And | BinaryOperator::Or) =>
