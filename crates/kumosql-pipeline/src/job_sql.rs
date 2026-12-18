@@ -40,9 +40,14 @@
 //! temporary table, or a table a later statement drops); its model carries both.
 //!
 //! A called SQL function is traced through its body (see [`crate::udf_model`]). Unqualified table names take the job's project and
-//! dataset first, so an old bare name never resolves to a new model. An `EXECUTE IMMEDIATE` whose
-//! text is known before the script runs (a literal, or script values built from literals) is read
-//! as the statement it runs, and that statement takes its place in the step's SQL.
+//! dataset first, so an old bare name never resolves to a new model. A job-history job's dataset is
+//! its default dataset when the export gives one, otherwise the dataset of its destination when
+//! its statement names the destination by a bare name (`UPDATE t ...` writing `p.s.t`). An
+//! `EXECUTE IMMEDIATE` whose text is known before the script runs (a literal, or script values
+//! built from literals) is read as the statement it runs, and that statement takes its place in
+//! the step's SQL. A script variable a step reads is read as the value the script gave it (see
+//! `inline_variables`), and a `MERGE` that inserts by position names the target's columns when
+//! they are known (a `CREATE TABLE` in a loaded script, a declared schema, the warehouse snapshot).
 //!
 //! A `CALL` of a procedure defined in the script, in another loaded job script, or supplied by the
 //! caller ([`with_jobs_and_procedures`]) is read as the procedure body ([`crate::procedures`]):
@@ -798,6 +803,10 @@ pub struct ObservedJob {
     pub project: String,
     pub statement_type: String,
     pub destination_table: Option<String>,
+    /// The job's default dataset (`default_dataset`, the jobs API's
+    /// `configuration.query.defaultDataset`), `dataset` or `project.dataset`, when the export has
+    /// it: where an unqualified table name in the query resolves.
+    pub default_dataset: Option<String>,
     pub dry_run: bool,
     pub query: String,
     pub failed: bool,
@@ -813,13 +822,17 @@ fn flatten(record: &serde_json::Map<String, Value>) -> serde_json::Map<String, V
         }
         Some(v.clone())
     };
-    let pairs: [(&str, &[&str]); 11] = [
+    let pairs: [(&str, &[&str]); 12] = [
         ("job_id", &["jobReference", "jobId"]),
         ("project_id", &["jobReference", "projectId"]),
         ("query", &["configuration", "query", "query"]),
         (
             "destination_table",
             &["configuration", "query", "destinationTable"],
+        ),
+        (
+            "default_dataset",
+            &["configuration", "query", "defaultDataset"],
         ),
         ("statement_type", &["statistics", "query", "statementType"]),
         ("creation_time", &["statistics", "creationTime"]),
@@ -1001,6 +1014,8 @@ impl ObservedJob {
             project: text(&["project_id", "project"]),
             statement_type: text(&["statement_type"]).to_ascii_uppercase(),
             destination_table: pick(&["destination_table"]).and_then(|v| destination_text(&v)),
+            default_dataset: pick(&["default_dataset", "defaultDataset"])
+                .and_then(|v| destination_text(&v)),
             dry_run: truthy(&["dry_run", "dryRun"]),
             query: text(&["query"]),
             failed,
@@ -1215,10 +1230,15 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
                     .find(|p| !p.is_empty())
             })
             .unwrap_or_default();
+        let dataset = parent
+            .and_then(|p| job_dataset(p, &project))
+            .or_else(|| ran.iter().find_map(|j| job_dataset(j, &project)))
+            .unwrap_or_default();
         let run = Run {
             id: parent_id.clone(),
             text,
             project,
+            dataset,
             destination: String::new(),
             when,
             end,
@@ -1248,6 +1268,7 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
             id,
             text: job.query.clone(),
             project: job.project.clone(),
+            dataset: job_dataset(job, &job.project).unwrap_or_default(),
             destination: String::new(),
             when: job.run_time().map(str::to_string),
             end: job.end_time.clone(),
@@ -1313,6 +1334,8 @@ struct Run {
     id: String,
     text: String,
     project: String,
+    /// The dataset unqualified table names resolve to (see [`job_dataset`]).
+    dataset: String,
     /// Where a scheduled query's result is written.
     destination: String,
     /// The run's start (or creation) time.
@@ -1357,6 +1380,44 @@ fn observed_write(job: &ObservedJob) -> Option<String> {
         .filter(|d| !d.is_empty())
 }
 
+/// The dataset an unqualified table name in `job`'s query resolves to, for a script run in
+/// `project`: the job's default dataset when the export gives it, otherwise the dataset of its
+/// destination when its statement writes the destination by a bare name (`UPDATE t SET ...` whose
+/// destination is `p.s.t` runs with default dataset `s`). `None` when neither says, or when the
+/// dataset is in another project than `project` (names here are completed with one project).
+fn job_dataset(job: &ObservedJob, project: &str) -> Option<String> {
+    let same_project =
+        |p: &str| project.is_empty() || p.is_empty() || p.eq_ignore_ascii_case(project);
+    if let Some(given) = &job.default_dataset {
+        let parts = split_name(&given.replace(':', "."));
+        return match parts.as_slice() {
+            [dataset] => Some(dataset.clone()),
+            [p, dataset] if same_project(p) => Some(dataset.clone()),
+            _ => None,
+        };
+    }
+    if !WRITE_TYPES.contains(&job.statement_type.as_str()) || job.query.trim().is_empty() {
+        return None;
+    }
+    let destination = job
+        .destination_table
+        .as_ref()
+        .filter(|d| !is_temporary_destination(d))
+        .map(|d| split_name(&dotted_destination(d)))?;
+    let [p, dataset, table] = destination.as_slice() else {
+        return None;
+    };
+    if !same_project(p) {
+        return None;
+    }
+    let bare = analyse_script(&job.query).writes.iter().any(|w| {
+        w.table.project.is_none()
+            && w.table.dataset.is_none()
+            && w.table.name.eq_ignore_ascii_case(table)
+    });
+    bare.then(|| dataset.clone())
+}
+
 /// Runs of one job folded into one script: the latest run's id and text, the run count, the
 /// first and last run times, the latest run's end time and every table any run wrote.
 fn fold_runs(runs: &[Run], members: &[usize]) -> JobScript {
@@ -1378,7 +1439,7 @@ fn fold_runs(runs: &[Run], members: &[usize]) -> JobScript {
         text: run.text.clone(),
         path: None,
         project: run.project.clone(),
-        dataset: String::new(),
+        dataset: run.dataset.clone(),
         destination: run.destination.clone(),
         steps: None,
         origin: "history".into(),
@@ -2005,7 +2066,12 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
                 let next = chosen.iter().map(|c| c.0).max().unwrap_or(0) + 1;
                 chosen.push((next, statement, destination, Some(index)));
             }
-            if chosen.is_empty() {
+            // a script that only removes rows or changes tables (`DELETE`, `TRUNCATE`, `DROP`)
+            // was read: it has row scope or nothing to trace, not a problem
+            let changes_tables = top
+                .iter()
+                .any(|l| !l.touches.is_empty() || l.call.is_some());
+            if chosen.is_empty() && !(changes_tables && final_query.is_none()) {
                 problems.push(if final_query.is_some() {
                     "the script writes no table; give `destination` (where its final SELECT writes) or list its `steps`".into()
                 } else {
@@ -2196,6 +2262,15 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             (None, "update") => update_as_merge(&sql).unwrap_or(sql),
             _ => sql,
         };
+        // a MERGE's INSERT without a column list fills the target's known columns by position
+        let sql = match (body, statement_kind.as_str(), scope.known.columns(&parts)) {
+            (None, "merge", Some(columns)) => {
+                merge_insert_columns(&sql, columns, &scope.known).unwrap_or(sql)
+            }
+            _ => sql,
+        };
+        // the script variables it reads, as the values the script gave them
+        let sql = inline_variables(&sql).unwrap_or(sql);
         steps.push(JobStep {
             job_id: script.job_id.clone(),
             step: number,
@@ -2232,7 +2307,7 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             step: number,
             statement: last,
             destination: state.key.clone(),
-            sql: state.sql.clone(),
+            sql: inline_variables(&state.sql).unwrap_or_else(|| state.sql.clone()),
             kind: "sql".into(),
             statement_kind: state
                 .fills
@@ -2584,31 +2659,43 @@ fn lists_columns(sql: &str, name: &str, states: &States, known: &KnownColumns) -
 /// expanded, so a temporary table built that way has a model of its own.
 #[derive(Debug, Clone, Default)]
 struct KnownColumns {
-    tables: std::sync::Arc<BTreeSet<String>>,
+    /// Keys in lower case, each with its column list when one was given here (empty for a table a
+    /// loaded step builds, whose list is only known once its lineage is read).
+    tables: std::sync::Arc<BTreeMap<String, Vec<String>>>,
 }
 
 impl KnownColumns {
     fn of(pipeline: &Pipeline, declared: &BTreeMap<String, Vec<String>>) -> Self {
-        let mut tables: BTreeSet<String> = BTreeSet::new();
-        tables.extend(declared.keys().map(|k| k.to_lowercase()));
-        tables.extend(pipeline.script_columns.keys().map(|k| k.to_lowercase()));
-        let listed =
-            |columns: &indexmap::IndexMap<String, String>| columns.keys().any(|c| c != "*");
-        tables.extend(
-            pipeline
-                .source_schema
-                .iter()
-                .filter(|(_, columns)| listed(columns))
-                .map(|(k, _)| k.to_lowercase()),
-        );
+        let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut add = |key: &str, columns: Vec<String>| {
+            tables.entry(key.to_lowercase()).or_insert(columns);
+        };
+        for (key, columns) in declared {
+            add(key, columns.clone());
+        }
+        for (key, columns) in &pipeline.script_columns {
+            add(key, columns.clone());
+        }
+        let listed = |columns: &indexmap::IndexMap<String, String>| {
+            columns.keys().any(|c| c != "*").then(|| {
+                columns
+                    .keys()
+                    .filter(|c| c.as_str() != "*")
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        };
+        for (key, columns) in &pipeline.source_schema {
+            if let Some(columns) = listed(columns) {
+                add(key, columns);
+            }
+        }
         if let Some(snapshot) = &pipeline.warehouse_schema {
-            tables.extend(
-                snapshot
-                    .tables()
-                    .iter()
-                    .filter(|(_, columns)| listed(columns))
-                    .map(|(k, _)| k.to_lowercase()),
-            );
+            for (key, columns) in snapshot.tables() {
+                if let Some(columns) = listed(columns) {
+                    add(key, columns);
+                }
+            }
         }
         KnownColumns {
             tables: std::sync::Arc::new(tables),
@@ -2617,28 +2704,47 @@ impl KnownColumns {
 
     /// The same tables and `more` (keys in lower case).
     fn with_tables(&self, more: impl IntoIterator<Item = String>) -> Self {
-        let mut tables: BTreeSet<String> = (*self.tables).clone();
-        tables.extend(more.into_iter().map(|k| k.to_lowercase()));
+        let mut tables: BTreeMap<String, Vec<String>> = (*self.tables).clone();
+        for key in more {
+            tables.entry(key.to_lowercase()).or_default();
+        }
         KnownColumns {
             tables: std::sync::Arc::new(tables),
         }
     }
 
-    /// Whether `parts` (as qualified in a step's SQL) names a table whose columns are known: the
-    /// same key, or for a partial name the one known table that ends that way.
-    fn lists(&self, parts: &[String]) -> bool {
+    /// The key `parts` (as qualified in a step's SQL) names: the same key, or for a partial name
+    /// the one known table that ends that way.
+    fn key_of(&self, parts: &[String]) -> Option<&String> {
         if parts.is_empty() {
-            return false;
+            return None;
         }
         let key = table_key(parts);
-        if self.tables.contains(&key) {
-            return true;
+        if let Some((found, _)) = self.tables.get_key_value(&key) {
+            return Some(found);
         }
         if parts.len() >= 3 {
-            return false;
+            return None;
         }
         let tail = format!(".{key}");
-        self.tables.iter().filter(|t| t.ends_with(&tail)).count() == 1
+        let mut matching = self.tables.keys().filter(|t| t.ends_with(&tail));
+        match (matching.next(), matching.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    }
+
+    /// Whether `parts` names a table whose columns are known.
+    fn lists(&self, parts: &[String]) -> bool {
+        self.key_of(parts).is_some()
+    }
+
+    /// The column list given for the table `parts` names, in order.
+    fn columns(&self, parts: &[String]) -> Option<&[String]> {
+        self.key_of(parts)
+            .and_then(|key| self.tables.get(key))
+            .map(Vec::as_slice)
+            .filter(|columns| !columns.is_empty())
     }
 }
 
@@ -3535,6 +3641,267 @@ fn update_as_merge(sql: &str) -> Option<String> {
         "\n".repeat(original.matches('\n').count()),
         &sql[end..]
     ))
+}
+
+/// A step's SQL whose last statement is a `MERGE` that inserts by position, with the target's known
+/// `columns` named: an `INSERT VALUES (...)` without a column list gets them as its list, and an
+/// `INSERT ROW` whose source columns are known (a table `known` lists, or a subquery that names its
+/// columns) is the `INSERT (columns) VALUES (source columns)` it equals. `None` when there is no
+/// such clause, the counts differ, or the `MERGE` does not print back to SQL that parses.
+fn merge_insert_columns(sql: &str, columns: &[String], known: &KnownColumns) -> Option<String> {
+    use kumosql_sql::ast::{Expr, Ident, MergeAction};
+    let statements = split_script(sql);
+    let last = statements
+        .iter()
+        .rev()
+        .find(|s| s.in_procedure.is_empty() && !s.text.trim().is_empty())?;
+    let Ok(Statement::Merge(mut merge)) = kumosql_sql::parse_statement(&last.text) else {
+        return None;
+    };
+    // the source's columns, each as the source names it (`s.c`)
+    let source_columns: Option<Vec<Expr>> = match &merge.source {
+        TableFactor::Table { name, alias, .. } => {
+            let qualifier = alias
+                .clone()
+                .unwrap_or_else(|| Ident::new(name.table_name().name));
+            known.columns(&parts_of(&name.table_name())).map(|found| {
+                found
+                    .iter()
+                    .map(|c| Expr::CompoundIdentifier(vec![qualifier.clone(), Ident::new(c)]))
+                    .collect()
+            })
+        }
+        TableFactor::Derived {
+            subquery,
+            alias: Some(alias),
+            ..
+        } => subquery.output_names().map(|names| {
+            names
+                .iter()
+                .map(|c| Expr::CompoundIdentifier(vec![alias.clone(), Ident::new(c)]))
+                .collect()
+        }),
+        _ => None,
+    };
+    let mut changed = false;
+    for clause in &mut merge.clauses {
+        let MergeAction::Insert {
+            columns: named,
+            values,
+            row,
+        } = &mut clause.action
+        else {
+            continue;
+        };
+        if !named.is_empty() {
+            continue;
+        }
+        if *row {
+            let Some(from) = source_columns.as_ref().filter(|f| f.len() == columns.len()) else {
+                return None;
+            };
+            *values = from.clone();
+            *row = false;
+        } else if values.len() != columns.len() {
+            return None;
+        }
+        *named = columns.iter().map(Ident::new).collect();
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    let printed = kumosql_sql::to_sql_compact(&Statement::Merge(merge));
+    if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
+        return None;
+    }
+    let (start, end) = (last.span.start, last.span.end.min(sql.len()));
+    let original = sql.get(start..end)?;
+    Some(format!(
+        "{}{printed}{}{}",
+        &sql[..start],
+        "\n".repeat(original.matches('\n').count()),
+        &sql[end..]
+    ))
+}
+
+/// A step's SQL with each script variable a statement reads replaced by the values the script gave
+/// it, so `SET amount = a.total * rate` after `SET rate = (SELECT MAX(r.rate) FROM rates r)` reads
+/// `rates.rate` rather than a column `rate`.
+///
+/// A variable holds its `DECLARE ... DEFAULT` value (`NULL` without one) until a `SET` outside any
+/// branch or loop replaces it; a `SET` inside one adds a value it may hold instead. A read of a
+/// variable that may hold several values is `COALESCE` of them, latest first, so its lineage is
+/// that of every one. A variable a `CALL` or `EXECUTE IMMEDIATE` names, or a statement that cannot
+/// be read, may set to anything: it is left as written from there on. Inside the value of its own
+/// `SET`, a name in a subquery is a column of that subquery (`SET rate = (SELECT MAX(rate) ...)`),
+/// as BigQuery reads it. Each changed statement keeps its lines. `None` when nothing changes.
+fn inline_variables(sql: &str) -> Option<String> {
+    use kumosql_sql::ast::{walk_expr_mut, walk_statement_exprs_mut, Expr, Function, SetExpr};
+    let statements = split_script(sql);
+    let words = |text: &str| -> Vec<String> {
+        lex(text)
+            .iter()
+            .filter(|t| matches!(t.kind, TokKind::Word | TokKind::Quoted))
+            .map(|t| t.text.trim_matches('`').to_lowercase())
+            .collect()
+    };
+    if !statements.iter().any(|s| {
+        s.in_procedure.is_empty() && words(&s.text).first().is_some_and(|w| w == "declare")
+    }) {
+        return None;
+    }
+    // the values each variable may hold so far; `None`: not known
+    let mut values: HashMap<String, Option<Vec<Expr>>> = HashMap::new();
+    let read = |held: &[Expr]| -> Expr {
+        match held {
+            [one] => Expr::Nested(Box::new(one.clone())),
+            several => Expr::Function(Box::new(Function::new(
+                "COALESCE",
+                several.iter().rev().cloned().collect(),
+            ))),
+        }
+    };
+    let substitute = |expr: &mut Expr, values: &HashMap<String, Option<Vec<Expr>>>| -> bool {
+        let mut changed = false;
+        walk_expr_mut(expr, true, &mut |e| {
+            if let Expr::Identifier(name) = e {
+                if let Some(Some(held)) = values.get(&name.value.to_lowercase()) {
+                    *e = read(held);
+                    changed = true;
+                }
+            }
+        });
+        changed
+    };
+    let mut out = String::new();
+    let mut at = 0usize;
+    let mut changed_any = false;
+    for statement in statements.iter().filter(|s| s.in_procedure.is_empty()) {
+        let (start, end) = (statement.span.start, statement.span.end.min(sql.len()));
+        let parsed = kumosql_sql::parse_statement(&statement.text).ok();
+        let mut parsed = match parsed {
+            Some(Statement::Call { .. } | Statement::ExecuteImmediate { .. }) | None => {
+                // may set any variable it names (OUT arguments, INTO)
+                for name in words(&statement.text) {
+                    if let Some(v) = values.get_mut(&name) {
+                        *v = None;
+                    }
+                }
+                continue;
+            }
+            Some(parsed) => parsed,
+        };
+        match &mut parsed {
+            Statement::Declare { names, default, .. } => {
+                let mut default = default.clone().unwrap_or_else(Expr::null);
+                substitute(&mut default, &values);
+                for name in names {
+                    values.insert(name.value.to_lowercase(), Some(vec![default.clone()]));
+                }
+                continue;
+            }
+            Statement::Set { targets, value } => {
+                let names: Vec<Option<String>> = targets
+                    .iter()
+                    .map(|t| match t {
+                        Expr::Identifier(name) => {
+                            Some(name.value.to_lowercase()).filter(|n| values.contains_key(n))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                // a name in a subquery of its own value is that subquery's column
+                let mut seen = values.clone();
+                let has_query = {
+                    let mut found = false;
+                    walk_expr_mut(&mut value.clone(), true, &mut |e| {
+                        found |= matches!(
+                            e,
+                            Expr::Subquery(_)
+                                | Expr::Exists(_)
+                                | Expr::InSubquery { .. }
+                                | Expr::ArraySubquery(_)
+                        );
+                    });
+                    found
+                };
+                if has_query {
+                    for name in names.iter().flatten() {
+                        seen.remove(name);
+                    }
+                }
+                substitute(value, &seen);
+                // SET (a, b) = (SELECT x, y ...) / (x, y): each takes its own item
+                let parts: Option<Vec<Expr>> = match (&*value, names.len()) {
+                    (_, 1) => Some(vec![value.clone()]),
+                    (Expr::Tuple(items), n) if items.len() == n => Some(items.clone()),
+                    (Expr::Subquery(query), n) => match &query.body {
+                        SetExpr::Select(select)
+                            if select.projection.len() == n && query.with.is_none() =>
+                        {
+                            Some(
+                                (0..n)
+                                    .map(|i| {
+                                        let mut one = (**query).clone();
+                                        if let SetExpr::Select(s) = &mut one.body {
+                                            s.projection = vec![select.projection[i].clone()];
+                                        }
+                                        Expr::Subquery(Box::new(one))
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                for (index, name) in names.iter().enumerate() {
+                    let Some(name) = name else { continue };
+                    let part = parts.as_ref().and_then(|p| p.get(index)).cloned();
+                    let held = match (part, statement.conditional, values.get(name)) {
+                        (None, ..) | (_, true, Some(None)) => None,
+                        (Some(part), false, _) => Some(vec![part]),
+                        (Some(part), true, Some(Some(before))) => {
+                            let mut both = before.clone();
+                            if !both.contains(&part) {
+                                both.push(part);
+                            }
+                            Some(both)
+                        }
+                        (Some(part), true, None) => Some(vec![part]),
+                    };
+                    values.insert(name.clone(), held);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut changed = false;
+        walk_statement_exprs_mut(&mut parsed, &mut |e| {
+            changed |= substitute(e, &values);
+        });
+        if !changed {
+            continue;
+        }
+        let printed = kumosql_sql::to_sql_compact(&parsed);
+        if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
+            continue;
+        }
+        let Some(original) = sql.get(start..end) else {
+            continue;
+        };
+        out.push_str(&sql[at..start]);
+        out.push_str(&printed);
+        out.push_str(&"\n".repeat(original.matches('\n').count()));
+        at = end;
+        changed_any = true;
+    }
+    if !changed_any {
+        return None;
+    }
+    out.push_str(&sql[at..]);
+    Some(out)
 }
 
 /// A `DELETE` or `MERGE` of a script, read for the row-scope conditions it puts on the table it

@@ -449,6 +449,8 @@ pub enum EndKind {
     Dropped,
     /// The warehouse schema snapshot shows the table does not exist.
     SourceTableMissing,
+    /// The column's values predate the loaded history (see [`SourceEnd::PriorValues`]).
+    PriorValues,
     /// The column could not be followed further (`reason` says why).
     Unknown,
 }
@@ -464,6 +466,7 @@ impl EndKind {
             EndKind::WritersUntraced => "writers_untraced",
             EndKind::Dropped => "dropped",
             EndKind::SourceTableMissing => "source_table_missing",
+            EndKind::PriorValues => "prior_values",
             EndKind::Unknown => "unknown",
         }
     }
@@ -484,6 +487,7 @@ impl From<SourceEnd> for EndKind {
             SourceEnd::WritersUntraced => EndKind::WritersUntraced,
             SourceEnd::Dropped => EndKind::Dropped,
             SourceEnd::Missing => EndKind::SourceTableMissing,
+            SourceEnd::PriorValues => EndKind::PriorValues,
         }
     }
 }
@@ -1208,7 +1212,7 @@ impl<'p> Builder<'p> {
             return up;
         }
         let trace = self.pipeline.trace_column_inner(source, Some(&self.ends));
-        if trace.hops.is_empty() && trace.unknown.is_empty() {
+        if trace.hops.is_empty() && trace.unknown.is_empty() && trace.ends.is_empty() {
             // a column of a table with no model: classify the table
             let end = self.ends.end(&source.table);
             up.ends.push(end_of(source, end.into(), None));

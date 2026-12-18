@@ -974,6 +974,8 @@ impl Pipeline {
     ) -> ColumnTrace {
         let a = self.analysis();
         let mut root_ends: BTreeSet<ColumnRef> = BTreeSet::new();
+        // columns whose values predate the loaded history (see SourceEnd::PriorValues)
+        let mut prior_ends: BTreeSet<ColumnRef> = BTreeSet::new();
         let mut seen: BTreeSet<ColumnRef> = BTreeSet::new();
         let mut sources = BTreeSet::new();
         let mut unknown: BTreeMap<ColumnRef, String> = BTreeMap::new();
@@ -995,6 +997,23 @@ impl Pipeline {
             let model = self.models.get(&item.table);
             let Some(record) = record else {
                 let mut reason = a.untraced_reason(&item, &self.models);
+                // (unless the warehouse snapshot lists the table without the column)
+                let listed_without = self.warehouse_schema.as_ref().is_some_and(|s| {
+                    s.columns(&item.table, "", "")
+                        .is_some_and(|c| !c.keys().any(|k| k.eq_ignore_ascii_case(&item.column)))
+                });
+                if reason.as_deref() == Some("unknown_column")
+                    && !listed_without
+                    && self
+                        .job_writers
+                        .get(&item.table)
+                        .is_some_and(|w| w.table_predates_history())
+                {
+                    // no loaded writer sets the column of a table the history only changes
+                    prior_ends.insert(item.clone());
+                    sources.insert(item);
+                    continue;
+                }
                 if reason.is_none()
                     && model.is_none()
                     && crate::view_definitions::is_opaque_view(self, &item.table)
@@ -1053,16 +1072,30 @@ impl Pipeline {
             if !unknown.contains_key(&item) && self.writers_untraced(&item.table) {
                 unknown.insert(item.clone(), "job_writer_untraced".into());
             }
+            if hop.contains(&item)
+                && self
+                    .job_writers
+                    .get(&item.table)
+                    .is_some_and(|w| w.rows_predate_history())
+            {
+                // set from its own earlier value, in a table whose rows all predate the history
+                prior_ends.insert(item.clone());
+                sources.insert(item.clone());
+            }
             pending.extend(hop);
         }
         seen.remove(column);
-        sources.remove(column);
+        if !prior_ends.contains(column) {
+            sources.remove(column);
+        }
         let ends = match ends {
             Some(classify) => sources
                 .iter()
                 .map(|s| {
                     let end = if root_ends.contains(s) {
                         crate::lineage_status::SourceEnd::Root
+                    } else if prior_ends.contains(s) {
+                        crate::lineage_status::SourceEnd::PriorValues
                     } else {
                         classify.end(&s.table)
                     };
