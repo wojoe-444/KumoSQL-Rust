@@ -68,7 +68,8 @@ VP-02 is first because it composes no other route and its BigQuery fragment is s
 
 - [ ] Kernel translator, KERNEL.md, drift check, mutation harness. Closed-route decision moved into a kernel module. Branch `lean/kernel-translator`.
 - [ ] BigQuery semantics of the closed fragment (`sql-foundations/bigquery`, namespace `BqClosed`). Branch `lean/bq-closed-spec`.
-- [ ] Implementation-evidence schema in coverage.py and check_inventory.py. This replaces `implementation == []` with checked entries (generated module, kernel functions, theorems, mutations). Lead.
+- [x] Implementation-evidence schema for focused obligations (`check_implementation` in coverage.py). This replaces `implementation == []`. An entry names a registered `--kernel` module, transparent generated definitions, theorems that import the module, state a result about a cited definition, print their axioms and are challenged by a registered source mutation, and a production call site of the kernel function. Drift and the mutation runs happen in `check_kernel.py`.
+- [ ] The same binding kind (`checker: kernel`) for verdict obligations in check_inventory.py. Lead, after the kernel translator lands.
 - [ ] Refinement proof: the translated kernel decision implies BigQuery equivalence (VP-02.O1, O2). VP-02.O3 is lifted from tier 2 to tier 3.
 - [ ] Route theorem for VP-02 and a demonstrated failing mutation for each obligation.
 
@@ -84,4 +85,5 @@ Reuse the M1 pipeline in dependency order: VP-06, then VP-01 with the gate (bloc
 
 Record closures, blockers removed and next steps at least every two active hours.
 
+- **2026-12-18, checkpoint 1.** Closed: VP-09.O2 and VP-03.O5 at tier 2 (#520, now 15 exact and 26 partial). Bugs fixed with regression tests: INTERVAL NULL rejection in LEFT to INNER JOIN (#520). Blockers removed: the empty-implementation gate is replaced by checked evidence. Round 4 found four more soundness bugs (nested INTERSECT regrouping, ORDER BY, QUALIFY and WINDOW aggregates in grand totals, fractional values sent to SQLSolver). An agent is finishing them. Next: land the kernel translator and the BigQuery closed spec, bind VP-02 at tier 3, then the verdict-ledger kernel binding.
 - **2026-12-18, start.** Baseline as above. Open-ended review rounds stopped. M1 started with two agents (kernel translator, BigQuery closed spec). A third agent (`lean/promote-exact-2`) is finishing tier 2 work on VP-03.O5, VP-03.O8 and VP-09.O2.
