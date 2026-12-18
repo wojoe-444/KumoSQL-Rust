@@ -2429,7 +2429,7 @@
         "prover/statement_premises:restrict"
       ],
       "rule": "Equal statement shells and equivalent queries compose in the same evolving script environment.",
-      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements. The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. ScriptComposition shows the unchecked composition needs congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, with negative controls for each. ScriptChecks models the checks Rust now runs (fact-free view proofs, columns_agree, the identical-statement gate, and facts restricted to those no earlier statement may break) and proves the checked composition sound without the last four premises; its controls show every sound prover, gate and column check refuses the counterexamples. Trusted: congruence, the inner proofs, that columns_agree (kumosql-types inference and its scope rules) and statement_nondeterminism meet their specifications, that declared facts describe stored tables, and the writes Rust assigns to statements it does not read.",
+      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements. The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. ScriptComposition shows the unchecked composition needs congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, with negative controls for each. ScriptChecks models the checks Rust now runs (fact-free view proofs, columns_agree, the identical-statement gate, and facts restricted to those no earlier statement may break) and proves the checked composition sound without the last four premises; its controls show every sound prover, gate and column check refuses the counterexamples. ScriptProof states the routine check, the script composition and the masked-premise disclosure over RustScript.lean, which the --script translator generates from prove_statements, statement_pair and script_routine_calls_match. Trusted: congruence, the inner proofs, that columns_agree (kumosql-types inference and its scope rules) and statement_nondeterminism meet their specifications, that declared facts describe stored tables, and the writes Rust assigns to statements it does not read.",
       "requires": [
         "parser.script",
         "proof.predicates",
@@ -2462,7 +2462,15 @@
         "ScriptChecks.view_refused",
         "ScriptChecks.types_refused",
         "ScriptChecks.types_pair_refused",
-        "ScriptChecks.volatile_refused"
+        "ScriptChecks.volatile_refused",
+        "ScriptProof.routines_agree",
+        "ScriptProof.routines_sound",
+        "ScriptProof.pairs_sound",
+        "ScriptProof.script_sound",
+        "ScriptProof.premise_eq",
+        "ScriptProof.pair_discloses",
+        "ScriptProof.script_discloses",
+        "ScriptProof.masked_refused"
       ],
       "replay": [],
       "certificate": [],

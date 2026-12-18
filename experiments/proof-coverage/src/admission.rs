@@ -20,6 +20,7 @@ pub mod identity;
 pub mod read_tree;
 pub mod readonly;
 pub mod registry;
+pub mod script;
 pub mod sqlx;
 pub mod substitution;
 pub mod verdict;
