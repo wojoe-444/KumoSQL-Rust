@@ -361,6 +361,16 @@ fn routine_names_keep_their_case_in_queries_and_scripts() {
         assert!(prove_statements(&left, &left, &opts()).proven());
     }
     assert!(prove_statements("SELECT abs(-1)", "SELECT ABS(-1)", &opts()).proven());
+    // A definition nested in a block or a branch shadows the built-in all the same.
+    for definition in [
+        "BEGIN CREATE TEMP FUNCTION abs(x INT64) AS (x); END;",
+        "IF TRUE THEN CREATE TEMP FUNCTION abs(x INT64) AS (x); END IF;",
+    ] {
+        let left = format!("{definition} SELECT abs(-1)");
+        let right = format!("{definition} SELECT ABS(-1)");
+        let result = prove_statements(&left, &right, &opts());
+        assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
+    }
 }
 
 #[test]

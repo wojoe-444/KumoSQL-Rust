@@ -4074,6 +4074,28 @@ impl<'a> Canon<'a> {
         branches: Vec<CaseWhen>,
         else_result: Option<Box<Expr>>,
     ) -> CResult<Expr> {
+        // A simple CASE compares its operand and every WHEN value in one common supertype,
+        // while each `o = w` coerces only its own pair. As for BETWEEN, rewrite only when the
+        // WHEN values give the same comparison domain in isolation.
+        let whens = || branches.iter().map(|b| &b.condition);
+        if operand.is_some() && !same_literal_type(whens()) && !self.can_prune_results(whens()) {
+            let operand = operand.map(|o| self.norm_expr(*o)).transpose()?;
+            let branches = branches
+                .into_iter()
+                .map(|b| {
+                    Ok(CaseWhen {
+                        condition: self.norm_expr(b.condition)?,
+                        result: self.norm_expr(b.result)?,
+                    })
+                })
+                .collect::<CResult<Vec<_>>>()?;
+            let else_result = else_result.map(|e| self.norm_expr(*e)).transpose()?;
+            return Ok(Expr::Case {
+                operand: operand.map(Box::new),
+                branches,
+                else_result: else_result.map(Box::new),
+            });
+        }
         let operand = match operand {
             Some(o) => Some(self.norm_expr(*o)?),
             None => None,
@@ -4268,6 +4290,53 @@ pub(crate) fn output_columns(q: &Query) -> Option<Vec<String>> {
     body(&q.body)
 }
 
+/// Whether the non-NULL values are literals of one type (a negated number counts as its
+/// literal), so that each meets another operand in the same comparison domain alone as together.
+fn same_literal_type<'a>(values: impl Iterator<Item = &'a Expr>) -> bool {
+    let mut kind = None;
+    for e in values.filter(|e| !is_null_lit(e)) {
+        let literal = match e.unnested() {
+            Expr::Literal(l) => l,
+            Expr::UnaryOp {
+                op: UnaryOperator::Minus,
+                expr,
+            } => match expr.unnested() {
+                Expr::Literal(
+                    l @ (Literal::Int(_)
+                    | Literal::Float(_)
+                    | Literal::Numeric(_)
+                    | Literal::BigNumeric(_)),
+                ) => l,
+                _ => return false,
+            },
+            _ => return false,
+        };
+        // A range's type depends on its element type.
+        if matches!(literal, Literal::Range { .. }) {
+            return false;
+        }
+        let d = std::mem::discriminant(literal);
+        if *kind.get_or_insert(d) != d {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether a query may return a value table (`SELECT AS STRUCT`, `SELECT AS VALUE`). A pipe
+/// query counts, since a pipe may select one.
+fn value_table(q: &Query) -> bool {
+    fn body(b: &SetExpr) -> bool {
+        match b {
+            SetExpr::Select(s) => s.select_as.is_some(),
+            SetExpr::Query(q) => value_table(q),
+            SetExpr::SetOperation { left, right, .. } => body(left) || body(right),
+            SetExpr::From(_) => true,
+        }
+    }
+    !q.pipes.is_empty() || body(&q.body)
+}
+
 /// `q` is `SELECT * FROM (inner)` (or lists every column of `inner` in order under the same
 /// names): `inner`.
 fn identity_inner(q: &Query) -> Option<Query> {
@@ -4293,6 +4362,11 @@ fn identity_inner(q: &Query) -> Option<Query> {
     else {
         return None;
     };
+    // A value table (SELECT AS STRUCT, SELECT AS VALUE) has one column; listing or starring
+    // its fields gives several.
+    if value_table(subquery) {
+        return None;
+    }
     let alias = alias.as_ref().map(|a| a.value.clone()).unwrap_or_default();
     let identity = match s.projection.as_slice() {
         [SelectItem::Wildcard(o)] => o.except.is_empty() && o.replace.is_empty(),

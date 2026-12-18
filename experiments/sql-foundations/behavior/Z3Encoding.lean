@@ -558,7 +558,12 @@ theorem same_results {ql qr : Select} {envOf : C → Nat → Enc} (cs : List C)
     simp
 
 /-- VP-09.O2 negative control: the same per-row agreement says nothing when
-    the queries read different tables. -/
+    the queries read different row combinations. Rust compares FROM table
+    names, so `same_results` needs equal names to mean equal combinations. A
+    name whose first part is another range (`FROM t AS t, t.arr`) is a
+    correlated path in BigQuery, not a table; such pairs were proven, and
+    external_input_refusal now refuses them
+    (external_backends_refuse_paths_through_a_range). -/
 theorem tables_matter :
     ∃ (q : Select) (envOf : Nat → Nat → Enc), run q envOf [0] ≠ run q envOf [1] :=
   ⟨⟨.lit true, [.col 0]⟩, fun c _ => ⟨false, c⟩, by decide⟩

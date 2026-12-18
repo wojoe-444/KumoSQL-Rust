@@ -38,8 +38,10 @@ theorem shrink_keeps : ∀ n db, sat db = true → differs db = true →
       simp only [Bool.and_eq_true] at this
       exact shrink_keeps n c this.1 this.2
 
-/-- `search`: trial databases in order. With dependencies the trial must
-    meet the declared facts; an unsupported evaluation stops the search. -/
+/-- `search`: trial databases in order. `hasDeps` says some declared fact
+    is one the generator does not enforce by construction (a functional
+    dependency, a scoped key or a row condition); then the trial must meet
+    the declared facts. An unsupported evaluation stops the search. -/
 def search (gen : Nat → DB) (hasDeps : Bool) (stop : DB → Bool) (fuel : Nat) :
     List Nat → Option DB
   | [] => none
@@ -51,8 +53,11 @@ def search (gen : Nat → DB) (hasDeps : Bool) (stop : DB → Bool) (fuel : Nat)
     else search gen hasDeps stop fuel is
 
 /-- proof.search: a counterexample meets the declared facts and differs,
-    provided the generator meets the facts it enforces by construction
-    whenever `satisfies` is not consulted. -/
+    provided the generator meets every declared fact whenever `satisfies` is
+    not consulted. Rust enforces NOT NULL, unique keys and foreign keys by
+    construction; it once skipped `satisfies` for tables with row conditions
+    alone, so `valid` failed and the search refuted with rows that broke them
+    (the_search_respects_row_conditions). -/
 theorem found_sound (gen : Nat → DB) (hasDeps : Bool) (stop : DB → Bool) (fuel : Nat)
     (valid : hasDeps = false → ∀ i, sat (gen i) = true) :
     ∀ trials db, search cands sat differs gen hasDeps stop fuel trials = some db →
@@ -278,7 +283,10 @@ def consult (s : Status) : Oracle → Status
   | _ => s
 
 /-- proof.search: the oracle never produces a proof, and agreement never
-    changes the verdict. -/
+    changes the verdict. Whether a difference refutes under the declared
+    facts rests on Rust skipping every synthetic dataset that breaks a
+    scoped key, functional dependency or row condition (declared_facts_hold;
+    the_oracle_respects_row_conditions_and_dependencies). -/
 theorem oracle_no_proof (s : Status) (o : Oracle) :
     (consult s o = .proven → s = .proven) ∧ (consult s .equivalent = s) := by
   cases o <;> simp [consult]
