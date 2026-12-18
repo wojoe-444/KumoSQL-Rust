@@ -1461,15 +1461,17 @@ fn slots_select(
     // ON slots
     for t in &mut s.from {
         let mut seen: Vec<String> = crate::canonical::factor_aliases(&t.relation);
-        let mut extended: HashSet<String> = HashSet::new();
+        // An alias an outer join inside a parenthesized join NULL-supplies may be NULL in any ON.
+        let mut extended: HashSet<String> = crate::canonical::null_supplied_inside(&t.relation);
         for j in &mut t.joins {
             let right = crate::canonical::factor_aliases(&j.relation);
-            let mut visible: Vec<String> = seen
+            extended.extend(crate::canonical::null_supplied_inside(&j.relation));
+            let visible: Vec<String> = seen
                 .iter()
+                .chain(&right)
                 .filter(|a| !extended.contains(*a))
                 .cloned()
                 .collect();
-            visible.extend(right.iter().cloned());
             if let JoinConstraint::On(e) = &mut j.constraint {
                 let (facts, texts) = facts_for(&visible, &HashSet::new(), aliases, schema, rows);
                 let expr = std::mem::replace(e, placeholder(n));

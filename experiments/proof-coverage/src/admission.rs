@@ -26,6 +26,7 @@ pub mod sqlx;
 pub mod substitution;
 pub mod verdict;
 pub mod volatility;
+pub mod writes;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

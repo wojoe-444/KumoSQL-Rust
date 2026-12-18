@@ -179,7 +179,8 @@ pub(crate) fn written(statement: &Statement) -> Writes {
 /// The declared facts that still hold after statements with these writes: a relation whose rows
 /// may have changed keeps its columns and types only, a relation that may have been replaced or
 /// dropped loses its entry, and a foreign key to either is dropped. Names match by base name
-/// (case-insensitively), which over-approximates the written relations.
+/// (case-insensitively), which over-approximates the written relations. See
+/// `experiments/sql-foundations/behavior/WritesProof.lean` for the proof over the translated source.
 pub(crate) fn restrict(schema: &ProverSchema, writes: &Writes) -> ProverSchema {
     if writes.all {
         return ProverSchema::new();
@@ -206,7 +207,9 @@ pub(crate) fn restrict(schema: &ProverSchema, writes: &Writes) -> ProverSchema {
         } else {
             table.clone()
         };
-        kept.foreign_keys.retain(|fk| !touched(&fk.parent));
+        // Proofs resolve a parent through `normalize_table_key` (it may be spelled with backticks).
+        kept.foreign_keys
+            .retain(|fk| !touched(&crate::schema::normalize_table_key(&fk.parent)));
         out.tables.insert(key.clone(), kept);
     }
     out
@@ -440,14 +443,31 @@ pub(crate) fn columns_agree(
 
 // ------------------------------------------------------------------ determinism
 
+const ORDERED_LIMIT: &str =
+    "ORDER BY ... LIMIT in a statement can select different tied rows on each run";
+
 /// What blocks treating two identical statements as having the same effect, and what doing so
 /// assumes: the nondeterminism gate of the query paths, run on every query the statement holds
-/// and on its expressions outside queries.
+/// and on its expressions outside queries. A nested statement is judged without the facts the
+/// statements that may run before it write (earlier statements of its block, the block an
+/// exception handler interrupts, earlier iterations of its loop), and so is a loop's condition.
 pub(crate) fn statement_nondeterminism(
     statement: &Statement,
     schema: Option<&ProverSchema>,
     same_tie_breaking: bool,
 ) -> (Vec<String>, Vec<String>) {
+    let looped = matches!(
+        statement,
+        Statement::Loop { .. }
+            | Statement::While { .. }
+            | Statement::ForIn { .. }
+            | Statement::Repeat { .. }
+    );
+    let unrestricted = schema;
+    let restricted = looped
+        .then(|| schema.map(|s| restrict(s, &written(statement))))
+        .flatten();
+    let schema = restricted.as_ref().or(schema);
     let mut blocking = Vec::new();
     let mut assumptions = Vec::new();
     match statement {
@@ -479,11 +499,37 @@ pub(crate) fn statement_nondeterminism(
         let (b, a) = crate::smt::nondeterminism(q, schema, same_tie_breaking);
         blocking.extend(b);
         assumptions.extend(a);
+        // The query gate lets an ordered LIMIT at the top of a query pick among tied rows (the
+        // output is the query's); a statement consumes the rows, so the pick must be unique.
+        if q.limit.is_some() && !q.order_by.is_empty() {
+            let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+            let report = crate::tie_determinism::check_query_ties_with(q, &facts);
+            let tied = report
+                .findings
+                .iter()
+                .any(|f| f.kind == crate::tie_determinism::TieKind::Limit);
+            if report.unsupported.is_some() {
+                blocking.push(ORDERED_LIMIT.to_string());
+            } else if !tied {
+                assumptions.extend(report.judged_assuming);
+            } else if same_tie_breaking {
+                assumptions.push(format!(
+                    "{}: {ORDERED_LIMIT}",
+                    crate::smt::SAME_TIE_BREAKING_ASSUMPTION
+                ));
+            } else {
+                blocking.push(ORDERED_LIMIT.to_string());
+            }
+        }
     }
-    for s in nested(statement) {
-        let (b, a) = statement_nondeterminism(s, schema, same_tie_breaking);
-        blocking.extend(b);
-        assumptions.extend(a);
+    for (mut before, run) in runs(statement) {
+        for s in run {
+            let kept = unrestricted.map(|schema| restrict(schema, &before));
+            let (b, a) = statement_nondeterminism(s, kept.as_ref(), same_tie_breaking);
+            blocking.extend(b);
+            assumptions.extend(a);
+            before.extend(written(s));
+        }
     }
     (
         crate::util::dedup(blocking),
@@ -495,13 +541,20 @@ pub(crate) fn statement_nondeterminism(
 pub const STABLE_STATEMENT_ASSUMPTION: &str =
     "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both statements (evaluated at the same time)";
 
-/// Statements nested in a control-flow statement (run as part of it). Procedure bodies run only
-/// when called, and a `CALL` is covered by the routine assumption.
-fn nested(statement: &Statement) -> Vec<&Statement> {
+/// The runs of statements nested in a control-flow statement (run as part of it), each with what
+/// may be written before it starts. Procedure bodies run only when called, and a `CALL` is covered
+/// by the routine assumption.
+fn runs(statement: &Statement) -> Vec<(Writes, &[Statement])> {
     match statement {
         Statement::BeginEnd {
             body, exception, ..
-        } => body.iter().chain(exception.iter().flatten()).collect(),
+        } => {
+            let mut out = vec![(Writes::default(), body.as_slice())];
+            if let Some(handler) = exception {
+                out.push((written_in(body), handler.as_slice()));
+            }
+            out
+        }
         Statement::If {
             branches,
             else_branch,
@@ -512,13 +565,14 @@ fn nested(statement: &Statement) -> Vec<&Statement> {
             ..
         } => branches
             .iter()
-            .flat_map(|b| b.body.iter())
-            .chain(else_branch.iter().flatten())
+            .map(|b| b.body.as_slice())
+            .chain(else_branch.as_deref())
+            .map(|run| (Writes::default(), run))
             .collect(),
         Statement::Loop { body, .. }
         | Statement::While { body, .. }
         | Statement::ForIn { body, .. }
-        | Statement::Repeat { body, .. } => body.iter().collect(),
+        | Statement::Repeat { body, .. } => vec![(written_in(body), body.as_slice())],
         _ => Vec::new(),
     }
 }
