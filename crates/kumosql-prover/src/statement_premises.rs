@@ -10,7 +10,9 @@
 //!   column types needs the `types` feature; without it, columns that the structural rules do not
 //!   cover are not shown to agree and the pair is Unknown;
 //! * identical statements the prover does not read to be deterministic
-//!   ([`statement_nondeterminism`]);
+//!   ([`statement_nondeterminism`]), and two statements that write the same header from
+//!   equivalent queries to consume the queries' rows and the target's column defaults
+//!   deterministically ([`header_nondeterminism`]);
 //! * the declared facts a later statement's proof uses to still hold after the earlier statements
 //!   of the script ([`Writes`] and [`restrict`]): facts of a relation an earlier statement writes
 //!   are not used;
@@ -449,11 +451,283 @@ const PIPE_LIMIT: &str = "a pipe LIMIT in a statement can select different rows 
 const ROW_ORDER: &str =
     "ARRAY(SELECT ...) or FOR ... IN in a statement can read the rows in a different order on each run";
 
+/// What a statement that omits a column, or sets it to `DEFAULT`, rests on when the schema does
+/// not record the target's column defaults.
+pub const DEFAULTS_PREMISE: &str =
+    "the DEFAULT expressions of the columns a statement omits or sets to DEFAULT are deterministic (the schema does not record them)";
+
+/// The row pick of the top of a query whose rows a statement consumes. The query gate lets an
+/// ordered LIMIT there pick among tied rows (the output is the query's, and a query's own runs
+/// differ the same way); a statement stores or acts on the rows, so the pick must be unique, or
+/// rest on the shared tie-breaking assumption. The query gate reads only `q.limit` at the top; a
+/// pipe LIMIT there picks rows too, and blocks.
+fn top_limit(
+    q: &Query,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+    blocking: &mut Vec<String>,
+    assumptions: &mut Vec<String>,
+) {
+    if q.limit.is_some() && !q.order_by.is_empty() {
+        let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        let report = crate::tie_determinism::check_query_ties_with(q, &facts);
+        let tied = report
+            .findings
+            .iter()
+            .any(|f| f.kind == crate::tie_determinism::TieKind::Limit);
+        if report.unsupported.is_some() {
+            blocking.push(ORDERED_LIMIT.to_string());
+        } else if !tied {
+            assumptions.extend(report.judged_assuming);
+        } else if same_tie_breaking {
+            assumptions.push(format!(
+                "{}: {ORDERED_LIMIT}",
+                crate::smt::SAME_TIE_BREAKING_ASSUMPTION
+            ));
+        } else {
+            blocking.push(ORDERED_LIMIT.to_string());
+        }
+    }
+    if q.pipes.iter().any(|p| matches!(p, PipeOperator::Limit(_))) {
+        blocking.push(PIPE_LIMIT.to_string());
+    }
+}
+
+/// Which columns of a written table take their `DEFAULT` value.
+enum Defaulted {
+    /// These columns, by name (lower case).
+    Columns(Vec<String>),
+    /// The column at this position of the table.
+    Position(usize),
+    /// Every column not in this list (lower case): an explicit column list.
+    Omitted(Vec<String>),
+    /// Any column.
+    Any,
+}
+
+/// The column defaults a statement itself writes: columns an `INSERT` (or a `MERGE`'s `INSERT`)
+/// leaves out of its column list, and values written as `DEFAULT`.
+fn defaulted(statement: &Statement) -> Vec<(&ObjectName, Defaulted)> {
+    fn lower(columns: &[Ident]) -> Vec<String> {
+        columns.iter().map(|c| c.value.to_lowercase()).collect()
+    }
+    fn values<'a>(
+        table: &'a ObjectName,
+        columns: &[String],
+        row: &[Expr],
+        out: &mut Vec<(&'a ObjectName, Defaulted)>,
+        direct: &mut usize,
+    ) {
+        for (i, e) in row.iter().enumerate() {
+            if matches!(e, Expr::Default) {
+                *direct += 1;
+                out.push((
+                    table,
+                    columns.get(i).map_or(Defaulted::Position(i), |c| {
+                        Defaulted::Columns(vec![c.clone()])
+                    }),
+                ));
+            }
+        }
+    }
+    fn assigned<'a>(
+        table: &'a ObjectName,
+        assignments: &[Assignment],
+        out: &mut Vec<(&'a ObjectName, Defaulted)>,
+        direct: &mut usize,
+    ) {
+        for a in assignments {
+            if matches!(a.value, Expr::Default) {
+                *direct += 1;
+                out.push((
+                    table,
+                    Defaulted::Columns(lower(&a.target[..1.min(a.target.len())])),
+                ));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut direct = 0;
+    let target = match statement {
+        Statement::Insert(i) => {
+            let columns = lower(&i.columns);
+            if !columns.is_empty() {
+                out.push((&i.table, Defaulted::Omitted(columns.clone())));
+            }
+            if let InsertSource::Values(rows) = &i.source {
+                for row in rows {
+                    values(&i.table, &columns, row, &mut out, &mut direct);
+                }
+            }
+            &i.table
+        }
+        Statement::Update(u) => {
+            assigned(&u.table, &u.assignments, &mut out, &mut direct);
+            &u.table
+        }
+        Statement::Merge(m) => {
+            for clause in &m.clauses {
+                match &clause.action {
+                    MergeAction::Update(assignments) => {
+                        assigned(&m.target, assignments, &mut out, &mut direct)
+                    }
+                    MergeAction::Insert {
+                        columns,
+                        values: row,
+                        row: false,
+                    } => {
+                        let columns = lower(columns);
+                        if !columns.is_empty() {
+                            out.push((&m.target, Defaulted::Omitted(columns.clone())));
+                        }
+                        values(&m.target, &columns, row, &mut out, &mut direct);
+                    }
+                    MergeAction::Insert { row: true, .. } | MergeAction::Delete => {}
+                }
+            }
+            &m.target
+        }
+        _ => return out,
+    };
+    // A DEFAULT anywhere else is read as any column's.
+    let mut all = 0;
+    statement.walk_exprs(|e| all += usize::from(matches!(e, Expr::Default)));
+    if all > direct {
+        out.push((target, Defaulted::Any));
+    }
+    out
+}
+
+/// Judge the column defaults a statement writes: a declared default with the volatility catalog,
+/// as an expression outside queries; a default the schema does not record by the disclosed
+/// [`DEFAULTS_PREMISE`]. A table whose declared columns an `INSERT` lists in full takes none.
+fn defaults_used(
+    statement: &Statement,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+    blocking: &mut Vec<String>,
+    assumptions: &mut Vec<String>,
+) {
+    for (table, used) in defaulted(statement) {
+        let known = schema.and_then(|s| s.table(&table.dotted()));
+        let Some(defaults) = known.and_then(|t| t.defaults.as_ref()) else {
+            let complete = matches!(&used, Defaulted::Omitted(listed)
+                if known.is_some_and(|t| !t.columns.is_empty()
+                    && t.columns.iter().all(|c| listed.contains(c))));
+            if !complete {
+                assumptions.push(DEFAULTS_PREMISE.to_string());
+            }
+            continue;
+        };
+        let position = |i: usize| known.and_then(|t| t.columns.get(i));
+        for (column, sql) in defaults {
+            let read = match &used {
+                Defaulted::Columns(listed) => listed.contains(column),
+                Defaulted::Position(i) => position(*i).is_none_or(|c| c == column),
+                Defaulted::Omitted(listed) => !listed.contains(column),
+                Defaulted::Any => true,
+            };
+            if read {
+                judge_default(
+                    &format!("{}.{column}", table.dotted()),
+                    sql,
+                    same_tie_breaking,
+                    blocking,
+                    assumptions,
+                );
+            }
+        }
+    }
+}
+
+/// Classify one declared `DEFAULT` expression with the volatility catalog.
+fn judge_default(
+    column: &str,
+    sql: &str,
+    same_tie_breaking: bool,
+    blocking: &mut Vec<String>,
+    assumptions: &mut Vec<String>,
+) {
+    let Ok(expr) = kumosql_sql::parse_expr(sql) else {
+        blocking.push(format!("the DEFAULT of {column} could not be read"));
+        return;
+    };
+    struct Reads(bool);
+    impl Visitor for Reads {
+        fn visit_query(&mut self, _query: &Query) {
+            self.0 = true;
+        }
+    }
+    let mut reads = Reads(false);
+    walk_expr(&expr, &mut reads);
+    let found = crate::volatile::scan_expr(&expr);
+    if reads.0 || !found.positional_windows.is_empty() || !found.row_frames.is_empty() {
+        blocking.push(format!("the DEFAULT of {column} reads rows"));
+    }
+    blocking.extend(
+        found
+            .hard_blocking()
+            .into_iter()
+            .map(|b| format!("the DEFAULT of {column}: {b}")),
+    );
+    for t in found.tie_dependent() {
+        let t = format!("the DEFAULT of {column}: {t}");
+        if same_tie_breaking {
+            assumptions.push(format!("{}: {t}", crate::smt::SAME_TIE_BREAKING_ASSUMPTION));
+        } else {
+            blocking.push(t);
+        }
+    }
+    if !found.stable.is_empty() {
+        assumptions.push(STABLE_STATEMENT_ASSUMPTION.to_string());
+    }
+    if !found.routines.is_empty() {
+        assumptions.push(ROUTINE_ASSUMPTION.to_string());
+    }
+}
+
+/// What blocks treating two statements that write the same header (`CREATE TABLE ... AS`,
+/// `CREATE VIEW ... AS`, `INSERT ... SELECT`) from queries proven equivalent as having the same
+/// effect, and what doing so assumes, beyond the inner proof: the row pick at the top of either
+/// query ([`top_limit`]) and the column defaults the header writes. The inner proof's gate
+/// (VP-03.O1) judges the rest of the queries.
+pub(crate) fn header_nondeterminism(
+    header: &Statement,
+    left: &Query,
+    right: &Query,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut blocking = Vec::new();
+    let mut assumptions = Vec::new();
+    for q in [left, right] {
+        top_limit(
+            q,
+            schema,
+            same_tie_breaking,
+            &mut blocking,
+            &mut assumptions,
+        );
+    }
+    defaults_used(
+        header,
+        schema,
+        same_tie_breaking,
+        &mut blocking,
+        &mut assumptions,
+    );
+    (
+        crate::util::dedup(blocking),
+        crate::util::dedup(assumptions),
+    )
+}
+
 /// What blocks treating two identical statements as having the same effect, and what doing so
 /// assumes: the nondeterminism gate of the query paths, run on every query the statement holds
-/// and on its expressions outside queries, with the row orders a statement keeps (an ordered or
-/// pipe LIMIT at the top of its queries, `ARRAY(SELECT ...)` outside them, a `FOR ... IN` loop)
-/// and the system variables it reads. A nested statement is judged without the facts the
+/// and on its expressions outside queries (system variables included), with the row orders a
+/// statement keeps (an ordered or pipe LIMIT at the top of its queries, `ARRAY(SELECT ...)`
+/// outside them, a `FOR ... IN` loop), the table functions it calls and the column defaults it
+/// writes. A nested statement is judged without the facts the
 /// statements that may run before it write (earlier statements of its block, the block an
 /// exception handler interrupts, earlier iterations of its loop), and so is a loop's condition.
 pub(crate) fn statement_nondeterminism(
@@ -487,12 +761,12 @@ pub(crate) fn statement_nondeterminism(
         found: outside,
         queries,
         arrays,
-        system,
+        table_functions,
     } = crate::volatile::scan_shallow(statement);
     blocking.extend(
-        system
+        table_functions
             .iter()
-            .map(|v| format!("system variable {v} can differ between runs")),
+            .map(|f| format!("table function {f}: the prover does not classify what it returns")),
     );
     blocking.extend(outside.hard_blocking());
     let ties = outside.tie_dependent();
@@ -514,33 +788,21 @@ pub(crate) fn statement_nondeterminism(
         let (b, a) = crate::smt::nondeterminism(q, schema, same_tie_breaking);
         blocking.extend(b);
         assumptions.extend(a);
-        // The query gate lets an ordered LIMIT at the top of a query pick among tied rows (the
-        // output is the query's); a statement consumes the rows, so the pick must be unique.
-        if q.limit.is_some() && !q.order_by.is_empty() {
-            let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
-            let report = crate::tie_determinism::check_query_ties_with(q, &facts);
-            let tied = report
-                .findings
-                .iter()
-                .any(|f| f.kind == crate::tie_determinism::TieKind::Limit);
-            if report.unsupported.is_some() {
-                blocking.push(ORDERED_LIMIT.to_string());
-            } else if !tied {
-                assumptions.extend(report.judged_assuming);
-            } else if same_tie_breaking {
-                assumptions.push(format!(
-                    "{}: {ORDERED_LIMIT}",
-                    crate::smt::SAME_TIE_BREAKING_ASSUMPTION
-                ));
-            } else {
-                blocking.push(ORDERED_LIMIT.to_string());
-            }
-        }
-        // The query gate reads only `q.limit` at the top; a pipe LIMIT there picks rows too.
-        if q.pipes.iter().any(|p| matches!(p, PipeOperator::Limit(_))) {
-            blocking.push(PIPE_LIMIT.to_string());
-        }
+        top_limit(
+            q,
+            schema,
+            same_tie_breaking,
+            &mut blocking,
+            &mut assumptions,
+        );
     }
+    defaults_used(
+        statement,
+        schema,
+        same_tie_breaking,
+        &mut blocking,
+        &mut assumptions,
+    );
     // A statement keeps the order an ARRAY outside its queries collects rows in, and a FOR ... IN
     // loop runs its body over the rows in order: the order must be total.
     let ordered = match statement {

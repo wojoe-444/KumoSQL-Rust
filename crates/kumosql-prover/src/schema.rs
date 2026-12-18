@@ -177,6 +177,12 @@ pub struct TableSchema {
     /// that relies on it lists the fact and is conditional on it holding in the data.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_nan: Vec<String>,
+    /// Column -> SQL text of its `DEFAULT` expression, when the table's defaults are known: a
+    /// column not listed has none (an omitted value is `NULL`). `None` when they are not
+    /// recorded: a statement that omits a column, or sets it to `DEFAULT`, then rests on a
+    /// disclosed premise that the default is deterministic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<IndexMap<String, String>>,
 }
 
 impl TableSchema {
@@ -277,6 +283,19 @@ impl TableSchema {
             if !self.not_nan.contains(&c) {
                 self.not_nan.push(c);
             }
+        }
+        self
+    }
+
+    /// Record the table's column defaults (column, `DEFAULT` SQL): every column not listed has
+    /// none. Without this the defaults are unknown.
+    pub fn with_defaults<I: AsRef<str>, T: AsRef<str>>(
+        mut self,
+        defaults: impl IntoIterator<Item = (I, T)>,
+    ) -> Self {
+        let known = self.defaults.get_or_insert_with(IndexMap::new);
+        for (c, e) in defaults {
+            known.insert(c.as_ref().to_lowercase(), e.as_ref().to_string());
         }
         self
     }
@@ -539,6 +558,12 @@ impl ProverSchema {
                         existing.row_conditions.push(c);
                     }
                 }
+                if let Some(defaults) = table.defaults {
+                    existing
+                        .defaults
+                        .get_or_insert_with(IndexMap::new)
+                        .extend(defaults);
+                }
             }
             None => {
                 self.tables.insert(key, table);
@@ -723,7 +748,8 @@ impl ProverSchema {
     }
 
     /// Read a schema from JSON: `{"tables": {"name": {columns, types, not_null, unique_keys,
-    /// foreign_keys}}}`.
+    /// foreign_keys, defaults}}}`. `defaults` maps a column to the SQL of its `DEFAULT`; give it
+    /// (even empty) only when the table's defaults are known.
     pub fn from_json(text: &str) -> Result<ProverSchema, serde_json::Error> {
         let raw: ProverSchema = serde_json::from_str(text)?;
         let mut schema = ProverSchema::new();
@@ -762,6 +788,12 @@ impl ProverSchema {
                     .collect(),
                 row_conditions: table.row_conditions,
                 not_nan: table.not_nan.iter().map(|c| c.to_lowercase()).collect(),
+                defaults: table.defaults.map(|defaults| {
+                    defaults
+                        .into_iter()
+                        .map(|(c, e)| (c.to_lowercase(), e))
+                        .collect()
+                }),
             };
             schema.add_table(&name, table);
         }

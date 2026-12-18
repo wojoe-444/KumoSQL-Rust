@@ -2,7 +2,8 @@
 //! `script_routine_calls_match`. Each function is matched token for token
 //! with its guards as slots. Only the guards are translated. Every other
 //! change fails closed. Statement dispatch, the parser, `columns_agree`,
-//! `statement_nondeterminism`, `written` and `restrict` are parameters.
+//! `header_nondeterminism`, `statement_nondeterminism`, `written` and
+//! `restrict` are parameters.
 use super::{check, function, text, Result};
 use std::fs;
 use syn::{visit::Visit, Expr, File, ItemConst, LitStr};
@@ -79,6 +80,7 @@ fn guard(e: &Expr) -> Result<String> {
             "l == r" => "l = r",
             "l != r" => "l ≠ r",
             "blocking . is_empty ()" => "blocking.isEmpty",
+            "blockers . is_empty ()" => "blockers.isEmpty",
             "dynamic" => "dynamic",
             "ls . len () != rs . len ()" => "ls.length != rs.length",
             "ls . len () == rs . len ()" => "ls.length == rs.length",
@@ -203,7 +205,7 @@ pub fn run() -> Result<()> {
     )?;
 
     let pair = guards(&equivalence, "statement_pair")?;
-    let [different, view_facts, not_proven, view_note, columns, view_note2, identical, blocking, dynamic] =
+    let [different, view_facts, not_proven, view_note, columns, consumed, view_note2, identical, blocking, dynamic] =
         pair.as_slice()
     else {
         return Err("unsupported Rust in statement_pair control flow".into());
@@ -253,6 +255,23 @@ pub fn run() -> Result<()> {
                                 out.diagnostics = inner.diagnostics;
                                 return out;
                             }
+                            let (blockers, premises) = crate::statement_premises::header_nondeterminism(
+                                &lh,
+                                &lq,
+                                &rq,
+                                inner_opts.schema.as_ref(),
+                                opts.same_tie_breaking,
+                            );
+                            if #consumed {
+                                let mut out = EquivalenceResult::unknown(
+                                    "the queries return the same rows, but the statements' effect was not shown to be deterministic",
+                                );
+                                out.diagnostics = inner.diagnostics;
+                                out.diagnostics.extend(blockers);
+                                return out;
+                            }
+                            inner.assumptions.extend(premises);
+                            inner.assumptions = crate::util::dedup(inner.assumptions);
                             inner.reason = format!(
                                 "both statements write the same object with the same options and columns; {}",
                                 inner.reason
@@ -466,11 +485,12 @@ structure Shape (S H Q : Type) where
 
 /-- `statement_pair`, successful verdicts only. `fs` is the schema, `parsed`
     the assumptions of a Proven `prove_parsed`, `cols` a passing
-    `columns_agree` and `gate` the blockers and assumptions of
-    `statement_nondeterminism`. -/
+    `columns_agree`, `order` the blockers and assumptions of
+    `header_nondeterminism` and `gate` those of `statement_nondeterminism`. -/
 def statementPair {{S H Q F : Type}} [DecidableEq S] [DecidableEq H] (p : Shape S H Q)
     (parsed : Option F → Bool → Q → Q → Option (List String))
     (cols : Option F → Bool → Q → Q → Bool)
+    (order : Option F → H → Q → Q → List String × List String)
     (gate : Option F → S → List String × List String)
     (fs : Option F) (dynamic : Bool) (l r : S) : Option (List String) :=
   match p.query l, p.query r with
@@ -483,7 +503,11 @@ def statementPair {{S H Q F : Type}} [DecidableEq S] [DecidableEq H] (p : Shape 
       let inner := if {view_facts} then none else fs
       match parsed inner dynamic lq rq with
       | none => none
-      | some xs => if cols inner (!p.insert lh) lq rq then some xs else none
+      | some xs =>
+        if cols inner (!p.insert lh) lq rq then
+          let (blockers, premises) := order inner lh lq rq
+          if {consumed} then none else some (PredicateVerdict.dedup (xs ++ premises))
+        else none
     | _, _ =>
       if {identical} then
         let (blocking, assumptions) := gate fs l
@@ -525,6 +549,7 @@ end RustScript"#,
         tail = guard(&tail)?,
         different = guard(different)?,
         view_facts = guard(view_facts)?,
+        consumed = guard(consumed)?,
         identical = guard(identical)?,
         blocking = guard(blocking)?,
         dynamic = guard(dynamic)?,

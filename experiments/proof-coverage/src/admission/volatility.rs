@@ -142,10 +142,6 @@ fn evidence(file: &File, smt: &File) -> Result<&'static str> {
     });
     let array = uses.next().ok_or("missing ArrayUse")?;
     let expected: syn::ItemImpl = syn::parse_quote!(impl Visitor for ArrayUse {
-        fn visit_table_factor(&mut self, factor: &TableFactor) {
-            self.expansion |= matches!(factor, TableFactor::Unnest { .. });
-        }
-
         fn visit_expr(&mut self, expr: &Expr) {
             self.constructed |= matches!(expr, Expr::ArraySubquery(_));
         }
@@ -221,6 +217,11 @@ pub fn run() -> Result<()> {
         if #samples {
             out.push("TABLESAMPLE picks random rows".to_string());
         }
+        out.extend(
+            self.system
+                .iter()
+                .map(|v| format!("system variable {v} can differ between runs")),
+        );
         out
     });
     check(text(&hard) == text(expected), "hard")?;
@@ -260,6 +261,9 @@ pub fn run() -> Result<()> {
     let visitor = visitors.next().ok_or("missing Scanner")?;
     let expected: syn::ItemImpl = syn::parse_quote!(impl Visitor for Scanner<'_> {
         fn visit_expr(&mut self, expr: &Expr) {
+            if let Expr::Parameter(Parameter::System(name)) = expr {
+                self.found.system.push(format!("@@{name}"));
+            }
             let Expr::Function(f) = expr else { return };
             let name = f.upper_name();
             let text = kumosql_sql::expr_to_sql(expr);
@@ -350,7 +354,7 @@ pub fn run() -> Result<()> {
             let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
             let report = crate::tie_determinism::check_query_ties_with(q, &facts);
             if report.unsupported.is_some() {
-                blocking.push("UNNEST over an array whose ordering could not be checked".into());
+                blocking.push("an array whose element order could not be checked".into());
             }
             for finding in report.findings {
                 if finding.kind == crate::tie_determinism::TieKind::Array {
@@ -455,7 +459,7 @@ def tieCall (c : Call) :=
 
 def hard (e : Trace) :=
   let sampling := e.samples.any (fun s => s != .absent)
-  e.calls.any hardCall || {samples}
+  e.calls.any hardCall || {samples} || e.system
 
 def blocked (e : Trace) (same : Bool) :=
   let arrays := {arrays}
@@ -488,8 +492,8 @@ def trace (v : Evidence) : Trace where
       | _ => none) ++
     ((v.root :: queries v).flatMap fun q =>
       q.pipes.filterMap fun | .sample => some Sample.pipe | _ => none)
-  expansion := v.visits.any fun | .unnest => true | _ => false
   constructed := v.visits.any fun | .arraySubquery => true | _ => false
+  system := v.visits.any fun | .system => true | _ => false
   innerLimits := ((queries v).filter hasLimit).length
   limit := v.root.limit
   ordered := v.ordered
@@ -551,8 +555,8 @@ end VolatilityGate"#,
         samples = choice(samples, syn::parse_quote!(self.sampling), "sampling")?,
         arrays = choice(
             arrays,
-            syn::parse_quote!(arrays.expansion && arrays.constructed),
-            "(e.expansion && e.constructed)"
+            syn::parse_quote!(arrays.constructed),
+            "e.constructed"
         )?,
         limits = choice(
             limits,

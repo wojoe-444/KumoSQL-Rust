@@ -222,10 +222,12 @@ variable {S H Q F W : Type} [DecidableEq S] [DecidableEq H]
     with it (`DynamicIdentity.route_iff`, hypothesis `dyn`). -/
 theorem pair_discloses (p : Shape S H Q)
     (parsed : Option F → Bool → Q → Q → Option (List String))
-    (cols : Option F → Bool → Q → Q → Bool) (gate : Option F → S → List String × List String)
+    (cols : Option F → Bool → Q → Q → Bool)
+    (order : Option F → H → Q → Q → List String × List String)
+    (gate : Option F → S → List String × List String)
     (dyn : ∀ fs a b ys, parsed fs true a b = some ys → premise ∈ ys)
     (fs : Option F) (l r : S) (xs : List String) :
-    statementPair p parsed cols gate fs true l r = some xs → premise ∈ xs := by
+    statementPair p parsed cols order gate fs true l r = some xs → premise ∈ xs := by
   intro ok
   unfold statementPair at ok
   split at ok
@@ -242,7 +244,12 @@ theorem pair_discloses (p : Shape S H Q)
         | some ys =>
           rw [hp] at ok
           by_cases c : cols inner (!p.insert lh) lq rq = true
-          · simp [c] at ok; subst ok; exact dyn _ _ _ _ hp
+          · simp only [c, if_true] at ok
+            generalize order inner lh lq rq = g at ok
+            obtain ⟨bl, zs⟩ := g
+            by_cases hb : bl.isEmpty <;> simp [hb] at ok
+            subst ok
+            exact (DynamicIdentity.dedup_mem _ _).mpr (List.mem_append_left _ (dyn _ _ _ _ hp))
           · simp [c] at ok
     · split at ok
       · generalize gate fs l = g at ok
