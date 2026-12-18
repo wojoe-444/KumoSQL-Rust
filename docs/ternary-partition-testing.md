@@ -114,6 +114,8 @@ A proof can list `FLOAT64 values are never NaN` while NaN is within reach on the
 
 Candidates are well typed by construction. The check re-runs the evaluator, and the prover when the class depends on it, so validity and the failure class are preserved. `rows_are_minimal` checks one-minimality on rows.
 
+Shrinking is bounded by a number of attempts, not by time, so a shrunk finding does not depend on machine speed or load. `KUMOSQL_TLP_SHRINK_SECS` adds a wall-clock cap for an exploratory extended run only; a shrink it cuts short is reported as exhausted. The prover's per-pair timeout is still a wall clock. A finding class that depends on the prover's verdict can therefore change under heavy load. The two retained regressions do not depend on it: execution separates them.
+
 `crates/kumosql-rewrite/tests/ternary_partition/regressions.json` keeps minimized synthetic regressions. Each record holds both SQL texts, the typed witness tables and both bags. The witness shape `{tables, left_bag, right_bag}` is the one the #93/#98 fixtures use. Each record also keeps the prover label and assumptions and its origin seed. FLOAT64 values are stored as exact strings (`"NaN"`, `"-0.0"`). The file is parsed strictly. Two tests use it:
 
 * `retained_regressions_replay_exactly` re-runs every record on the evaluator and the prover. The bags, the prover label, the assumptions and the class must all match.
@@ -133,7 +135,8 @@ Both current records are the planted `nan_blind_negation` fault, shrunk to one r
 | Extra seeded databases per case | 1 | 3 | `KUMOSQL_TLP_EXTRA_DBS` |
 | Predicate depth | 3 | 4 | `KUMOSQL_TLP_MAX_DEPTH` |
 | Prover timeout per pair | 2 s | 3 s | `KUMOSQL_TLP_PROVER_TIMEOUT_MS` |
-| Shrink attempts and time per finding | 400 and 10 s | 1,500 and 30 s | `KUMOSQL_TLP_SHRINK_ATTEMPTS`, `KUMOSQL_TLP_SHRINK_SECS` |
+| Shrink attempts per finding | 400 | 1,500 | `KUMOSQL_TLP_SHRINK_ATTEMPTS` |
+| Shrink wall clock per finding | none | none | `KUMOSQL_TLP_SHRINK_SECS` |
 | Findings shrunk per run | 6 | 25 | `KUMOSQL_TLP_MAX_SHRUNK` |
 
 The extended suite seed is `KUMOSQL_TLP_SEED` (default 30800). The report is JSON (`kumosql.ternary_partition.report.v1`) with these fields:

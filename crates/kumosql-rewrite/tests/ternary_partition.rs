@@ -702,7 +702,7 @@ fn shrinking_keeps_the_failure_class_and_validity_and_reaches_a_minimal_database
         &mut check,
         ShrinkBudget {
             max_attempts: 3000,
-            time: Duration::from_secs(60),
+            time: None,
         },
     );
     assert!(!shrunk.not_reproducible && !shrunk.exhausted, "{shrunk:?}");
@@ -761,7 +761,7 @@ fn shrinking_a_dropped_null_branch_keeps_a_row_on_which_the_predicate_is_null() 
         &mut check,
         ShrinkBudget {
             max_attempts: 2000,
-            time: Duration::from_secs(60),
+            time: None,
         },
     );
     let s = &shrunk.subject;
@@ -825,6 +825,52 @@ fn shrinking_a_suite_finding_keeps_its_kind() {
         TIMEOUT
     )
     .is_some());
+}
+
+#[test]
+fn shrinking_is_bounded_by_attempts_so_a_slow_machine_reaches_the_same_case() {
+    // The budgets that shrink suite findings and regenerate retained regressions have no wall-clock cap, so
+    // a loaded machine cannot stop a shrink early at a different subject.
+    assert_eq!(Budget::smoke().shrink_time, None);
+    assert_eq!(Budget::extended_defaults().shrink_time, None);
+    let start = Subject {
+        source: Source::LeftJoin,
+        variant: Variant::Count,
+        pred: or(
+            f_lt(0.0),
+            cmp(CmpOp::Lt, col("t", "j"), lit(Ty::Int, Value::Int64(-5))),
+        ),
+        chain: vec!["wrap_cte", "reorder_branches", "nan_blind_negation"],
+        db: Db::boundary(),
+    };
+    let run = |delay: Duration, max_attempts: usize| {
+        let mut check = |s: &Subject| {
+            std::thread::sleep(delay);
+            s.db.has_nan() && s.chain.contains(&"nan_blind_negation")
+        };
+        let shrunk = shrink(
+            start.clone(),
+            &mut check,
+            ShrinkBudget {
+                max_attempts,
+                time: None,
+            },
+        );
+        // NaN cells make PartialEq unusable on the subject.
+        (
+            format!("{:?}", shrunk.subject),
+            shrunk.attempts,
+            shrunk.accepted,
+            shrunk.exhausted,
+        )
+    };
+    let fast = run(Duration::ZERO, 400);
+    assert!(!fast.3, "{fast:?}");
+    assert_eq!(run(Duration::from_millis(2), 400), fast);
+    // Cut short by attempts, a slow check stops at the same place as a fast one.
+    let cut = run(Duration::ZERO, 5);
+    assert!(cut.3 && cut.1 == 5, "{cut:?}");
+    assert_eq!(run(Duration::from_millis(2), 5), cut);
 }
 
 #[test]

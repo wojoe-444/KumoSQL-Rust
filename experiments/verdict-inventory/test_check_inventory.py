@@ -128,7 +128,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(stats["public_success_producers"], 7)
         self.assertEqual(stats["paths"], 9)
         self.assertEqual(stats["lean_path_level"], {"partial": 9})
-        self.assertEqual(stats["route_functions"], 62)
+        self.assertEqual(stats["route_functions"], 63)
         self.assertEqual(stats["helpers"], {"pinned": 12})
 
     def test_prose_is_not_implementation_verification(self) -> None:

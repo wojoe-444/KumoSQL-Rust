@@ -30,7 +30,9 @@ pub struct Budget {
     pub max_depth: u32,
     pub prover_timeout: Duration,
     pub shrink_attempts: usize,
-    pub shrink_time: Duration,
+    /// Off (`None`) by default, so shrinking is bounded by attempts only and its result does not depend on
+    /// machine load. `KUMOSQL_TLP_SHRINK_SECS` sets it for an exploratory extended run.
+    pub shrink_time: Option<Duration>,
     /// Findings shrunk per run (the rest are reported unshrunk).
     pub max_shrunk: usize,
 }
@@ -46,7 +48,7 @@ impl Budget {
             max_depth: 3,
             prover_timeout: Duration::from_secs(2),
             shrink_attempts: 400,
-            shrink_time: Duration::from_secs(10),
+            shrink_time: None,
             max_shrunk: 6,
         }
     }
@@ -71,10 +73,11 @@ impl Budget {
                 d.prover_timeout.as_millis() as u64,
             )),
             shrink_attempts: env("KUMOSQL_TLP_SHRINK_ATTEMPTS", d.shrink_attempts as u64) as usize,
-            shrink_time: Duration::from_secs(env(
-                "KUMOSQL_TLP_SHRINK_SECS",
-                d.shrink_time.as_secs(),
-            )),
+            shrink_time: std::env::var("KUMOSQL_TLP_SHRINK_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .map(Duration::from_secs)
+                .or(d.shrink_time),
             max_shrunk: env("KUMOSQL_TLP_MAX_SHRUNK", d.max_shrunk as u64) as usize,
         }
     }
@@ -89,7 +92,7 @@ impl Budget {
             max_depth: 4,
             prover_timeout: Duration::from_secs(3),
             shrink_attempts: 1500,
-            shrink_time: Duration::from_secs(30),
+            shrink_time: None,
             max_shrunk: 25,
         }
     }
@@ -103,7 +106,7 @@ impl Budget {
             "max_depth": self.max_depth,
             "prover_timeout_ms": self.prover_timeout.as_millis() as u64,
             "shrink_attempts": self.shrink_attempts,
-            "shrink_time_secs": self.shrink_time.as_secs(),
+            "shrink_time_secs": self.shrink_time.map(|t| t.as_secs()),
             "max_shrunk": self.max_shrunk,
         })
     }
@@ -607,8 +610,8 @@ pub fn run_case(case: &Case, budget: &Budget, report: &mut Report) {
         }
         if case.kind != Kind::Volatile {
             if let Some(c) = truth_counts(case.source, &case.pred, db) {
-                for k in 0..3 {
-                    report.truth[k] += c[k];
+                for (total, n) in report.truth.iter_mut().zip(c) {
+                    *total += n;
                 }
             }
         }
