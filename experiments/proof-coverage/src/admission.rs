@@ -21,6 +21,7 @@ pub mod fd_rewrite;
 pub mod float;
 pub mod float_walk;
 pub mod identity;
+pub mod propagate;
 pub mod read_tree;
 pub mod readonly;
 pub mod registry;
