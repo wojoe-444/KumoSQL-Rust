@@ -333,6 +333,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--fd-rewrite") => return admission::fd_rewrite::run(),
         Some("--writes") => return admission::writes::run(),
         Some("--facts") => return admission::facts::run(),
+        Some("--external") => return admission::external::run(),
         Some(_) => return Err("unsupported inventory command".into()),
         None => {}
     }

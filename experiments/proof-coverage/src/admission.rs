@@ -15,6 +15,7 @@ pub mod closed_types;
 pub mod closed_union;
 pub mod containment;
 pub mod deadline;
+pub mod external;
 pub mod facts;
 pub mod fd_rewrite;
 pub mod float;

@@ -5,15 +5,15 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 10,108 function sites in 398 source files, including 3,863 with explicit public visibility. It also records 2,343 enum variants, 201 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 41 direct obligations and 7 success producers. 30 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 41 direct obligations and 7 success producers. 28 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 11 exact, 30 partial, 0 absent. A model theorem is not an implementation proof.
+Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 13 exact, 28 partial, 0 absent. A model theorem is not an implementation proof.
 Rules with Lean theorems: 73/73 semantic rules cite theorems that state the rule, with negative controls for dropped conditions. Historical review items need none.
 
-Of 269 Lean source files, 137 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
-Of 10,108 functions, 466 have individual links and 9,642 have only a family obligation. Of 18,311 dispatch labels, 651 have [specific open rules](operations.json). The rest still need operation-level review.
+Of 271 Lean source files, 138 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 10,108 functions, 468 have individual links and 9,640 have only a family obligation. Of 18,311 dispatch labels, 651 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
 
@@ -46,7 +46,7 @@ Each site inherits its family obligation. Focused sites also link to more specif
 | mcp | 37 | 548 | 255 | 516 | 0 | 3 | 545 |
 | pipeline | 52 | 1699 | 648 | 2773 | 0 | 12 | 1687 |
 | protocol | 1 | 10 | 4 | 11 | 0 | 0 | 10 |
-| prover | 40 | 984 | 265 | 3028 | 412 | 245 | 739 |
+| prover | 40 | 984 | 265 | 3028 | 412 | 247 | 737 |
 | python | 3 | 38 | 1 | 0 | 0 | 1 | 37 |
 | refactor | 36 | 986 | 560 | 669 | 0 | 1 | 985 |
 | regression-bench | 16 | 102 | 74 | 104 | 0 | 0 | 102 |
