@@ -479,9 +479,10 @@ pub fn check_result_equivalence_with_runner(
                 )
             }
         };
-        // The generator does not enforce keys that hold only within a scope: a dataset that
-        // breaks one is outside the declared premises, so it can refute nothing.
-        if !scoped_keys_hold(&dataset, facts) {
+        // The generator does not enforce scoped keys, functional dependencies or row
+        // conditions: a dataset that breaks one is outside the declared premises, so it can
+        // refute nothing.
+        if !declared_facts_hold(&dataset, facts) {
             continue;
         }
         let mut outputs = Vec::new();
@@ -558,7 +559,7 @@ pub fn check_result_equivalence_with_runner(
     if n == 0 {
         return ResultEquivalence::new(
             ResultEquivalenceStatus::Inconclusive,
-            "no synthetic dataset met the declared scoped keys",
+            "no synthetic dataset met the declared facts",
             checked,
         );
     }
@@ -571,7 +572,9 @@ pub fn check_result_equivalence_with_runner(
 
 /// Whether every declared [scoped key](crate::schema::ScopedUniqueKey) holds on `dataset`. A key
 /// whose check cannot run on it counts as broken.
-fn scoped_keys_hold(dataset: &SyntheticDataset, facts: Option<&ProverSchema>) -> bool {
+/// Whether every fact the generator does not enforce by construction holds on `dataset`. A
+/// check the evaluator cannot run counts as broken.
+fn declared_facts_hold(dataset: &SyntheticDataset, facts: Option<&ProverSchema>) -> bool {
     let Some(facts) = facts else {
         return true;
     };
@@ -580,9 +583,20 @@ fn scoped_keys_hold(dataset: &SyntheticDataset, facts: Option<&ProverSchema>) ->
         let Some(table) = facts.table(name) else {
             continue;
         };
-        for key in &table.scoped_unique_keys {
+        let checks = table
+            .scoped_unique_keys
+            .iter()
+            .map(|key| key.violation_sql(name))
+            .chain(
+                table
+                    .functional_dependencies
+                    .iter()
+                    .map(|fd| fd.violation_sql(name)),
+            )
+            .chain(table.row_conditions.iter().map(|c| c.check_sql(name)));
+        for sql in checks {
             let db = db.get_or_insert_with(|| dataset.to_database());
-            match crate::eval::evaluate_sql(&key.violation_sql(name), db) {
+            match crate::eval::evaluate_sql(&sql, db) {
                 Ok(violations) if violations.rows.is_empty() => {}
                 _ => return false,
             }
