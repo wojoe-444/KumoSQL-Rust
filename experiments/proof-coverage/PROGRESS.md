@@ -5,14 +5,14 @@ Counts below describe syntax sites and evidence, never verified fractions of pro
 
 The scan found 10,073 function sites in 398 source files, including 3,860 with explicit public visibility. It also records 2,336 enum variants, 201 public use declarations and 30 opaque item macros. Visibility does not imply reachability.
 
-The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 36 obligations have partial model references. None has an implementation proof.
+The [verdict ledger](../verdict-inventory/inventory.json) tracks 9 routes, 40 direct obligations and 7 success producers. 34 obligations have partial model references. None has an implementation proof.
 The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules and 104 historical review items. Each has a Rust entry and an open obligation. 51 rules also link directly to a verdict obligation.
 The rewrite registries contribute 17 transformations with open obligations.
 
-Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 4 exact, 36 partial, 0 absent. A model theorem is not an implementation proof.
+Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 6 exact, 34 partial, 0 absent. A model theorem is not an implementation proof.
 Rules with Lean theorems: 73/73 semantic rules cite theorems that state the rule, with negative controls for dropped conditions. Historical review items need none.
 
-Of 259 Lean source files, 133 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 262 Lean source files, 134 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 10,073 functions, 466 have individual links and 9,607 have only a family obligation. Of 18,236 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities

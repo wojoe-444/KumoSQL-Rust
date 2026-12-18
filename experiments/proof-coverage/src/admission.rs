@@ -6,6 +6,7 @@ use quote::{quote, ToTokens};
 use std::{error::Error, fs};
 use syn::{parse::Parser, Block, Expr, File, Item, Pat, Stmt};
 
+pub mod canonical;
 mod classifier;
 pub mod closed;
 pub mod closed_sources;

@@ -36,6 +36,7 @@ READS = BEHAVIOR / "RustReads.lean"
 VOLATILITY = BEHAVIOR / "RustVolatility.lean"
 IDENTITY = BEHAVIOR / "RustIdentity.lean"
 SCRIPT = BEHAVIOR / "RustScript.lean"
+CANONICAL_EXIT = BEHAVIOR / "RustCanonical.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
@@ -53,7 +54,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
             CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
-            SCRIPT: "--script"}
+            SCRIPT: "--script", CANONICAL_EXIT: "--canonical"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -172,6 +173,7 @@ def challenge(lean, compiled):
     challenge_substitution(lean, compiled)
     challenge_identity(lean, compiled)
     challenge_script(lean, compiled)
+    challenge_canonical(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
 
@@ -234,11 +236,27 @@ def challenge_script(lean, compiled):
         (EQUIVALENCE, "a masked Dataform expression compiles to the same deterministic SQL on both sides",
          "FLOAT64 values are never NaN", "premise_eq"),
     ], BEHAVIOR / "ScriptProof.lean", SCRIPT)
+    verify_mutations(lean, compiled, sources, [
+        (EQUIVALENCE, "let inner_opts = if view && opts.schema.is_some() {",
+         "let inner_opts = if view && opts.schema.is_none() {", "header_sound"),
+    ], BEHAVIOR / "HeaderProof.lean", SCRIPT)
     for old in ("        writes.extend(crate::statement_premises::written(b));\n",
                 "out.assumptions.push(MASKED_PREMISE.into());"):
         verify_mutations(lean, compiled, sources, [(EQUIVALENCE, old, "", None)],
                          BEHAVIOR / "ScriptProof.lean", SCRIPT, "unsupported Rust in")
-    print("Script controls rejected six translated mutations and two unsupported bypasses")
+    print("Script controls rejected seven translated mutations and two unsupported bypasses")
+
+def challenge_canonical(lean, compiled):
+    sources = {SMT: (ROOT / SMT).read_text(encoding="utf-8")}
+    verify_mutations(lean, compiled, sources, [
+        (SMT, "if lc.text == rc.text && lc.query == rc.query {",
+         "if lc.text == rc.text || lc.query == rc.query {", "canonical_sound"),
+        (SMT, "(l.order_by.is_empty() || r.order_by.is_empty())",
+         "(l.order_by.is_empty() && r.order_by.is_empty())", "canonical_sound"),
+    ], BEHAVIOR / "CanonicalRoute.lean", CANONICAL_EXIT)
+    verify_mutations(lean, compiled, sources, [(SMT, "assumptions.extend(proof.assumptions);", "", None)],
+                     BEHAVIOR / "CanonicalRoute.lean", CANONICAL_EXIT, "unsupported Rust in")
+    print("Canonical exit controls rejected two translated mutations and one unsupported bypass")
 
 def challenge_substitution(lean, compiled):
     sql = "crates/kumosql-sql/src/sqlx.rs"
