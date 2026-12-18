@@ -64,15 +64,31 @@ fn written_column_names_must_agree_even_when_names_are_not_compared() {
     );
 }
 
+/// The predicate proof rewrites `a` to `1`. Both columns are INT64 when `a` is declared INT64, which
+/// only type inference (the `types` feature) shows. Without it the pair is refused, never proven.
+#[cfg(feature = "types")]
+fn assert_inferred_types_agree(left: &str, right: &str, opts: &ProveOptions) {
+    assert_proven(left, right, opts);
+}
+
+#[cfg(not(feature = "types"))]
+fn assert_inferred_types_agree(left: &str, right: &str, opts: &ProveOptions) {
+    assert_unknown(left, right, opts, "type of output column 1");
+}
+
 #[test]
 fn written_column_types_must_be_known_to_agree() {
-    // The predicate proof rewrites `a` to `1`. Both are INT64 when `a` is declared INT64...
-    assert_proven(
+    assert_inferred_types_agree(
         "CREATE TABLE d.out AS SELECT a AS x FROM t WHERE a = 1",
         "CREATE TABLE d.out AS SELECT 1 AS x FROM t WHERE a = 1",
         &keyed(),
     );
-    // ...and the same projections over the same sources, or bare references to the same column,
+    assert_inferred_types_agree(
+        "INSERT INTO d.x (v) SELECT a + 0 FROM t",
+        "INSERT INTO d.x (v) SELECT 0 + a FROM t",
+        &keyed(),
+    );
+    // The same projections over the same sources, or bare references to the same column,
     // need no declared types.
     for (l, r) in [
         (
@@ -181,7 +197,7 @@ fn facts_broken_by_earlier_statements_are_not_used() {
         "statement 2",
     );
     // Column types survive an INSERT: the CTAS columns are still typed.
-    assert_proven(
+    assert_inferred_types_agree(
         "INSERT INTO t (k, a) VALUES (1, 1); CREATE TABLE d.out AS SELECT a AS x FROM t WHERE a = 1",
         "INSERT INTO t (k, a) VALUES (1, 1); CREATE TABLE d.out AS SELECT 1 AS x FROM t WHERE a = 1",
         &keyed(),

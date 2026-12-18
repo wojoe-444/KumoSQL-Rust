@@ -142,7 +142,7 @@
     {"id": "RF-FACTS-FOR", "file": "smt.rs", "item": "fn facts_for", "paths": ["VP-04"], "sha256": "56fb8d8cf091038f01e66fd576804fef70781e1f4653672aee13eaa699df1a72"},
     {"id": "RF-OUTPUT-COLUMNS", "file": "canonical.rs", "item": "fn output_columns", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "b937e6390ba7ddde76f327412af0c0e9689a3efd8aa4fe8ea5b85d7aa8cdda89"},
     {"id": "RF-VOLATILE-FILE", "file": "volatile.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-06", "VP-08", "VP-09"], "sha256": "f2d0e5bec115dfe269c79dd801ac8e8ecf612942696867ec546a76c89a940728"},
-    {"id": "RF-STATEMENT-PREMISES-FILE", "file": "statement_premises.rs", "item": "*", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "4a3f435b30b6247c9589bd39aea4315bae2fac7aea0e8bff1ff3f15676100226"},
+    {"id": "RF-STATEMENT-PREMISES-FILE", "file": "statement_premises.rs", "item": "*", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "1478b5293bdc7ae5e620205a6e394913e46585fc9d0db3055c38ac2c7404e06c"},
     {"id": "RF-INPUT-CHECKS-FILE", "file": "input_checks.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "40cfaa8969d70240366dfb6215964234afe932b09106f20a4c99cd624c22d24d"},
     {"id": "RF-CLOSED-FILE", "file": "closed.rs", "item": "*", "paths": ["VP-02"], "sha256": "dbbde1ad11c8b2656615118d1b8d3758ae7baace4db3aaa53427730296ad5d19"},
     {"id": "RF-SQLSOLVER-ENTRY", "file": "sqlsolver.rs", "item": "fn prove_equivalent_sqlsolver", "paths": ["VP-08"], "sha256": "e7ac280ecd4a926b942388dab49ae4b99a362288611f211e54327e5c22415e7c"},
@@ -459,10 +459,12 @@
           {"file": "../sql-foundations/behavior/ScriptComposition.lean", "name": "types_matter"},
           {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "pairC_sound"},
           {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "types_refused"},
-          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "types_pair_refused"}
-        ], "gap": "statement_pair now runs columns_agree, modeled as a column check sound on the databases that meet the facts it was given (ColsSound): equal columns for CREATE TABLE AS and CREATE VIEW, equal column types for INSERT. pairC_sound uses it in place of ColsAgree. types_refused and types_pair_refused show that every sound check refuses the types_matter pair. That columns_agree meets ColsSound is trusted: identical queries, the same item over the same WITH and FROM, bare references to the same base column, or equal complete types from kumosql-types inference over the declared types."}}
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "types_pair_refused"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "colsSound_mono"},
+          {"file": "../sql-foundations/behavior/ScriptChecks.lean", "name": "colsSound_refuse"}
+        ], "gap": "statement_pair now runs columns_agree, modeled as a column check sound on the databases that meet the facts it was given (ColsSound): equal columns for CREATE TABLE AS and CREATE VIEW, equal column types for INSERT. pairC_sound uses it in place of ColsAgree. types_refused and types_pair_refused show that every sound check refuses the types_matter pair. That columns_agree meets ColsSound is trusted: identical queries, the same item over the same WITH and FROM, bare references to the same base column, or equal complete types from kumosql-types inference over the declared types. The inference rule needs the kumosql-prover feature types, which the kumosql proof profile leaves off; without it columns_agree accepts a subset of those pairs and refuses columns whose types are unknown, and colsSound_mono and colsSound_refuse show that such a check stays sound, so the results hold for both builds."}}
       ],
-      "high_risk_boundaries": ["Written column agreement rests on kumosql-types inference and on the same-scope and same-base-column rules of columns_agree (by inspection and unit tests, not modeled).", "A CREATE TABLE AS or CREATE VIEW that lists its columns still needs equal query column names (conservative)."],
+      "high_risk_boundaries": ["Written column agreement rests on kumosql-types inference (with the kumosql-prover feature types) and on the same-scope and same-base-column rules of columns_agree (by inspection and unit tests in both builds, not modeled).", "A CREATE TABLE AS or CREATE VIEW that lists its columns still needs equal query column names (conservative)."],
       "lean_path_level": "partial",
       "limits": "The level describes the composition step only. The inner path's own level applies in addition."
     },

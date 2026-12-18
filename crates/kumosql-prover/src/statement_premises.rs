@@ -6,7 +6,9 @@
 //!
 //! * the written object's columns to agree: `CREATE TABLE ... AS`, `CREATE VIEW ... AS` and
 //!   `INSERT ... SELECT` store the query's output column types (and, except for `INSERT`, names),
-//!   which a bag proof does not certify ([`columns_agree`]);
+//!   which a bag proof does not certify ([`columns_agree`]). Type inference over the declared
+//!   column types needs the `types` feature; without it, columns that the structural rules do not
+//!   cover are not shown to agree and the pair is Unknown;
 //! * identical statements the prover does not read to be deterministic
 //!   ([`statement_nondeterminism`]);
 //! * the declared facts a later statement's proof uses to still hold after the earlier statements
@@ -20,7 +22,6 @@
 use std::collections::BTreeSet;
 
 use kumosql_sql::ast::*;
-use kumosql_types::{infer_ast, TypeCatalog, TypedColumn};
 
 use crate::canonical::ROUTINE_ASSUMPTION;
 use crate::schema::{ProverSchema, TableSchema};
@@ -213,10 +214,25 @@ pub(crate) fn restrict(schema: &ProverSchema, writes: &Writes) -> ProverSchema {
 
 // ------------------------------------------------------------------ output columns
 
+/// An inferred output column: its name, and its type when inference gives a complete one.
+#[derive(Debug, Clone, PartialEq)]
+struct OutputColumn {
+    name: Option<String>,
+    ty: Option<ColumnType>,
+}
+
+/// A complete inferred column type. Without the `types` feature nothing is inferred, so no value
+/// of this type exists.
+#[cfg(feature = "types")]
+type ColumnType = kumosql_types::GType;
+#[cfg(not(feature = "types"))]
+type ColumnType = std::convert::Infallible;
+
 /// The type catalog of a schema's declared column lists and types. A table whose column list is
 /// not declared is left out, so its columns are never typed.
-pub(crate) fn catalog(schema: Option<&ProverSchema>) -> TypeCatalog {
-    let mut catalog = TypeCatalog::new();
+#[cfg(feature = "types")]
+fn catalog(schema: Option<&ProverSchema>) -> kumosql_types::TypeCatalog {
+    let mut catalog = kumosql_types::TypeCatalog::new();
     for (key, table) in schema.map(|s| s.tables.iter()).into_iter().flatten() {
         if table.columns.is_empty() {
             continue;
@@ -234,6 +250,42 @@ pub(crate) fn catalog(schema: Option<&ProverSchema>) -> TypeCatalog {
         catalog.add_table(key, columns);
     }
     catalog
+}
+
+/// The output columns of both queries, inferred over the declared column types, where inference
+/// gives them.
+#[cfg(feature = "types")]
+fn infer_columns(
+    l: &Query,
+    r: &Query,
+    schema: Option<&ProverSchema>,
+) -> (Option<Vec<OutputColumn>>, Option<Vec<OutputColumn>>) {
+    let catalog = catalog(schema);
+    let infer = |q: &Query| {
+        kumosql_types::infer_ast(q, &catalog)
+            .columns
+            .map(|columns| {
+                columns
+                    .into_iter()
+                    .map(|c| OutputColumn {
+                        name: c.name,
+                        ty: c.ty.filter(kumosql_types::GType::is_complete),
+                    })
+                    .collect()
+            })
+    };
+    (infer(l), infer(r))
+}
+
+/// Without the `types` feature no output column is inferred: only the structural rules of
+/// [`columns_agree`] apply.
+#[cfg(not(feature = "types"))]
+fn infer_columns(
+    _l: &Query,
+    _r: &Query,
+    _schema: Option<&ProverSchema>,
+) -> (Option<Vec<OutputColumn>>, Option<Vec<OutputColumn>>) {
+    (None, None)
 }
 
 /// The simple `SELECT` a query consists of, if any.
@@ -302,9 +354,10 @@ fn base_column(s: &Select, expr: &Expr) -> Option<(String, String)> {
 ///
 /// A column agrees when both queries are the same query, when both are single-level `SELECT`s over
 /// the same `WITH` and `FROM` with the same item in that position, when both items are bare
-/// references to the same column of the same base table, or when type inference over the declared
-/// column types gives both the same complete type. With `names`, the column names must also be
-/// equal (exactly, not just case-insensitively).
+/// references to the same column of the same base table, or (with the `types` feature) when type
+/// inference over the declared column types gives both the same complete type. Without the
+/// feature, a column no structural rule covers is not shown to agree. With `names`, the column
+/// names must also be equal (exactly, not just case-insensitively).
 pub(crate) fn columns_agree(
     l: &Query,
     r: &Query,
@@ -314,11 +367,8 @@ pub(crate) fn columns_agree(
     if l == r {
         return Ok(());
     }
-    let catalog = catalog(schema);
-    let li = infer_ast(l, &catalog);
-    let ri = infer_ast(r, &catalog);
-    let lc: Option<&[TypedColumn]> = li.columns.as_deref();
-    let rc: Option<&[TypedColumn]> = ri.columns.as_deref();
+    let (li, ri) = infer_columns(l, r, schema);
+    let (lc, rc) = (li.as_deref(), ri.as_deref());
     if let (Some(a), Some(b)) = (lc, rc) {
         if a.len() != b.len() {
             return Err(format!(
@@ -346,11 +396,11 @@ pub(crate) fn columns_agree(
         _ => return Err("the width of the written rows is not known".into()),
     };
     for i in 0..width {
-        let inferred = |c: Option<&[TypedColumn]>| c.and_then(|c| c.get(i)).cloned();
+        let inferred = |c: Option<&[OutputColumn]>| c.and_then(|c| c.get(i)).cloned();
         let (lt, rt) = (inferred(lc), inferred(rc));
         let mut same_type = matches!(
             (lt.as_ref().and_then(|c| c.ty.as_ref()), rt.as_ref().and_then(|c| c.ty.as_ref())),
-            (Some(a), Some(b)) if a == b && a.is_complete()
+            (Some(a), Some(b)) if a == b
         );
         let mut same_name = matches!(
             (lt.as_ref().and_then(|c| c.name.as_ref()), rt.as_ref().and_then(|c| c.name.as_ref())),

@@ -7,10 +7,18 @@ license.workspace = true
 repository.workspace = true
 description = "Sound BigQuery SQL equivalence proving for KumoSQL-Rust: canonicalization, a 3-valued predicate solver, conditional proofs, counterexamples, difference surfaces, tie determinism, subquery lifting, containment and synthetic-data checks"
 
+# `types`: infer the output column types of `CREATE TABLE ... AS`, `CREATE VIEW ... AS` and
+# `INSERT ... SELECT` queries with kumosql-types, so `prove_statements` can show that written
+# columns agree when the queries differ. Without it, only the structural rules apply and pairs
+# whose column types they cannot establish are Unknown. Off by default: the `proof` profile of
+# `kumosql` builds no kumosql-types (docs/feature-profiles.md).
+[features]
+types = ["dep:kumosql-types"]
+
 [dependencies]
 kumosql-core.workspace = true
 kumosql-sql.workspace = true
-kumosql-types.workspace = true
+kumosql-types = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
