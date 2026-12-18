@@ -164,6 +164,29 @@ fn a_filtered_right_operand_of_a_left_join_moves_into_on() {
 }
 
 #[test]
+fn a_declared_not_null_column_is_nullable_in_an_on_after_a_nested_outer_join() {
+    // In the outer ON, `t` may be the NULL-supplied side of the parenthesized LEFT JOIN, so its
+    // declared NOT NULL column can be NULL there and the test drops rows.
+    for (left, right) in [
+        (
+            "SELECT w.y, t.b FROM w JOIN (u LEFT JOIN t ON u.v = t.b) ON w.k = u.k AND t.a IS NOT NULL",
+            "SELECT w.y, t.b FROM w JOIN (u LEFT JOIN t ON u.v = t.b) ON w.k = u.k",
+        ),
+        (
+            "SELECT w.y, t.b FROM (u LEFT JOIN t ON u.v = t.b) JOIN w ON w.k = u.k AND t.a IS NOT NULL",
+            "SELECT w.y, t.b FROM (u LEFT JOIN t ON u.v = t.b) JOIN w ON w.k = u.k",
+        ),
+    ] {
+        assert!(!proves(left, right), "{left}");
+    }
+    // Without the outer join the declared fact holds in the ON.
+    assert!(proves(
+        "SELECT w.y, t.b FROM w JOIN (u JOIN t ON u.v = t.b) ON w.k = u.k AND t.a IS NOT NULL",
+        "SELECT w.y, t.b FROM w JOIN (u JOIN t ON u.v = t.b) ON w.k = u.k",
+    ));
+}
+
+#[test]
 fn a_filtered_preserved_operand_filters_the_result() {
     assert!(proves(
         "SELECT d.k, w.y FROM (SELECT k FROM u WHERE v > 1) AS d LEFT JOIN w ON d.k = w.k",
