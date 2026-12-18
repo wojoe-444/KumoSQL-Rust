@@ -1017,13 +1017,55 @@ DROP TABLE a;";
 }
 
 #[test]
-#[ignore = "known gap: FOR row variables in INSERT ... VALUES are not traced to the loop query"]
 fn for_loop_row_values_inserted() {
     let text = "FOR r IN (SELECT oid, total FROM `proj.raw.src`) DO
   INSERT INTO `proj.s.t` (id, amount) VALUES (r.oid, r.total);
 END FOR;";
     let p = pipeline(script(text));
     assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn for_loop_row_values_selected_with_other_tables() {
+    let text = "FOR r IN (SELECT cid, name FROM `proj.raw.cust`) DO
+  INSERT INTO `proj.s.t` (id, amount, name) SELECT oid, total, r.name FROM `proj.raw.src` WHERE cust = r.cid;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+}
+
+#[test]
+fn for_loop_row_values_set_by_update() {
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, CAST(NULL AS STRING) AS name FROM `proj.raw.src`;
+FOR r IN (SELECT cid, name FROM `proj.raw.cust`) DO
+  UPDATE `proj.s.t` SET name = r.name WHERE id = r.cid;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+}
+
+#[test]
+fn nested_for_loops_read_the_outer_row_in_the_inner_query() {
+    let text = "FOR c IN (SELECT cid FROM `proj.raw.cust`) DO
+  FOR r IN (SELECT oid, total FROM `proj.raw.src` WHERE cust = c.cid) DO
+    INSERT INTO `proj.s.t` (id, amount) VALUES (r.oid, r.total);
+  END FOR;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn for_loop_row_values_set_by_merge() {
+    // the MERGE is read as the fills it equals, and those over the loop's rows
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+FOR r IN (SELECT cid, name FROM `proj.raw.cust`) DO
+  MERGE `proj.s.t` t USING `proj.raw.src` s ON t.id = s.oid
+  WHEN MATCHED THEN UPDATE SET amount = r.name;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL, CUST_NAME]);
 }
 
 #[test]

@@ -401,3 +401,24 @@ fn using_values_are_written_in_place_of_their_parameters() {
     // INTO: the text is not the whole of what it does
     assert_eq!(a.dynamic_sql[1].bound_sql, None);
 }
+
+#[test]
+fn a_for_loop_body_reads_the_loop_query_for_its_row_variable() {
+    let a = analyse_script(
+        "FOR r IN (SELECT oid, total FROM d.src) DO\n\
+           INSERT INTO d.out (id, amount) VALUES (r.oid, r.total);\n\
+         END FOR;",
+    );
+    let query = a.final_query().expect("the INSERT is read");
+    assert_eq!(names(&query.referenced_tables()), ["d.src"]);
+    let printed = kumosql_sql::query_to_sql(query);
+    assert!(printed.contains("AS r"), "{printed}");
+    // a table of the body's own by the row variable's name is that table
+    let a = analyse_script(
+        "FOR r IN (SELECT oid FROM d.src) DO\n\
+           INSERT INTO d.out (id) SELECT r.id FROM d.other AS r;\n\
+         END FOR;",
+    );
+    let query = a.final_query().expect("the INSERT is read");
+    assert_eq!(names(&query.referenced_tables()), ["d.other"]);
+}
