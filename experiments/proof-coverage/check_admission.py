@@ -330,16 +330,34 @@ def challenge_fd_rewrite(lean, compiled):
          "representative_max_defined"),
         (FD_REWRITE_SRC, '(Representative::Auto, _) => Ok("ANY_VALUE"),',
          '(Representative::Auto, _) => Ok("MAX"),', "representative_max_defined"),
+        # FD-6: canonical_aggregates leaves a select with QUALIFY alone
+        (FD_REWRITE_SRC, "if s.qualify.is_some() {\n            return;\n        }\n"
+         "        // The rows of a group agree",
+         "if s.having.is_some() {\n            return;\n        }\n"
+         "        // The rows of a group agree", "canonical_qualify"),
     ]
     verify_mutations(lean, compiled, sources, mutations, route, FD_REWRITE)
     bypasses = [
-        "let Ok(comparison) = env.exact_comparison(&group) else {\n            return;\n        };",
-        'if ty.as_deref() == Some("FLOAT64") {\n                return;\n            }',
-        "if let Some(why) = Self::grouping_blocker(s) {\n            self.decline(label, "
-        'format!("GROUP BY left alone: {why}"));\n            return;\n        }',
+        ("let Ok(comparison) = env.exact_comparison(&group) else {\n            return;\n        };",
+         ""),
+        # a FLOAT64, INTERVAL or collated dependent read through MAX, or written as MAX
+        ("            KeyComparison::Inexact => {\n                return Err(format!(\n"
+         '                    "{element} is FLOAT64, INTERVAL or collated: values that group '
+         "together (0.0 and -0.0, 'A' and 'a') can still be told apart\"\n"
+         "                ))\n            }\n", ""),
+        ("KeyComparison::Inexact => return,", "KeyComparison::Inexact => false,"),
+        # the declared type, COLLATE included, classifies a column
+        ("key_comparison(element, self.declared(element).as_deref())",
+         "key_comparison(element, self.type_of(element).as_deref())"),
+        # a dependent read without its qualifier is refused
+        ("    if let Some(reference) = unresolved_target(order, s, targets, env) {\n"
+         "        return Err(format!(\n", "    if let Some(reference) = None::<String> {\n"
+         "        return Err(format!(\n"),
+        ("if let Some(why) = Self::grouping_blocker(s) {\n            self.decline(label, "
+         'format!("GROUP BY left alone: {why}"));\n            return;\n        }', ""),
     ]
-    for old in bypasses:
-        verify_mutations(lean, compiled, sources, [(FD_REWRITE_SRC, old, "", None)], route,
+    for old, new in bypasses:
+        verify_mutations(lean, compiled, sources, [(FD_REWRITE_SRC, old, new, None)], route,
                          FD_REWRITE, "unsupported Rust in")
     # a window call counted as an aggregate would let MIN(b) OVER () be read as MAX(b) OVER ()
     verify_mutations(lean, compiled, sources, [
@@ -377,6 +395,12 @@ FACTS_OTHER_TYPES = "                _ => {}\n            }\n        }\n        
 FACTS_NUMERIC = ("                    facts.exact.insert(term);\n                    texts.push(format!(\n"
                  "                        \"{key}.{c} holds exact NUMERIC values (declared type)\"\n"
                  "                    ));")
+
+
+FACTS_HAVING = ("            kind: SlotKind::Having,\n            expr: h,\n"
+                "            facts: PredicateFacts::default(),")
+FACTS_QUALIFY = ("            kind: SlotKind::Qualify,\n            expr: q,\n"
+                 "            facts: PredicateFacts::default(),")
 
 
 def challenge_facts(lean, compiled):
@@ -423,10 +447,13 @@ def challenge_facts(lean, compiled):
         (SMT, FACTS_NUMERIC, "                    texts.push({\n                        facts.integer.insert(term.clone());\n"
          "                        format!(\"{key}.{c} holds exact NUMERIC values (declared type)\")\n"
          "                    });\n                    facts.exact.insert(term);"),
+        # HAVING and QUALIFY read groups and window values: no per-row fact holds for them
+        (SMT, FACTS_HAVING, FACTS_HAVING.replace("PredicateFacts::default()", "facts.clone()")),
+        (SMT, FACTS_QUALIFY, FACTS_QUALIFY.replace("PredicateFacts::default()", "facts.clone()")),
     ):
         verify_mutations(lean, compiled, sources, [(path, old, new, None)], module, FACTS,
                          "unsupported Rust in")
-    print("Fact provenance controls rejected fourteen translated mutations and four unsupported bypasses")
+    print("Fact provenance controls rejected fourteen translated mutations and six unsupported bypasses")
 
 
 def challenge_substitution(lean, compiled):
@@ -801,7 +828,8 @@ MASKED_EXIT = '    out.diagnostics.push("masked SQLX expression".into());\n    o
 
 def challenge_deadline(lean, compiled):
     clock = "crates/kumosql-prover/src/deadline.rs"
-    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (SMT, clock)}
+    backends = "crates/kumosql-prover/src/sqlsolver.rs"
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (SMT, clock, backends)}
     mutations = [
         (clock, "a.min(b)", "a.max(b)", "earlier_iff"),
         (clock, "Instant::now() >= limit)", "Instant::now() > limit)", "enter_hit"),
@@ -865,10 +893,21 @@ def challenge_deadline(lean, compiled):
          "/// Keeps a deadline installed; dropping it restores the previous one.\n",
          "/// Keeps a deadline installed; dropping it restores the previous one.\n"
          "#[derive(Clone)]\n"),
+        # D-4: SQLSolver and Z3 settle their result like dynamic identity
+        ("prove_equivalent_with_backend", backends,
+         "    };\n    crate::smt::settle_deadline(result, &opts)\n}", "    };\n    result\n}"),
+        ("prove_equivalent_with_backend", backends, "timeout: Some(timeout),", "timeout: None,"),
+        ("producer visibility", backends, "\nfn backend_within(", "\npub fn backend_within("),
+        ("producer calls", backends,
+         "// ----------------------------------------------------------------------------- backends",
+         "pub fn sqlsolver_now(\n    l: &str,\n    r: &str,\n    schema: &SqlSolverSchema,\n"
+         "    timeout: Duration,\n    runner: &dyn SqlSolverRunner,\n) -> SmtEquivalenceResult {\n"
+         "    run_sqlsolver(l, r, schema, None, timeout, runner)\n}\n\n"
+         "// ----------------------------------------------------------------------------- backends"),
     ]:
         verify_mutations(lean, compiled, sources, [(path, old, new, None)], proof, DEADLINE,
                          f"unsupported Rust in deadline {unit}")
-    print(f"Deadline controls rejected {len(mutations)} translated mutations and fifteen bypasses")
+    print(f"Deadline controls rejected {len(mutations)} translated mutations and nineteen bypasses")
 
 
 def challenge_closed_syntax(lean, compiled):

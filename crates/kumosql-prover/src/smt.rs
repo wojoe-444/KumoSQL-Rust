@@ -770,7 +770,10 @@ pub(crate) fn prove_queries_with_keys(
 /// else (a proof, a conditional proof whose conditions are no longer known to be minimal, an
 /// unknown whose reason was a symptom of the cut) becomes [`SmtStatus::Unknown`] with
 /// [`SmtEquivalenceResult::timed_out`].
-fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult {
+pub(crate) fn settle_deadline(
+    mut result: SmtEquivalenceResult,
+    opts: &SmtOptions,
+) -> SmtEquivalenceResult {
     if !crate::deadline::expired() {
         return result;
     }

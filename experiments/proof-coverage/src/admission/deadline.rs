@@ -1,5 +1,7 @@
-//! Project thread-local time observations and all native SMT settlement exits.
-//! Success candidates stand for the inner proof, never for the clock decision.
+//! Project thread-local time observations and all native SMT settlement exits,
+//! and the settling wrapper of every external backend (SQLSolver, Z3) in
+//! sqlsolver.rs. Success candidates stand for the inner proof, never for the
+//! clock decision.
 use super::{check, domain, function, slot, text, Result};
 use quote::{quote, ToTokens};
 use std::{fs, path::Path};
@@ -11,8 +13,13 @@ pub fn run() -> Result<()> {
         "crates/kumosql-prover/src/deadline.rs",
     )?)?;
     let smt = syn::parse_file(&fs::read_to_string("crates/kumosql-prover/src/smt.rs")?)?;
+    let backends = syn::parse_file(&fs::read_to_string(
+        "crates/kumosql-prover/src/sqlsolver.rs",
+    )?)?;
     confined(&deadline)?;
-    producers(&smt)?;
+    producers(&smt, &["dynamic_identity_within", "prove_queries_within"])?;
+    // SQLSolver's EQ is produced only by run_sqlsolver, reached only through backend_within
+    producers(&backends, &["backend_within", "run_sqlsolver"])?;
     guards()?;
     domain(
         &smt,
@@ -163,7 +170,12 @@ pub fn run() -> Result<()> {
     let expected: Block = syn::parse_quote!({ HIT.get() });
     check(text(&actual) == text(expected), "deadline hit")?;
 
-    let signature: syn::Signature = syn::parse_quote!(fn settle_deadline(mut result: SmtEquivalenceResult, opts: &SmtOptions) -> SmtEquivalenceResult);
+    let signature: syn::Signature = syn::parse_quote!(
+        fn settle_deadline(
+            mut result: SmtEquivalenceResult,
+            opts: &SmtOptions,
+        ) -> SmtEquivalenceResult
+    );
     let actual = function(&smt, "", "settle_deadline", &text(signature))?;
     let (live_src, live) = slot(
         &actual,
@@ -415,6 +427,75 @@ pub fn run() -> Result<()> {
     let expected: Block = syn::parse_quote!({ prove_queries_for_fallback(l, r, opts).0 });
     check(text(&actual) == text(expected), "deadline prove_queries")?;
 
+    // The external backends settle as dynamic_identity does: ProverTime.identity.
+    let signature: syn::Signature = syn::parse_quote!(
+        fn prove_equivalent_with_backend(
+            left_sql: &str,
+            right_sql: &str,
+            schema: Option<&SqlSolverSchema>,
+            backend: Backend,
+            timeout: Duration,
+            runner: &dyn SqlSolverRunner,
+            runtime: Option<&SqlSolverRuntime>,
+        ) -> SmtEquivalenceResult
+    );
+    let actual = function(
+        &backends,
+        "",
+        "prove_equivalent_with_backend",
+        &text(signature),
+    )?;
+    let expected: Block = syn::parse_quote!({
+        let opts = SmtOptions {
+            timeout: Some(timeout),
+            ..SmtOptions::default()
+        };
+        let _limit = crate::deadline::scope(opts.timeout);
+        let result = if crate::deadline::expired() {
+            SmtEquivalenceResult::unknown("")
+        } else {
+            backend_within(
+                left_sql, right_sql, schema, backend, timeout, runner, runtime,
+            )
+        };
+        crate::smt::settle_deadline(result, &opts)
+    });
+    check(
+        text(&actual) == text(expected),
+        "deadline prove_equivalent_with_backend",
+    )?;
+    let signature: syn::Signature = syn::parse_quote!(
+        fn prove_equivalent_sqlsolver(
+            left_sql: &str,
+            right_sql: &str,
+            schema: &SqlSolverSchema,
+            runtime: Option<&SqlSolverRuntime>,
+            timeout: Duration,
+            runner: &dyn SqlSolverRunner,
+        ) -> SmtEquivalenceResult
+    );
+    let actual = function(
+        &backends,
+        "",
+        "prove_equivalent_sqlsolver",
+        &text(signature),
+    )?;
+    let expected: Block = syn::parse_quote!({
+        prove_equivalent_with_backend(
+            left_sql,
+            right_sql,
+            Some(schema),
+            Backend::Sqlsolver,
+            timeout,
+            runner,
+            runtime,
+        )
+    });
+    check(
+        text(&actual) == text(expected),
+        "deadline prove_equivalent_sqlsolver",
+    )?;
+
     println!(
         r#"import DeadlineInput
 
@@ -602,7 +683,7 @@ fn confined(deadline: &syn::File) -> Result<()> {
 }
 
 /// Each private success producer has exactly one use, inside its settling wrapper.
-fn producers(smt: &syn::File) -> Result<()> {
+fn producers(smt: &syn::File, names: &[&str]) -> Result<()> {
     struct Uses<'a>(&'a str, usize);
     impl<'ast> Visit<'ast> for Uses<'_> {
         fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
@@ -631,7 +712,7 @@ fn producers(smt: &syn::File) -> Result<()> {
             .all(|item| !matches!(item, Item::Mod(m) if m.content.is_none() && !is_test(&m.attrs))),
         "deadline producer modules",
     )?;
-    for name in ["dynamic_identity_within", "prove_queries_within"] {
+    for &name in names {
         let private = smt.items.iter().filter(|item| {
             matches!(item, Item::Fn(f) if f.sig.ident == name
                 && matches!(f.vis, syn::Visibility::Inherited))
@@ -772,9 +853,9 @@ fn guards() -> Result<()> {
         found.visit_file(&syn::parse_file(&fs::read_to_string(file)?)?);
     }
     check(found.error.is_none(), found.error.as_deref().unwrap_or(""))?;
-    // the three settling wrappers in smt.rs at least
+    // the three settling wrappers in smt.rs and the backend wrapper at least
     check(
-        found.locals >= 3 && found.paths == found.locals,
+        found.locals >= 4 && found.paths == found.locals,
         "deadline guards",
     )
 }

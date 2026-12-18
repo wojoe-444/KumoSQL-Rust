@@ -580,6 +580,11 @@ fn order_by_allows(
     targets: &[(String, Expr, &'static str)],
     env: &Env,
 ) -> Result<(), String> {
+    if let Some(reference) = unresolved_target(order, s, targets, env) {
+        return Err(format!(
+            "{reference} may read a dependent column but does not name it as alias.column, so it cannot be rewritten"
+        ));
+    }
     let names: BTreeSet<&String> = targets.iter().map(|(el, _, _)| el).collect();
     for o in order {
         let mut mentioned = false;
@@ -615,6 +620,65 @@ fn order_by_allows(
         }
     }
     Ok(())
+}
+
+fn unresolved_target(
+    order: &[OrderByExpr],
+    s: &Select,
+    targets: &[(String, Expr, &'static str)],
+    env: &Env,
+) -> Option<String> {
+    fn scan(e: &Expr, columns: &BTreeSet<String>, env: &Env, found: &mut Option<String>) {
+        match e {
+            Expr::Function(f) if is_aggregate_call(f) => {}
+            Expr::Identifier(_) | Expr::CompoundIdentifier(_) => {
+                let parts: Vec<String> = match e {
+                    Expr::Identifier(i) => vec![i.value.to_lowercase()],
+                    Expr::CompoundIdentifier(p) => {
+                        p.iter().map(|i| i.value.to_lowercase()).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                if env.element(e).is_none() && parts.iter().any(|p| columns.contains(p)) {
+                    found.get_or_insert_with(|| parts.join("."));
+                }
+            }
+            other => {
+                for child in crate::util::children(other) {
+                    scan(child, columns, env, found);
+                }
+            }
+        }
+    }
+    let columns: BTreeSet<String> = targets
+        .iter()
+        .filter_map(|(el, _, _)| el.split_once('.').map(|(_, c)| c.to_string()))
+        .collect();
+    let outputs: BTreeSet<String> = s
+        .projection
+        .iter()
+        .filter_map(|i| match i {
+            SelectItem::Expr { expr, alias } => alias.clone().or_else(|| column_name(expr)),
+            _ => None,
+        })
+        .map(|n| n.value.to_lowercase())
+        .collect();
+    let mut found = None;
+    for item in &s.projection {
+        if let SelectItem::Expr { expr, .. } = item {
+            scan(expr, &columns, env, &mut found);
+        }
+    }
+    if let Some(h) = &s.having {
+        scan(h, &columns, env, &mut found);
+    }
+    for o in order {
+        match o.expr.unnested() {
+            Expr::Identifier(id) if outputs.contains(&id.value.to_lowercase()) => {}
+            e => scan(e, &columns, env, &mut found),
+        }
+    }
+    found
 }
 
 fn apply_targets(s: &mut Select, targets: &[(String, Expr, &'static str)], env: &Env) {
@@ -689,8 +753,14 @@ impl Env {
         self.tables[idx].as_ref()?.base_type_of(column)
     }
 
+    fn declared(&self, element: &str) -> Option<String> {
+        let (alias, column) = element.split_once('.')?;
+        let idx = self.aliases.iter().position(|a| a == alias)?;
+        self.tables[idx].as_ref()?.type_of(column).map(str::to_string)
+    }
+
     fn comparison(&self, element: &str) -> KeyComparison {
-        key_comparison(element, self.type_of(element).as_deref())
+        key_comparison(element, self.declared(element).as_deref())
     }
 
     fn exact_comparison(&self, elements: &[String]) -> Result<Vec<String>, String> {
@@ -944,13 +1014,14 @@ impl Ctx<'_> {
 
     fn representative(&mut self, env: &Env, element: &str) -> Result<&'static str, String> {
         let ty = env.type_of(element);
-        if ty.as_deref() == Some("FLOAT64") {
-            return Err(format!(
-                "{element} is FLOAT64: values that group together (0.0 and -0.0) can still be told apart"
-            ));
-        }
-        if ty.is_none() {
-            self.assumptions.push(UNKNOWN_DEPENDENT.to_string());
+        match env.comparison(element) {
+            KeyComparison::Inexact => {
+                return Err(format!(
+                    "{element} is FLOAT64, INTERVAL or collated: values that group together (0.0 and -0.0, 'A' and 'a') can still be told apart"
+                ))
+            }
+            KeyComparison::Assumed(_) => self.assumptions.push(UNKNOWN_DEPENDENT.to_string()),
+            KeyComparison::Exact(_) => {}
         }
         let orderable = ty.as_deref().is_some_and(|t| ORDERABLE.contains(&t));
         __slot_arms
@@ -1319,13 +1390,15 @@ impl Ctx<'_> {
             if __slot_canonical_closed {
                 return;
             }
-            // as for a dependent leaving a GROUP BY: 0.0 and -0.0 compare equal but differ
-            let ty = env.type_of(&el);
-            if ty.as_deref() == Some("FLOAT64") {
-                return;
-            }
+            // as for a dependent leaving a GROUP BY: 0.0 and -0.0 ('A' and 'a' under und:ci)
+            // compare equal but differ
+            let assumed = match env.comparison(&el) {
+                KeyComparison::Inexact => return,
+                KeyComparison::Assumed(_) => true,
+                KeyComparison::Exact(_) => false,
+            };
             if name != "MAX" {
-                untyped |= ty.is_none();
+                untyped |= assumed;
                 notes.push((el.clone(), closure.explain(std::slice::from_ref(&el))));
                 func.name = ObjectName::new(["MAX"]);
             }
@@ -1370,6 +1443,7 @@ inductive Comparison
   | exact (premise : String)
   | assumed (premise : String)
   | inexact
+  deriving DecidableEq
 
 /-- `Env::exact_comparison`: the premises under which every element groups by
     value, or none. -/
@@ -1390,10 +1464,10 @@ inductive Mode
 def orderable : List String :=
   [{orderable}]
 
-/-- `Ctx::representative`: the aggregate that reads a dependent of declared
-    type `ty` from its group, or none. -/
-def representative (mode : Mode) (ty : Option String) : Option String :=
-  if ty == some "FLOAT64" then none else
+/-- `Ctx::representative`: the aggregate that reads a dependent of
+    comparison `c` and declared base type `ty` from its group, or none. -/
+def representative (mode : Mode) (c : Comparison) (ty : Option String) : Option String :=
+  if c = .inexact then none else
   let ordered := ty.any orderable.contains
 {arms}
   none
@@ -1593,13 +1667,13 @@ def canonical (cmp : String → Comparison) (sh : Shape) (group : Option (List S
 /-- The visitor of `canonical_aggregates`: the element and premises of a call
     it writes as MAX. -/
 def canonicalCall (cl : List String → String → Bool) (explain : List String → List String → List String)
-    (ty : String → Option String) (group : List String) (c : Call) : Option (String × List String) :=
+    (cmp : String → Comparison) (group : List String) (c : Call) : Option (String × List String) :=
   if {canonical_name} then none else
   match c.arg with
   | none => none
   | some el =>
     if {canonical_closed} then none else
-    if ty el == some "FLOAT64" then none else
+    if cmp el = .inexact then none else
     if c.name != "MAX" then some (el, explain group [el]) else none
 
 end RustFdRewrite

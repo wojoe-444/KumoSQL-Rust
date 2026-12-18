@@ -722,6 +722,57 @@ fn rewrites_are_equal_to_the_original_on_a_join_to_a_unique_key() {
     assert!(checked > 50);
 }
 
+#[test]
+fn a_dependent_read_without_its_qualifier_keeps_the_group_by() {
+    // With a join, `name` is c.name, but only `c.name` resolves to the column the rewrite
+    // replaces: dropping c.name from GROUP BY left `UPPER(name)` or `ORDER BY name` reading a
+    // column that is neither grouped nor aggregated, which BigQuery rejects.
+    let schema = ProverSchema::new()
+        .with_table(
+            "o",
+            TableSchema::new(["cid", "amount"]).with_types([("cid", "INT64")]),
+        )
+        .with_table(
+            "c",
+            TableSchema::new(["id", "name"])
+                .with_types([("id", "INT64"), ("name", "STRING")])
+                .with_unique_key(["id"])
+                .with_not_null(["id"]),
+        )
+        .with_table(
+            "t",
+            TableSchema::new(["a", "b"])
+                .with_types([("a", "INT64")])
+                .with_functional_dependency(FunctionalDependency::new(["a"], ["b"])),
+        );
+    for sql in [
+        "SELECT o.cid, name, SUM(o.amount) AS total FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name",
+        "SELECT o.cid, UPPER(name) AS u FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name",
+        "SELECT o.cid, c.name AS n FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name ORDER BY name",
+        "SELECT o.cid, COUNT(*) AS k FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name HAVING MAX(o.amount) > LENGTH(name)",
+        // a path through the dependent: b.f reads b
+        "SELECT a, b.f AS f FROM t GROUP BY a, b",
+        "SELECT a, t.b.f AS f FROM t GROUP BY a, b",
+    ] {
+        let s = simplify_sql(sql, &schema, &executable()).unwrap();
+        assert!(!s.changed(), "{sql} became {}", s.sql());
+        assert!(
+            s.declined.iter().any(|d| d.reason.contains("cannot be rewritten")),
+            "{sql}: {:?}",
+            s.declined
+        );
+    }
+    // qualified or aggregated, the dependent is still rewritten
+    let sql = "SELECT o.cid, UPPER(c.name) AS u, MAX(name) AS m FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name";
+    let s = simplify_sql(sql, &schema, &executable()).unwrap();
+    assert_eq!(
+        s.sql(),
+        "SELECT o.cid, UPPER(MAX(c.name)) AS u, MAX(name) AS m FROM o JOIN c ON o.cid = c.id GROUP BY o.cid",
+        "{:?}",
+        s.declined
+    );
+}
+
 fn small_orders() -> Vec<Vec<(i64, i64)>> {
     let one = [(1, 5), (2, 7), (-1, 3), (3, 1)];
     let mut out = vec![vec![]];
@@ -873,6 +924,86 @@ fn min_and_max_of_a_determined_column_need_a_grouping_that_compares_exactly() {
             }
         }
     }
+}
+
+#[test]
+fn a_dependent_or_key_that_compares_inexactly_proves_and_rewrites_nothing() {
+    // a -> x makes the rows of a group agree on x as GROUP BY compares it, which under und:ci
+    // (or for INTERVAL, FLOAT64) leaves 'A' and 'a' apart: MIN(x) is 'A', MAX(x) is 'a', and
+    // MAX(x) is no longer the x the row showed.
+    let inexact = [
+        "STRING COLLATE 'und:ci'",
+        "STRING(10) COLLATE 'und:ci'",
+        "INTERVAL",
+        "FLOAT64",
+    ];
+    for ty in inexact.iter().copied().chain(["STRING", "INT64"]) {
+        let exact = !inexact.contains(&ty);
+        let schema = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["a", "x"])
+                .with_types([("a", "INT64"), ("x", ty)])
+                .with_functional_dependency(FunctionalDependency::new(["a"], ["x"])),
+        );
+        let opts = SmtOptions {
+            schema: Some(&schema),
+            ..SmtOptions::default()
+        };
+        for (l, r) in [
+            (
+                "SELECT a, MIN(x) AS x FROM t GROUP BY a",
+                "SELECT a, MAX(x) AS x FROM t GROUP BY a",
+            ),
+            (
+                "SELECT a, ANY_VALUE(x) AS x FROM t GROUP BY a",
+                "SELECT a, MAX(x) AS x FROM t GROUP BY a",
+            ),
+        ] {
+            let r = prove_equivalent_smt(l, r, &opts);
+            assert_eq!(r.proven(), exact, "{ty}: {l}: {r:?}");
+        }
+        let sql = "SELECT a, x, COUNT(*) AS n FROM t GROUP BY a, x";
+        let s = simplify_sql(sql, &schema, &SimplifyOptions::default()).unwrap();
+        assert_eq!(s.changed(), exact, "{ty}: {}", s.sql());
+        for sql in [
+            "SELECT x, ROW_NUMBER() OVER (ORDER BY a) AS rn FROM t",
+            "SELECT a, ANY_VALUE(x) AS x FROM t GROUP BY a",
+        ] {
+            let r = check_tie_determinism_with(sql, &schema.tie_facts());
+            assert_eq!(r.deterministic(), exact, "{ty}: {sql}: {r:?}");
+        }
+    }
+    // a -> k with k a key: the rows of a group agree on k only as GROUP BY compares it, and two
+    // rows whose keys 'A' and 'a' compare equal are still two rows.
+    for ty in inexact.iter().copied().chain(["STRING", "INT64"]) {
+        let exact = !inexact.contains(&ty);
+        let schema = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["a", "k", "x"])
+                .with_types([("a", "INT64"), ("k", ty), ("x", "INT64")])
+                .with_unique_key(["k"])
+                .with_functional_dependency(FunctionalDependency::new(["a"], ["k"])),
+        );
+        for sql in [
+            "SELECT a, COUNT(*) AS n FROM t GROUP BY a, k, x",
+            "SELECT a, x, COUNT(*) AS n FROM t GROUP BY a, x",
+            "SELECT DISTINCT a, x FROM t",
+        ] {
+            let s = simplify_sql(sql, &schema, &SimplifyOptions::default()).unwrap();
+            assert_eq!(s.changed(), exact, "{ty}: {sql} became {}", s.sql());
+        }
+    }
+    // A determinant whose type has a parameter keeps its collation: GROUP BY k puts 'A' and 'a'
+    // in one group although k -> x.
+    let schema = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(["k", "x"])
+            .with_types([("k", "STRING(10) COLLATE 'und:ci'"), ("x", "INT64")])
+            .with_functional_dependency(FunctionalDependency::new(["k"], ["x"])),
+    );
+    let sql = "SELECT k, x, COUNT(*) AS n FROM t GROUP BY k, x";
+    let s = simplify_sql(sql, &schema, &SimplifyOptions::default()).unwrap();
+    assert!(!s.changed(), "{}", s.sql());
 }
 
 #[test]
