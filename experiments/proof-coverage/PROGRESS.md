@@ -10,8 +10,9 @@ The [rule audit](../../docs/prover-rule-audit.md) contributes 73 semantic rules 
 The rewrite registries contribute 17 transformations with open obligations.
 
 Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 2 exact, 38 partial, 0 absent. A model theorem is not an implementation proof.
+Rules with Lean theorems: 73/73 semantic rules cite theorems that state the rule, with negative controls for dropped conditions. Historical review items need none.
 
-Of 250 Lean source files, 133 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 257 Lean source files, 132 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 10,073 functions, 466 have individual links and 9,607 have only a family obligation. Of 18,236 dispatch labels, 650 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
@@ -86,6 +87,88 @@ Each site inherits its family obligation. Focused sites also link to more specif
 ## Open obligations and trust boundaries
 
 Model results are universal only within the stated models. Replay is finite. Certificate controls refer to independent rechecking of individual claims. Translated entries have a checked Lean projection with a trusted translator. No compiled Rust correspondence is claimed. See [obligations.json](obligations.json) for Rust entry points and prerequisite edges.
+
+## Semantic rule models
+
+Each semantic rule of the [rule audit](../../docs/prover-rule-audit.md) and the Lean theorems that model it. The models are trusted translations of the Rust rule.
+
+| Rule | Obligation | Model theorems |
+| --- | --- | --- |
+| R-GATE-01 | proof.identity | `IdentityProof.dynamic_iff`, `IdentityProof.route_iff`, `IdentityProof.observations` |
+| R-GATE-02 | proof.input | `GateRuleProof.single_iff`, `GateRuleProof.script_counterexample` |
+| R-GATE-03 | proof.input | `GateRuleProof.reorder_one`, `GateRuleProof.positional_counterexample`, `GateRuleProof.rename_lookup`, `GateRuleProof.reserved_counterexample` |
+| R-ARRAY-01 | proof.canonical | `ArrayRuleProof.membership_filter`, `ArrayRuleProof.in_literals`, `ArrayRuleProof.expand_count`, `ArrayRuleProof.expand_offsets`, `ArrayRuleProof.not_counterexample`, `ArrayRuleProof.projection_counterexample`, `ArrayRuleProof.join_counterexample` |
+| R-GATE-04 | proof.input | `VolatilityProof.clear_iff`, `InputProof.accepted_calls` |
+| R-GATE-05 | proof.input | `Disclosure.context_disclosed`, `Disclosure.contextual_iff` |
+| R-GATE-06 | proof.input | `Disclosure.routine_disclosed`, `Disclosure.routine_iff` |
+| R-GATE-07 | proof.input | `InputProof.accepted_deterministic`, `TieProof.admitted` |
+| R-GATE-08 | proof.input | `VolatilityProof.clear_iff`, `TieProof.judge_sound` |
+| R-GATE-09 | proof.input | `VolatilityProof.clear_iff`, `InputProof.accepted_iff`, `TieProof.tie_counterexample` |
+| R-GATE-10 | proof.input | `InputProof.label_accepted`, `InputProof.arity_refuted` |
+| R-GATE-11 | proof.input | `GateRuleProof.ordered_equal`, `GateRuleProof.tie_counterexample`, `GateRuleProof.unordered_counterexample` |
+| R-GATE-12 | proof.deadline | `DeadlineProof.expired_result`, `DeadlineProof.settled_iff` |
+| R-RES-01 | proof.resolve | `ResolveProof.inline_eval`, `ResolveProof.subst_eval`, `ResolveProof.shadow_counterexample` |
+| R-RES-02 | proof.resolve | `ResolveProof.fresh_preserves`, `ResolveProof.shared_alias` |
+| R-RES-03 | proof.resolve | `ResolveProof.lookup_sound`, `ResolveProof.unknown_unresolved` |
+| R-RES-04 | proof.resolve | `ResolveRuleProof.using_merged`, `ResolveRuleProof.right_owner_counterexample`, `ResolveRuleProof.lossy_counterexample`, `ResolveRuleProof.owner_counterexample` |
+| R-RES-05 | proof.resolve | `ResolveRuleProof.star_declared`, `ResolveRuleProof.extra_column_counterexample`, `ResolveRuleProof.join_star_counterexample` |
+| R-RES-06 | proof.resolve | `ResolveRuleProof.ordinal_sound`, `ResolveRuleProof.ordinal_star_counterexample`, `ResolveRuleProof.alias_unique`, `ResolveRuleProof.same_column`, `ResolveRuleProof.alias_column_counterexample` |
+| R-RES-07 | proof.resolve | `SchemaProof.resolution`, `Qualified.found_iff`, `Qualified.ambiguous_iff` |
+| R-EXPR-01 | proof.canonical | `ExprRuleProof.if_case`, `ExprRuleProof.simple_case`, `ExprRuleProof.ifnull_coalesce`, `ExprRuleProof.simple_case_null_counterexample` |
+| R-EXPR-02 | proof.canonical | `ExprRuleProof.coalesce_drop`, `ExprRuleProof.coalesce_stop`, `ExprRuleProof.prune_int`, `ExprRuleProof.prune_type_counterexample` |
+| R-EXPR-03 | proof.canonical | `ExprRuleProof.between_range`, `ExprRuleProof.in_items`, `ExprRuleProof.in_one`, `ExprRuleProof.between_domain_counterexample` |
+| R-EXPR-04 | proof.canonical | `ExprRuleProof.not_andAll`, `ExprRuleProof.not_orAll`, `ExprRuleProof.not_equality`, `ExprRuleProof.not_ordered`, `ExprRuleProof.nan_counterexample` |
+| R-EXPR-05 | proof.canonical | `ExprRuleProof.norm_and`, `ExprRuleProof.norm_or`, `ExprRuleProof.error_order_counterexample` |
+| R-EXPR-06 | proof.canonical | `ExprRuleProof.orient`, `ExprRuleProof.null_comparison`, `ExprRuleProof.fold_comparison`, `ExprRuleProof.null_error_counterexample` |
+| R-EXPR-07 | proof.canonical | `ExprRuleProof.fold_sound`, `ExprRuleProof.wrap_counterexample` |
+| R-EXPR-08 | proof.exact | `ExactArithmetic.sound`, `ExactArithmetic.projection` |
+| R-EXPR-09 | proof.canonical | `ExprRuleProof.offsets`, `ExprRuleProof.offsets_sign_counterexample` |
+| R-EXPR-10 | proof.canonical | `ExprRuleProof.drop_not_null`, `ExprRuleProof.comparison_rejects`, `ExprRuleProof.projection_counterexample` |
+| R-EXPR-11 | proof.canonical | `CanonicalProof.propagate`, `CanonicalProof.coarse_equality_counterexample` |
+| R-EXPR-12 | proof.canonical | `ExprRuleProof.count_literal`, `ExprRuleProof.count_not_null`, `ExprRuleProof.count_padded_counterexample` |
+| R-EXPR-13 | proof.canonical | `CanonicalProof.order_dropped`, `CanonicalProof.order_limit_counterexample` |
+| R-REL-01 | proof.canonical | `JoinRuleProof.left_to_inner`, `JoinRuleProof.truth_sound`, `JoinRuleProof.rejects_null_row`, `JoinRuleProof.is_null_counterexample`, `JoinRuleProof.nonstrict_counterexample` |
+| R-REL-02 | proof.canonical | `ForeignKeyProof.left_to_inner` |
+| R-REL-03 | proof.canonical | `JoinRuleProof.remove_left`, `JoinRuleProof.remove_inner`, `JoinRuleProof.coercion_counterexample`, `JoinRuleProof.duplicate_key_counterexample`, `JoinRuleProof.missing_parent_counterexample` |
+| R-REL-04 | proof.canonical | `CanonicalProof.inner_flatten` |
+| R-REL-05 | proof.canonical | `RelRewriteProof.merge`, `RelRewriteProof.merge_query`, `RelRewriteProof.merge_distinct_counterexample`, `RelRewriteProof.merge_limit_counterexample`, `RelRewriteProof.merge_window_counterexample` |
+| R-REL-06 | proof.canonical | `RelRewriteProof.right_merge`, `RelRewriteProof.fill_read`, `RelRewriteProof.preserved_merge`, `RelRewriteProof.computed_column_counterexample`, `RelRewriteProof.right_filter_in_where_counterexample` |
+| R-REL-07 | proof.canonical | `RelRewriteProof.limited_projection`, `RelRewriteProof.limited_filter_counterexample`, `RelRewriteProof.limited_distinct_counterexample`, `RelRewriteProof.limited_output_name_counterexample` |
+| R-REL-08 | proof.canonical | `RelRewriteProof.identity`, `RelRewriteProof.identity_duplicate_counterexample`, `RelRewriteProof.identity_order_counterexample` |
+| R-REL-09 | proof.canonical | `RelRewriteProof.exists_select_one`, `RelRewriteProof.exists_aggregate_counterexample`, `RelRewriteProof.provably_empty`, `RelRewriteProof.exists_empty`, `RelRewriteProof.in_empty`, `RelRewriteProof.in_error_counterexample` |
+| R-REL-10 | proof.canonical | `CanonicalProof.aggregates_over_nothing`, `RelRewriteProof.grand_total_counterexample` |
+| R-REL-11 | proof.canonical | `CanonicalProof.group_is_distinct`, `SetRuleProof.distinct_over_groups`, `SetRuleProof.one_row_distinct`, `SetRuleProof.uncovered_counterexample`, `SetRuleProof.grouped_aggregate_counterexample` |
+| R-REL-12 | proof.canonical | `CanonicalProof.distinct_by_key`, `CanonicalProof.distinct_counterexample`, `FdRewriteProof.distinct_by_closure`, `SetRuleProof.collated_key_counterexample` |
+| R-REL-13 | proof.canonical | `SetRuleProof.sort_unionAll`, `SetRuleProof.sort_unionD`, `SetRuleProof.sort_interAll`, `SetRuleProof.sort_interD`, `SetRuleProof.flatten_unionAll`, `SetRuleProof.flatten_unionD`, `SetRuleProof.flatten_interAll`, `SetRuleProof.flatten_interD`, `SetRuleProof.dedup_unionD`, `SetRuleProof.dedup_interD`, `SetRuleProof.single_unionD`, `SetRuleProof.sort_names`, `SetRuleProof.unionAll_dup_counterexample`, `SetRuleProof.mixed_union_counterexample`, `SetRuleProof.mixed_intersect_counterexample`, `SetRuleProof.except_counterexample`, `SetRuleProof.names_counterexample` |
+| R-REL-14 | proof.canonical | `JoinRuleProof.semi_join`, `JoinRuleProof.exists_groups`, `JoinRuleProof.semi_duplicate_counterexample` |
+| R-REL-15 | proof.canonical | `JoinRuleProof.anti_join`, `JoinRuleProof.anti_nullable_counterexample`, `JoinRuleProof.representative_counterexample` |
+| R-REL-16 | proof.canonical | `CanonicalProof.union_count`, `SetRuleProof.pull_up`, `SetRuleProof.pull_up_groups`, `SetRuleProof.count_pull_up`, `SetRuleProof.min_pull_up`, `SetRuleProof.max_pull_up`, `SetRuleProof.global_counterexample`, `SetRuleProof.count_distinct_counterexample`, `SetRuleProof.key_aggregate_counterexample` |
+| R-REL-17 | proof.canonical | `RelRewriteProof.prune_union`, `RelRewriteProof.prune_branch`, `RelRewriteProof.grand_total_prune_counterexample`, `RelRewriteProof.group_all_prune_counterexample`, `RelRewriteProof.failing_prune_counterexample`, `RelRewriteProof.union_distinct_prune_counterexample` |
+| R-LOGIC-01 | proof.predicates | `VerdictProof.filter_step`, `BoolCertificate.unsatisfiable` |
+| R-LOGIC-02 | proof.predicates | `SolverRuleProof.implies_sound`, `SolverRuleProof.never_true_sound`, `SolverRuleProof.disjoint_sound`, `SolverRuleProof.equivalent_3vl_sound`, `SolverRuleProof.filter_not_3vl`, `SolverRuleProof.facts_counterexample` |
+| R-LOGIC-03 | proof.predicates | `FactsProof.usable_sound`, `FactsProof.preserved_fact`, `FactsProof.supplied_fact` |
+| R-LOGIC-04 | proof.predicates | `SolverRuleProof.compare_sound`, `SolverRuleProof.const_value_order`, `SolverRuleProof.sort_counterexample`, `SolverRuleProof.rank_counterexample`, `SolverRuleProof.collation_counterexample` |
+| R-LOGIC-05 | proof.predicates | `VerdictProof.aligned_slots` |
+| R-SEARCH-01 | proof.search | `SearchProof.found_sound`, `SearchProof.refutes` |
+| R-SEARCH-02 | proof.search | `SolverRuleProof.not_null_check`, `SolverRuleProof.unique_check`, `SolverRuleProof.fk_check`, `SolverRuleProof.null_key_counterexample`, `SolverRuleProof.fk_null_counterexample` |
+| R-SEARCH-03 | proof.search | `SearchProof.conditional_sound`, `SearchProof.minimized` |
+| R-SEARCH-04 | proof.search | `SearchProof.oracle_no_proof` |
+| R-TIE-01 | proof.ties | `TieProof.judge_sound`, `TieProof.output_key_input`, `TieProof.removal_breaks_key` |
+| R-TIE-02 | proof.ties | `TieProof.judge_sound`, `TieProof.admitted` |
+| R-TIE-03 | proof.ties | `Disclosure.order_iff`, `TieProof.harmless_site` |
+| R-TIE-04 | proof.ties | `TieProof.premises_iff`, `InputProof.tie_refused` |
+| R-MOD-01 | containment.rules | `ContainmentRules.sound` |
+| R-MOD-02 | proof.difference | `DifferenceProof.surface_sound` |
+| R-MOD-03 | proof.closed | `ClosedProof.prove_iff` |
+| R-MOD-04 | proof.lift | `LiftProof.lift_eval`, `LiftProof.verified_eval`, `LiftProof.hidden_counterexample` |
+| R-BACK-01 | proof.backend | `ExternalBackends.sqlsolver_only` |
+| R-BACK-02 | proof.backend | `ExternalBackends.auto_route` |
+| R-BACK-03 | proof.backend | `Z3Encoding.z3_sound` |
+| R-DOWN-01 | proof.consumer | `ConsumerProof.facts_partition` |
+| R-DOWN-02 | proof.consumer | `ConsumerProof.mcp_scope` |
+| R-DOWN-03 | proof.consumer | `ConsumerProof.reuse_scope` |
+
+## Obligation details
 
 ### proof.deadline
 
