@@ -2561,7 +2561,7 @@
         "prover/z3:prove_equivalent_z3"
       ],
       "rule": "Every successful external or fallback route preserves the requested equivalence mode and premises.",
-      "trust": "Fragment admission, translation, solver semantics and result parsing remain trusted. The models cover backend routing, SQLSolver control logic, flat-name injectivity, the untyped-as-INT transfer for an equality/null fragment, and the Z3 encoding of a simplified INT64 fragment with its decision rule; the solvers' answers are premises. The Z3 models assume that equal FROM table lists give the same row combinations, which Rust checks by name (tables_matter is the control). A FROM name whose first part is another range of the query is a correlated path (implicit UNNEST) in BigQuery, not a table; Z3 proved such pairs until external_input_refusal began refusing them for both external backends (external_backends_refuse_paths_through_a_range). The SQLSolver controls assume that SQLSolver answers EQ to any pair it cannot read and reads the always-empty wrapper exactly when it reads the query.",
+      "trust": "Fragment admission, translation, solver semantics and result parsing remain trusted. The models cover backend routing, SQLSolver control logic, flat-name injectivity, the untyped-as-INT transfer for an equality/null fragment, the integer reading that is exact for INT64 and wrong for fractional values, which is why translate_query refuses FLOAT64, NUMERIC and BIGNUMERIC values (int_open_unit, fraction_gap), and the Z3 encoding of a simplified INT64 fragment with its decision rule; the solvers' answers are premises. The Z3 models assume that equal FROM table lists give the same row combinations, which Rust checks by name (tables_matter is the control). A FROM name whose first part is another range of the query is a correlated path (implicit UNNEST) in BigQuery, not a table; Z3 proved such pairs until external_input_refusal began refusing them for both external backends (external_backends_refuse_paths_through_a_range). The SQLSolver controls assume that SQLSolver answers EQ to any pair it cannot read and reads the always-empty wrapper exactly when it reads the query.",
       "requires": [
         "proof.input",
         "proof.resolve"
@@ -2576,6 +2576,8 @@
         "ExternalBackends.flat_injective",
         "ExternalBackends.int_transfer",
         "ExternalBackends.nan_breaks",
+        "ExternalBackends.int_open_unit",
+        "ExternalBackends.fraction_gap",
         "Z3Encoding.int_faithful",
         "Z3Encoding.bool_faithful",
         "Z3Encoding.same_results",

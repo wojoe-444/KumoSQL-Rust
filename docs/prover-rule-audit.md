@@ -191,7 +191,7 @@ only an all-NULL tuple. No verdict or certificate rule relies on these nodes.
 
 | ID | Rule | File and symbol | Prerequisites | Assumptions recorded | Refusal | Test | Gaps |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| R-BACK-01 | SQLSolver proves bag equivalence | `sqlsolver.rs:prove_equivalent_sqlsolver`, `translate_query` | caller runs the JAR; schema covers every table; no volatile, `LIMIT`, window, array | `SQLSOLVER_ASSUMPTIONS` (three) | `NEQ`, controls equal, translation refusal: all `Unknown` | `sqlsolver.rs` unit tests (`LIMIT` and volatile refusals) | `[nan][collation][errors]` "columns without a type are treated as INT" is a modeling assumption; no NaN or collation line; `ignore_row_order` and `compare_names` are not inputs (F-10). |
+| R-BACK-01 | SQLSolver proves bag equivalence | `sqlsolver.rs:prove_equivalent_sqlsolver`, `translate_query` | caller runs the JAR; schema covers every table; no volatile, `LIMIT`, window, array; no `FLOAT64`, `NUMERIC` or `BIGNUMERIC` value (literal, cast, `FLOAT64`-valued function or column read by name), which SQLSolver's integer arithmetic would read without fractions (`sqlsolver.rs::fractional_values_are_refused`) | `SQLSOLVER_ASSUMPTIONS` (three) | `NEQ`, controls equal, translation refusal: all `Unknown` | `sqlsolver.rs` unit tests (`LIMIT`, volatile and fractional refusals; `a_fractional_pair_never_reaches_sqlsolver`) | `[nan][collation][errors]` "columns without a type are treated as INT" is a modeling assumption; no NaN or collation line; `ignore_row_order` and `compare_names` are not inputs (F-10). |
 | R-BACK-02 | `Backend::Auto` runs the native prover first with `conditional: false`, then SQLSolver | `sqlsolver.rs:prove_equivalent_with_backend` | schema present for SQLSolver | per stage | refuted pairs are not sent on | `sqlsolver.rs` unit tests | none |
 | R-BACK-03 | Z3 proves a narrow single-`SELECT` fragment | `z3.rs:prove_equivalent_z3` | `UNSAT` on every difference, `SAT` on the row domain, `UNSAT` on a control | `Z3_ASSUMPTION_*` constants | `sat`, `unknown`, timeout, error: `Unknown` | `z3_backend.rs` (fifteen tests; real-Z3 ones skip without `z3`) | `[collation]` `Z3_ASSUMPTION_STRINGS` says "no column carries a COLLATE" but the schema cannot say it (F-10). |
 
@@ -337,7 +337,7 @@ Ranked by risk removed per unit of change. Owners are suggestions from the #90 d
 | G-10 | Table identity | `schema.rs` test pins ambiguous suffixes only. No test for longer query names, project qualification or case. |
 | G-11 | `ProveOptions` against `SmtOptions` | No test that `ProveOptions` cannot reach `exact_arithmetic`. |
 | G-12 | `prove_parsed` clearing assumptions for conditional proofs | Not asserted. |
-| G-13 | SQLSolver and Z3 with a schema whose column carries a collation or `FLOAT64` | Refused or INT-typed; no test. |
+| G-13 | SQLSolver and Z3 with a schema whose column carries a collation or `FLOAT64` | Z3 reads such a column as opaque. SQLSolver passed a `FLOAT64` column as `DOUBLE` and a decimal literal as Calcite's exact `DECIMAL` until `translate_query` refused fractional values (`fractional_values_are_refused`); a collated `STRING` column is still read as `VARCHAR`. |
 | G-14 | `lift_subqueries` verification by the same canonicalizer | Failure of the check is not tested with a canonicalizer-sensitive case. |
 
 ## 10. Resolution inventory for #99

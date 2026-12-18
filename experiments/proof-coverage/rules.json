@@ -818,7 +818,9 @@
       "prover/sqlsolver:translate_query"
     ],
     "model": [
-      "ExternalBackends.sqlsolver_only"
+      "ExternalBackends.sqlsolver_only",
+      "ExternalBackends.int_open_unit",
+      "ExternalBackends.fraction_gap"
     ]
   },
   "R-BACK-02": {
