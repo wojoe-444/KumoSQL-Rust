@@ -1,0 +1,576 @@
+//! Premises that a statement-by-statement proof needs beyond the inner query proofs.
+//!
+//! [`crate::equivalence::prove_statements`] proves scripts statement by statement. The inner
+//! query proofs certify equal result bags on databases that meet the declared facts. Composing
+//! them into statement and script equivalence also needs:
+//!
+//! * the written object's columns to agree: `CREATE TABLE ... AS`, `CREATE VIEW ... AS` and
+//!   `INSERT ... SELECT` store the query's output column types (and, except for `INSERT`, names),
+//!   which a bag proof does not certify ([`columns_agree`]). Type inference over the declared
+//!   column types needs the `types` feature; without it, columns that the structural rules do not
+//!   cover are not shown to agree and the pair is Unknown;
+//! * identical statements the prover does not read to be deterministic
+//!   ([`statement_nondeterminism`]);
+//! * the declared facts a later statement's proof uses to still hold after the earlier statements
+//!   of the script ([`Writes`] and [`restrict`]): facts of a relation an earlier statement writes
+//!   are not used;
+//! * a stored view's definitions to agree on every later database, not just on databases that
+//!   meet the declared facts: view queries are proven with no declared facts.
+//!
+//! See `experiments/sql-foundations/behavior/ScriptChecks.lean` for the model of these checks.
+
+use std::collections::BTreeSet;
+
+use kumosql_sql::ast::*;
+
+use crate::canonical::ROUTINE_ASSUMPTION;
+use crate::schema::{ProverSchema, TableSchema};
+
+/// The relations a statement may write, by base name (lower-cased).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Writes {
+    /// Relations whose rows may change; their columns and types stay.
+    pub rows: BTreeSet<String>,
+    /// Relations that may be created, replaced, altered or dropped.
+    pub schema: BTreeSet<String>,
+    /// The statement may write any relation (a procedure call, dynamic SQL, a statement the
+    /// parser does not model).
+    pub all: bool,
+}
+
+impl Writes {
+    pub fn is_empty(&self) -> bool {
+        !self.all && self.rows.is_empty() && self.schema.is_empty()
+    }
+
+    pub fn extend(&mut self, other: Writes) {
+        self.all |= other.all;
+        self.rows.extend(other.rows);
+        self.schema.extend(other.schema);
+    }
+
+    fn rows(name: &ObjectName) -> Self {
+        Writes {
+            rows: BTreeSet::from([base(name)]),
+            ..Writes::default()
+        }
+    }
+
+    fn schema(name: &ObjectName) -> Self {
+        Writes {
+            schema: BTreeSet::from([base(name)]),
+            ..Writes::default()
+        }
+    }
+
+    fn all() -> Self {
+        Writes {
+            all: true,
+            ..Writes::default()
+        }
+    }
+
+    /// The relations written, for diagnostics.
+    pub fn names(&self) -> Vec<String> {
+        if self.all {
+            return vec!["any relation".to_string()];
+        }
+        self.rows.union(&self.schema).cloned().collect()
+    }
+}
+
+fn base(name: &ObjectName) -> String {
+    name.base_name().to_lowercase()
+}
+
+/// The base name of a schema key (`p.d.t` -> `t`), lower-cased.
+fn base_of_key(key: &str) -> String {
+    key.rsplit('.').next().unwrap_or(key).to_lowercase()
+}
+
+fn written_in(statements: &[Statement]) -> Writes {
+    let mut out = Writes::default();
+    for s in statements {
+        out.extend(written(s));
+    }
+    out
+}
+
+/// What a statement may write when it runs (an over-approximation).
+pub(crate) fn written(statement: &Statement) -> Writes {
+    match statement {
+        Statement::Query(_)
+        | Statement::CreateFunction(_)
+        | Statement::CreateTableFunction(_)
+        | Statement::CreateProcedure(_)
+        | Statement::CreateSchema(_)
+        | Statement::Declare { .. }
+        | Statement::Control { .. }
+        | Statement::Return
+        | Statement::Raise { .. }
+        | Statement::Assert { .. }
+        | Statement::Transaction(_)
+        | Statement::ExportData(_) => Writes::default(),
+        Statement::CreateTable(c) => Writes::schema(&c.name),
+        Statement::CreateView(c) => Writes::schema(&c.name),
+        Statement::Insert(i) => Writes::rows(&i.table),
+        Statement::Update(u) => Writes::rows(&u.table),
+        Statement::Delete(d) => Writes::rows(&d.table),
+        Statement::Merge(m) => Writes::rows(&m.target),
+        Statement::Truncate { name } => Writes::rows(name),
+        Statement::LoadData(l) => Writes::schema(&l.table),
+        Statement::Drop(d) => match d.object_type {
+            ObjectType::Schema => Writes::all(),
+            t if t.is_relation() => Writes::schema(&d.name),
+            _ => Writes::default(),
+        },
+        Statement::AlterTable(a) => {
+            let mut out = Writes::schema(&a.name);
+            for action in &a.actions {
+                if let AlterAction::RenameTo(to) = action {
+                    out.extend(Writes::schema(to));
+                }
+            }
+            out
+        }
+        // Assigning a system variable (`@@dataset_id`) can change what a name refers to.
+        Statement::Set { targets, .. } => {
+            if targets
+                .iter()
+                .all(|t| matches!(t, Expr::Identifier(i) if !i.value.starts_with('@')))
+            {
+                Writes::default()
+            } else {
+                Writes::all()
+            }
+        }
+        Statement::BeginEnd {
+            body, exception, ..
+        } => {
+            let mut out = written_in(body);
+            out.extend(written_in(exception.as_deref().unwrap_or_default()));
+            out
+        }
+        Statement::If {
+            branches,
+            else_branch,
+        }
+        | Statement::Case {
+            branches,
+            else_branch,
+            ..
+        } => {
+            let mut out = written_in(else_branch.as_deref().unwrap_or_default());
+            for b in branches {
+                out.extend(written_in(&b.body));
+            }
+            out
+        }
+        Statement::Loop { body, .. }
+        | Statement::While { body, .. }
+        | Statement::ForIn { body, .. }
+        | Statement::Repeat { body, .. } => written_in(body),
+        Statement::Call { .. } | Statement::ExecuteImmediate { .. } | Statement::Raw(_) => {
+            Writes::all()
+        }
+    }
+}
+
+/// The declared facts that still hold after statements with these writes: a relation whose rows
+/// may have changed keeps its columns and types only, a relation that may have been replaced or
+/// dropped loses its entry, and a foreign key to either is dropped. Names match by base name
+/// (case-insensitively), which over-approximates the written relations.
+pub(crate) fn restrict(schema: &ProverSchema, writes: &Writes) -> ProverSchema {
+    if writes.all {
+        return ProverSchema::new();
+    }
+    if writes.is_empty() {
+        return schema.clone();
+    }
+    let touched = |key: &str| {
+        let b = base_of_key(key);
+        writes.rows.contains(&b) || writes.schema.contains(&b)
+    };
+    let mut out = ProverSchema::new();
+    for (key, table) in &schema.tables {
+        let b = base_of_key(key);
+        if writes.schema.contains(&b) {
+            continue;
+        }
+        let mut kept = if writes.rows.contains(&b) {
+            TableSchema {
+                columns: table.columns.clone(),
+                types: table.types.clone(),
+                ..TableSchema::default()
+            }
+        } else {
+            table.clone()
+        };
+        kept.foreign_keys.retain(|fk| !touched(&fk.parent));
+        out.tables.insert(key.clone(), kept);
+    }
+    out
+}
+
+// ------------------------------------------------------------------ output columns
+
+/// An inferred output column: its name, and its type when inference gives a complete one.
+#[derive(Debug, Clone, PartialEq)]
+struct OutputColumn {
+    name: Option<String>,
+    ty: Option<ColumnType>,
+}
+
+/// A complete inferred column type. Without the `types` feature nothing is inferred, so no value
+/// of this type exists.
+#[cfg(feature = "types")]
+type ColumnType = kumosql_types::GType;
+#[cfg(not(feature = "types"))]
+type ColumnType = std::convert::Infallible;
+
+/// The type catalog of a schema's declared column lists and types. A table whose column list is
+/// not declared is left out, so its columns are never typed.
+#[cfg(feature = "types")]
+fn catalog(schema: Option<&ProverSchema>) -> kumosql_types::TypeCatalog {
+    let mut catalog = kumosql_types::TypeCatalog::new();
+    for (key, table) in schema.map(|s| s.tables.iter()).into_iter().flatten() {
+        if table.columns.is_empty() {
+            continue;
+        }
+        let columns = table
+            .columns
+            .iter()
+            .map(|c| {
+                (
+                    c.clone(),
+                    table.type_of(c).and_then(kumosql_types::GType::parse),
+                )
+            })
+            .collect();
+        catalog.add_table(key, columns);
+    }
+    catalog
+}
+
+/// The output columns of both queries, inferred over the declared column types, where inference
+/// gives them.
+#[cfg(feature = "types")]
+fn infer_columns(
+    l: &Query,
+    r: &Query,
+    schema: Option<&ProverSchema>,
+) -> (Option<Vec<OutputColumn>>, Option<Vec<OutputColumn>>) {
+    let catalog = catalog(schema);
+    let infer = |q: &Query| {
+        kumosql_types::infer_ast(q, &catalog)
+            .columns
+            .map(|columns| {
+                columns
+                    .into_iter()
+                    .map(|c| OutputColumn {
+                        name: c.name,
+                        ty: c.ty.filter(kumosql_types::GType::is_complete),
+                    })
+                    .collect()
+            })
+    };
+    (infer(l), infer(r))
+}
+
+/// Without the `types` feature no output column is inferred: only the structural rules of
+/// [`columns_agree`] apply.
+#[cfg(not(feature = "types"))]
+fn infer_columns(
+    _l: &Query,
+    _r: &Query,
+    _schema: Option<&ProverSchema>,
+) -> (Option<Vec<OutputColumn>>, Option<Vec<OutputColumn>>) {
+    (None, None)
+}
+
+/// The simple `SELECT` a query consists of, if any.
+fn plain_select(q: &Query) -> Option<&Select> {
+    match (&q.body, q.pipes.is_empty()) {
+        (SetExpr::Select(s), true) => Some(s),
+        _ => None,
+    }
+}
+
+/// The base table a bare column reference of a single-level `SELECT` reads, with the column.
+fn base_column(s: &Select, expr: &Expr) -> Option<(String, String)> {
+    let parts = expr.unnested().column_parts()?;
+    let factors: Vec<&TableFactor> = s
+        .from
+        .iter()
+        .flat_map(|t| std::iter::once(&t.relation).chain(t.joins.iter().map(|j| &j.relation)))
+        .collect();
+    let range = |f: &TableFactor| match f {
+        TableFactor::Table { name, alias, .. } => Some(
+            alias
+                .as_ref()
+                .map_or_else(|| name.base_name(), |a| a.value.clone())
+                .to_lowercase(),
+        ),
+        _ => None,
+    };
+    let (factor, column) = match parts.as_slice() {
+        [column] => {
+            let [factor] = factors.as_slice() else {
+                return None;
+            };
+            // A bare name equal to a range variable is the whole row.
+            if range(factor)? == column.to_lowercase() {
+                return None;
+            }
+            (*factor, column)
+        }
+        [qualifier, column] => {
+            let qualifier = qualifier.to_lowercase();
+            let mut found = factors
+                .iter()
+                .filter(|f| range(f).is_some_and(|r| r == qualifier));
+            let factor = found.next()?;
+            if found.next().is_some() {
+                return None;
+            }
+            (*factor, column)
+        }
+        _ => return None,
+    };
+    let TableFactor::Table {
+        name,
+        system_time: None,
+        ..
+    } = factor
+    else {
+        return None;
+    };
+    // Table names are case-sensitive. A CTE of the same name shadows the table: the caller
+    // requires equal `WITH` clauses, so both names then read the same CTE.
+    Some((name.dotted(), column.to_lowercase()))
+}
+
+/// Why the output columns of two queries could not be shown to agree, if they could not.
+///
+/// A column agrees when both queries are the same query, when both are single-level `SELECT`s over
+/// the same `WITH` and `FROM` with the same item in that position, when both items are bare
+/// references to the same column of the same base table, or (with the `types` feature) when type
+/// inference over the declared column types gives both the same complete type. Without the
+/// feature, a column no structural rule covers is not shown to agree. With `names`, the column
+/// names must also be equal (exactly, not just case-insensitively).
+pub(crate) fn columns_agree(
+    l: &Query,
+    r: &Query,
+    schema: Option<&ProverSchema>,
+    names: bool,
+) -> Result<(), String> {
+    if l == r {
+        return Ok(());
+    }
+    let (li, ri) = infer_columns(l, r, schema);
+    let (lc, rc) = (li.as_deref(), ri.as_deref());
+    if let (Some(a), Some(b)) = (lc, rc) {
+        if a.len() != b.len() {
+            return Err(format!(
+                "the queries write {} and {} columns",
+                a.len(),
+                b.len()
+            ));
+        }
+    }
+    let scoped = match (plain_select(l), plain_select(r)) {
+        (Some(a), Some(b))
+            if l.with == r.with
+                && a.select_as == b.select_as
+                && a.projection.len() == b.projection.len() =>
+        {
+            Some((a, b))
+        }
+        _ => None,
+    };
+    let starred = |s: &Select| s.projection.iter().any(SelectItem::is_star);
+    let width = match (scoped, lc) {
+        (Some((a, b)), _) if !starred(a) && !starred(b) => a.projection.len(),
+        (Some((a, b)), _) if a.from == b.from && a.projection == b.projection => return Ok(()),
+        (_, Some(cols)) => cols.len(),
+        _ => return Err("the width of the written rows is not known".into()),
+    };
+    for i in 0..width {
+        let inferred = |c: Option<&[OutputColumn]>| c.and_then(|c| c.get(i)).cloned();
+        let (lt, rt) = (inferred(lc), inferred(rc));
+        let mut same_type = matches!(
+            (lt.as_ref().and_then(|c| c.ty.as_ref()), rt.as_ref().and_then(|c| c.ty.as_ref())),
+            (Some(a), Some(b)) if a == b
+        );
+        let mut same_name = matches!(
+            (lt.as_ref().and_then(|c| c.name.as_ref()), rt.as_ref().and_then(|c| c.name.as_ref())),
+            (Some(a), Some(b)) if a == b
+        );
+        if let Some((a, b)) = scoped.filter(|(a, b)| !starred(a) && !starred(b)) {
+            let (x, y) = (&a.projection[i], &b.projection[i]);
+            if a.from == b.from && x == y {
+                same_type = true;
+                same_name = true;
+            }
+            if let (SelectItem::Expr { expr: ex, .. }, SelectItem::Expr { expr: ey, .. }) = (x, y) {
+                if let (Some(p), Some(q)) = (base_column(a, ex), base_column(b, ey)) {
+                    same_type |= p == q;
+                }
+                same_name |= matches!(
+                    (x.output_name(), y.output_name()),
+                    (Some(m), Some(n)) if m == n
+                );
+            }
+        }
+        if !same_type {
+            return Err(format!(
+                "the type of output column {} is not shown to be the same in both queries",
+                i + 1
+            ));
+        }
+        if names && !same_name {
+            return Err(format!(
+                "the name of output column {} is not shown to be the same in both queries",
+                i + 1
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------ determinism
+
+/// What blocks treating two identical statements as having the same effect, and what doing so
+/// assumes: the nondeterminism gate of the query paths, run on every query the statement holds
+/// and on its expressions outside queries.
+pub(crate) fn statement_nondeterminism(
+    statement: &Statement,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+) -> (Vec<String>, Vec<String>) {
+    let mut blocking = Vec::new();
+    let mut assumptions = Vec::new();
+    match statement {
+        Statement::ExecuteImmediate { .. } => {
+            blocking.push("EXECUTE IMMEDIATE runs SQL the prover does not read".to_string())
+        }
+        Statement::Raw(_) => blocking.push("a statement the prover does not model".to_string()),
+        Statement::Call { .. } => assumptions.push(ROUTINE_ASSUMPTION.to_string()),
+        _ => {}
+    }
+    let (outside, queries) = crate::volatile::scan_statement(statement);
+    blocking.extend(outside.hard_blocking());
+    let ties = outside.tie_dependent();
+    if same_tie_breaking {
+        assumptions.extend(
+            ties.iter()
+                .map(|t| format!("{}: {t}", crate::smt::SAME_TIE_BREAKING_ASSUMPTION)),
+        );
+    } else {
+        blocking.extend(ties);
+    }
+    if !outside.stable.is_empty() {
+        assumptions.push(STABLE_STATEMENT_ASSUMPTION.to_string());
+    }
+    if !outside.routines.is_empty() {
+        assumptions.push(ROUTINE_ASSUMPTION.to_string());
+    }
+    for q in &queries {
+        let (b, a) = crate::smt::nondeterminism(q, schema, same_tie_breaking);
+        blocking.extend(b);
+        assumptions.extend(a);
+    }
+    for s in nested(statement) {
+        let (b, a) = statement_nondeterminism(s, schema, same_tie_breaking);
+        blocking.extend(b);
+        assumptions.extend(a);
+    }
+    (
+        crate::util::dedup(blocking),
+        crate::util::dedup(assumptions),
+    )
+}
+
+/// What an identical statement with `CURRENT_DATE`-style calls outside its queries rests on.
+pub const STABLE_STATEMENT_ASSUMPTION: &str =
+    "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both statements (evaluated at the same time)";
+
+/// Statements nested in a control-flow statement (run as part of it). Procedure bodies run only
+/// when called, and a `CALL` is covered by the routine assumption.
+fn nested(statement: &Statement) -> Vec<&Statement> {
+    match statement {
+        Statement::BeginEnd {
+            body, exception, ..
+        } => body.iter().chain(exception.iter().flatten()).collect(),
+        Statement::If {
+            branches,
+            else_branch,
+        }
+        | Statement::Case {
+            branches,
+            else_branch,
+            ..
+        } => branches
+            .iter()
+            .flat_map(|b| b.body.iter())
+            .chain(else_branch.iter().flatten())
+            .collect(),
+        Statement::Loop { body, .. }
+        | Statement::While { body, .. }
+        | Statement::ForIn { body, .. }
+        | Statement::Repeat { body, .. } => body.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn statement(sql: &str) -> Statement {
+        kumosql_sql::parse_statements(sql).unwrap().remove(0)
+    }
+
+    #[test]
+    fn writes_cover_dml_ddl_and_opaque_statements() {
+        assert_eq!(
+            written(&statement("INSERT INTO d.T (a) VALUES (1)")).rows,
+            BTreeSet::from(["t".to_string()])
+        );
+        assert!(
+            written(&statement("CREATE OR REPLACE TABLE d.t AS SELECT 1 AS a"))
+                .schema
+                .contains("t")
+        );
+        assert!(written(&statement("CALL d.p()")).all);
+        assert!(written(&statement("SELECT 1")).is_empty());
+        let block = statement("BEGIN DELETE FROM u WHERE TRUE; END");
+        assert!(written(&block).rows.contains("u"));
+    }
+
+    #[test]
+    fn restriction_keeps_types_of_rewritten_tables_only() {
+        let schema = ProverSchema::new()
+            .with_table(
+                "d.t",
+                TableSchema::new(["k"])
+                    .with_types([("k", "INT64")])
+                    .with_unique_key(["k"]),
+            )
+            .with_table(
+                "d.c",
+                TableSchema::new(["k"])
+                    .with_unique_key(["k"])
+                    .with_foreign_key(["k"], "d.t", ["k"]),
+            );
+        let rows = restrict(&schema, &written(&statement("DELETE FROM t WHERE TRUE")));
+        let t = rows.table("d.t").unwrap();
+        assert!(t.unique_keys.is_empty());
+        assert_eq!(t.type_of("k"), Some("INT64"));
+        let c = rows.table("d.c").unwrap();
+        assert!(c.foreign_keys.is_empty());
+        assert_eq!(c.unique_keys.len(), 1);
+        let replaced = restrict(&schema, &written(&statement("DROP TABLE d.t")));
+        assert!(replaced.table("d.t").is_none());
+    }
+}

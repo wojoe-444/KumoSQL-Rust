@@ -146,6 +146,23 @@ There is no general pair of resolved output schemas in these results.
 `ProverSchema` can mix names and types with declared facts. Build a clean
 input per mode and record upstream provenance outside these fields.
 
+`prove_statements` checks more for statements than the query proof gives.
+A `CREATE TABLE ... AS`, `CREATE VIEW ... AS` or `INSERT ... SELECT` pair is
+proven only when the written columns are shown to agree: types, and exact
+names except for `INSERT`, which writes by position. They can agree because
+the queries are identical, the items are the same over the same sources, they
+reference the same base column, or type inference over the declared types
+gives the same type. Type inference needs the `kumosql-prover` feature `types`
+(the `kumosql` features `types`, `pipeline` and `local` turn it on; `proof`
+does not). Otherwise the pair is `Unknown`. A view's queries are
+proven without the declared facts, because later reads can see data where
+those facts fail. Identical statements that the prover does not read must
+pass the nondeterminism gate. A `CALL` relies on the routine assumption.
+In a script, a statement's proof ignores declared facts about relations that
+earlier statements might write. Facts are matched by base name. After a
+`CALL`, `EXECUTE IMMEDIATE` or unmodeled statement, no facts are used. Facts
+declared for a view over a written table are still used.
+
 The default `ignore_row_order = true` requests bags. Setting it false
 requests order comparison but does not certify a total order. A top-level
 LIMIT proof can carry a tie warning in diagnostics. Check tie sites and

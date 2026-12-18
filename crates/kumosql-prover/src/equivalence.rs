@@ -11,8 +11,12 @@
 //! must be identical, `${...}` interpolations are masked by content (the same interpolation is
 //! the same opaque name on both sides). Both entry points require byte-identical source text
 //! for interpolations that can expand to arbitrary SQL. `CREATE TABLE/VIEW ... AS` and
-//! `INSERT ... SELECT` are equivalent when their headers match and their queries are equivalent.
-//! Other statements must be equal.
+//! `INSERT ... SELECT` are equivalent when their headers match, their queries are equivalent and
+//! the written columns are shown to agree (types, and names except for `INSERT`); a view's queries
+//! are proven without the declared facts, since the view is read on later databases. Other
+//! statements must be equal and pass the nondeterminism gate of the query paths. In a script, a
+//! statement's proof does not use the declared facts of relations that earlier statements may
+//! write. See `statement_premises.rs`.
 //!
 //! [`build_bag_verifier_sql`] writes BigQuery SQL that compares the two results as bags: an
 //! execution check, never a proof. It compares emitted rows by both `TO_JSON_STRING` (capturing
@@ -473,20 +477,69 @@ fn statement_pair(
                         "the statements write different objects, or the same object with different options",
                     );
                 }
-                let mut inner = prove_parsed(&lq, &rq, opts, dynamic, &[]);
-                if inner.proven() {
-                    inner.reason = format!(
-                        "both statements write the same object with the same options; {}",
-                        inner.reason
-                    );
+                // A stored view is read on later databases, which need not meet the declared
+                // facts: its queries must be equivalent on every database.
+                let view = matches!(lh, Statement::CreateView(_));
+                let fact_free;
+                let inner_opts = if view && opts.schema.is_some() {
+                    fact_free = ProveOptions {
+                        schema: None,
+                        ..opts.clone()
+                    };
+                    &fact_free
+                } else {
+                    opts
+                };
+                let mut inner = prove_parsed(&lq, &rq, inner_opts, dynamic, &[]);
+                if !inner.proven() {
+                    if view && opts.schema.is_some() {
+                        inner.diagnostics.push(VIEW_FACTS_NOTE.to_string());
+                    }
+                    return inner;
+                }
+                // The written object stores the output column types, and names unless it is
+                // an INSERT (by position), which a bag proof does not certify.
+                let names = !matches!(lh, Statement::Insert(_));
+                if let Err(why) = crate::statement_premises::columns_agree(
+                    &lq,
+                    &rq,
+                    inner_opts.schema.as_ref(),
+                    names,
+                ) {
+                    let mut out = EquivalenceResult::unknown(format!(
+                        "the queries return the same rows, but the written columns are not shown to agree: {why}"
+                    ));
+                    out.diagnostics = inner.diagnostics;
+                    return out;
+                }
+                inner.reason = format!(
+                    "both statements write the same object with the same options and columns; {}",
+                    inner.reason
+                );
+                if view && opts.schema.is_some() {
+                    inner.diagnostics.push(VIEW_FACTS_NOTE.to_string());
                 }
                 inner
             }
             _ => {
                 if l == r {
+                    let (blocking, assumptions) =
+                        crate::statement_premises::statement_nondeterminism(
+                            l,
+                            opts.schema.as_ref(),
+                            opts.same_tie_breaking,
+                        );
+                    if !blocking.is_empty() {
+                        let mut out = EquivalenceResult::unknown(
+                            "the statements are identical, but their effect was not shown to be deterministic",
+                        );
+                        out.diagnostics = blocking;
+                        return out;
+                    }
                     let mut out = EquivalenceResult::unknown("the statements are identical");
                     out.status = EquivalenceStatus::Proven;
                     out.proof_method = Some("identical".into());
+                    out.assumptions = assumptions;
                     out
                 } else {
                     EquivalenceResult::unknown(
@@ -497,6 +550,9 @@ fn statement_pair(
         },
     }
 }
+
+/// Why a view's queries are proven without the declared facts.
+pub const VIEW_FACTS_NOTE: &str = "a stored view is read on later databases, so its queries were compared without the declared facts";
 
 /// Check script-local routine identity before extracting queries for standalone proofs.
 /// Use folded names only to find potential references, including a changed call that
@@ -580,9 +636,26 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
     }
     let mut assumptions = Vec::new();
     let mut diagnostics = Vec::new();
+    // Relations the earlier statements may have written: their declared facts may no longer hold.
+    let mut writes = crate::statement_premises::Writes::default();
     for (i, (a, b)) in ls.iter().zip(&rs).enumerate() {
-        let r = statement_pair(a, b, opts, dynamic);
+        let restricted = opts
+            .schema
+            .as_ref()
+            .map(|schema| crate::statement_premises::restrict(schema, &writes))
+            .filter(|restricted| Some(restricted) != opts.schema.as_ref());
+        let pair_opts = restricted.map(|schema| ProveOptions {
+            schema: Some(schema),
+            ..opts.clone()
+        });
+        let mut r = statement_pair(a, b, pair_opts.as_ref().unwrap_or(opts), dynamic);
         if !r.proven() {
+            if pair_opts.is_some() {
+                r.diagnostics.push(format!(
+                    "declared facts of relations that earlier statements write ({}) were not used",
+                    writes.names().join(", ")
+                ));
+            }
             let mut out = EquivalenceResult::unknown(format!(
                 "statement {} was not proven equivalent: {}",
                 i + 1,
@@ -603,6 +676,8 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
         }
         assumptions.extend(r.assumptions);
         diagnostics.extend(r.diagnostics);
+        writes.extend(crate::statement_premises::written(a));
+        writes.extend(crate::statement_premises::written(b));
     }
     let mut out = EquivalenceResult::unknown(format!(
         "all {} statements are pairwise equivalent",

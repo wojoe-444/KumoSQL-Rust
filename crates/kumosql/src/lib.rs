@@ -32,6 +32,10 @@
 //! | `bigquery` | `bq`, with the built-in HTTPS transport (`bq::ReqwestTransport`) |
 //! | `mcp` | `mcp` |
 //!
+//! With `prover`, the `types` feature also lets `prove_statements` infer the written column types
+//! of `CREATE TABLE ... AS`, `CREATE VIEW ... AS` and `INSERT ... SELECT` pairs. Without it (as in
+//! `proof`), pairs whose column types only inference would show to agree are Unknown.
+//!
 //! `docs/feature-profiles.md` lists every feature, the dependency counts of each profile and the
 //! migration notes for `default-features = false`.
 //!

@@ -19,7 +19,7 @@ kumosql-analysis.workspace = true
 kumosql-checks.workspace = true
 kumosql-contracts.workspace = true
 kumosql-facts.workspace = true
-kumosql-prover.workspace = true
+kumosql-prover = { workspace = true, features = ["types"] }
 kumosql-rewrite.workspace = true
 kumosql-sql.workspace = true
 kumosql-types.workspace = true

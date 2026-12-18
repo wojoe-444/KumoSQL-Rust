@@ -17,7 +17,7 @@ bigquery = ["kumosql-bq/reqwest-transport"]
 kumosql-core.workspace = true
 kumosql-sql.workspace = true
 kumosql-types.workspace = true
-kumosql-prover.workspace = true
+kumosql-prover = { workspace = true, features = ["types"] }
 kumosql-contracts.workspace = true
 kumosql-refactor.workspace = true
 kumosql-pipeline.workspace = true

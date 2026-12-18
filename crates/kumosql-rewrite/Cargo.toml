@@ -11,7 +11,7 @@ description = "Verified SQL rewriting for KumoSQL-Rust: a deterministic rule reg
 kumosql-sql.workspace = true
 kumosql-types.workspace = true
 thiserror.workspace = true
-kumosql-prover.workspace = true
+kumosql-prover = { workspace = true, features = ["types"] }
 kumosql-eval.workspace = true
 # Only the offline parts: callers bring the transport, so nothing here ever opens a connection.
 kumosql-bq.workspace = true
