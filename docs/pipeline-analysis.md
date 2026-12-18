@@ -107,7 +107,7 @@ When none of these gives the columns, the temporary table stays inside the SQL o
 - `CREATE TABLE ds.t COPY ds.src` and `CREATE TABLE ds.t CLONE ds.src` read every column of `src`.
 - `ALTER TABLE ds.t_new RENAME TO t` is a step of `ds.t` (statement kind `rename`) read as a copy of `ds.t_new`. `ds.t_new` counts as dropped from that statement on.
 - A state of a real table that the script later replaces (a new `CREATE OR REPLACE`, or a `DROP` and a new `CREATE`) gets a script-local key, `<project>._script_<job id>.<dataset>__<table>__<n>`, `n` being the last statement that built it. The statements that read the table while it holds that state read that key, so a later shape of the table never reaches them. Nothing outside the script sees a replaced state.
-- The last state of a table the script drops keeps its step under the real key, so a later job that reads the table still finds it. The script's own statements that read it read a copy of that step under the script-local key, so two scripts that build and drop a scratch table of the same name never mix.
+- The last state of a table the script drops keeps its step under the real key, so a later job that reads the table still finds it. When another loaded script also writes that table, the script's own statements that read it read a copy of that step under the script-local key, so two scripts that build and drop a scratch table of the same name never mix.
 
 **Names.** Unqualified names take the job's project and dataset. When the script sets `SET @@dataset_id = 'd'` (or `@@dataset_project_id`) to a string literal, outside blocks, branches and procedures, and every such statement agrees, its unqualified names are tables of that dataset.
 

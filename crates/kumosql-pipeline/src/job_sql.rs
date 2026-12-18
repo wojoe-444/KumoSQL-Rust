@@ -1543,6 +1543,9 @@ struct Scope {
     prefix: String,
     /// Tables whose columns are known outside the scripts.
     known: KnownColumns,
+    /// Real tables (keys in lower case) that more than one loaded script writes: a script's own
+    /// reads of one it drops read its own last state (see [`ReplacedState::ends_script`]).
+    shared: std::sync::Arc<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1657,6 +1660,7 @@ fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTree
         outer_temps: temps.clone(),
         prefix: format!("{}call{}__", scope.prefix, leaf.number),
         known: scope.known.clone(),
+        shared: scope.shared.clone(),
     };
     let mut body = JobScript::new(script.job_id.clone(), inlined.script);
     body.project = script.project.clone();
@@ -2090,7 +2094,7 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
     let mut parsed = leaves(script, scope);
     let folds = fold_groups(script, &parsed);
     if script.steps.is_none() {
-        parsed.replaced = replaced_states(script, &parsed, &folds);
+        parsed.replaced = replaced_states(script, &parsed, &folds, &scope.shared);
     }
     let all = &parsed.leaves;
     let top: Vec<&Leaf> = all.iter().filter(|l| !l.in_procedure).collect();
@@ -2516,11 +2520,44 @@ fn lists_its_columns(statement: &str) -> bool {
     }
 }
 
+/// The real tables (keys in lower case) that more than one loaded script writes.
+fn shared_tables(jobs: &[JobSet]) -> BTreeSet<String> {
+    let mut writers: BTreeMap<String, usize> = BTreeMap::new();
+    for script in jobs.iter().flat_map(|set| set.scripts.iter()) {
+        let analysis = analyse_script(&script.text);
+        let tables: BTreeSet<String> = analysis
+            .writes
+            .iter()
+            .filter(|w| !w.table.name.is_empty())
+            .map(|w| {
+                table_key(&qualified(
+                    &parts_of(&w.table),
+                    &script.project,
+                    &script.dataset,
+                ))
+            })
+            .collect();
+        for table in tables {
+            *writers.entry(table).or_default() += 1;
+        }
+    }
+    writers
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(table, _)| table)
+        .collect()
+}
+
 /// The states of real tables the script builds and then replaces or drops (see
 /// [`ReplacedState`]): a step of the table whose next changes are only unconditional `DROP`s of it
 /// (or a rename to another name), then possibly an unconditional `CREATE` (not `IF NOT EXISTS`),
 /// copy, clone or rename into it.
-fn replaced_states(script: &JobScript, parsed: &Script, folds: &Folds) -> Vec<ReplacedState> {
+fn replaced_states(
+    script: &JobScript,
+    parsed: &Script,
+    folds: &Folds,
+    shared: &BTreeSet<String>,
+) -> Vec<ReplacedState> {
     static KEEPS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let keeps = KEEPS.get_or_init(|| {
         regex::Regex::new(r"(?is)^\s*CREATE\b[^(;]*?\bIF\s+NOT\s+EXISTS\b").expect("valid regex")
@@ -2566,8 +2603,10 @@ fn replaced_states(script: &JobScript, parsed: &Script, folds: &Folds) -> Vec<Re
             }
             let (until, ends_script) = match (until, ended) {
                 (Some(until), _) => (until, false),
-                (None, Some(ended)) => (ended, true),
-                (None, None) => continue,
+                // a dropped last state needs a key of its own only when another script also
+                // writes the table, so its states could meet
+                (None, Some(ended)) if shared.contains(&table_key(&table)) => (ended, true),
+                _ => continue,
             };
             let local = table[table.len().saturating_sub(2)..]
                 .iter()
@@ -4189,6 +4228,7 @@ pub fn with_jobs_and_procedures(
     let mut declared_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
     script_columns(jobs, &mut declared_columns);
     let columns_known = KnownColumns::of(pipeline, &declared_columns);
+    let shared = std::sync::Arc::new(shared_tables(jobs));
     let mut diagnostics: Vec<PipelineDiagnostic> = Vec::new();
     // every script read: its steps, its row-scope statements, the tables its DDL declares, and
     // why a table the history says it wrote has no step
@@ -4205,6 +4245,7 @@ pub fn with_jobs_and_procedures(
                 script,
                 &Scope {
                     known: columns_known.clone(),
+                    shared: shared.clone(),
                     ..top_scope(script, &known)
                 },
             );
@@ -4279,6 +4320,7 @@ pub fn with_jobs_and_procedures(
                     entry.script,
                     &Scope {
                         known: wider.clone(),
+                        shared: shared.clone(),
                         ..top_scope(entry.script, &known)
                     },
                 );
