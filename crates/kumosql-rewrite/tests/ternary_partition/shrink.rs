@@ -24,10 +24,14 @@ impl Subject {
     }
 }
 
+/// Shrinking stops after `max_attempts` candidate checks, so the result depends only on the start and the
+/// check, never on machine speed or load.
 #[derive(Debug, Clone, Copy)]
 pub struct ShrinkBudget {
     pub max_attempts: usize,
-    pub time: Duration,
+    /// An optional wall-clock cap for exploratory runs. Off in every committed budget: a shrink cut short by
+    /// the clock stops at a load-dependent subject.
+    pub time: Option<Duration>,
 }
 
 #[derive(Debug, Clone)]
@@ -53,7 +57,8 @@ struct State<'a> {
 
 impl State<'_> {
     fn out_of_budget(&mut self) -> bool {
-        if self.attempts >= self.budget.max_attempts || self.started.elapsed() > self.budget.time {
+        let late = self.budget.time.is_some_and(|t| self.started.elapsed() > t);
+        if self.attempts >= self.budget.max_attempts || late {
             self.exhausted = true;
         }
         self.exhausted
