@@ -1,3 +1,4 @@
+import ClosedKernel
 import ClosedLower
 
 /-!
@@ -229,3 +230,19 @@ theorem decide_queries_lowered (l r : ClosedLower.KumosqlSql.Ast.Query) (cn : Bo
       exact ⟨lk, rk, rfl, rfl, h⟩
 
 end ClosedKernelProofs
+
+#print axioms ClosedKernelProofs.unify_comm
+#print axioms ClosedKernelProofs.unify_self
+#print axioms ClosedKernelProofs.merge_columns_spec
+#print axioms ClosedKernelProofs.union_columns
+#print axioms ClosedKernelProofs.lawful_cvalue
+#print axioms ClosedKernelProofs.same_bag_perm
+#print axioms ClosedKernelProofs.same_bag_of_perm
+#print axioms ClosedKernelProofs.compare_null
+#print axioms ClosedKernelProofs.compare_lt_int
+#print axioms ClosedKernelProofs.and_false
+#print axioms ClosedKernelProofs.decide_refl
+#print axioms ClosedKernelProofs.decide_sound
+#print axioms ClosedKernelProofs.lower_set_union
+#print axioms ClosedKernelProofs.lower_query_plain
+#print axioms ClosedKernelProofs.decide_queries_lowered
