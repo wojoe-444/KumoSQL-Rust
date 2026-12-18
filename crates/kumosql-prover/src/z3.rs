@@ -788,7 +788,9 @@ impl<'a> Encoder<'a> {
                 }
                 UnaryOperator::Plus => self.int_operand(expr, "unary +"),
                 UnaryOperator::Minus => {
-                    if let Expr::Literal(l @ Literal::Int(_)) = expr.unnested() {
+                    // BigQuery reads `-` and an integer literal as one literal only when the
+                    // literal is not parenthesized: `-(9223372036854775808)` is an error.
+                    if let Expr::Literal(l @ Literal::Int(_)) = expr.as_ref() {
                         return self.literal(l, true);
                     }
                     let v = self.int_operand(expr, "unary -")?;

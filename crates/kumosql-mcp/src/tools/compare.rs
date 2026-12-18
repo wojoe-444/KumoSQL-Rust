@@ -1167,8 +1167,7 @@ fn compare(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         );
     }
     if conditional.is_none() {
-        assumptions.truncate(6);
-        answer.list("assumptions", Listing::new(assumptions));
+        answer.list("assumptions", premises(assumptions));
         if !searches.is_empty() {
             let mut out = J::map();
             for (what, how) in &searches {
@@ -1328,8 +1327,7 @@ fn equivalent(
             }
         }
     }
-    assumptions.truncate(6);
-    answer.list("assumptions", Listing::new(assumptions));
+    answer.list("assumptions", premises(assumptions));
     contract_assumptions(answer, facts);
     let unchecked = rests.iter().any(|item| {
         item.get("status")
@@ -1434,10 +1432,15 @@ fn conditions(
             assumptions.push(a);
         }
     }
-    assumptions.truncate(6);
-    answer.list("assumptions", Listing::new(assumptions));
+    answer.list("assumptions", premises(assumptions));
     contract_assumptions(answer, facts);
     answer.next("Run each check on the warehouse (0 violations: it holds today). To rely on it, declare it (assertions: uniqueKey or nonNull) and ask again.");
+}
+
+/// The assumptions a verdict rests on. Never cut silently: when the answer has no room for all
+/// of them it says so (`incomplete`), so a proof is never read as resting on fewer.
+fn premises(assumptions: Vec<String>) -> Listing {
+    Listing::new(assumptions).must_show("the assumptions the verdict rests on")
 }
 
 /// What the standalone contracts that fed the proof still assume, in the bridge's own words
@@ -1510,4 +1513,19 @@ fn verifier(answer: &mut Answer, sql: &str) {
             "returns" => "equivalent = true when both return the same rows (as bags) on the data it runs on: evidence, not a proof",
         }]),
     );
+}
+
+#[cfg(test)]
+mod premise_tests {
+    use super::*;
+
+    #[test]
+    fn every_assumption_of_a_verdict_is_listed() {
+        let all: Vec<String> = (0..9).map(|i| format!("assumption {i}")).collect();
+        let listing = premises(all.clone());
+        assert_eq!(listing.items.len(), all.len());
+        assert_eq!(listing.total, all.len());
+        assert_eq!(listing.keep, all.len());
+        assert!(listing.must_show.is_some());
+    }
 }

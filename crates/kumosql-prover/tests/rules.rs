@@ -968,3 +968,55 @@ fn an_identity_projection_over_a_value_table_is_kept() {
         "SELECT t.a AS x, t.b AS y FROM t"
     ));
 }
+
+/// R-RES-06: in `GROUP BY`, `HAVING` and `ORDER BY` a select alias overrides a `FROM` column of
+/// the same name (GoogleSQL query syntax). The evaluator that checks counterexamples must not
+/// read the column instead.
+#[test]
+fn a_select_alias_overrides_a_column_of_its_name() {
+    let mut s = ProverSchema::new();
+    s.add_table(
+        "t",
+        TableSchema::new(["g", "x", "total"]).with_types([
+            ("g", "INT64"),
+            ("x", "INT64"),
+            ("total", "INT64"),
+        ]),
+    );
+    let options = ProveOptions::default().with_schema(s);
+    for (left, right) in [
+        (
+            "SELECT g, SUM(x) AS total FROM t GROUP BY g, total HAVING total > 5",
+            "SELECT g, SUM(x) AS total FROM t GROUP BY g, total HAVING SUM(x) > 5",
+        ),
+        (
+            "SELECT x + 1 AS g, COUNT(*) AS n FROM t GROUP BY g",
+            "SELECT x + 1 AS g, COUNT(*) AS n FROM t GROUP BY x + 1",
+        ),
+    ] {
+        let verdict = prove_equivalent(left, right, &options);
+        assert_ne!(
+            verdict.status,
+            EquivalenceStatus::NotEquivalent,
+            "{left} / {right}: {verdict:?}"
+        );
+    }
+    // The alias is substituted when the GROUP BY spells the column another way.
+    let verdict = prove_equivalent(
+        "SELECT g, SUM(x) AS total FROM t GROUP BY g, t.total HAVING total > 5",
+        "SELECT g, SUM(x) AS total FROM t GROUP BY g, t.total HAVING SUM(x) > 5",
+        &options,
+    );
+    assert!(verdict.proven(), "{verdict:?}");
+    // Control: a column that is not an alias is still read as the column.
+    let verdict = prove_equivalent(
+        "SELECT g, SUM(x) AS s FROM t GROUP BY g, total HAVING total > 5",
+        "SELECT g, SUM(x) AS s FROM t GROUP BY g, total HAVING SUM(x) > 5",
+        &options,
+    );
+    assert_eq!(
+        verdict.status,
+        EquivalenceStatus::NotEquivalent,
+        "{verdict:?}"
+    );
+}
