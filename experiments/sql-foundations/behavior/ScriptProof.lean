@@ -150,6 +150,24 @@ theorem run_single {step : S → D → Option (D × R) → Prop} {s : S} {d : D}
     cases rest
     exact ⟨some (d', r), h, rfl⟩
 
+/-- VP-07.O4: a successful script check passed the routine check, so `routines_sound` applies to every pair it proved. -/
+theorem script_routines (pair : W → S → S → Option (List String))
+    (single : S → S → Option (List String)) (written : S → W) (union : W → W → W)
+    (empty : W) (routines : List S → List S → Bool) (render : String → String)
+    (ls rs : List S) (out : List String) :
+    RustScript.script pair single written union empty routines render ls rs = some out →
+      routines ls rs = true := by
+  intro ok
+  unfold RustScript.script at ok
+  split at ok
+  · cases ok
+  split at ok
+  · cases ok
+  split at ok
+  · cases ok
+  · rename_i hr
+    simpa using hr
+
 /-- VP-07.O1. The generated check of `prove_statements` succeeds with the
     restored assumptions `out`. Every pair verdict it consumed with
     assumptions that hold is sound from a state meeting the facts the pair
@@ -173,38 +191,38 @@ theorem script_sound (step : S → D → Option (D × R) → Prop) (E : D → D 
       RunRel E Rr o o' := by
   intro ok hA fd de x y
   unfold RustScript.script at ok
-  by_cases n : ls.length = rs.length
-  · rw [if_neg (by simpa using n)] at ok
-    by_cases z : ls.isEmpty
-    · rw [if_pos z] at ok; cases ok
-    rw [if_neg z] at ok
-    by_cases rt : routines ls rs
-    · rw [if_neg (by simp [rt])] at ok
-      simp only [Option.map_eq_some_iff] at ok
-      obtain ⟨ys, hy, rfl⟩ := ok
-      have hr : ∀ t ∈ ys, holds (render t) := fun t m => hA _ (List.mem_map_of_mem m)
-      split at hy
-      · rename_i single1
-        have l1 : ls.length = 1 := by simpa using single1
-        match ls, rs, n, l1, x, y with
-        | [a], [b], _, _, x, y =>
-          simp only at hy
-          obtain ⟨p, sp, rfl⟩ := run_single x
-          obtain ⟨q, sq, rfl⟩ := run_single y
-          have h := one a b ys hy hr d e p q fd de sp sq
-          revert h
-          cases p <;> cases q <;> simp [OutRel, RunRel, AllRel, Option.map]
-      · simp only [Option.map_eq_some_iff] at hy
-        obtain ⟨acc, hp, rfl⟩ := hy
-        exact pairs_sound step E Rr pair written union Facts (fun t => holds (render t))
-          pairwise facts ls rs empty [] acc hp
-          (fun t m => hr t ((DynamicIdentity.dedup_mem acc t).mpr m)) n d e o o' fd de x y
-    · rw [if_pos (by simp [rt])] at ok; cases ok
-  · rw [if_pos (by simpa using n)] at ok; cases ok
+  split at ok
+  · cases ok
+  rename_i n0
+  have n : ls.length = rs.length := by simpa using n0
+  split at ok
+  · cases ok
+  split at ok
+  · cases ok
+  simp only [Option.map_eq_some_iff] at ok
+  obtain ⟨ys, hy, rfl⟩ := ok
+  have hr : ∀ t ∈ ys, holds (render t) := fun t m => hA _ (List.mem_map_of_mem m)
+  split at hy
+  · rename_i single1
+    have l1 : ls.length = 1 := by simpa using single1
+    match ls, rs, n, l1, x, y with
+    | [a], [b], _, _, x, y =>
+      simp only at hy
+      obtain ⟨p, sp, rfl⟩ := run_single x
+      obtain ⟨q, sq, rfl⟩ := run_single y
+      have h := one a b ys hy hr d e p q fd de sp sq
+      revert h
+      cases p <;> cases q <;> simp [OutRel, RunRel, AllRel, Option.map]
+  · simp only [Option.map_eq_some_iff] at hy
+    obtain ⟨acc, hp, rfl⟩ := hy
+    exact pairs_sound step E Rr pair written union Facts (fun t => holds (render t))
+      pairwise facts ls rs empty [] acc hp
+      (fun t m => hr t ((DynamicIdentity.dedup_mem acc t).mpr m)) n d e o o' fd de x y
 
 end
 
 #print axioms pairs_sound
+#print axioms script_routines
 #print axioms script_sound
 
 /-! VP-06.O2: masked identical statements disclose the compilation premise. -/

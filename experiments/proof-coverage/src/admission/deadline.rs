@@ -548,7 +548,44 @@ fn confined(deadline: &syn::File) -> Result<()> {
             translated || !mentions(item, &CELLS),
             "deadline storage access",
         )?;
+        // a guard built elsewhere would restore an arbitrary bound on drop
+        let guard = match item {
+            Item::Fn(f) => f.sig.ident == "scope",
+            Item::Impl(i) => text(&i.self_ty) == "Scope" && i.trait_.is_some(),
+            Item::Struct(s) => s.ident == "Scope",
+            _ => false,
+        };
+        check(
+            guard || !mentions(item, &["Scope"]),
+            "deadline guard constructor",
+        )?;
     }
+    let expected: syn::Fields = syn::Fields::Named(syn::parse_quote!({
+        installed: bool,
+        previous: Option<Instant>,
+        previous_hit: bool,
+        _thread_bound: PhantomData<*const ()>,
+    }));
+    let structs = deadline
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(s) if s.ident == "Scope" => Some(s),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [guard] = structs.as_slice() else {
+        return Err("missing or ambiguous Scope".into());
+    };
+    check(
+        guard
+            .attrs
+            .iter()
+            .all(|a| a.path().is_ident("doc") || a.path().is_ident("must_use"))
+            && guard.generics.params.is_empty()
+            && text(&guard.fields) == text(&expected),
+        "deadline guard type",
+    )?;
     functions.sort();
     check(
         functions
@@ -577,6 +614,23 @@ fn producers(smt: &syn::File) -> Result<()> {
             self.1 += usize::from(i == self.0);
         }
     }
+    fn count(tokens: proc_macro2::TokenStream, name: &str) -> usize {
+        tokens
+            .into_iter()
+            .map(|t| match t {
+                proc_macro2::TokenTree::Ident(i) => usize::from(i == name),
+                proc_macro2::TokenTree::Group(g) => count(g.stream(), name),
+                _ => 0,
+            })
+            .sum()
+    }
+    // a child module in another file could call a private producer unseen
+    check(
+        smt.items
+            .iter()
+            .all(|item| !matches!(item, Item::Mod(m) if m.content.is_none() && !is_test(&m.attrs))),
+        "deadline producer modules",
+    )?;
     for name in ["dynamic_identity_within", "prove_queries_within"] {
         let private = smt.items.iter().filter(|item| {
             matches!(item, Item::Fn(f) if f.sig.ident == name
@@ -585,8 +639,15 @@ fn producers(smt: &syn::File) -> Result<()> {
         check(private.count() == 1, "deadline producer visibility")?;
         let mut uses = Uses(name, 0);
         uses.visit_file(smt);
+        // macro bodies are token streams that the visitor does not enter
+        let tokens: usize = smt
+            .items
+            .iter()
+            .filter(|item| !matches!(item, Item::Mod(m) if is_test(&m.attrs)))
+            .map(|item| count(item.to_token_stream(), name))
+            .sum();
         // the definition and one call
-        check(uses.1 == 2, "deadline producer calls")?;
+        check(uses.1 == 2 && tokens == 2, "deadline producer calls")?;
     }
     Ok(())
 }
@@ -607,6 +668,10 @@ fn guards() -> Result<()> {
     }
     impl<'ast> Visit<'ast> for Guards {
         fn visit_item_mod(&mut self, m: &'ast syn::ItemMod) {
+            if !is_test(&m.attrs) && m.attrs.iter().any(|a| a.path().is_ident("path")) {
+                // a module file outside the scanned source trees
+                self.error = Some("deadline module path".into());
+            }
             if !is_test(&m.attrs) {
                 visit::visit_item_mod(self, m);
             }
@@ -639,9 +704,19 @@ fn guards() -> Result<()> {
         }
         fn visit_item_use(&mut self, u: &'ast syn::ItemUse) {
             let t = text(u);
-            if t.contains("deadline") && (t.contains("scope") || t.contains('*')) {
+            if t.contains("deadline")
+                && (t.contains("scope") || t.contains('*') || t.contains(" as "))
+            {
                 self.error = Some("deadline scope import".into());
             }
+        }
+        fn visit_macro(&mut self, m: &'ast syn::Macro) {
+            if m.path.is_ident("include")
+                || (mentions(&m.tokens, &["deadline"]) && mentions(&m.tokens, &["scope"]))
+            {
+                self.error = Some("deadline guard in macro".into());
+            }
+            visit::visit_macro(self, m);
         }
         fn visit_path(&mut self, p: &'ast syn::Path) {
             self.paths += usize::from(is_scope(p));

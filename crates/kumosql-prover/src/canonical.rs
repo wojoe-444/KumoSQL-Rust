@@ -1223,10 +1223,13 @@ impl<'a> Canon<'a> {
                 }
                 let new = self.fresh_alias();
                 *alias = Some(Ident::new(new.clone()));
+                // A snapshot need not meet the declarations about the current table: its alias
+                // gets none of the table's declared facts.
+                let table = system_time.is_none().then_some(key);
                 self.aliases.insert(
                     new.clone(),
                     AliasInfo {
-                        table: Some(key),
+                        table,
                         derived: false,
                     },
                 );

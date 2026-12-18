@@ -157,6 +157,29 @@ pub fn run() -> Result<()> {
     let body = function(&smt, "", "prove_queries_within", &text(&within.sig))?;
     check(text(body) == text(&within.block), "prove_queries_within")?;
 
+    let both: ItemFn = syn::parse_quote!(
+        fn static_proof(
+            l: &Query,
+            r: &Query,
+            schema: Option<&ProverSchema>,
+            opts: &SmtOptions,
+        ) -> StaticProof {
+            let plain = static_proof_with(l, r, schema, opts, false);
+            if plain.proven {
+                return plain;
+            }
+            // a second reading that also takes the columns a WHERE equality fixes as constants
+            let fixed = static_proof_with(l, r, schema, opts, true);
+            if fixed.proven {
+                fixed
+            } else {
+                plain
+            }
+        }
+    );
+    let body = function(&smt, "", "static_proof", &text(&both.sig))?;
+    check(text(body) == text(&both.block), "static_proof")?;
+
     let f = function(
         &smt,
         "",
@@ -278,8 +301,9 @@ def within {{Q : Type}} (errors note : String) (forms : List String) (structural
 
 /-- The canonical exit of `static_proof_with`. `canon` is `canonicalize_query`
     under the pass's options: canonical text, canonical query and assumptions,
-    or none on a refusal. `sorted q` holds when `q` has an ORDER BY. -/
-def canonicalExit {{Q : Type}} [DecidableEq Q] (canon : Q → Option (String × Q × List String))
+    or none on a refusal. `sorted q` holds when `q` has an ORDER BY. `==` on
+    queries is Rust's `PartialEq`, which ignores identifier quoting. -/
+def canonicalExit {{Q : Type}} [BEq Q] (canon : Q → Option (String × Q × List String))
     (sorted : Q → Bool) (unordered : Bool) (l r : Q) : Option (List String) :=
   match canon l with
   | none => none
