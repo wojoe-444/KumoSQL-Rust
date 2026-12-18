@@ -40,6 +40,7 @@ CANONICAL_EXIT = BEHAVIOR / "RustCanonical.lean"
 FD_REWRITE = BEHAVIOR / "RustFdRewrite.lean"
 WRITES = BEHAVIOR / "RustWrites.lean"
 FACTS = BEHAVIOR / "RustFacts.lean"
+EXTERNAL = BEHAVIOR / "RustExternal.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 PREMISES = "crates/kumosql-prover/src/statement_premises.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
@@ -49,6 +50,8 @@ SCHEMA = "crates/kumosql-prover/src/schema.rs"
 SMT = "crates/kumosql-prover/src/smt.rs"
 FD_REWRITE_SRC = "crates/kumosql-prover/src/fd_rewrite.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
+Z3 = "crates/kumosql-prover/src/z3.rs"
+SQLSOLVER = "crates/kumosql-prover/src/sqlsolver.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
             FLOAT_WALK: "--float-walk",
@@ -60,7 +63,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
             CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
             SCRIPT: "--script", CANONICAL_EXIT: "--canonical",
-            FD_REWRITE: "--fd-rewrite", WRITES: "--writes", FACTS: "--facts"}
+            FD_REWRITE: "--fd-rewrite", WRITES: "--writes", FACTS: "--facts",
+            EXTERNAL: "--external"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -183,6 +187,7 @@ def challenge(lean, compiled):
     challenge_fd_rewrite(lean, compiled)
     challenge_writes(lean, compiled)
     challenge_facts(lean, compiled)
+    challenge_external(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
 
@@ -1039,6 +1044,41 @@ def challenge_closed(lean, compiled):
     ]
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "ClosedProof.lean", CLOSED)
     print(f"Closed comparison controls rejected {len(mutations)} translated mutations")
+
+
+def challenge_external(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (Z3, SQLSOLVER)}
+    verify_mutations(lean, compiled, sources, [
+        (Z3, "if verdict_of(Check::Lazy) == Some(Verdict::Sat) {",
+         "if verdict_of(Check::Lazy) == Some(Verdict::Unknown) {", "z3_verdict"),
+        (Z3, "if verdict_of(Check::Errors) == Some(Verdict::Sat) {",
+         "if verdict_of(Check::Errors) == None {", "z3_verdict"),
+        (Z3, "Some(Verdict::Unsat) => {", "Some(Verdict::Sat) => {", "z3_verdict"),
+        (Z3, "verdict_of(Check::Domain) != Some(Verdict::Sat)",
+         "verdict_of(Check::Domain) == None", "vacuous_refused"),
+        (Z3, "verdict_of(Check::Control) != Some(Verdict::Unsat)",
+         "verdict_of(Check::Control) == None", "controls_checked"),
+        (SQLSOLVER, 'if left_control == "EQ" || right_control == "EQ" {',
+         'if left_control == "EQ" && right_control == "EQ" {', "sqlsolver_verdict"),
+        (SQLSOLVER, 'if main == "EQ" {', 'if main != "NEQ" {', "sqlsolver_verdict"),
+    ], BEHAVIOR / "ExternalProof.lean", EXTERNAL)
+    for path, old, new in (
+        (Z3, "let unknown_check = verdicts.iter().find(|(_, v, _)| *v == Verdict::Unknown);",
+         "let unknown_check = verdicts.iter().find(|(_, v, _)| *v == Verdict::Sat);"),
+        (Z3, "if !with_model && lines.len() != 2 * checks.len() {", "if false {"),
+        (Z3, "checks.push(Check::Errors);", ""),
+        (Z3, 'Check::Rows => "kumo:rows",', 'Check::Rows => "kumo:errors",'),
+        (SQLSOLVER, "(left.clone(), control(&left)),", "(left.clone(), control(&right)),"),
+        # a hand-written equality in place of the derive (Unsat == Sat proves on all-unsat runs)
+        (Z3, "#[derive(Debug, Clone, PartialEq, Eq)]\nenum Verdict {",
+         "#[derive(Debug, Clone)]\nenum Verdict {"),
+        # a wrapper that comments the query out is read whether or not the query is
+        (SQLSOLVER, 'const LIMITED_WRAPPER_PREFIX: &str = "SELECT * FROM (";',
+         'const LIMITED_WRAPPER_PREFIX: &str = "SELECT 1 FROM t -- (";'),
+    ):
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)],
+                         BEHAVIOR / "ExternalProof.lean", EXTERNAL, "unsupported Rust in")
+    print("External backend controls rejected seven translated mutations and seven unsupported bypasses")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT,

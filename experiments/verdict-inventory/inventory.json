@@ -149,7 +149,11 @@
     {"id": "RF-BACKEND", "file": "sqlsolver.rs", "item": "fn prove_equivalent_with_backend", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "06e76ecfaeb988897bfd6147737e0cfb104a6d0ebc0c04afb67a33a83b614d1b"},
     {"id": "RF-BACKEND-WITHIN", "file": "sqlsolver.rs", "item": "fn backend_within", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "c19388895b5b6c396e9cb7077f7a03dfd50f8148ae4b0c3b915436cece0e42a3"},
     {"id": "RF-RUN-SQLSOLVER", "file": "sqlsolver.rs", "item": "fn run_sqlsolver", "paths": ["VP-08"], "sha256": "5aed1dce7d8532d78fcff5c75e38f061ba46bfec69e46e031622d780d8324aff"},
+    {"id": "RF-SQLSOLVER-RUNNER", "file": "sqlsolver.rs", "item": "fn run_in_folder", "paths": ["VP-08"], "sha256": "e5e0a86f7b8f92765797b8dc5bbb04e9b7da67b718bb3d922876150a2dd5b580"},
     {"id": "RF-Z3", "file": "z3.rs", "item": "fn prove_equivalent_z3", "paths": ["VP-09"], "sha256": "8563cf74867a07eaf001c9f2c59604ffd72f512452517f2f584c5f505f17a77d"},
+    {"id": "RF-Z3-READ", "file": "z3.rs", "item": "fn read_verdicts", "paths": ["VP-09"], "sha256": "63f918cb470a1eae126f6a6e6d5e6d0b7c449c17e4770cbdb15e4af28c064f9f"},
+    {"id": "RF-Z3-ENCODE", "file": "z3.rs", "item": "fn encode", "paths": ["VP-09"], "sha256": "22d35b1ff3950012d36003b671f48d30a783b97410ccdb6ba9fcfba80ea65536"},
+    {"id": "RF-Z3-MARKER", "file": "z3.rs", "item": "impl Check::fn marker", "paths": ["VP-09"], "sha256": "ab5f9647a17b7901d419e29c13569aa2fd3bb502ea5331d34c9390fc735ee4e8"},
     {"id": "RF-SQLX", "file": "sqlx.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07", "VP-08", "VP-09"], "sha256": "2119f2f860ea660f0eac1149c59571c6798e1bf25021b59eb22797bc7dbe1188"},
     {"id": "RF-DYNAMIC", "file": "smt.rs", "item": "fn dynamic_identity", "paths": ["VP-01"], "sha256": "ae9bbf2e42eba725c3fc372e8a890868caa7e632e99c833d304c8695f43a8126"},
     {"id": "RF-DYNAMIC-WITHIN", "file": "smt.rs", "item": "fn dynamic_identity_within", "paths": ["VP-01"], "sha256": "ce99505f24ffbe983e3f7c684982af570e31e9b68884b136becf3fca0891666b"},
@@ -2133,11 +2137,161 @@
           {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "flat_injective"},
           {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "flatten_clash"}
         ], "gap": "Only the table renaming of the Calcite translation is modeled: when flat_tables accepts a schema, flattened names are injective and every renamed reference reads its table. flatten_clash shows the clash check is needed. The parser, printer, render_calcite, casts and SQLSolver's reading of Calcite SQL are trusted. Blocks exact: whether SQLSolver reads Calcite SQL as written, and whether render_calcite and its casts preserve BigQuery bag semantics, are external."}},
-        {"id": "VP-08.O2", "statement": "SQLSolver is sound for bag equivalence on that input, and the empty-wrapper controls detect inputs it cannot read.", "lean": {"level": "partial", "refs": [
-          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "controls_sound"},
-          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "controls_needed"},
-          {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "sqlsolver_only"}
-        ], "gap": "SQLSolver's soundness on input it can read is a premise. Given that, and that it fails open on unreadable input, an EQ answer with both empty-wrapper controls non-EQ means it read both queries and they are equivalent. controls_needed shows a blind solver passes without the controls. sqlsolver_only shows a success carries exactly the SQLSolver assumptions, so the check_inputs assumptions are not carried. Blocks exact: SQLSolver's soundness is the correctness of an external solver."}},
+        {
+          "id": "VP-08.O2",
+          "statement": "Given SQLSolver's contract (an EQ answer on two queries it reads is correct for bag equivalence, it answers EQ to two queries it cannot read, and it reads the always-empty wrapper of a query exactly when it reads the query), a Proven verdict of run_sqlsolver means SQLSolver read both translated queries and found them bag-equivalent, and it reports exactly SQLSOLVER_ASSUMPTIONS.",
+          "lean": {
+            "level": "exact",
+            "refs": [
+              {
+                "file": "../sql-foundations/behavior/ExternalBackends.lean",
+                "name": "controls_sound"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalBackends.lean",
+                "name": "controls_needed"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalBackends.lean",
+                "name": "sqlsolver_only"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "sqlsolver_verdict"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "sqlsolver_controls_needed"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "sqlsolver_three"
+              }
+            ],
+            "binding": {
+              "checker": "source-projection",
+              "projection": {
+                "command": "--external",
+                "lean": "../sql-foundations/behavior/RustExternal.lean",
+                "registered": {
+                  "file": "experiments/proof-coverage/check_admission.py",
+                  "contains": "EXTERNAL: \"--external\""
+                }
+              },
+              "rust": [
+                {
+                  "file": "crates/kumosql-prover/src/sqlsolver.rs",
+                  "contains": "if left_control == \"EQ\" || right_control == \"EQ\" {"
+                },
+                {
+                  "file": "crates/kumosql-prover/src/sqlsolver.rs",
+                  "contains": "(left.clone(), control(&left)),"
+                },
+                {
+                  "file": "crates/kumosql-prover/src/sqlsolver.rs",
+                  "contains": "const LIMITED_WRAPPER_SUFFIX: &str = \") AS kumosql_control WHERE 1 = 0\";"
+                },
+                {
+                  "file": "experiments/proof-coverage/src/admission/external.rs",
+                  "contains": "check(text(&f) == text(&expected), \"run_sqlsolver\")?;"
+                },
+                {
+                  "file": "experiments/proof-coverage/src/admission/external.rs",
+                  "contains": "fn constant(file: &File, name: &str, expected: syn::ItemConst) -> Result<()> {"
+                }
+              ],
+              "route_functions": [
+                "RF-RUN-SQLSOLVER",
+                "RF-SQLSOLVER-RUNNER"
+              ],
+              "statements": [
+                {
+                  "file": "../sql-foundations/behavior/ExternalProof.lean",
+                  "name": "sqlsolver_verdict",
+                  "hypotheses": [
+                    {
+                      "text": "verdicts = [answer l r, answer l (wrap l), answer r (wrap r)]",
+                      "role": "premise",
+                      "trust": "runner",
+                      "meaning": "The runner returned SQLSolver's answers to the three pairs run_sqlsolver built, in order."
+                    },
+                    {
+                      "text": "sqlsolver assumptions verdicts = some out",
+                      "role": "claim",
+                      "meaning": "run_sqlsolver returned Proven with the assumptions out."
+                    }
+                  ],
+                  "binders": {
+                    "Q": {
+                      "role": "input",
+                      "meaning": "Calcite SQL text."
+                    },
+                    "answer": {
+                      "role": "input",
+                      "meaning": "SQLSolver's answer word for a pair of queries under the schema DDL."
+                    },
+                    "readable": {
+                      "role": "input",
+                      "meaning": "Whether SQLSolver's semantic checks accept a query."
+                    },
+                    "equiv": {
+                      "role": "input",
+                      "meaning": "Bag equivalence of two queries on every database of the declared schema, as SQLSolver reads Calcite SQL."
+                    },
+                    "wrap": {
+                      "role": "input",
+                      "meaning": "The control closure: LIMITED_WRAPPER_PREFIX, the query, LIMITED_WRAPPER_SUFFIX."
+                    },
+                    "sound": {
+                      "role": "premise",
+                      "trust": "solver",
+                      "meaning": "On two queries SQLSolver reads, an EQ answer is correct."
+                    },
+                    "fails": {
+                      "role": "premise",
+                      "trust": "failure",
+                      "meaning": "SQLSolver answers EQ to two queries that both fail its semantic checks."
+                    },
+                    "wrapped": {
+                      "role": "premise",
+                      "trust": "wrapper",
+                      "meaning": "SQLSolver reads the wrapper of a query exactly when it reads the query."
+                    },
+                    "l": {
+                      "role": "input",
+                      "meaning": "The left query translate_query returned."
+                    },
+                    "r": {
+                      "role": "input",
+                      "meaning": "The right query translate_query returned."
+                    },
+                    "assumptions": {
+                      "role": "input",
+                      "meaning": "SQLSOLVER_ASSUMPTIONS."
+                    },
+                    "verdicts": {
+                      "role": "input",
+                      "meaning": "What runner.run returned."
+                    },
+                    "out": {
+                      "role": "input",
+                      "meaning": "The assumptions of the reported verdict."
+                    }
+                  }
+                }
+              ],
+              "trusted": {
+                "translator": "The --external translator (experiments/proof-coverage/src/admission/external.rs) matches prove_equivalent_z3, read_verdicts, Check::marker, the Check and Verdict enums and encode from the statement that creates checks to its end token for token, and run_sqlsolver token for token. It also requires the derive attributes of Check and Verdict exactly, so their equality (what verdict_of, the unknown check and the guards compare with) is the derived one, and LIMITED_WRAPPER_PREFIX and LIMITED_WRAPPER_SUFFIX exactly, the text the wrapper premise names. It translates only the decision guards: the control, lazy and errors guards and the rows arm of prove_equivalent_z3, and the control and EQ guards of run_sqlsolver. The Lean text it emits for a match is trusted.",
+                "solver": "SQLSolver is sound for bag equivalence on queries it reads: an EQ answer means the two Calcite queries return the same bag on every database of the schema DDL. This is the correctness of an external solver, installed by the caller.",
+                "failure": "SQLSolver's documented failure mode: two queries that both fail its semantic checks compare EQ.",
+                "wrapper": "SELECT * FROM (q) AS kumosql_control WHERE 1 = 0 passes SQLSolver's semantic checks exactly when q does: the wrapper adds a derived table, a star and a constant filter, which it reads.",
+                "runner": "SqlSolverRunner::run returns SQLSolver's answers to the pairs in order. JavaRunner writes one pair per line (translate_query renders one line: render_calcite joins tokens with spaces and refuses string literals with control characters), reads one answer line per pair from result.txt and refuses another count; on a timeout every answer is TIMEOUT run_in_folder is pinned as RF-SQLSOLVER-RUNNER.",
+                "compiler": "rustc and the standard library execute the matched source as written. No compiled-code correspondence is checked."
+              },
+              "scope": "The Proven exit of run_sqlsolver. That the translated queries keep BigQuery bag semantics is VP-08.O1, and untyped columns read as INT is VP-08.O3. Backend routing and the gates before it are pinned separately."
+            }
+          }
+        },
         {"id": "VP-08.O3", "statement": "Untyped columns can be treated as INT without changing the verdict.", "lean": {"level": "partial", "refs": [
           {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "int_transfer"},
           {"file": "../sql-foundations/behavior/ExternalBackends.lean", "name": "nan_breaks"}
@@ -2174,13 +2328,183 @@
           {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "same_results"},
           {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "tables_matter"}
         ], "gap": "For one SELECT over the same row combinations in the same order, per-row agreement on errors, kept rows and output gives the same bag or both errors. tables_matter shows different FROM combinations break this. Producing the combinations from FROM, joins and ON is not modeled; Rust takes equal FROM table names for equal combinations. A FROM name whose first part is another range of the query is a correlated path (implicit UNNEST), and Z3 proved pairs that differ only there until external_input_refusal began refusing such names (external_backends_refuse_paths_through_a_range). Blocks exact: building row combinations from FROM, joins and ON is BigQuery join semantics, which is not modeled."}},
-        {"id": "VP-09.O3", "statement": "Z3's unsat answers are correct, and the sanity controls detect a broken run.", "lean": {"level": "partial", "refs": [
-          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "decision_sound"},
-          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "constant_refused"},
-          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "vacuous_refused"},
-          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "control_refused"},
-          {"file": "../sql-foundations/behavior/Z3Encoding.lean", "name": "z3_sound"}
-        ], "gap": "Z3's answers are a premise (Correct). The decision rule is proven sound under it, and constant, vacuous, unknown and control-satisfiable runs are refused. read_verdicts parsing, the z3 executable and the correspondence of the emitted SMT-LIB to the model are trusted. Blocks exact: Z3's unsat answers are the correctness of an external solver."}}
+        {
+          "id": "VP-09.O3",
+          "statement": "Given that Z3's sat and unsat answers are correct for the assertions in scope at each check of the script, and that the encoding gives those assertions the meaning VP-09.O1 states, a Proven verdict of prove_equivalent_z3 reports the encoding's assumptions and establishes, on every row combination in the domain, that no lazily evaluated arithmetic overflows, that the two queries overflow alike, and that where neither overflows they keep the same rows and produce the same output. The sanity controls refuse a run whose domain is unsatisfiable, whose contradiction is not unsat, that answers unknown or timeout, or that answers one word to every check.",
+          "lean": {
+            "level": "exact",
+            "refs": [
+              {
+                "file": "../sql-foundations/behavior/Z3Encoding.lean",
+                "name": "decision_sound"
+              },
+              {
+                "file": "../sql-foundations/behavior/Z3Encoding.lean",
+                "name": "constant_refused"
+              },
+              {
+                "file": "../sql-foundations/behavior/Z3Encoding.lean",
+                "name": "vacuous_refused"
+              },
+              {
+                "file": "../sql-foundations/behavior/Z3Encoding.lean",
+                "name": "control_refused"
+              },
+              {
+                "file": "../sql-foundations/behavior/Z3Encoding.lean",
+                "name": "z3_sound"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "readVerdicts_spec"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "z3_verdict"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "vacuous_refused"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "controls_checked"
+              },
+              {
+                "file": "../sql-foundations/behavior/ExternalProof.lean",
+                "name": "constant_refused"
+              }
+            ],
+            "binding": {
+              "checker": "source-projection",
+              "projection": {
+                "command": "--external",
+                "lean": "../sql-foundations/behavior/RustExternal.lean",
+                "registered": {
+                  "file": "experiments/proof-coverage/check_admission.py",
+                  "contains": "EXTERNAL: \"--external\""
+                }
+              },
+              "rust": [
+                {
+                  "file": "crates/kumosql-prover/src/z3.rs",
+                  "contains": "let verdicts = match read_verdicts(&stdout, &encoded.checks, false) {"
+                },
+                {
+                  "file": "crates/kumosql-prover/src/z3.rs",
+                  "contains": "if verdict_of(Check::Errors) == Some(Verdict::Sat) {"
+                },
+                {
+                  "file": "crates/kumosql-prover/src/z3.rs",
+                  "contains": "result.assumptions = encoded.assumptions;"
+                },
+                {
+                  "file": "crates/kumosql-prover/src/z3.rs",
+                  "contains": "if !with_model && lines.len() != 2 * checks.len() {"
+                },
+                {
+                  "file": "experiments/proof-coverage/src/admission/external.rs",
+                  "contains": "check(f.stmts.len() == n + 8, \"prove_equivalent_z3\")?;"
+                },
+                {
+                  "file": "experiments/proof-coverage/src/admission/external.rs",
+                  "contains": "check(text(body) == text(&read.block), \"read_verdicts\")?;"
+                },
+                {
+                  "file": "experiments/proof-coverage/src/admission/external.rs",
+                  "contains": "fn derives(file: &File, name: &str, derive: syn::Attribute) -> Result<()> {"
+                }
+              ],
+              "route_functions": [
+                "RF-Z3",
+                "RF-Z3-READ",
+                "RF-Z3-ENCODE",
+                "RF-Z3-MARKER"
+              ],
+              "statements": [
+                {
+                  "file": "../sql-foundations/behavior/ExternalProof.lean",
+                  "name": "z3_verdict",
+                  "hypotheses": [
+                    {
+                      "text": "z3 hasLazy hasStrict assumptions lines = some out",
+                      "role": "claim",
+                      "meaning": "Z3 completed, read_verdicts accepted its output and prove_equivalent_z3 returned Proven with the assumptions out."
+                    }
+                  ],
+                  "binders": {
+                    "Env": {
+                      "role": "input",
+                      "meaning": "The interpretations of the constants the script declares: the column values of one row combination and the encoder's auxiliary terms."
+                    },
+                    "F": {
+                      "role": "input",
+                      "meaning": "For each check, whether an interpretation satisfies the assertions in scope at the (check-sat) after the echo of its marker."
+                    },
+                    "Dom": {
+                      "role": "input",
+                      "meaning": "The row domain: the constraints encode asserts before the first check."
+                    },
+                    "lazyF": {
+                      "role": "input",
+                      "meaning": "The disjunction of the lazy overflow flags of both queries."
+                    },
+                    "errL": {
+                      "role": "input",
+                      "meaning": "err_l: the left query's strict overflow flags, disjoined."
+                    },
+                    "errR": {
+                      "role": "input",
+                      "meaning": "err_r: the right query's strict overflow flags, disjoined."
+                    },
+                    "agreeF": {
+                      "role": "input",
+                      "meaning": "agree: equal kept-row flags and, for a kept row, the same output row."
+                    },
+                    "hasLazy": {
+                      "role": "input",
+                      "meaning": "!lazy.is_empty() in encode."
+                    },
+                    "hasStrict": {
+                      "role": "input",
+                      "meaning": "!(l.strict.is_empty() && r.strict.is_empty()) in encode."
+                    },
+                    "assumptions": {
+                      "role": "input",
+                      "meaning": "encoded.assumptions."
+                    },
+                    "lines": {
+                      "role": "input",
+                      "meaning": "The lines read_verdicts builds from Z3's stdout: each trimmed, empty ones dropped."
+                    },
+                    "out": {
+                      "role": "input",
+                      "meaning": "The assumptions of the reported verdict."
+                    },
+                    "solver": {
+                      "role": "premise",
+                      "trust": "solver",
+                      "meaning": "When read_verdicts finds check c's marker on line 2i and an answer word on line 2i+1, that word is Z3's answer for check c: unsat means no interpretation satisfies the assertions in scope, sat that one does."
+                    },
+                    "encoding": {
+                      "role": "premise",
+                      "trust": "encoding",
+                      "meaning": "The assertions in scope at each check mean what Encodes states: the domain, the domain with a lazy overflow, the domain with differing errors, the domain with neither query overflowing and the rows disagreeing; no lazy flags when lazy is empty and no strict flags when both strict lists are empty."
+                    }
+                  }
+                }
+              ],
+              "trusted": {
+                "translator": "The --external translator (experiments/proof-coverage/src/admission/external.rs) matches prove_equivalent_z3, read_verdicts, Check::marker, the Check and Verdict enums and encode from the statement that creates checks to its end token for token, and run_sqlsolver token for token. It also requires the derive attributes of Check and Verdict exactly, so their equality (what verdict_of, the unknown check and the guards compare with) is the derived one, and LIMITED_WRAPPER_PREFIX and LIMITED_WRAPPER_SUFFIX exactly, the text the wrapper premise names. It translates only the decision guards: the control, lazy and errors guards and the rows arm of prove_equivalent_z3, and the control and EQ guards of run_sqlsolver. The Lean text it emits for a match is trusted.",
+                "solver": "Z3 executes the script's commands in order. On this script (no :print-success option, and get-model only in the separate model run) it prints exactly one line for each echo, the echoed text, and one for each (check-sat), its answer. Its unsat answers are correct (no interpretation satisfies the assertions in scope) and so are its sat answers (one does). This is the soundness of an external SMT solver, run by the caller.",
+                "encoding": "That the SMT-LIB assertions encode emits mean the row domain, lazy overflow, differing errors and disagreeing rows of the two queries over the interpretations of the declared constants is the faithfulness of the encoding, the subject of VP-09.O1. This obligation is the decision over it.",
+                "representation": "lines is the Vec read_verdicts collects; &str equality and starts_with are String equality and String.startsWith; usize arithmetic does not overflow for these lengths; verdict_of is List.find? on the check; the strings read_verdicts attaches are empty without a model and are not read by the decision.",
+                "compiler": "rustc and the standard library execute the matched source as written. No compiled-code correspondence is checked."
+              },
+              "scope": "The Proven exit of prove_equivalent_z3 after Z3 completed. Locating and running z3, the timeout, parsing, encoding and external_input_refusal precede it; the model rerun after a sat rows answer never proves. How these facts give equal result bags is VP-09.O2."
+            }
+          }
+        }
       ],
       "high_risk_boundaries": ["Z3_ASSUMPTION_STRINGS asserts that no column carries a COLLATE, which the schema cannot express (F-10).", "Trusts the caller's z3 executable."],
       "lean_path_level": "partial",
