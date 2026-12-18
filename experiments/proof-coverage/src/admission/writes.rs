@@ -357,7 +357,7 @@ fn statement_patterns(pat: &Pat) -> Result<Vec<(String, String)>> {
             Pat::Path(x) if x.qself.is_none() => (&x.path, String::new()),
             _ => return Err(format!("unsupported Rust in written pattern {}", text(p)).into()),
         };
-        let segments: Vec<String> = path.segments.iter().map(|s| text(s)).collect();
+        let segments: Vec<String> = path.segments.iter().map(text).collect();
         let [owner, variant] = segments.as_slice() else {
             return Err(format!("unsupported Rust in written pattern {}", text(p)).into());
         };
