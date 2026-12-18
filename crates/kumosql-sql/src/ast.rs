@@ -2890,7 +2890,7 @@ impl Statement {
     /// Visit named data sources, including the source of a table copy.
     pub(crate) fn visit_table_names_mut(&mut self, mut f: impl FnMut(&mut ObjectName, bool)) {
         if let Statement::CreateTable(create) = self {
-            if let Some(copy) = create.copy.as_mut().filter(|c| c.kind == CopyKind::Copy) {
+            if let Some(copy) = create.copy.as_mut().filter(|c| c.kind != CopyKind::Like) {
                 f(&mut copy.source, false);
             }
         }

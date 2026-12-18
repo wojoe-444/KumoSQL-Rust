@@ -1303,7 +1303,9 @@ impl<'p> Builder<'p> {
                     (s.table.eq_ignore_ascii_case(&e.table) || s.table.ends_with(&e.table))
                         && lists(e, &s.column)
                 }),
-                ExpansionKind::InsertColumns => lists(e, &column.column),
+                ExpansionKind::InsertColumns | ExpansionKind::InsertByName => {
+                    lists(e, &column.column)
+                }
             })
             .map(|e| RowExpansion {
                 model: model.to_string(),

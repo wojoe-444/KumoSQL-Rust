@@ -91,6 +91,7 @@ pub mod session;
 pub mod sqlutil;
 pub mod sqlx_config;
 pub mod table_profile;
+mod table_shapes;
 pub mod templates;
 pub mod to_sqlx;
 pub mod transforms;

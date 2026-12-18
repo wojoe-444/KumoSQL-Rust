@@ -1908,12 +1908,13 @@ fn parse_error_line(sql: &str) -> String {
     }
 }
 
-/// The data flow a statement reads from. Model a table copy as a star projection for lineage.
+/// The data flow a statement reads from. Model a table copy or clone (it holds the source's rows)
+/// as a star projection for lineage; a `LIKE` copies only the columns.
 fn query_of(statement: &Statement) -> Option<Query> {
     match statement {
         Statement::Query(q) => Some((**q).clone()),
         Statement::CreateTable(c) => c.query.as_deref().cloned().or_else(|| {
-            let copy = c.copy.as_ref().filter(|copy| copy.kind == CopyKind::Copy)?;
+            let copy = c.copy.as_ref().filter(|copy| copy.kind != CopyKind::Like)?;
             let mut select = Select::new(vec![SelectItem::Wildcard(WildcardOptions::default())]);
             select.from.push(TableWithJoins {
                 relation: TableFactor::Table {
@@ -3811,10 +3812,10 @@ impl Run {
         let parsed: Option<CreateParts> = match &tree {
             Some(Statement::CreateTable(c)) => Some((
                 c.name.table_name(),
-                if c.query.is_none() && c.copy.as_ref().is_some_and(|c| c.kind == CopyKind::Copy) {
-                    "copy"
-                } else {
-                    "create_table"
+                match (&c.query, c.copy.as_ref().map(|c| c.kind)) {
+                    (None, Some(CopyKind::Copy)) => "copy",
+                    (None, Some(CopyKind::Clone)) => "clone",
+                    _ => "create_table",
                 },
                 c.temporary,
                 c.columns.iter().map(|col| col.name.value.clone()).collect(),
@@ -3873,15 +3874,11 @@ impl Run {
         let query = query_of(&tree);
         if query.is_none() {
             if let Some(copy) = copy {
-                let kind = if copy.kind == CopyKind::Like {
-                    "like"
-                } else {
-                    "clone"
-                };
+                // a `LIKE`: a copy or clone has a query (query_of)
                 let s = self.record(AnalysedStatement::new(
                     index,
                     line,
-                    kind,
+                    "like",
                     Disposition::Kept,
                     "",
                     conditional,

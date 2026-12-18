@@ -153,6 +153,12 @@ pub enum ExpansionKind {
     /// An `INSERT` without a column list into the table: the selected columns were mapped to the
     /// table's columns by position.
     InsertColumns,
+    /// An `INSERT` without a column list into a table whose columns are not known anywhere (no
+    /// loaded DDL, declared schema or snapshot lists them), whose selected columns all have names
+    /// of their own (`SELECT oid AS id, total AS amount`): those names were taken as the table's
+    /// columns. An assumption: BigQuery fills the table by position. `origin` is `model` (the
+    /// statement's own query); a snapshot that lists the table replaces it.
+    InsertByName,
 }
 
 /// One use of a table's known columns by a model's query: a `*` expanded over it, or an `INSERT`
