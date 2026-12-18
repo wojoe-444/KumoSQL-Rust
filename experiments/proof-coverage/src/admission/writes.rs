@@ -137,7 +137,7 @@ const OBJECTS: &[(&str, &str)] = &[
 
 /// The variants of an enum, each as its tokens, after checking that only
 /// doc comments are attached.
-fn variants(file: &File, name: &str) -> Result<Vec<String>> {
+pub(super) fn variants(file: &File, name: &str) -> Result<Vec<String>> {
     let mut found = file.items.iter().filter_map(|item| match item {
         Item::Enum(e) if e.ident == name => Some(e),
         _ => None,
@@ -158,7 +158,7 @@ fn variants(file: &File, name: &str) -> Result<Vec<String>> {
 }
 
 /// The named fields of a struct, each as `name : type`.
-fn fields(file: &File, name: &str) -> Result<Vec<String>> {
+pub(super) fn fields(file: &File, name: &str) -> Result<Vec<String>> {
     let mut found = file.items.iter().filter_map(|item| match item {
         Item::Struct(s) if s.ident == name => Some(s),
         _ => None,
@@ -228,7 +228,7 @@ fn effect(variant: &str, binder: &str, e: &Expr) -> Result<String> {
 }
 
 /// The expression of a block holding only that expression.
-fn unblock(e: &Expr) -> &Expr {
+pub(super) fn unblock(e: &Expr) -> &Expr {
     match e {
         Expr::Block(b) if b.attrs.is_empty() && b.label.is_none() => match b.block.stmts.as_slice()
         {

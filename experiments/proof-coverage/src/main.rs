@@ -331,6 +331,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--script") => return admission::script::run(),
         Some("--canonical") => return admission::canonical::run(),
         Some("--writes") => return admission::writes::run(),
+        Some("--facts") => return admission::facts::run(),
         Some(_) => return Err("unsupported inventory command".into()),
         None => {}
     }

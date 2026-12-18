@@ -38,6 +38,7 @@ IDENTITY = BEHAVIOR / "RustIdentity.lean"
 SCRIPT = BEHAVIOR / "RustScript.lean"
 CANONICAL_EXIT = BEHAVIOR / "RustCanonical.lean"
 WRITES = BEHAVIOR / "RustWrites.lean"
+FACTS = BEHAVIOR / "RustFacts.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 PREMISES = "crates/kumosql-prover/src/statement_premises.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
@@ -56,7 +57,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
             CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
-            SCRIPT: "--script", CANONICAL_EXIT: "--canonical", WRITES: "--writes"}
+            SCRIPT: "--script", CANONICAL_EXIT: "--canonical", WRITES: "--writes",
+            FACTS: "--facts"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -177,6 +179,7 @@ def challenge(lean, compiled):
     challenge_script(lean, compiled)
     challenge_canonical(lean, compiled)
     challenge_writes(lean, compiled)
+    challenge_facts(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
 
@@ -285,6 +288,36 @@ def challenge_writes(lean, compiled):
         verify_mutations(lean, compiled, sources, [(PREMISES, old, "", None)], module, WRITES,
                          "unsupported Rust in")
     print("Write controls rejected eight translated mutations and two unsupported bypasses")
+
+
+def challenge_facts(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (CANONICAL, SMT, AST)}
+    module = BEHAVIOR / "FactsSlots.lean"
+    verify_mutations(lean, compiled, sources, [
+        (CANONICAL, "JoinKind::Left => out.extend(right.iter().cloned()),",
+         "JoinKind::Left => {}", "joined_good"),
+        (CANONICAL, "JoinKind::Right => out.extend(left.iter().cloned()),",
+         "JoinKind::Right => out.extend(right.iter().cloned()),", "joined_good"),
+        (SMT, 'Some("INT64") => {', 'Some("FLOAT64") => {', "integer_sound"),
+        (SMT, 'Some("NUMERIC") | Some("BIGNUMERIC") => {', 'Some("NUMERIC") | Some("FLOAT64") => {',
+         "exact_sound"),
+        (SMT, "if !nullable.contains(alias) && table.is_not_null(&c) {",
+         "if table.is_not_null(&c) {", "slot_facts"),
+        (SMT, ".filter(|a| !extended.contains(*a))", ".filter(|a| true)", "on_loop"),
+        (SMT, "JoinKind::Right => extended.extend(seen.iter().cloned()),",
+         "JoinKind::Right => {}", "on_loop"),
+        (SMT, "let (facts, texts) = facts_for(&here, &nullable, aliases, schema, rows);",
+         "let (facts, texts) = facts_for(&here, &HashSet::new(), aliases, schema, rows);",
+         "where_facts"),
+        (SMT, "let nullable = null_supplied(s);", "let nullable = HashSet::new();", "where_facts"),
+        (SMT, "let mut extended: HashSet<String> = crate::canonical::null_supplied_inside(&t.relation);",
+         "let mut extended: HashSet<String> = HashSet::new();", "on_facts"),
+    ], module, FACTS)
+    for path, old in ((SMT, "            extended.extend(crate::canonical::null_supplied_inside(&j.relation));\n"),
+                      (CANONICAL, "        null_supplied_nested(&j.relation, out);\n")):
+        verify_mutations(lean, compiled, sources, [(path, old, "", None)], module, FACTS,
+                         "unsupported Rust in")
+    print("Fact provenance controls rejected ten translated mutations and two unsupported bypasses")
 
 
 def challenge_substitution(lean, compiled):
