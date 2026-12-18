@@ -551,8 +551,6 @@
       "SetRuleProof.sort_interD",
       "SetRuleProof.flatten_unionAll",
       "SetRuleProof.flatten_unionD",
-      "SetRuleProof.flatten_interAll",
-      "SetRuleProof.flatten_interD",
       "SetRuleProof.dedup_unionD",
       "SetRuleProof.dedup_interD",
       "SetRuleProof.single_unionD",
@@ -561,7 +559,11 @@
       "SetRuleProof.mixed_union_counterexample",
       "SetRuleProof.mixed_intersect_counterexample",
       "SetRuleProof.except_counterexample",
-      "SetRuleProof.names_counterexample"
+      "SetRuleProof.names_counterexample",
+      "SetRuleProof.coerced_intersect_counterexample",
+      "SetRuleProof.coerced_intersect_all_counterexample",
+      "SetRuleProof.push_unionAll",
+      "SetRuleProof.coerced_intersect_sorted"
     ]
   },
   "R-REL-14": {

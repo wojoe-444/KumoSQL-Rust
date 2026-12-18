@@ -399,6 +399,51 @@ fn a_parenthesised_left_set_operand_is_flat() {
     ));
 }
 
+#[test]
+fn an_intersect_is_not_regrouped_across_branch_types() {
+    // `t.a` is INT64 and `t.f` FLOAT64. A nested INTERSECT compares in its own supertype: INT64
+    // 2^53 + 1 and 2^53 differ there, so the left query returns no row, while the right one
+    // compares both as the FLOAT64 2^53 and returns it.
+    for quantifier in ["DISTINCT", "ALL"] {
+        let left = format!(
+            "SELECT f AS x FROM t INTERSECT {quantifier} \
+             (SELECT a AS x FROM t INTERSECT {quantifier} SELECT k AS x FROM u)"
+        );
+        let right = format!(
+            "(SELECT f AS x FROM t INTERSECT {quantifier} SELECT a AS x FROM t) \
+             INTERSECT {quantifier} SELECT k AS x FROM u"
+        );
+        let reordered = format!(
+            "SELECT a AS x FROM t INTERSECT {quantifier} SELECT k AS x FROM u \
+             INTERSECT {quantifier} SELECT f AS x FROM t"
+        );
+        assert!(!proves(&left, &right), "{left}");
+        assert!(!proves(&right, &reordered), "{right}");
+    }
+    let closed = "SELECT 9007199254740992.0 AS x INTERSECT DISTINCT \
+                  (SELECT 9007199254740993 AS x INTERSECT DISTINCT SELECT 9007199254740992 AS x)";
+    assert!(!proves(
+        closed,
+        "(SELECT 9007199254740992.0 AS x INTERSECT DISTINCT SELECT 9007199254740993 AS x) \
+         INTERSECT DISTINCT SELECT 9007199254740992 AS x"
+    ));
+    // the same grouping with its operands swapped
+    assert!(proves(
+        closed,
+        "SELECT 9007199254740993 AS x INTERSECT DISTINCT SELECT 9007199254740992 AS x \
+         INTERSECT DISTINCT SELECT 9007199254740992.0 AS x"
+    ));
+    // the two operands of one INTERSECT still commute, and UNION still regroups
+    assert!(proves(
+        "SELECT f AS x FROM t INTERSECT DISTINCT (SELECT a AS x FROM t INTERSECT DISTINCT SELECT k AS x FROM u)",
+        "(SELECT k AS x FROM u INTERSECT DISTINCT SELECT a AS x FROM t) INTERSECT DISTINCT SELECT f AS x FROM t"
+    ));
+    assert!(proves(
+        "SELECT f AS x FROM t UNION DISTINCT (SELECT a AS x FROM t UNION ALL SELECT k AS x FROM u)",
+        "SELECT k AS x FROM u UNION DISTINCT SELECT a AS x FROM t UNION DISTINCT SELECT f AS x FROM t"
+    ));
+}
+
 // ------------------------------------------------------------ extended syntax
 
 #[test]

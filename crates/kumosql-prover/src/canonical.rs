@@ -1819,8 +1819,12 @@ impl<'a> Canon<'a> {
                                     *q == SetQuantifier::All
                                 }
                             }
-                            SetOperator::Intersect => (*q != SetQuantifier::All) == distinct,
-                            SetOperator::Except => false,
+                            // A nested INTERSECT compares its rows in its own branches'
+                            // supertype, before they are coerced to the enclosing one: INT64
+                            // 2^53 + 1 and 2^53 differ there and agree as FLOAT64. Regrouping
+                            // would compare them in the wider type, so only a binary INTERSECT's
+                            // two operands are reordered (its supertype is symmetric).
+                            SetOperator::Intersect | SetOperator::Except => false,
                         }
                 }
                 _ => false,
