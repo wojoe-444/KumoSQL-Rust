@@ -524,6 +524,12 @@ fn statement_pair(
                     out.status = EquivalenceStatus::Proven;
                     out.proof_method = Some("identical".into());
                     out.assumptions = assumptions;
+                    if dynamic {
+                        // As for a dynamic query: identical source says nothing about the SQL
+                        // a masked expression compiles to.
+                        out.assumptions.push(MASKED_PREMISE.into());
+                        out.diagnostics.push("masked SQLX expression".into());
+                    }
                     out
                 } else {
                     EquivalenceResult::unknown(
@@ -534,6 +540,11 @@ fn statement_pair(
         },
     }
 }
+
+/// The compilation premise of an identical statement that holds a masked SQLX expression,
+/// worded as the dynamic query identity records it.
+const MASKED_PREMISE: &str =
+    "a masked Dataform expression compiles to the same deterministic SQL on both sides";
 
 /// Why a view's queries are proven without the declared facts.
 pub const VIEW_FACTS_NOTE: &str = "a stored view is read on later databases, so its queries were compared without the declared facts";
