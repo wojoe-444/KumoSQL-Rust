@@ -15,6 +15,7 @@ pub mod closed_types;
 pub mod closed_union;
 pub mod containment;
 pub mod deadline;
+pub mod fd_rewrite;
 pub mod float;
 pub mod float_walk;
 pub mod identity;
@@ -107,7 +108,8 @@ fn domain(file: &File, name: &str, variants: &str) -> Result<()> {
             v.discriminant.is_none()
                 && v.attrs.iter().all(|a| {
                     a.path().is_ident("doc")
-                        || (name == "ContainmentSemantics" && a.path().is_ident("default"))
+                        || (matches!(name, "ContainmentSemantics" | "Representative")
+                            && a.path().is_ident("default"))
                 }),
             name,
         )?;

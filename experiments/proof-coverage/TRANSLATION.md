@@ -226,7 +226,34 @@ The [canonical extractor](src/admission/canonical.rs) matches `prove_queries_wit
 
 [CanonicalRoute](../sql-foundations/behavior/CanonicalRoute.lean) proves `canonical_verdict` (VP-03.O11). Take a verdict whose static proof took the canonical exit, with its recorded assumptions holding. The two compared queries then have the same observation: the result bag, or in ordered mode the sequences BigQuery may return. The premises are that BigQuery's answer is a function of the query AST and the database, and that canonicalization keeps each query's observation under the assumptions it records. That second premise is the subject of the other canonical obligations (VP-03.O3 to O10, O12, O4, O5). `text_only_counterexample` shows that equal canonical text alone would not suffice. Two controls must break `canonical_sound`: one weakens the equality test to a disjunction, the other requires only one ORDER BY in ordered mode. Removing the static proof's assumptions from the verdict must fail translation.
 
-This lane also re-examined VP-03.O13. Running the nondeterminism gate on the original queries as well as on the rewritten forms would have made that obligation structural. It refuses a correct proof: `SELECT a, ANY_VALUE(b) FROM t GROUP BY a` with a declared `a -> b` is judged deterministic only on its rewritten form. The obligation therefore needs a translation of `fd_rewrite::simplify_query` and stays partial.
+Running the nondeterminism gate on the original queries as well as on the rewritten forms would have made VP-03.O13 structural. It refuses a correct proof: `SELECT a, ANY_VALUE(b) FROM t GROUP BY a` with a declared `a -> b` is judged deterministic only on its rewritten form. VP-03.O13 therefore goes through the translation of the rewrite below.
+
+## Functional-dependency rewrites
+
+The [FD rewrite extractor](src/admission/fd_rewrite.rs) matches every function on the path of `fd_rewrite::simplify_query` token for token against an embedded template. These are the passes, the walk over queries, sources and selects, the blockers, `representative`, `order_by_allows`, `apply_targets` and `Env`'s comparison helpers. Fifteen slots are translated: the comparison arms of `exact_comparison` and of the key search in `distinct`, the arms of `representative`, the entry guards, the stop and drop tests of the three drop loops, the `determines` test, and the QUALIFY, name and closure tests of `canonical_aggregates`. `ORDERABLE`, `KeyComparison` and `Representative` are read from the source. Any other change fails closed. The [generated model](../sql-foundations/behavior/RustFdRewrite.lean) keeps each pass's decisions: which items are kept or dropped, the stand-in aggregates, and the premises recorded. The FD closure and its explanations, the comparison of a column, the resolution of an item to a column, the blockers and ORDER BY checks are parameters.
+
+[FdRewriteRoute](../sql-foundations/behavior/FdRewriteRoute.lean) proves VP-03.O12 per pass, on every database on which the recorded premises hold. Grouping is BigQuery's: rows fall into one group when they compare equal on every item, through a column's comparison, which may merge distinct values. The premises are these.
+
+- The closure is sound by value under its explanations.
+- Equal values compare equal.
+- A column whose comparison is exact, or assumed with its premise holding, compares equal only on equal values (F-01, as in [DistinctKeyProof](../sql-foundations/behavior/DistinctKeyProof.lean)).
+- ANY_VALUE, MIN and MAX return a value some row of a nonempty group holds.
+
+The theorems are these.
+
+- `group_by_keeps`: the groups by the kept items are the original groups, and every stand-in reads the group's value, for every row BigQuery reads a column from.
+- `distinct_to_group_by_keeps`: the same holds when DISTINCT becomes a GROUP BY.
+- `distinct_removed_keeps`: DISTINCT is a no-op when the used columns reach a unique key of every source.
+- `partition_keeps`: every row keeps its partition.
+- `canonical_keeps`: ANY_VALUE and MIN read as MAX give every group the same value, NULL on an empty group included.
+
+The theorems for VP-03.O13 map a site of the gate on the rewritten form to its site in the original. `window_transfer` and `group_site_transfer` show that the cover only grows back (the dropped PARTITION BY or GROUP BY items) and that the reads are the rewritten site's or covered. The input rows are the same bag by VP-03.O12, so the gate's judgement transfers through `judge_sound`. `any_value_determined` covers the ANY_VALUE and MIN that `canonical_aggregates` reads as MAX: every row of the group holds the same value, so the original call is deterministic although the gate saw a MAX.
+
+Translating the pass found three unsound rewrites, now fixed with failing-first regression tests in [functional_dependencies.rs](../../crates/kumosql-prover/tests/functional_dependencies.rs).
+
+- `canonical_aggregates` read MIN or ANY_VALUE as MAX under a GROUP BY that merges distinct values: under `und:ci`, the rows `('A', 1)` and `('a', 2)` form one group of `k` although `k -> x`. It now requires `exact_comparison` of the grouping and records its premises.
+- It also rewrote a FLOAT64 argument, whose group may hold 0.0 and -0.0. It now leaves FLOAT64 alone, as `representative` does.
+- `fd.rs` derived dependencies from FLOAT64 equality filters (`f = g`), which fix no value. It no longer does.
 
 ## Facts that survive earlier statements
 
@@ -381,6 +408,7 @@ The first command regenerates all projections in memory and compares them with t
 - Seven dynamic identity mutations change arity or name rejection, invert the blocker or structural test, broaden arithmetic disclosure, reverse query equality or replace the compilation premise with a registered NaN assumption.
 - Seven script mutations compare unequal routine calls, invert the routine emptiness or membership test, accept scripts of different lengths, invert the dynamic disclosure, replace the compilation premise with a registered NaN assumption or keep declared facts for a view. Dropping a write or the disclosure must fail during extraction.
 - Two canonical exit mutations weaken the equality test or require only one ORDER BY in ordered mode. Dropping the static proof's assumptions from the verdict must fail during extraction.
+- Ten FD rewrite mutations do the following: let GROUP BY lose its last item, invert the DISTINCT or PARTITION BY drop test, accept an inexact comparison, read ANY_VALUE as another aggregate, ignore GROUP BY before DISTINCT or windows before PARTITION BY, accept a key of one source for all, rewrite SUM, or invert the closure test of `canonical_aggregates`. Dropping the grouping comparison, the FLOAT64 check or the grouping blocker must fail during extraction.
 - Eight write mutations drop the writes of INSERT, TRUNCATE or relation DROP, remove VIEW from the relations, compare a raw foreign key parent, skip tables with written rows, weaken the touched test or invert the emptiness guard. Dropping a rename target or the CALL arm must fail during extraction.
 - Eight read mutations reverse recursive visibility, ignore qualification, compare case sensitively, count only local reads, double increments, reverse target or multiplicity tests or overwrite an existing dynamic flag.
 - Eleven result mutations change null handling, row width, schema fallback, token filtering, completion defaults, row order, the limit boundary, either polling time check or parameter, billed count precedence or the cache default.

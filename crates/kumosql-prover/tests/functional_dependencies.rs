@@ -832,6 +832,130 @@ fn any_value_min_and_max_of_a_determined_column_compare_equal() {
 }
 
 #[test]
+fn min_and_max_of_a_determined_column_need_a_grouping_that_compares_exactly() {
+    // k -> x holds by value on ('A', 1) and ('a', 2), but GROUP BY k under und:ci puts both rows
+    // in one group, whose MIN(x) is 1 and MAX(x) is 2. FLOAT64 groups 0.0 and -0.0 the same way
+    // (F-01).
+    for (ty, proven) in [
+        ("STRING COLLATE 'und:ci'", false),
+        ("FLOAT64", false),
+        ("INT64", true),
+    ] {
+        let schema = ProverSchema::new().with_table(
+            "t",
+            TableSchema::new(["k", "x"])
+                .with_types([("k", ty), ("x", "INT64")])
+                .with_functional_dependency(FunctionalDependency::new(["k"], ["x"])),
+        );
+        let opts = SmtOptions {
+            schema: Some(&schema),
+            ..SmtOptions::default()
+        };
+        for (l, r) in [
+            (
+                "SELECT k, MIN(x) AS x FROM t GROUP BY k",
+                "SELECT k, MAX(x) AS x FROM t GROUP BY k",
+            ),
+            (
+                "SELECT k, ANY_VALUE(x) AS x FROM t GROUP BY k",
+                "SELECT k, MIN(x) AS x FROM t GROUP BY k",
+            ),
+        ] {
+            let r = prove_equivalent_smt(l, r, &opts);
+            assert_eq!(r.proven(), proven, "{ty}: {l}: {r:?}");
+            if proven {
+                assert!(
+                    r.assumptions
+                        .iter()
+                        .any(|a| a == "t.k holds INT64 values (declared type)"),
+                    "{r:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn min_and_max_of_a_float_fixed_by_a_filter_are_not_interchangeable() {
+    // WHERE f = 0.0 keeps 0.0 and -0.0, values that compare equal but can be told apart: the
+    // filter fixes f to one class, not to one value. A FLOAT64 dependent is left alone.
+    let schema = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(["k", "f", "g", "x", "z"])
+            .with_types([
+                ("k", "INT64"),
+                ("f", "FLOAT64"),
+                ("g", "FLOAT64"),
+                ("x", "INT64"),
+            ])
+            .with_functional_dependency(FunctionalDependency::new(["z"], ["x"])),
+    );
+    let opts = SmtOptions {
+        schema: Some(&schema),
+        ..SmtOptions::default()
+    };
+    for (l, r) in [
+        (
+            "SELECT ANY_VALUE(f) AS m FROM t WHERE f = 0.0",
+            "SELECT MIN(f) AS m FROM t WHERE f = 0.0",
+        ),
+        (
+            "SELECT MAX(f) AS m FROM t WHERE f = 0.0",
+            "SELECT MIN(f) AS m FROM t WHERE f = 0.0",
+        ),
+        (
+            "SELECT k, MAX(g) AS m FROM t WHERE f = g GROUP BY k",
+            "SELECT k, MIN(g) AS m FROM t WHERE f = g GROUP BY k",
+        ),
+    ] {
+        let r = prove_equivalent_smt(l, r, &opts);
+        assert!(!r.proven(), "{l}: {r:?}");
+    }
+    // an INT64 column fixed by a filter is one value
+    let r = prove_equivalent_smt(
+        "SELECT MAX(k) AS m FROM t WHERE k = 1",
+        "SELECT MIN(k) AS m FROM t WHERE k = 1",
+        &opts,
+    );
+    assert!(r.proven(), "{r:?}");
+}
+
+#[test]
+fn a_float_equality_filter_is_not_a_dependency() {
+    // f = g holds for 0.0 and -0.0, so it does not give g one value. The rows (1, 0.0, 0.0, 1)
+    // and (1, 0.0, -0.0, 2) satisfy k -> f, f = g and g -> h, and are two groups of (k, h).
+    let schema = ProverSchema::new().with_table(
+        "t",
+        TableSchema::new(["k", "f", "g", "h"])
+            .with_types([
+                ("k", "INT64"),
+                ("f", "FLOAT64"),
+                ("g", "FLOAT64"),
+                ("h", "INT64"),
+            ])
+            .with_functional_dependency(FunctionalDependency::new(["k"], ["f"]))
+            .with_functional_dependency(FunctionalDependency::new(["g"], ["h"])),
+    );
+    let opts = SmtOptions {
+        schema: Some(&schema),
+        ..SmtOptions::default()
+    };
+    for (l, r) in [
+        (
+            "SELECT k, h, COUNT(*) AS n FROM t WHERE f = g GROUP BY k, h",
+            "SELECT k, MAX(h) AS h, COUNT(*) AS n FROM t WHERE f = g GROUP BY k",
+        ),
+        (
+            "SELECT k, MIN(h) AS h FROM t WHERE f = g GROUP BY k",
+            "SELECT k, MAX(h) AS h FROM t WHERE f = g GROUP BY k",
+        ),
+    ] {
+        let r = prove_equivalent_smt(l, r, &opts);
+        assert!(!r.proven(), "{l}: {r:?}");
+    }
+}
+
+#[test]
 fn repeated_left_join_key_keeps_matched_and_unmatched_groups() {
     let mut db = Database::new();
     db.insert(
