@@ -12,7 +12,7 @@ The rewrite registries contribute 17 transformations with open obligations.
 Lean model coverage: 74/74 focused obligations cite a model theorem. Verdict obligations: 13 exact, 28 partial, 0 absent. A model theorem is not an implementation proof.
 Rules with Lean theorems: 73/73 semantic rules cite theorems that state the rule, with negative controls for dropped conditions. Historical review items need none.
 
-Of 271 Lean source files, 138 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
+Of 278 Lean source files, 145 have no direct theorem link in either ledger. Some are supporting modules. Inspect the exported models index before adding a new proof.
 Of 10,108 functions, 469 have individual links and 9,639 have only a family obligation. Of 18,311 dispatch labels, 651 have [specific open rules](operations.json). The rest still need operation-level review.
 
 ## Next priorities
