@@ -2040,6 +2040,16 @@ fn union_all(queries: Vec<Query>, by_name: bool) -> Option<Query> {
     Some(Query::from_body(body))
 }
 
+/// The column and field path a `SET` writes: `t.v` and `v` are `[v]`, `t.a.b` and `a.b` are
+/// `[a, b]` (field `b` of the struct column `a`).
+fn target_path(path: &[Ident], names: &HashSet<String>) -> Option<Vec<Ident>> {
+    let mut parts: Vec<Ident> = path.to_vec();
+    if parts.len() > 1 && names.contains(&parts[0].value.to_lowercase()) {
+        parts.remove(0);
+    }
+    (!parts.is_empty()).then_some(parts)
+}
+
 /// The column a `SET` or `INSERT` writes: `t.v` and `v` are `v`, `t.a.b` is `a` (the struct column).
 fn target_column(path: &[Ident], names: &HashSet<String>) -> Option<String> {
     let mut parts: Vec<&Ident> = path.iter().collect();
@@ -2108,12 +2118,44 @@ pub fn merge_query(merge: &Merge) -> Option<Query> {
         match &clause.action {
             MergeAction::Update(assignments) => {
                 let mut pairs = Vec::new();
+                // `SET s.a = x, s.b = y`: the fields set in each struct column
+                let mut fields: IndexMap<String, (String, Vec<StructExprField>)> = IndexMap::new();
                 for a in assignments {
-                    let column = target_column(&a.target, &names)?;
+                    let path = target_path(&a.target, &names)?;
+                    let column = path[0].value.clone();
                     columns
                         .entry(column.to_lowercase())
                         .or_insert_with(|| column.clone());
-                    pairs.push((column, a.value.clone()));
+                    if path.len() > 1 {
+                        fields
+                            .entry(column.to_lowercase())
+                            .or_insert_with(|| (column.clone(), Vec::new()))
+                            .1
+                            .push(StructExprField {
+                                expr: a.value.clone(),
+                                alias: path.last().cloned(),
+                            });
+                    } else {
+                        pairs.push((column, a.value.clone()));
+                    }
+                }
+                // the struct is the fields set, and the column itself for the fields it keeps
+                let own = merge
+                    .target_alias
+                    .clone()
+                    .unwrap_or_else(|| Ident::new(target_name.name.clone()));
+                for (_, (column, mut set)) in fields {
+                    set.push(StructExprField {
+                        expr: Expr::CompoundIdentifier(vec![own.clone(), Ident::new(&column)]),
+                        alias: Some(Ident::new(&column)),
+                    });
+                    pairs.push((
+                        column,
+                        Expr::Struct {
+                            fields: set,
+                            typed: None,
+                        },
+                    ));
                 }
                 arms.push((ArmKind::Set(pairs), matched, by_source, condition));
             }

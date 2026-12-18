@@ -207,7 +207,7 @@ let tables = pipeline.table_statuses(&roots);
 | `template` | `unresolved_template`, `template_columns`, `masked_expression` |
 | `unsupported_sql` | `table_function`, `recursive_cte`, `too_deep`, `pipe_operator`, `match_recognize`, `match_recognize_partition`, `udf_not_modeled`, `unsupported_source`, `set_operation_width`, `by_name_set_operation` |
 | `time_limit` | `lineage_skipped` |
-| `no_producer` | `no_producer`, `no_writer`, `no_writer_in_window`, `job_writer_missing` |
+| `no_producer` | `no_producer`, `no_writer`, `no_writer_in_window`, `job_writer_missing`, `prior_values` |
 | `multiple_writers` | `multiple_writers`, `writers_unresolved`, `job_writer_ambiguous` |
 | `writers_untraced` | `job_writer_untraced`, `writers_untraced`, `writer_untraced`, `no_query_text`, `not_found_in_sql`, `not_traced` |
 | `cycle` | `cycle` |
@@ -220,8 +220,9 @@ A `RootSet` names the tables lineage is meant to end at, such as raw landing tab
 `Pipeline::trace_column_with` traces like `trace_column`, with these differences:
 
 - A column of a root table ends the trace. It is never expanded or unknown, even when a model builds the table or it is an opaque view. The asked column itself is always traced.
-- Every column the trace ends on gets a `SourceEnd` in `ColumnTrace::ends`: `root`, `declared`, `no_producer`, `writers_untraced`, `multiple_writers`, `dropped` or `source_table_missing`.
+- Every column the trace ends on gets a `SourceEnd` in `ColumnTrace::ends`: `root`, `declared`, `no_producer`, `writers_untraced`, `multiple_writers`, `dropped`, `source_table_missing` or `prior_values`.
 - Only `root` and `declared` ends are complete. An end that nothing loaded writes, and that is not a root or declared, is a `no_producer` gap, so `complete()` is false.
+- `prior_values` is a column whose values predate the loaded history, in a table the loaded jobs only change (`UPDATE`, `MERGE`, `INSERT`, `DELETE`; none creates it). Either no writer sets the column, or, when no writer adds rows (only `UPDATE`, `DELETE` and `MERGE` without `INSERT`), a writer sets it from its own earlier value (`SET amount = amount * 2`). It is a gap of kind `no_producer` with reason `prior_values`. The table itself stays `produced` and its writers traced, and the columns its writers set trace on as usual.
 - `ColumnTrace::roots_reached` lists the root tables reached. The JSON adds `ends` and `roots_reached`.
 
 `ProjectSnapshot::trace_column_with` does the same in a [project session](project-session.md). `Pipeline::lineage_report_with` gives the `lineage_report` rows traced this way. A row adds `roots_reached` when it reached a root. `trace_column` and `lineage_report` do not classify ends and are unchanged.
@@ -243,7 +244,7 @@ When more than one kind applies, the first in this list wins:
 | `root` | Matches the roots. Writers are still listed. |
 | `dropped` | A loaded script builds the table and later drops it (`TableLifecycle::Dropped`), or a diagnostic on it sorts as `dropped`. Its lineage is kept. |
 | `temporary` | A script temporary table (`TableLifecycle::Temporary`). Its lineage is kept. |
-| `produced` | A model or a traced job writer writes it. |
+| `produced` | A model or a traced job writer writes values into it. A job that only removes rows (`DELETE`) is listed in `writers` but does not make a table `produced`. |
 | `missing` | The warehouse schema snapshot shows the table does not exist (`Pipeline::missing_source_tables`), or a diagnostic on it sorts as `source_missing`. |
 | `writers_untraced` | Loaded jobs write it, but none of their writes could be traced. |
 | `multiple_writers` | A diagnostic on the table sorts as `multiple_writers`. |

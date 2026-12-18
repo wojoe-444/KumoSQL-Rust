@@ -172,6 +172,7 @@ const REASON_KINDS: &[(&str, IncompleteKind)] = &[
     ("no_writer", IncompleteKind::NoProducer),
     ("no_writer_in_window", IncompleteKind::NoProducer),
     ("job_writer_missing", IncompleteKind::NoProducer),
+    ("prior_values", IncompleteKind::NoProducer),
     ("multiple_writers", IncompleteKind::MultipleWriters),
     ("writers_unresolved", IncompleteKind::MultipleWriters),
     ("job_writer_ambiguous", IncompleteKind::MultipleWriters),
@@ -524,6 +525,11 @@ pub enum SourceEnd {
     Dropped,
     /// The table is absent from the schema snapshot.
     Missing,
+    /// The column's values predate the loaded history: loaded jobs only change rows already in
+    /// the table (`UPDATE`, `DELETE`, `MERGE` without `INSERT`) and none of them sets this column,
+    /// or a writer sets it from its own earlier value. The table itself is traced; what wrote
+    /// these values ran before the history.
+    PriorValues,
 }
 
 impl SourceEnd {
@@ -542,6 +548,7 @@ impl SourceEnd {
             SourceEnd::WritersUntraced => "writers_untraced",
             SourceEnd::Dropped => "dropped",
             SourceEnd::Missing => "source_table_missing",
+            SourceEnd::PriorValues => "prior_values",
         }
     }
 
@@ -554,6 +561,7 @@ impl SourceEnd {
             SourceEnd::WritersUntraced => Some(IncompleteKind::WritersUntraced),
             SourceEnd::Dropped => Some(IncompleteKind::Dropped),
             SourceEnd::Missing => Some(IncompleteKind::SourceMissing),
+            SourceEnd::PriorValues => Some(IncompleteKind::NoProducer),
         }
     }
 }
@@ -656,8 +664,9 @@ pub enum TableStatusKind {
     /// A script's temporary table ([`crate::TableLifecycle::Temporary`]): its script builds it,
     /// and it is gone when the script ends. Its lineage is kept.
     Temporary,
-    /// A model or a loaded job step writes it and its lineage is traced;
-    /// [`TableStatus::writers`] says which.
+    /// A model or a loaded job step writes values into it and its lineage is traced;
+    /// [`TableStatus::writers`] says which. A job that only removes rows (`DELETE`) does not make
+    /// a table produced.
     Produced,
     /// Referenced but absent from the warehouse schema snapshot.
     Missing,
@@ -720,6 +729,14 @@ pub struct TableProducer {
     pub gap: Option<String>,
 }
 
+impl TableProducer {
+    /// Whether this writer is traced and writes values into the table's columns: not a job that
+    /// only removes rows (`DELETE`), which is traced as row scope.
+    pub fn writes_values(&self) -> bool {
+        self.traced && self.statement_kind.as_deref() != Some("delete")
+    }
+}
+
 /// How one table a pipeline references is produced: every table gets either lineage (writers)
 /// or an explicit reason it has none.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -742,7 +759,7 @@ impl TableStatus {
     /// Whether some loaded model or job writer writes it and is traced, so its columns have
     /// lineage.
     pub fn has_writer(&self) -> bool {
-        self.writers.iter().any(|w| w.traced)
+        self.writers.iter().any(TableProducer::writes_values)
     }
 
     /// JSON row `{table, status, writers, readers[, root][, declared][, notes]}`.
@@ -1041,11 +1058,13 @@ impl Pipeline {
                 .is_some_and(|m| m.lifecycle == crate::types::TableLifecycle::Temporary)
             {
                 TableStatusKind::Temporary
-            } else if found.iter().any(|w| w.traced) {
+            } else if found.iter().any(TableProducer::writes_values) {
                 TableStatusKind::Produced
             } else if signals.has(&table, IncompleteKind::SourceMissing) {
                 TableStatusKind::Missing
-            } else if !found.is_empty() || signals.has(&table, IncompleteKind::WritersUntraced) {
+            } else if found.iter().any(|w| !w.traced)
+                || signals.has(&table, IncompleteKind::WritersUntraced)
+            {
                 TableStatusKind::WritersUntraced
             } else if signals.has(&table, IncompleteKind::MultipleWriters) {
                 TableStatusKind::MultipleWriters
