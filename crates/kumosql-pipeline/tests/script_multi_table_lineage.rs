@@ -1029,7 +1029,6 @@ DROP TABLE `proj.s.stage`;";
 }
 
 #[test]
-#[ignore = "known gap: ALTER TABLE ADD COLUMN is not applied to a table read as one query with its fills"]
 fn table_altered_then_updated_in_the_script() {
     let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, total AS amount, cust FROM `proj.raw.src`;
 ALTER TABLE `proj.s.t` ADD COLUMN IF NOT EXISTS name STRING;
@@ -1040,7 +1039,6 @@ UPDATE `proj.s.t` t SET name = c.name FROM `proj.raw.cust` c WHERE t.cust = c.ci
 }
 
 #[test]
-#[ignore = "known gap: ALTER TABLE ADD COLUMN on a temporary table makes a later UPDATE of that column opaque"]
 fn temp_altered_then_updated() {
     let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount, cust FROM `proj.raw.src`;
 ALTER TABLE a ADD COLUMN name STRING;
@@ -1050,6 +1048,99 @@ DROP TABLE a;";
     let p = pipeline(script(text));
     assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
     assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+}
+
+/// The output columns of `table`'s model, in lower case and sorted.
+#[track_caller]
+fn columns_of(p: &Pipeline, table: &str) -> Vec<String> {
+    let mut columns: Vec<String> = p
+        .output_columns(table)
+        .iter()
+        .map(|c| c.to_lowercase())
+        .collect();
+    columns.sort();
+    columns
+}
+
+#[test]
+fn table_altered_then_updated_is_read_downstream() {
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, total AS amount, cust FROM `proj.raw.src`;
+ALTER TABLE `proj.s.t` ADD COLUMN name STRING;
+UPDATE `proj.s.t` t SET name = c.name FROM `proj.raw.cust` c WHERE t.cust = c.cid;";
+    assert_reader_traces(script(text), "proj.s.t", "name", &[CUST_NAME]);
+    assert_reader_traces(script(text), "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn temp_column_renamed_then_updated() {
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amt, cur FROM `proj.raw.src`;
+ALTER TABLE a RENAME COLUMN amt TO amount;
+UPDATE a SET amount = a.amount * f.rate FROM `proj.raw.fx` f WHERE a.cur = f.cur;
+CREATE OR REPLACE TABLE `proj.s.t` AS SELECT id, amount FROM a;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL, "proj.raw.fx.rate"]);
+    assert_traces(&p, "proj.s.t", "id", &[SRC_OID]);
+}
+
+#[test]
+fn temp_filled_twice_then_updated_by_its_own_name() {
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount, cur FROM `proj.raw.src`;
+INSERT INTO a (id, amount, cur) SELECT oid, total, cur FROM `proj.raw.src`;
+UPDATE a SET amount = a.amount * f.rate FROM `proj.raw.fx` f WHERE a.cur = f.cur;
+CREATE OR REPLACE TABLE `proj.s.t` AS SELECT id, amount FROM a;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL, "proj.raw.fx.rate"]);
+}
+
+#[test]
+fn temp_column_renamed_then_read_with_star() {
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amt FROM `proj.raw.src`;
+ALTER TABLE a RENAME COLUMN IF EXISTS amt TO amount;
+CREATE OR REPLACE TABLE `proj.s.t` AS SELECT * FROM a;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_eq!(columns_of(&p, "proj.s.t"), ["amount", "id"]);
+}
+
+#[test]
+fn table_column_renamed_then_updated() {
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, total AS amt, cur FROM `proj.raw.src`;
+ALTER TABLE `proj.s.t` RENAME COLUMN amt TO amount;
+UPDATE `proj.s.t` t SET amount = t.amount * f.rate FROM `proj.raw.fx` f WHERE t.cur = f.cur;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL, "proj.raw.fx.rate"]);
+    assert_eq!(columns_of(&p, "proj.s.t"), ["amount", "cur", "id"]);
+    assert_reader_traces(
+        script(text),
+        "proj.s.t",
+        "amount",
+        &[SRC_TOTAL, "proj.raw.fx.rate"],
+    );
+}
+
+#[test]
+fn temp_column_dropped_then_read_with_star() {
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount, cust FROM `proj.raw.src`;
+ALTER TABLE a DROP COLUMN cust;
+CREATE OR REPLACE TABLE `proj.s.t` AS SELECT * FROM a;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_eq!(columns_of(&p, "proj.s.t"), ["amount", "id"]);
+}
+
+#[test]
+fn table_column_dropped_and_another_added_then_updated() {
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, total AS amount, cust, cur FROM `proj.raw.src`;
+ALTER TABLE `proj.s.t` DROP COLUMN IF EXISTS cur, ADD COLUMN name STRING;
+UPDATE `proj.s.t` t SET name = c.name FROM `proj.raw.cust` c WHERE t.cust = c.cid;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+    assert_eq!(columns_of(&p, "proj.s.t"), ["amount", "cust", "id", "name"]);
 }
 
 #[test]

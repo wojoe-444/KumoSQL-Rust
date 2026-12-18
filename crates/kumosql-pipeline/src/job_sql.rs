@@ -2890,7 +2890,8 @@ struct Folds {
 struct FoldGroup {
     /// The table, completed with the job's project and dataset.
     table: Vec<String>,
-    /// The `CREATE` that defines it (with a column list, or as a query), then each fill.
+    /// The `CREATE` that defines it (with a column list, or as a query), then each fill and each
+    /// `ALTER TABLE` of its columns before the last fill, in script order.
     statements: Vec<usize>,
     /// The temporary table it is read as.
     alias: String,
@@ -2900,7 +2901,9 @@ struct FoldGroup {
 /// or `UPDATE`s: each such run (from a `CREATE` up to the last fill before the next `CREATE`,
 /// `DROP` or `TRUNCATE` of the table) is one step, read as one query: the statements are read as
 /// filling a temporary table of the same name (a `MERGE` or `UPDATE` as the fills it equals, see
-/// [`dml_as_fills`]), and the step selects every column of it.
+/// [`dml_as_fills`]), and the step selects every column of it. An `ALTER TABLE ... ADD / DROP /
+/// RENAME COLUMN` between them is read on the temporary table too, so the fills after it see the
+/// columns it leaves (an added column `NULL` until one fills it).
 fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
     let mut folds = Folds::default();
     let mut tables: Vec<Vec<String>> = Vec::new();
@@ -2922,11 +2925,19 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
         };
         let mut create: Option<usize> = None;
         let mut fills: Vec<usize> = Vec::new();
-        let close = |create: Option<usize>, fills: &[usize], folds: &mut Folds| {
+        // `ALTER TABLE` of its columns, read with the fills so later ones see the columns it leaves
+        let mut alters: Vec<usize> = Vec::new();
+        let close = |create: Option<usize>, fills: &[usize], ddl: &[usize], folds: &mut Folds| {
             if fills.len() < 2 {
                 return;
             }
-            let statements: Vec<usize> = create.into_iter().chain(fills.iter().copied()).collect();
+            let last = *fills.last().expect("two or more");
+            let mut statements: Vec<usize> = create
+                .into_iter()
+                .chain(fills.iter().copied())
+                .chain(ddl.iter().copied().filter(|n| *n < last))
+                .collect();
+            statements.sort_unstable();
             // fills of a table the script did not create are separate writers, unioned
             if parsed.leaves[statements[0] - 1].kind != "create_table" {
                 return;
@@ -2943,7 +2954,7 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
                     && leaf.writes.len() <= 1
                     && matches!(
                         leaf.kind.as_str(),
-                        "create_table" | "insert" | "merge" | "update"
+                        "create_table" | "insert" | "merge" | "update" | "alter"
                     )
                     && as_temp(
                         &leaf.text,
@@ -2959,7 +2970,6 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
             if !readable {
                 return;
             }
-            let last = *fills.last().expect("two or more");
             for n in &fills[..fills.len() - 1] {
                 folds.away.insert((*n, key.clone()));
             }
@@ -2976,24 +2986,28 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
             let written = names_table(script, &leaf.writes, &table);
             let touched = names_table(script, &leaf.touches, &table);
             if leaf.kind == "create_table" && (written || touched) {
-                close(create, &fills, &mut folds);
+                close(create, &fills, &alters, &mut folds);
                 create = touched.then_some(leaf.number);
                 fills = if written {
                     vec![leaf.number]
                 } else {
                     Vec::new()
                 };
+                alters = Vec::new();
             } else if (matches!(leaf.kind.as_str(), "drop" | "truncate") && touched)
                 || renames_away(script, leaf, &table)
             {
-                close(create, &fills, &mut folds);
+                close(create, &fills, &alters, &mut folds);
                 create = None;
                 fills = Vec::new();
+                alters = Vec::new();
             } else if written {
                 fills.push(leaf.number);
+            } else if leaf.kind == "alter" && touched {
+                alters.push(leaf.number);
             }
         }
-        close(create, &fills, &mut folds);
+        close(create, &fills, &alters, &mut folds);
     }
     folds
 }
@@ -3760,9 +3774,9 @@ fn inline_statement(
 /// `statement`, which builds real table `table`, as building temporary table `alias` instead
 /// (`CREATE TEMP TABLE alias ...`, `INSERT INTO alias ...`, its reads of the table too), other
 /// names qualified; with as many line breaks as `statement`. A `MERGE` or `UPDATE` of the table
-/// becomes the fills it equals ([`dml_as_fills`]). `None` when it does not parse, is not a
-/// `CREATE TABLE`, `INSERT`, `MERGE` or `UPDATE` of the table, or does not print back to SQL that
-/// parses.
+/// becomes the fills it equals ([`dml_as_fills`]); an `ALTER TABLE` of it alters the temporary
+/// table. `None` when it does not parse, is not a `CREATE TABLE`, `INSERT`, `MERGE`, `UPDATE` or
+/// `ALTER TABLE` of the table, or does not print back to SQL that parses.
 fn as_temp(
     statement: &str,
     table: &[String],
@@ -3789,6 +3803,7 @@ fn as_temp(
         Statement::Insert(insert) if is_it(&insert.table) => insert.table = renamed.clone(),
         Statement::Merge(merge) if is_it(&merge.target) => merge.target = renamed.clone(),
         Statement::Update(update) if is_it(&update.table) => update.table = renamed.clone(),
+        Statement::AlterTable(alter) if is_it(&alter.name) => alter.name = renamed.clone(),
         _ => return None,
     }
     parsed.visit_tables_mut(&mut |factor, is_cte| {

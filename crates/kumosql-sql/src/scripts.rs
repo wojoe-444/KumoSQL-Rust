@@ -3533,6 +3533,9 @@ impl Run {
                 if kind == "drop" && !conditional {
                     self.temps.shift_remove(&lower);
                 }
+                if let Statement::AlterTable(alter) = &tree {
+                    self.alter_temp(&lower, &alter.actions, s);
+                }
                 continue;
             }
             let mut sources = Tables::new();
@@ -3646,6 +3649,22 @@ impl Run {
             .iter()
             .map(|&id| (self.arena[id].name.to_lowercase(), &self.arena[id]))
             .collect();
+        let renamed = |table: &TableName| {
+            is_temp(table)
+                && by_name
+                    .get(&table.name.to_lowercase())
+                    .is_some_and(|v| v.alias != table.name || table.dataset.is_some())
+        };
+        // a version read under another name keeps the name the statement gives it (`a.amount`
+        // reads `a`, now `a__v2`)
+        copy.visit_tables_mut(&mut |factor, is_cte| {
+            if let (false, TableFactor::Table { name, alias, .. }) = (is_cte, factor) {
+                let table = name.table_name();
+                if alias.is_none() && renamed(&table) {
+                    *alias = Some(Ident::new(table.name.clone()));
+                }
+            }
+        });
         copy.visit_table_names_mut(|name, is_cte| {
             if is_cte {
                 return;
@@ -4172,6 +4191,149 @@ impl Run {
         }
         self.arena.push(temp);
         self.temps.insert(key, self.arena.len() - 1);
+    }
+
+    /// `ALTER TABLE` of temporary table `key`: a new version with the columns as its `ADD
+    /// COLUMN`, `DROP COLUMN` and `RENAME COLUMN` actions leave them, so later statements see
+    /// them. An added column is `NULL` until a statement fills it. The new version selects from
+    /// the previous one; one built empty (a column list only) stays empty. Other actions (`SET
+    /// OPTIONS`, `ALTER COLUMN`) change no column.
+    fn alter_temp(&mut self, key: &str, actions: &[AlterAction], statement: usize) {
+        let changes_columns = actions.iter().any(|a| {
+            matches!(
+                a,
+                AlterAction::AddColumn { .. }
+                    | AlterAction::DropColumn { .. }
+                    | AlterAction::RenameColumn { .. }
+            )
+        });
+        if !changes_columns {
+            return;
+        }
+        let previous_id = self.temps[key];
+        let previous = self.arena[previous_id].clone();
+        // (column, what it holds): an existing column by name, an added one as a typed NULL
+        let mut known: Option<Vec<(String, Expr)>> = previous.columns.as_ref().map(|columns| {
+            columns
+                .iter()
+                .map(|c| (c.clone(), Expr::Identifier(Ident::new(c.clone()))))
+                .collect()
+        });
+        // without the column list: `* EXCEPT (dropped, renamed), renamed AS new, NULL AS added`
+        let mut except: Vec<Ident> = Vec::new();
+        let mut extra: Vec<(String, Expr)> = Vec::new();
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        for action in actions {
+            match action {
+                AlterAction::AddColumn { column, .. } => {
+                    let added = (
+                        column.name.value.clone(),
+                        Expr::Cast {
+                            expr: Box::new(Expr::null()),
+                            data_type: column.data_type.clone(),
+                            safe: false,
+                            format: None,
+                            time_zone: None,
+                        },
+                    );
+                    match &mut known {
+                        // `ADD COLUMN IF NOT EXISTS` of a column it has: no change
+                        Some(list) if list.iter().any(|(c, _)| same(c, &added.0)) => {}
+                        Some(list) => list.push(added),
+                        None => extra.push(added),
+                    }
+                }
+                AlterAction::DropColumn { name, .. } => match &mut known {
+                    Some(list) => list.retain(|(c, _)| !same(c, &name.value)),
+                    None => {
+                        let before = extra.len();
+                        extra.retain(|(c, _)| !same(c, &name.value));
+                        if extra.len() == before {
+                            except.push(name.clone());
+                        }
+                    }
+                },
+                AlterAction::RenameColumn { from, to, .. } => match &mut known {
+                    Some(list) => {
+                        for (c, _) in list.iter_mut() {
+                            if same(c, &from.value) {
+                                *c = to.value.clone();
+                            }
+                        }
+                    }
+                    None => {
+                        let moved = extra.iter_mut().find(|(c, _)| same(c, &from.value));
+                        match moved {
+                            Some((c, _)) => *c = to.value.clone(),
+                            None => {
+                                except.push(from.clone());
+                                extra.push((
+                                    to.value.clone(),
+                                    Expr::Identifier(Ident::new(from.value.clone())),
+                                ));
+                            }
+                        }
+                    }
+                },
+                _ => {}
+            }
+        }
+        self.sequence += 1;
+        let version = self.versions.get(key).copied().unwrap_or(0) + 1;
+        self.versions.insert(key.to_string(), version);
+        let mut statements = previous.statements.clone();
+        statements.push(statement);
+        let columns = known
+            .as_ref()
+            .map(|list| list.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
+        let query = match (&previous.query, previous.empty) {
+            (Some(_), false) => {
+                let projection: Vec<SelectItem> = match &known {
+                    Some(list) => list
+                        .iter()
+                        .map(|(c, e)| SelectItem::expr(e.clone(), Some(c)))
+                        .collect(),
+                    None => std::iter::once(SelectItem::Wildcard(WildcardOptions {
+                        except,
+                        replace: Vec::new(),
+                    }))
+                    .chain(
+                        extra
+                            .iter()
+                            .map(|(c, e)| SelectItem::expr(e.clone(), Some(c))),
+                    )
+                    .collect(),
+                };
+                let mut select = Select::new(projection);
+                select.from = vec![TableWithJoins {
+                    relation: TableFactor::table(
+                        ObjectName(vec![Ident::new(previous.alias.clone())]),
+                        None,
+                    ),
+                    joins: Vec::new(),
+                }];
+                Some(Query::from_select(select))
+            }
+            _ => None,
+        };
+        let deps = if query.is_some() {
+            vec![previous_id]
+        } else {
+            previous.deps.clone()
+        };
+        self.arena.push(Temp {
+            name: previous.name.clone(),
+            alias: format!("{}__v{version}", previous.name),
+            sources: previous.sources.clone(),
+            query,
+            columns,
+            deps,
+            opaque_reason: previous.opaque_reason.clone(),
+            sequence: self.sequence,
+            statements,
+            empty: previous.empty,
+        });
+        self.temps.insert(key.to_string(), self.arena.len() - 1);
     }
 
     fn temp_dml(
