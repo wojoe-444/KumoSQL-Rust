@@ -719,7 +719,7 @@
         "prover/smt:static_proof_with"
       ],
       "rule": "Every canonicalization step preserves observations before comparing structures.",
-      "trust": "CanonicalForm proves that a pipeline of steps, each preserving observations under the premises it records, makes equal canonical forms agree wherever the recorded premises hold, and that a merging step breaks this. Individual rewrites are proved on list models: constant propagation, inner join flattening, UNION ALL counts and order, ORDER BY without LIMIT, DISTINCT and GROUP BY, empty aggregates, and the FD rewrites. DistinctKey proves the key comparison classification behind dropping DISTINCT over a key and the FD grouping rewrites (F-01): exact types unconditionally, keys whose type does not say under the disclosed exact-value premise, and a counterexample for FLOAT64 and a non-binary collation. RelRewrite proves, under the conditions Rust checks and with negative controls for dropped conditions: merging a plain derived table into the reading select or into a LEFT or INNER join chain (NULL-extended reads of plain columns included), moving a row-wise projection into an ordered LIMIT, removing identity projections, EXISTS selecting 1, soundness of provably_empty with the EXISTS and IN folds (a failing IN operand excluded), and UNION ALL column pruning by droppable_from, errors included. That each Rust step implements its model, AST identity, declared constraints, column resolution, the normalization trace, evaluation errors outside cannot_fail (X-01) and the unmodeled rewrites are trusted.",
+      "trust": "CanonicalForm proves that a pipeline of steps, each preserving observations under the premises it records, makes equal canonical forms agree wherever the recorded premises hold, and that a merging step breaks this. Individual rewrites are proved on list models: constant propagation, inner join flattening, UNION ALL counts and order, ORDER BY without LIMIT, DISTINCT and GROUP BY, empty aggregates, and the FD rewrites. DistinctKey proves the key comparison classification behind dropping DISTINCT over a key and the FD grouping rewrites (F-01): exact types unconditionally, keys whose type does not say under the disclosed exact-value premise, and a counterexample for FLOAT64 and a non-binary collation. RelRewrite proves, under the conditions Rust checks and with negative controls for dropped conditions: merging a plain derived table into the reading select or into a LEFT or INNER join chain (NULL-extended reads of plain columns included), moving a row-wise projection into an ordered LIMIT, removing identity projections over a subquery that is not a value table (Rust removed them over SELECT AS STRUCT and SELECT AS VALUE subqueries, proving a two-column query equal to a one-column value table; identity_inner now keeps them, an_identity_projection_over_a_value_table_is_kept), EXISTS selecting 1, soundness of provably_empty with the EXISTS and IN folds (a failing IN operand excluded), and UNION ALL column pruning by droppable_from, errors included. ExprRules proves simple CASE equal to the searched CASE of its comparisons only when every WHEN value has one type (simple_case): a simple CASE compares in the supertype of the operand and all WHEN values, and Rust converted mixed-type WHEN lists until norm_case required can_prune_results on them (simple_case_domain_counterexample; simple_case_keeps_its_common_comparison_domain). That each Rust step implements its model, AST identity, declared constraints, column resolution, the normalization trace, evaluation errors outside cannot_fail (X-01) and the unmodeled rewrites are trusted.",
       "requires": [
         "proof.input",
         "proof.exact",
@@ -742,8 +742,9 @@
         "CanonicalProof.distinct_nodup",
         "CanonicalProof.distinct_by_key",
         "CanonicalProof.distinct_counterexample",
-        "CanonicalProof.group_is_distinct",
-        "CanonicalProof.aggregates_over_nothing",
+        "SetRuleProof.group_is_distinct",
+        "RelRewriteProof.empty_aggregate_row",
+        "RelRewriteProof.constants_over_nothing_counterexample",
         "CanonicalProof.reduction_order",
         "CanonicalProof.exact_sum_perm",
         "FdRewriteProof.same_classes",
@@ -2429,7 +2430,7 @@
         "prover/statement_premises:restrict"
       ],
       "rule": "Equal statement shells and equivalent queries compose in the same evolving script environment.",
-      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements. The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. ScriptComposition shows the unchecked composition needs congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, with negative controls for each. ScriptChecks models the checks Rust now runs (fact-free view proofs, columns_agree, the identical-statement gate, and facts restricted to those no earlier statement may break) and proves the checked composition sound without the last four premises; its controls show every sound prover, gate and column check refuses the counterexamples. ScriptProof states the routine check, the script composition and the masked-premise disclosure over RustScript.lean, which the --script translator generates from prove_statements, statement_pair and script_routine_calls_match. Trusted: congruence, the inner proofs, that columns_agree (kumosql-types inference and its scope rules) and statement_nondeterminism meet their specifications, that declared facts describe stored tables, and the writes Rust assigns to statements it does not read.",
+      "trust": "Rust identifies headers, routine dependencies, state effects and opaque identical statements. script_routine_calls_match reads only top-level CREATE FUNCTION statements, so the calls_consistent premise that every definition the resolver uses is created in the scripts failed for a TEMP FUNCTION created inside a block or branch, and a call whose case changed between the scripts proved; statement_nondeterminism now blocks an identical compound statement that creates a routine (routine_names_keep_their_case_in_queries_and_scripts). The models take the inner prover, query semantics, statement execution and the SQLX compiler as parameters. ScriptComposition shows the unchecked composition needs congruence, deterministic opaque statements, universal view proofs, agreeing output columns and preserved declared facts, with negative controls for each. ScriptChecks models the checks Rust now runs (fact-free view proofs, columns_agree, the identical-statement gate, and facts restricted to those no earlier statement may break) and proves the checked composition sound without the last four premises; its controls show every sound prover, gate and column check refuses the counterexamples. ScriptProof states the routine check, the script composition and the masked-premise disclosure over RustScript.lean, which the --script translator generates from prove_statements, statement_pair and script_routine_calls_match. Trusted: congruence, the inner proofs, that columns_agree (kumosql-types inference and its scope rules) and statement_nondeterminism meet their specifications, that declared facts describe stored tables, the writes Rust assigns to statements it does not read, and that the queries of query statements agree on their output columns (QueryCols, a premise of scriptC_sound). Script variables that later statements read (DECLARE, SET) are not modeled.",
       "requires": [
         "parser.script",
         "proof.predicates",
@@ -2484,7 +2485,7 @@
         "prover/equivalence:consult_oracle"
       ],
       "rule": "Counterexamples satisfy the declared constraints. A conditional success requires a sound proof under all reported conditions.",
-      "trust": "Generation, shrinking, oracle comparison and condition minimization are trusted. Bounded search cannot establish equivalence. The models cover the reporting logic over an abstract evaluator: found and shrunk counterexamples refute, greedy minimization keeps a proof and is minimal only for monotone provers, and the oracle never proves.",
+      "trust": "Generation, shrinking, oracle comparison and condition minimization are trusted. Bounded search cannot establish equivalence. The models cover the reporting logic over an abstract evaluator: found and shrunk counterexamples refute, greedy minimization keeps a proof and is minimal only for monotone provers, and the oracle never proves. found_sound needs every trial kept without a satisfies check to meet the declared facts: the generator enforces NOT NULL, unique keys and foreign keys by construction, and satisfies checks scoped keys, functional dependencies and row conditions. Rust skipped satisfies for tables with row conditions alone and refuted with rows that broke them (the_search_respects_row_conditions). That an oracle difference refutes under the declared facts is not modeled: it rests on declared_facts_hold skipping every synthetic dataset that breaks a scoped key, functional dependency or row condition, which once checked scoped keys alone (the_oracle_respects_row_conditions_and_dependencies).",
       "requires": [
         "proof.predicates",
         "eval.query"
@@ -2510,7 +2511,7 @@
         "prover/difference_surface:verifies"
       ],
       "rule": "Reported difference regions have the claimed relationship to the original two queries.",
-      "trust": "Reconstruction, range classification and verification scope are supplied by Rust. The models cover the predicate algebra over an abstract three-valued row evaluator; SQL parsing, the SMT check behind verifies and real join semantics remain trusted.",
+      "trust": "Reconstruction, range classification and verification scope are supplied by Rust. The models cover the predicate algebra over an abstract three-valued row evaluator; SQL parsing, the SMT check behind verifies and real join semantics remain trusted. The filter models cover a bare SELECT from one table with one WHERE; Rust applies them to the one differing WHERE slot of the aligned canonical forms, where agreement elsewhere follows by congruence (trusted), exact holds at that slot, and the declared facts the alignment used are not listed. A printed predicate or check must read the table versions the queries read: join surfaces skip a joined table read FOR SYSTEM_TIME AS OF or with TABLESAMPLE, and check_sql is omitted when a query reads such a table or a preserved operand is not a plain table. Rust once printed the current table for a snapshot and reported the surface verified (surfaces_never_drop_a_table_version).",
       "requires": [
         "proof.predicates"
       ],
@@ -2563,7 +2564,7 @@
         "prover/z3:prove_equivalent_z3"
       ],
       "rule": "Every successful external or fallback route preserves the requested equivalence mode and premises.",
-      "trust": "Fragment admission, translation, solver semantics and result parsing remain trusted. The models cover backend routing, SQLSolver control logic, flat-name injectivity, the untyped-as-INT transfer for an equality/null fragment, and the Z3 encoding of a simplified INT64 fragment with its decision rule; the solvers' answers are premises.",
+      "trust": "Fragment admission, translation, solver semantics and result parsing remain trusted. The models cover backend routing, SQLSolver control logic, flat-name injectivity, the untyped-as-INT transfer for an equality/null fragment, and the Z3 encoding of a simplified INT64 fragment with its decision rule; the solvers' answers are premises. The Z3 models assume that equal FROM table lists give the same row combinations, which Rust checks by name (tables_matter is the control). A FROM name whose first part is another range of the query is a correlated path (implicit UNNEST) in BigQuery, not a table; Z3 proved such pairs until external_input_refusal began refusing them for both external backends (external_backends_refuse_paths_through_a_range). The SQLSolver controls assume that SQLSolver answers EQ to any pair it cannot read and reads the always-empty wrapper exactly when it reads the query.",
       "requires": [
         "proof.input",
         "proof.resolve"
@@ -2581,8 +2582,11 @@
         "Z3Encoding.int_faithful",
         "Z3Encoding.bool_faithful",
         "Z3Encoding.same_results",
+        "Z3Encoding.tables_matter",
         "Z3Encoding.decision_sound",
         "Z3Encoding.control_refused",
+        "Z3Encoding.constant_refused",
+        "Z3Encoding.vacuous_refused",
         "Z3Encoding.z3_sound"
       ],
       "replay": [],
@@ -2624,7 +2628,7 @@
         "types/qualify:qualify_source"
       ],
       "rule": "Each proposed source edit preserves bindings, output order and multiplicity under the supplied schemas and keys. Skip unresolved edits and restore surviving literal SQLX calls.",
-      "trust": "The model proves that splicing refuses overlap and applies sorted edits back to front, that the rule loop keeps the query parseable and reports a sublist of the rules with no codes for an unchanged query, that a part's codes are reported only when its restored text differs and never for computed interpolations, that removing an unused LEFT JOIN on a unique key keeps left rows and multiplicity, and that ST09's comparison flip preserves three-valued results. The caller supplies complete ordered schemas and true unique keys. Parsing, scope resolution, ordinal mapping, the rules' candidate texts and SQLX masking and restoration remain trusted. Applied codes report edits without issuing equivalence verdicts.",
+      "trust": "The model proves that splicing refuses overlap and applies sorted edits back to front, that the rule loop keeps the query parseable and reports a sublist of the rules with no codes for an unchanged query, that a part's codes are reported only when its restored text differs and never for computed interpolations, that removing an unused LEFT JOIN on a unique key keeps left rows and multiplicity, and that ST09's comparison flip preserves three-valued results. The caller supplies complete ordered schemas and true unique keys. Of the edit rules only ST11's multiplicity step and ST09's comparison flip are modeled. The keys ST11 derives for CTEs and derived tables (DISTINCT, GROUP BY items and ordinals, LIMIT 0 or 1, set-operation DISTINCT, single-source passthrough), its ON key matching and its unused-source detection are trusted Rust: group_key matched GROUP BY 1 against a projected literal 1, took a constant column for a key and removed a LEFT JOIN that multiplies rows, until it read ordinals by position (reads_group_by_ordinals_by_position). Parsing, scope resolution, ordinal mapping, the rules' candidate texts and SQLX masking and restoration remain trusted. Applied codes report edits without issuing equivalence verdicts.",
       "requires": ["rewrite.rules"],
       "model": [
         "SqlfluffFix.chain_le",
@@ -2739,7 +2743,7 @@
         "checks/typed:require_column"
       ],
       "rule": "The generated query counts each overlapping unordered pair of well-formed half-open periods once per entity and reports malformed rows separately.",
-      "trust": "The model evaluates the query shape (ordered CASE classification, Kleene comparisons, a join that keeps TRUE pairs, DIV(pairs - versions, 2)) over a bag of rows with integer bounds. It proves that an entity is reported with count n exactly when n is its positive number of overlapping unordered pairs of well-formed half-open versions, that malformed rows are grouped and counted separately by status, and that the report is empty exactly when every row is well formed and no two versions of an entity share an instant. Emitted SQL text, BigQuery evaluation, incomparable values such as NaN, identifier validation and typed table lookups remain trusted. Examples are finite controls.",
+      "trust": "The model evaluates the query shape (ordered CASE classification, Kleene comparisons, a join that keeps TRUE pairs, DIV(pairs - versions, 2)) over a bag of rows with integer bounds. It proves that an entity is reported with count n exactly when n is its positive number of overlapping unordered pairs of well-formed half-open versions, that malformed rows are grouped and counted separately by status, and that the report is empty exactly when every row is well formed and no two versions of an entity share an instant. Emitted SQL text, BigQuery evaluation, incomparable values such as NaN (a NaN entity value equals nothing, itself included, so overlaps among its versions are not reported), identifier validation and typed table lookups remain trusted. Examples are finite controls.",
       "requires": [],
       "model": [
         "PeriodOverlap.valid_facts",

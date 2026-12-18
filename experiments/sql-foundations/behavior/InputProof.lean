@@ -162,11 +162,12 @@ theorem input_fallback {s : ProverTime.Clock} {q : ProverTime.Request} {first : 
       simp only at so rl rw
       exact ⟨so ▸ rfl, rl, rw⟩
 
-/-- The composite obligation: an accepted pair has, on both compared forms,
-    no fresh or approximate non-window call and no sample, and every
-    order-sensitive window site is deterministic on rows meeting its facts or
-    is a listed same-tie-breaking premise. `faithful` binds the trace's
-    window-tie flag to the tie report over the site list. -/
+/-- The composite obligation for the window sites of the left form (the
+    gate's clauses for the right form are the same, so the statement applies
+    to it by symmetry; accepted_calls covers calls on both forms): every
+    order-sensitive window site of an accepted pair is deterministic on rows
+    meeting its facts or is a listed same-tie-breaking premise. `faithful`
+    binds the trace's window-tie flag to the tie report over the site list. -/
 theorem accepted_deterministic {same names : Bool} {l r : Side} {so : Bool}
     (h : gate same names l r = .accepted so) {k : Nat} {sites : List TieGate.Site}
     (faithful : l.trace.windowTie = !(TieGate.findings k sites).isEmpty)

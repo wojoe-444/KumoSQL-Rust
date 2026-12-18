@@ -238,7 +238,8 @@
       "ExprRuleProof.if_case",
       "ExprRuleProof.simple_case",
       "ExprRuleProof.ifnull_coalesce",
-      "ExprRuleProof.simple_case_null_counterexample"
+      "ExprRuleProof.simple_case_null_counterexample",
+      "ExprRuleProof.simple_case_domain_counterexample"
     ]
   },
   "R-EXPR-02": {
@@ -500,7 +501,8 @@
       "prover/canonical:aggregates_over_nothing"
     ],
     "model": [
-      "CanonicalProof.aggregates_over_nothing",
+      "RelRewriteProof.empty_aggregate_row",
+      "RelRewriteProof.constants_over_nothing_counterexample",
       "RelRewriteProof.grand_total_counterexample"
     ]
   },
@@ -510,7 +512,7 @@
       "prover/canonical:group_by_and_distinct"
     ],
     "model": [
-      "CanonicalProof.group_is_distinct",
+      "SetRuleProof.group_is_distinct",
       "SetRuleProof.distinct_over_groups",
       "SetRuleProof.one_row_distinct",
       "SetRuleProof.uncovered_counterexample",
@@ -827,7 +829,8 @@
       "prover/z3:prove_equivalent_z3"
     ],
     "model": [
-      "Z3Encoding.z3_sound"
+      "Z3Encoding.z3_sound",
+      "Z3Encoding.tables_matter"
     ]
   },
   "R-DOWN-01": {

@@ -346,6 +346,16 @@ fn group_key(items: &[GroupByItem], projection: &[SelectItem]) -> Option<Vec<Str
         let GroupByItem::Expr(expr) = item else {
             return None;
         };
+        // An integer literal is an ordinal: it names a select item by position,
+        // never a projected literal that happens to be spelled the same.
+        if let Expr::Literal(Literal::Int(n)) = expr {
+            let index = n.parse::<usize>().ok()?.checked_sub(1)?;
+            let p @ SelectItem::Expr { .. } = projection.get(index)? else {
+                return None;
+            };
+            key.push(p.output_name()?.to_lowercase());
+            continue;
+        }
         let found = projection.iter().find_map(|p| match p {
             SelectItem::Expr { expr: e, alias } => {
                 let by_alias = matches!((expr, alias), (Expr::Identifier(g), Some(a)) if eq_ci(&g.value, &a.value));
@@ -1289,6 +1299,29 @@ mod tests {
         let not_unique = "SELECT o.order_id FROM orders o \
                           LEFT JOIN (SELECT customer_id FROM events) e ON e.customer_id = o.customer_id";
         assert_eq!(fix(not_unique, "ST11"), None);
+    }
+
+    #[test]
+    fn reads_group_by_ordinals_by_position() {
+        // GROUP BY 1 groups by customer_id, so the constant column is no key:
+        // joining on it repeats each matching order once per customer.
+        for fanout in [
+            "WITH d AS (SELECT customer_id, 1 AS one FROM events GROUP BY 1) \
+             SELECT o.order_id FROM orders o LEFT JOIN d ON d.one = o.customer_id",
+            "WITH d AS (SELECT 2 AS two, customer_id FROM events GROUP BY 2) \
+             SELECT o.order_id FROM orders o LEFT JOIN d ON d.two = o.customer_id",
+            "SELECT o.order_id FROM orders o \
+             LEFT JOIN (SELECT customer_id, 1 AS one FROM events GROUP BY 1) d ON d.one = o.customer_id",
+        ] {
+            assert_eq!(fix(fanout, "ST11"), None, "{fanout}");
+        }
+        let ordinal = "SELECT o.order_id FROM orders o \
+                       LEFT JOIN (SELECT customer_id, 1 AS one FROM events GROUP BY 1) d \
+                       ON d.customer_id = o.customer_id";
+        assert_eq!(
+            fix(ordinal, "ST11").as_deref(),
+            Some("SELECT o.order_id FROM orders o")
+        );
     }
 
     #[test]

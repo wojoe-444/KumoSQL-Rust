@@ -844,11 +844,58 @@ fn fd_forms(l: &Query, r: &Query, opts: &SmtOptions) -> Option<FdForms> {
 
 /// An explicit external backend may decline a pair here, but only the
 /// constraint prover reports a local output-shape mismatch as a refutation.
+/// A FROM name of several parts whose first part names another range of the query. BigQuery
+/// reads it as a path through that range (an implicit, correlated UNNEST); the external
+/// encodings read it as a table, so equal table lists would no longer mean equal rows.
+fn range_path(q: &Query) -> Option<String> {
+    #[derive(Default)]
+    struct Ranges {
+        names: Vec<String>,
+        paths: Vec<(String, String, String)>,
+    }
+    impl kumosql_sql::ast::Visitor for Ranges {
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            let own = match factor {
+                TableFactor::Table { name, alias, .. } => {
+                    let own = alias
+                        .as_ref()
+                        .map_or_else(|| name.base_name(), |a| a.value.clone())
+                        .to_ascii_lowercase();
+                    let parts = name.parts();
+                    if parts.len() > 1 {
+                        let first = parts[0].to_ascii_lowercase();
+                        self.paths.push((first, name.dotted(), own.clone()));
+                    }
+                    own
+                }
+                other => match other.alias() {
+                    Some(a) => a.value.to_ascii_lowercase(),
+                    None => return,
+                },
+            };
+            self.names.push(own);
+        }
+    }
+    let mut ranges = Ranges::default();
+    kumosql_sql::ast::walk_query(q, &mut ranges);
+    ranges.paths.into_iter().find_map(|(first, path, own)| {
+        let named = ranges.names.iter().filter(|n| **n == first).count();
+        (named > usize::from(first == own)).then_some(path)
+    })
+}
+
 pub(crate) fn external_input_refusal(
     l: &Query,
     r: &Query,
     schema: Option<&ProverSchema>,
 ) -> Option<SmtEquivalenceResult> {
+    for (query, side) in [(l, "left"), (r, "right")] {
+        if let Some(path) = range_path(query) {
+            return Some(SmtEquivalenceResult::unknown(format!(
+                "the {side} query reads {path}, which may be a path through another range (an implicit UNNEST) rather than a table; external backends encode only tables"
+            )));
+        }
+    }
     let opts = SmtOptions {
         schema,
         ..SmtOptions::default()
@@ -2013,6 +2060,34 @@ mod tests {
             let refusal = external_input_refusal(&query, &query, Some(&schema)).unwrap();
             assert_eq!(refusal.status, SmtStatus::Unknown);
             assert!(refusal.reason.contains(reason), "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn external_backends_refuse_paths_through_a_range() {
+        let base = "SELECT x.a FROM proj.ds.t AS x, t.arr";
+        for sql in [
+            "SELECT t.a FROM proj.ds.t AS t, t.arr",
+            "SELECT t.a FROM proj.ds.t AS t JOIN t.arr ON TRUE",
+            "SELECT t.a FROM proj.ds.t, t.arr",
+            "SELECT s.a FROM proj.ds.t AS s WHERE EXISTS (SELECT 1 FROM s.arr)",
+        ] {
+            let query = kumosql_sql::parse_query(sql).unwrap();
+            let other = kumosql_sql::parse_query(base).unwrap();
+            for (l, r) in [(&query, &other), (&other, &query)] {
+                let refusal = external_input_refusal(l, r, None).unwrap_or_else(|| panic!("{sql}"));
+                assert_eq!(refusal.status, SmtStatus::Unknown);
+                assert!(refusal.reason.contains("implicit UNNEST"), "{refusal:?}");
+            }
+        }
+        // A dataset-qualified table whose dataset is no range stays a table.
+        for sql in [
+            base,
+            "SELECT ds.a FROM proj.ds.t AS ds",
+            "SELECT a FROM ds.t, ds.u",
+        ] {
+            let query = kumosql_sql::parse_query(sql).unwrap();
+            assert!(range_path(&query).is_none(), "{sql}");
         }
     }
 

@@ -15,7 +15,11 @@
    recorded assumption).
    R-RES-06: an ordinal names the select item at that position when no star
    comes before it, and a `GROUP BY` alias is replaced by its expression only
-   when no column has that name or the alias is that very column. -/
+   when no column has that name or the alias is that very column. The alias
+   theorems only enumerate the values a name may denote. resolve_alias_refs
+   has a third branch outside the model: in an aggregated query an alias of an
+   aggregate or window expression replaces a name that is not a GROUP BY name
+   even when a column has it, inside aggregate arguments too. -/
 namespace ResolveRules
 
 /-! ## R-RES-04: USING -/

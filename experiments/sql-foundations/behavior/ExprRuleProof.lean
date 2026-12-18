@@ -361,22 +361,75 @@ def ifF {V : Type} (c : Truth) (t e : V) : V := if c = tt then t else e
 
 theorem if_case {V : Type} (c : Truth) (t e : V) : ifF c t e = caseS [(c, t)] e := rfl
 
-/-- Simple CASE compares its operand with `=`: a NULL operand matches no
-    WHEN, not even WHEN NULL. -/
-def caseSimple {V : Type} (o : Option Int) : List (Option Int × V) → V → V
+/-- Simple CASE compares its operand with `=` in one domain `d`: a NULL
+    operand matches no WHEN, not even WHEN NULL. -/
+def caseIn {V : Type} (d : Ty) (o : Option Int) : List (Option Int × V) → V → V
   | [], e => e
-  | (w, r) :: bs, e => if cmpIn .int .eq o w = tt then r else caseSimple o bs e
+  | (w, r) :: bs, e => if cmpIn d .eq o w = tt then r else caseIn d o bs e
 
-theorem simple_case {V : Type} (o : Option Int) (bs : List (Option Int × V)) (e : V) :
-    caseSimple o bs e = caseS (bs.map fun (w, r) => (cmpIn .int .eq o w, r)) e := by
-  induction bs with
+/-- A simple CASE compares in the supertype of its operand type `to` and of
+    every WHEN value type, like BETWEEN. -/
+def caseSimple {V : Type} (to : Ty) (o : Option Int) (bs : List ((Ty × Option Int) × V))
+    (e : V) : V :=
+  caseIn ((bs.map (·.1.1)).foldl sup to) o (bs.map fun (w, r) => (w.2, r)) e
+
+theorem fold_sup {t : Ty} : ∀ (d : Ty) (l : List Ty), (∀ x ∈ l, x = t) →
+    l.foldl sup (sup d t) = sup d t
+  | _, [], _ => rfl
+  | d, x :: l, h => by
+    have hx := h x (by simp)
+    subst hx
+    have : sup (sup d x) x = sup d x := by cases d <;> cases x <;> rfl
+    simp only [List.foldl, this]
+    exact fold_sup d l fun y hy => h y (by simp [hy])
+
+/-- R-EXPR-01 under can_prune_results or same_literal_type on the WHEN
+    values: when they all have one type `t` (the same expression, literals of
+    one type, or INT64 literals and declared INT64 columns), the simple CASE is the searched CASE of `o = w`, each
+    comparison in the supertype of its own pair. Rust converted every simple
+    CASE and proved mixed-type WHEN lists equal to the searched form; norm_case
+    now keeps the simple CASE otherwise
+    (simple_case_keeps_its_common_comparison_domain). -/
+theorem simple_case {V : Type} (to t : Ty) (o : Option Int)
+    (bs : List ((Ty × Option Int) × V)) (e : V) (same : ∀ b ∈ bs, b.1.1 = t) :
+    caseSimple to o bs e = caseS (bs.map fun (w, r) => (cmpIn (sup to w.1) .eq o w.2, r)) e := by
+  have walk : ∀ cs : List ((Ty × Option Int) × V), (∀ b ∈ cs, b.1.1 = t) →
+      caseIn (sup to t) o (cs.map fun (w, r) => (w.2, r)) e =
+        caseS (cs.map fun (w, r) => (cmpIn (sup to w.1) .eq o w.2, r)) e := by
+    intro cs h
+    induction cs with
+    | nil => rfl
+    | cons b cs ih =>
+      have hb : b.1.1 = t := h b (by simp)
+      simp only [List.map, caseIn, caseS, hb]
+      rw [ih fun c hc => h c (by simp [hc])]
+  cases bs with
   | nil => rfl
-  | cons b bs ih => simp [caseSimple, caseS, ih]
+  | cons b cs =>
+    have hb : b.1.1 = t := same b (by simp)
+    have dom : ((b :: cs).map (·.1.1)).foldl sup to = sup to t := by
+      simp only [List.map, List.foldl, hb]
+      exact fold_sup to _ fun x hx => by
+        obtain ⟨c, hc, rfl⟩ := List.mem_map.mp hx
+        exact same c (by simp [hc])
+    simp only [caseSimple, dom]
+    exact walk (b :: cs) same
 
 /-- Negative control: reading the operand comparison null-safely would match
     WHEN NULL for a NULL operand. -/
 theorem simple_case_null_counterexample :
-    caseSimple (V := Nat) none [(none, 1)] 0 = 0 := rfl
+    caseSimple (V := Nat) .int none [((.int, none), 1)] 0 = 0 := rfl
+
+/-- Negative control for the type guard: with an INT64 operand and WHEN
+    values 2^53 + 1 (INT64) and 2 (FLOAT64), the simple CASE compares in
+    FLOAT64, where 2^53 matches 2^53 + 1, while the searched CASE compares
+    the first pair exactly. -/
+theorem simple_case_domain_counterexample :
+    caseSimple (V := Nat) .int (some (2 ^ 53))
+        [((.int, some (2 ^ 53 + 1)), 1), ((.float, some 2), 2)] 0 = 1 ∧
+      caseS [(cmpIn (sup .int .int) .eq (some (2 ^ 53)) (some (2 ^ 53 + 1)), 1),
+        (cmpIn (sup .int .float) .eq (some (2 ^ 53)) (some 2), 2)] (0 : Nat) = 0 := by
+  decide
 
 /-- COALESCE: the first non-NULL argument. -/
 def coalesce {V : Type} : List (Option V) → Option V
@@ -606,6 +659,7 @@ theorem count_padded_counterexample :
 #print axioms if_case
 #print axioms simple_case
 #print axioms simple_case_null_counterexample
+#print axioms simple_case_domain_counterexample
 #print axioms ifnull_coalesce
 #print axioms coalesce_drop
 #print axioms coalesce_stop

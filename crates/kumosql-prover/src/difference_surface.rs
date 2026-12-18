@@ -451,8 +451,9 @@ fn filter_surface(l: &Query, r: &Query, opts: &SmtOptions) -> Option<DifferenceS
         let tables: Vec<String> =
             crate::util::dedup(a.sources.iter().filter_map(|(_, t)| t.clone()));
         let predicate_sql = expr_to_sql(&shown);
+        // A check of the current table says nothing about a snapshot or a sample.
         let check_sql = match (a.sources.as_slice(), tables.as_slice()) {
-            ([_], [t]) => Some(format!(
+            ([_], [t]) if !reads_versions(l) && !reads_versions(r) => Some(format!(
                 "SELECT COUNT(*) AS differing_rows FROM {} WHERE {predicate_sql}",
                 quote_path(t)
             )),
@@ -502,12 +503,40 @@ fn joins_mut(q: &mut Query, f: &mut dyn FnMut(&mut TableWithJoins, usize)) {
     });
 }
 
-/// A flipped join: the preserved tables, the joined table and the ON condition.
-type JoinInfo = (Vec<(String, String)>, (String, String), Expr);
+/// A flipped join: the preserved factors, the joined table and the ON condition.
+type JoinInfo = (Vec<Option<(String, String)>>, (String, String), Expr);
 
+/// Whether a query reads a table version or sample (`FOR SYSTEM_TIME AS OF`, `TABLESAMPLE`)
+/// that a predicate or check naming the table would not read.
+fn reads_versions(q: &Query) -> bool {
+    struct Versions(bool);
+    impl kumosql_sql::ast::Visitor for Versions {
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            if let TableFactor::Table {
+                system_time,
+                sample,
+                ..
+            } = factor
+            {
+                self.0 |= system_time.is_some() || sample.is_some();
+            }
+        }
+    }
+    let mut v = Versions(false);
+    kumosql_sql::ast::walk_query(q, &mut v);
+    v.0
+}
+
+/// The table and range name of a plain table factor: one read by name alone, so a predicate
+/// or check that names it reads the same rows.
 fn factor_name(f: &TableFactor) -> Option<(String, String)> {
     match f {
-        TableFactor::Table { name, alias, .. } => Some((
+        TableFactor::Table {
+            name,
+            alias,
+            system_time: None,
+            sample: None,
+        } => Some((
             name.dotted(),
             alias
                 .as_ref()
@@ -537,11 +566,11 @@ fn join_surface(l: &Query, r: &Query, opts: &SmtOptions) -> Option<DifferenceSur
                 }
                 if seen == k {
                     t.joins[i].kind = JoinKind::Inner;
-                    let mut preserved = Vec::new();
-                    preserved.extend(factor_name(&t.relation));
-                    for j in &t.joins[..i] {
-                        preserved.extend(factor_name(&j.relation));
-                    }
+                    // Every preserved factor, `None` for one that is not a plain table.
+                    let preserved: Vec<_> = std::iter::once(&t.relation)
+                        .chain(t.joins[..i].iter().map(|j| &j.relation))
+                        .map(factor_name)
+                        .collect();
                     if let (Some(b), JoinConstraint::On(on)) =
                         (factor_name(&t.joins[i].relation), &t.joins[i].constraint)
                     {
@@ -562,9 +591,9 @@ fn join_surface(l: &Query, r: &Query, opts: &SmtOptions) -> Option<DifferenceSur
                 crate::util::quote_ident(&b_alias),
                 expr_to_sql(&on)
             );
-            let tables: Vec<String> = preserved.iter().map(|(t, _)| t.clone()).collect();
+            let tables: Vec<String> = preserved.iter().flatten().map(|(t, _)| t.clone()).collect();
             let check_sql = match preserved.as_slice() {
-                [(t, a)] => Some(format!(
+                [Some((t, a))] => Some(format!(
                     "SELECT COUNT(*) AS differing_rows FROM {} AS {} WHERE {pred}",
                     quote_path(t),
                     crate::util::quote_ident(a)
@@ -690,6 +719,31 @@ mod tests {
             s.predicate_sql
         );
         assert!(kumosql_sql::parse_query(s.check_sql.as_ref().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn surfaces_never_drop_a_table_version() {
+        // The predicate would read the current customers, not the snapshot the join reads.
+        let snapshot = "FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01'";
+        assert!(find_difference_surface(
+            &format!("SELECT o.id FROM orders o LEFT JOIN customers {snapshot} AS c ON o.customer_id = c.id"),
+            &format!("SELECT o.id FROM orders o JOIN customers {snapshot} AS c ON o.customer_id = c.id"),
+            &ProveOptions::default(),
+        )
+        .is_none());
+        // A preserved snapshot keeps the predicate but not a check of the current table.
+        let s = surface(
+            &format!("SELECT o.id FROM orders {snapshot} AS o LEFT JOIN customers c ON o.customer_id = c.id"),
+            &format!("SELECT o.id FROM orders {snapshot} AS o JOIN customers c ON o.customer_id = c.id"),
+        );
+        assert_eq!(s.kind, DifferenceKind::UnmatchedJoinRows);
+        assert_eq!(s.check_sql, None);
+        let s = surface(
+            &format!("SELECT a FROM t {snapshot} WHERE a > 5"),
+            &format!("SELECT a FROM t {snapshot} WHERE a > 10"),
+        );
+        assert_eq!(s.kind, DifferenceKind::FilterDifference);
+        assert_eq!(s.check_sql, None);
     }
 
     #[test]
