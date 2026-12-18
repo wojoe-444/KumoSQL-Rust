@@ -602,15 +602,10 @@ fn dynamic_identity_within(l: &Query, r: &Query, opts: &SmtOptions) -> SmtEquiva
 
 #[derive(Default)]
 struct ArrayUse {
-    expansion: bool,
     constructed: bool,
 }
 
 impl Visitor for ArrayUse {
-    fn visit_table_factor(&mut self, factor: &TableFactor) {
-        self.expansion |= matches!(factor, TableFactor::Unnest { .. });
-    }
-
     fn visit_expr(&mut self, expr: &Expr) {
         self.constructed |= matches!(expr, Expr::ArraySubquery(_));
     }
@@ -636,14 +631,15 @@ fn nondeterminism_with_keys(
     // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike
     let mut ties = scan.tie_dependent();
     let mut assumptions = Vec::new();
-    // WITH OFFSET observes element order even across a derived table or CTE.
+    // An ARRAY(SELECT ...) keeps its rows' order, which OFFSET, WITH OFFSET or the output observe
+    // (a direct UNNEST without offsets does not, and the tie analysis leaves it alone).
     let mut arrays = ArrayUse::default();
     walk_query(q, &mut arrays);
-    if arrays.expansion && arrays.constructed {
+    if arrays.constructed {
         let facts = schema.map(ProverSchema::tie_facts).unwrap_or_default();
         let report = crate::tie_determinism::check_query_ties_with(q, &facts);
         if report.unsupported.is_some() {
-            blocking.push("UNNEST over an array whose ordering could not be checked".into());
+            blocking.push("an array whose element order could not be checked".into());
         }
         for finding in report.findings {
             if finding.kind == crate::tie_determinism::TieKind::Array {

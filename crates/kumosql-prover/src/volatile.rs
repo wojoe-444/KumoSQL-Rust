@@ -9,6 +9,7 @@
 //! * positional window functions (`ROW_NUMBER`, `LAG`, `FIRST_VALUE`, ...), which depend on how
 //!   ties fall unless the window's ordering is total;
 //! * `TABLESAMPLE`;
+//! * system variables (`@@current_job_id`, `@@row_count`), which can differ between runs;
 //! * calls of user-defined routines, assumed deterministic (and listed as an assumption).
 
 use kumosql_sql::ast::*;
@@ -390,6 +391,8 @@ pub struct Nondeterminism {
     pub routines: Vec<String>,
     /// `LIMIT`/`OFFSET` clauses inside the query (not at its root).
     pub inner_limits: usize,
+    /// System variables read (`@@current_job_id`).
+    pub system: Vec<String>,
 }
 
 impl Nondeterminism {
@@ -400,8 +403,8 @@ impl Nondeterminism {
         out
     }
 
-    /// Calls no assumption about ties can make provable: per-row volatility, approximations,
-    /// sampling.
+    /// Reads no assumption about ties can make provable: per-row volatility, approximations,
+    /// sampling, system variables.
     pub fn hard_blocking(&self) -> Vec<String> {
         let mut out = Vec::new();
         out.extend(self.per_row.iter().map(|s| format!("volatile call {s}")));
@@ -413,6 +416,11 @@ impl Nondeterminism {
         if self.sampling {
             out.push("TABLESAMPLE picks random rows".to_string());
         }
+        out.extend(
+            self.system
+                .iter()
+                .map(|v| format!("system variable {v} can differ between runs")),
+        );
         out
     }
 
@@ -450,6 +458,9 @@ struct Scanner<'a> {
 
 impl Visitor for Scanner<'_> {
     fn visit_expr(&mut self, expr: &Expr) {
+        if let Expr::Parameter(Parameter::System(name)) = expr {
+            self.found.system.push(format!("@@{name}"));
+        }
         let Expr::Function(f) = expr else { return };
         let name = f.upper_name();
         let text = kumosql_sql::expr_to_sql(expr);
@@ -536,12 +547,13 @@ pub fn scan_statement(statement: &Statement) -> (Nondeterminism, Vec<Query>) {
 
 /// What [`scan_statement`] finds, with two reads the query gate does not judge for a statement:
 /// the queries whose rows an `ARRAY(...)` outside queries collects in an order the statement
-/// keeps, and the system variables (`@@current_job_id`) read at any depth.
+/// keeps, and the table functions called at any depth (the query paths refuse them; the
+/// volatility catalog does not classify what they return).
 pub(crate) struct Shallow {
     pub found: Nondeterminism,
     pub queries: Vec<Query>,
     pub arrays: Vec<Query>,
-    pub system: Vec<String>,
+    pub table_functions: Vec<String>,
 }
 
 pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
@@ -550,7 +562,7 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
         depth: usize,
         queries: Vec<Query>,
         arrays: Vec<Query>,
-        system: Vec<String>,
+        table_functions: Vec<String>,
     }
     impl Visitor for Outside<'_> {
         fn visit_query(&mut self, query: &Query) {
@@ -563,9 +575,6 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
             self.depth -= 1;
         }
         fn visit_expr(&mut self, expr: &Expr) {
-            if let Expr::Parameter(Parameter::System(name)) = expr {
-                self.system.push(format!("@@{name}"));
-            }
             if self.depth == 0 {
                 if let Expr::ArraySubquery(q) = expr {
                     self.arrays.push((**q).clone());
@@ -574,6 +583,9 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
             }
         }
         fn visit_table_factor(&mut self, factor: &TableFactor) {
+            if let TableFactor::TableFunction { function, .. } = factor {
+                self.table_functions.push(function.name.dotted());
+            }
             if self.depth == 0 {
                 self.scanner.visit_table_factor(factor);
             }
@@ -586,7 +598,7 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
                 found: Nondeterminism::default(),
                 queries: Vec::new(),
                 arrays: Vec::new(),
-                system: Vec::new(),
+                table_functions: Vec::new(),
             }
         }
         // assigned, not read
@@ -628,15 +640,15 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
         depth: 0,
         queries: Vec::new(),
         arrays: Vec::new(),
-        system: Vec::new(),
+        table_functions: Vec::new(),
     };
     walk_statement(&shallow, &mut v);
-    let (queries, arrays, system) = (v.queries, v.arrays, v.system);
+    let (queries, arrays, table_functions) = (v.queries, v.arrays, v.table_functions);
     Shallow {
         found,
         queries,
         arrays,
-        system,
+        table_functions,
     }
 }
 

@@ -512,6 +512,25 @@ fn statement_pair(
                     out.diagnostics = inner.diagnostics;
                     return out;
                 }
+                // The statement consumes the rows and writes the target's column defaults, which
+                // the inner proof does not judge.
+                let (blockers, premises) = crate::statement_premises::header_nondeterminism(
+                    &lh,
+                    &lq,
+                    &rq,
+                    inner_opts.schema.as_ref(),
+                    opts.same_tie_breaking,
+                );
+                if !blockers.is_empty() {
+                    let mut out = EquivalenceResult::unknown(
+                        "the queries return the same rows, but the statements' effect was not shown to be deterministic",
+                    );
+                    out.diagnostics = inner.diagnostics;
+                    out.diagnostics.extend(blockers);
+                    return out;
+                }
+                inner.assumptions.extend(premises);
+                inner.assumptions = crate::util::dedup(inner.assumptions);
                 inner.reason = format!(
                     "both statements write the same object with the same options and columns; {}",
                     inner.reason

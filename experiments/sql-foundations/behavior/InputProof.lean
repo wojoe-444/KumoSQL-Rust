@@ -179,7 +179,7 @@ theorem accepted_deterministic {same names : Bool} {l r : Side} {so : Bool}
   obtain ⟨_, _, cl, _⟩ := accepted_iff same names l r so h
   refine TieGate.admitted ?_ mem tie valid
   cases same
-  · have := (cl.2.2.2.2.2.1 windows).2 rfl
+  · have := (cl.2.2.2.2.2.2.1 windows).2 rfl
     rw [faithful] at this
     simpa [TieGate.tiesPass] using this
   · rfl

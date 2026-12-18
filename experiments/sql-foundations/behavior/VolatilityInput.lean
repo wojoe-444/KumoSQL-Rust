@@ -20,8 +20,8 @@ inductive Sample where
 structure Trace where
   calls : List Call := []
   samples : List Sample := []
-  expansion : Bool := false
   constructed : Bool := false
+  system : Bool := false
   innerLimits : Nat := 0
   limit : Bool := false
   ordered : Bool := false
@@ -52,7 +52,7 @@ structure QueryVisit where
 
 inductive Visit where
   | call (c : Call)
-  | sampleTable | sampleDerived | unnest | arraySubquery
+  | sampleTable | sampleDerived | unnest | arraySubquery | system
   | inner (q : QueryVisit)
   | other
 

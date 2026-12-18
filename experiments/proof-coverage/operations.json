@@ -165,13 +165,12 @@
   "prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query": {
     "PipeOperator::Limit": "Count a nonroot query once if any pipe limits it, even with a direct LIMIT or multiple limiting pipes."
   },
-  "prover/smt:<ArrayUse as Visitor>::visit_table_factor": {
-    "TableFactor::Unnest": "Remember any UNNEST across the whole query when deciding whether array order requires analysis."
-  },
   "prover/smt:<ArrayUse as Visitor>::visit_expr": {
-    "Expr::ArraySubquery": "Remember constructed arrays independently of the location of the expansion."
+    "Expr::ArraySubquery": "Remember every constructed array: its element order is observable through OFFSET, WITH OFFSET or the output, so any ARRAY(SELECT ...) requires the order analysis."
   },
   "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr": {
+    "Expr::Parameter": "Read every parameter expression before the function test returns.",
+    "Parameter::System": "A system variable can differ between runs: record it so that it blocks under every tie policy.",
     "Expr::Function": "Use the normalized dotted name of every visited function.",
     "WindowType::Named": "Route a named window to tie analysis even when the frame is hidden.",
     "WindowType::Spec": "Inspect the frame and ordering of an explicit specification.",

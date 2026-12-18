@@ -50,15 +50,15 @@ theorem call_iff (c : Call) :
 theorem hard_iff (e : Trace) :
     hard e = true ↔
       (∃ c ∈ e.calls, byWindow c = false ∧ (Fresh (base c.name) ∨ Approx (base c.name))) ∨
-      ∃ s ∈ e.samples, s ≠ .absent := by
-  simp [hard, List.any_eq_true, call_iff]
+      (∃ s ∈ e.samples, s ≠ .absent) ∨ e.system = true := by
+  simp [hard, List.any_eq_true, call_iff, or_assoc]
 
 /-- State obligations independently of whether any blocker string was emitted. -/
 def Clear (e : Trace) (same : Bool) : Prop :=
   (∀ c ∈ e.calls, byWindow c = false → ¬ Fresh (base c.name) ∧ ¬ Approx (base c.name)) ∧
-  (∀ s ∈ e.samples, s = .absent) ∧
+  (∀ s ∈ e.samples, s = .absent) ∧ e.system = false ∧
   (e.limit = true → e.ordered = true) ∧
-  (e.expansion = true → e.constructed = true →
+  (e.constructed = true →
     e.unsupported = false ∧ (same = false → e.arrayTie = false)) ∧
   (0 < e.innerLimits → e.unsupported = false ∧ (same = false → e.limitTie = false)) ∧
   (e.calls.any byWindow = true →
@@ -68,11 +68,11 @@ def Clear (e : Trace) (same : Bool) : Prop :=
 theorem clear_iff (e : Trace) (same : Bool) : blocked e same = false ↔ Clear e same := by
   have h : hard e = false ↔
       (∀ c ∈ e.calls, byWindow c = false → ¬ Fresh (base c.name) ∧ ¬ Approx (base c.name)) ∧
-      (∀ s ∈ e.samples, s = .absent) := by
+      (∀ s ∈ e.samples, s = .absent) ∧ e.system = false := by
     rw [← Bool.not_eq_true,hard_iff]
     simp [not_or]
   unfold Clear
-  rw [← and_assoc, ← h]
+  rw [← and_assoc, ← and_assoc, and_assoc (a := ∀ c ∈ e.calls, _), ← h]
   simp only [blocked, Bool.or_eq_false_iff]
   grind
 
@@ -141,6 +141,10 @@ private def test (left right : Trace) (same := true) :=
 #guard !test {} {calls := [{name := "APPROX_FUTURE"}]}
 #guard !test {samples := [.derived]} {}
 #guard !test {} {samples := [.pipe]}
+#guard !test {system := true} {}
+#guard !test {} {constructed := true, unsupported := true}
+#guard !test {constructed := true, arrayTie := true} {} false
+#guard test {constructed := true, arrayTie := true} {} true
 #guard !test {} {innerLimits := 1, unsupported := true}
 #guard !test {limit := true} {}
 #guard !test {calls := [{name := "ROW_NUMBER", over := true}], windowUnsupported := true} {}

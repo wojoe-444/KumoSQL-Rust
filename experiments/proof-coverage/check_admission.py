@@ -205,14 +205,22 @@ def challenge_volatility(lean, compiled):
         (VOLATILE, '    "CURRENT_DATE",', '    "APPROX_NEW",', "prefix_disjoint"),
         (VOLATILE, '    "HLL_COUNT.INIT",', '    "OTHER",', "approximate_prefix"),
         (VOLATILE, "if self.sampling {", "if !self.sampling {", "hard_iff"),
-        (SMT, "if arrays.expansion && arrays.constructed {", "if false {", "clear_iff"),
+        (SMT, "if arrays.constructed {", "if false {", "clear_iff"),
         (SMT, "if scan.inner_limits > 0 {", "if false {", "clear_iff"),
         (SMT, "if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {",
          "if false {", "clear_iff"),
         (SMT, "if q.limit.is_some() && q.order_by.is_empty() {", "if false {", "clear_iff"),
         (SMT, "if same_tie_breaking {", "if !same_tie_breaking {", "clear_iff"),
     ], BEHAVIOR / "VolatilityProof.lean", VOLATILITY)
-    print("Volatility controls rejected nine translated mutations")
+    # The system variable blocker has no guard to translate: dropping it fails closed.
+    for old in ('        out.extend(\n            self.system\n                .iter()\n'
+                '                .map(|v| format!("system variable {v} can differ between runs")),\n'
+                '        );\n',
+                '        if let Expr::Parameter(Parameter::System(name)) = expr {\n'
+                '            self.found.system.push(format!("@@{name}"));\n        }\n'):
+        verify_mutations(lean, compiled, sources, [(VOLATILE, old, "", None)],
+                         BEHAVIOR / "VolatilityProof.lean", VOLATILITY, "unsupported Rust in")
+    print("Volatility controls rejected nine translated mutations and two unsupported bypasses")
 
 
 def challenge_identity(lean, compiled):
@@ -248,12 +256,14 @@ def challenge_script(lean, compiled):
     verify_mutations(lean, compiled, sources, [
         (EQUIVALENCE, "let inner_opts = if view && opts.schema.is_some() {",
          "let inner_opts = if view && opts.schema.is_none() {", "header_sound"),
+        (EQUIVALENCE, "if !blockers.is_empty() {", "if blockers.is_empty() {", "header_sound"),
     ], BEHAVIOR / "HeaderProof.lean", SCRIPT)
     for old in ("        writes.extend(crate::statement_premises::written(b));\n",
-                "out.assumptions.push(MASKED_PREMISE.into());"):
+                "out.assumptions.push(MASKED_PREMISE.into());",
+                "                inner.assumptions.extend(premises);\n"):
         verify_mutations(lean, compiled, sources, [(EQUIVALENCE, old, "", None)],
                          BEHAVIOR / "ScriptProof.lean", SCRIPT, "unsupported Rust in")
-    print("Script controls rejected seven translated mutations and two unsupported bypasses")
+    print("Script controls rejected eight translated mutations and three unsupported bypasses")
 
 def challenge_canonical(lean, compiled):
     sources = {SMT: (ROOT / SMT).read_text(encoding="utf-8")}
