@@ -2363,7 +2363,7 @@
         "prover/schema:resolve_key"
       ],
       "rule": "Name resolution, column expansion and alias substitution preserve ownership and scope.",
-      "trust": "BoundSchema.resolution covers exact match priority and unique suffix selection of catalog keys. NameScope proves bottom-up CTE inlining over chains of single bindings, that unqualified lookup qualifies a column only with the source SQL binds it to when declared columns are true, and that injective fresh aliases keep ownership. Catalog completeness, qualified names, USING merges, UNNEST values, struct fields, select-list aliases, ordinals and the AST traversal remain open.",
+      "trust": "BoundSchema.resolution covers exact match priority and unique suffix selection of catalog keys. NameScope proves bottom-up CTE inlining over chains of single bindings, that unqualified lookup qualifies a column only with the source SQL binds it to when declared columns are true, and that injective fresh aliases keep ownership. Catalog completeness, qualified names, USING merges, UNNEST values, struct fields, select-list aliases, ordinals and the AST traversal remain open here; R-RES-04 to R-RES-06 model USING, star expansion, ordinals and alias substitution per rule, where ResolveRuleProof reads a select alias over a column of its name as BigQuery documents for HAVING and ORDER BY and assumes QUALIFY reads it alike.",
       "requires": [
         "sqlx.pair"
       ],
@@ -2598,7 +2598,7 @@
         "analysis/model_reuse:prove"
       ],
       "rule": "Schema construction, retries and consumers preserve scope and surface every assumption behind a success.",
-      "trust": "Model identity, schema provenance, derived table merging and policy selection are supplied by Rust. The models cover how the MCP retry, model reuse and pipeline fact folding keep scope and assumptions; schemas, statuses and proofs are abstract.",
+      "trust": "Model identity, schema provenance, derived table merging and policy selection are supplied by Rust. The models cover how the MCP retry, model reuse and pipeline fact folding keep scope and assumptions; schemas, statuses and proofs are abstract. The MCP answer's rendering is Rust: it lists every assumption of the reported verdict as a premise list that is never cut without an `incomplete` note.",
       "requires": [
         "proof.authorize"
       ],

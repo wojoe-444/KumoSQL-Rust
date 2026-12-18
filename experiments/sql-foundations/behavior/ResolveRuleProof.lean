@@ -14,12 +14,9 @@
    column list. That is exact when the table has exactly those columns (the
    recorded assumption).
    R-RES-06: an ordinal names the select item at that position when no star
-   comes before it, and a `GROUP BY` alias is replaced by its expression only
-   when no column has that name or the alias is that very column. The alias
-   theorems only enumerate the values a name may denote. resolve_alias_refs
-   has a third branch outside the model: in an aggregated query an alias of an
-   aggregate or window expression replaces a name that is not a GROUP BY name
-   even when a column has it, inside aggregate arguments too. -/
+   comes before it, and a select alias in HAVING, QUALIFY or ORDER BY is
+   replaced by its expression, which is how BigQuery reads a name that is
+   both an alias and a column (the alias overrides). -/
 namespace ResolveRules
 
 /-! ## R-RES-04: USING -/
@@ -211,23 +208,133 @@ theorem ordinal_star_counterexample :
     (out ["a", "b"] (fun c => if c = "a" then 1 else 2) [.star, .expr fun _ => 9])[1]? = some 2 := by
   decide
 
-/-- The values a name in `GROUP BY` may denote: a source column of that name,
-    and a select alias of that name. -/
-def readings (column : Option Int) (alias : Option Int) : List Int :=
-  column.toList ++ alias.toList
+/-! ## R-RES-06: select aliases in HAVING, QUALIFY and ORDER BY
 
-/-- R-RES-06: with no column of that name, the name denotes only the
-    alias's expression, which is what Rust substitutes. -/
-theorem alias_unique (alias : Int) : readings none (some alias) = [alias] := rfl
+`resolve_alias_refs` replaces every name in a HAVING, QUALIFY or ORDER BY
+expression that names a select alias by the alias's expression, which is
+resolved against the FROM columns. It walks into aggregate arguments, and it
+leaves an alias that is the column of its own name alone. In GROUP BY, HAVING
+and ORDER BY BigQuery lets a select alias override a FROM column of the same
+name ("If a query contains aliases in the SELECT clause, those aliases
+override names in the corresponding FROM clause"), also inside an
+aggregate's argument, where an alias of an aggregate is an error. The model
+reads an expression that way, with `none` for an error, and shows that the
+substituted expression, read with no aliases at all, is read the same on every
+row and every group. Rust refuses (instead of substituting) wherever a column
+might also have the name, except for an aggregate or window alias outside the
+GROUP BY names; refusals need no proof. QUALIFY is read like HAVING, which
+the documentation does not state. -/
 
-/-- The `same_column` exemption: `SELECT a AS a` reads the column itself, so
-    both readings agree. -/
-theorem same_column (v : Int) : ∀ x ∈ readings (some v) (some v), x = v := by
-  simp [readings]
+/-- An expression after the FROM clause: a name, a literal, `+` and `SUM`. -/
+inductive PExpr where
+  | name (n : String)
+  | lit (v : Int)
+  | add (a b : PExpr)
+  | sum (a : PExpr)
 
-/-- Negative control: an alias that is also a column name may denote two
-    different values, so Rust refuses it. -/
-theorem alias_column_counterexample : readings (some 1) (some 2) = [1, 2] := rfl
+abbrev Row := String → Int
+
+/-- A row's reading with no aliases in scope: a name is a column. An
+    aggregate is not read on one row (an aggregate of an aggregate). -/
+def rowFrom (r : Row) : PExpr → Option Int
+  | .name n => some (r n)
+  | .lit v => some v
+  | .add a b => do let x ← rowFrom r a; let y ← rowFrom r b; pure (x + y)
+  | .sum _ => none
+
+/-- A row's reading with the select aliases `al` in scope: an alias overrides
+    the column of its name, and reads its expression over the FROM columns. -/
+def rowAlias (al : String → Option PExpr) (r : Row) : PExpr → Option Int
+  | .name n => match al n with
+    | some e => rowFrom r e
+    | none => some (r n)
+  | .lit v => some v
+  | .add a b => do let x ← rowAlias al r a; let y ← rowAlias al r b; pure (x + y)
+  | .sum _ => none
+
+/-- A group's reading with no aliases in scope: `g` its rows, `key` the
+    values of its grouped columns. A column outside an aggregate must be
+    grouped. -/
+def groupFrom (grouped : String → Bool) (g : List Row) (key : Row) : PExpr → Option Int
+  | .name n => if grouped n then some (key n) else none
+  | .lit v => some v
+  | .add a b => do
+    let x ← groupFrom grouped g key a
+    let y ← groupFrom grouped g key b
+    pure (x + y)
+  | .sum a => (g.mapM fun r => rowFrom r a).map List.sum
+
+/-- BigQuery's reading of a group with the select aliases in scope. -/
+def groupAlias (al : String → Option PExpr) (grouped : String → Bool) (g : List Row)
+    (key : Row) : PExpr → Option Int
+  | .name n => match al n with
+    | some e => groupFrom grouped g key e
+    | none => if grouped n then some (key n) else none
+  | .lit v => some v
+  | .add a b => do
+    let x ← groupAlias al grouped g key a
+    let y ← groupAlias al grouped g key b
+    pure (x + y)
+  | .sum a => (g.mapM fun r => rowAlias al r a).map List.sum
+
+/-- `resolve_alias_refs`: each name that is an alias becomes its expression,
+    inside aggregate arguments too. An alias that is its own column maps to
+    itself. -/
+def subst (al : String → Option PExpr) : PExpr → PExpr
+  | .name n => (al n).getD (.name n)
+  | .lit v => .lit v
+  | .add a b => .add (subst al a) (subst al b)
+  | .sum a => .sum (subst al a)
+
+/-- R-RES-06, row by row (QUALIFY and ORDER BY of a select without
+    aggregation, and every aggregate argument): the substituted expression
+    reads what BigQuery reads, errors included. -/
+theorem row_alias (al : String → Option PExpr) (r : Row) :
+    ∀ e : PExpr, rowFrom r (subst al e) = rowAlias al r e
+  | .name n => by
+    cases h : al n <;> simp [subst, rowFrom, rowAlias, h]
+  | .lit _ => rfl
+  | .add a b => by simp only [subst, rowFrom, rowAlias, row_alias al r a, row_alias al r b]
+  | .sum _ => rfl
+
+/-- R-RES-06, group by group (HAVING, QUALIFY and ORDER BY of an aggregate
+    select): the substituted expression, read with no aliases, is BigQuery's
+    reading with the aliases in scope, errors included. -/
+theorem group_alias (al : String → Option PExpr) (grouped : String → Bool) (g : List Row)
+    (key : Row) : ∀ e : PExpr, groupFrom grouped g key (subst al e) = groupAlias al grouped g key e
+  | .name n => by
+    cases h : al n <;> simp [subst, groupFrom, groupAlias, h]
+  | .lit _ => rfl
+  | .add a b => by
+    simp only [subst, groupFrom, groupAlias, group_alias al grouped g key a,
+      group_alias al grouped g key b]
+  | .sum a => by
+    have rows : (fun r => rowFrom r (subst al a)) = fun r => rowAlias al r a :=
+      funext fun r => row_alias al r a
+    simp only [subst, groupFrom, groupAlias, rows]
+
+/-- The aliases of `SELECT g, SUM(x) AS total ... GROUP BY g, total`. -/
+def totalAlias : String → Option PExpr
+  | "total" => some (.sum (.name "x"))
+  | _ => none
+
+def totalRow : Row := fun c => if c = "total" then 7 else 1
+
+/-- Negative control: if a grouped column won over the alias (as in engines
+    that use an alias only as a fallback), `HAVING total` would read the column
+    7, not the substituted `SUM(x)` = 1. The rule rests on the override. -/
+theorem column_first_counterexample :
+    groupFrom (fun _ => true) [totalRow] totalRow (subst totalAlias (.name "total")) = some 1 ∧
+      groupFrom (fun _ => true) [totalRow] totalRow (.name "total") = some 7 := by
+  decide
+
+/-- An alias of an aggregate inside an aggregate is an error both ways:
+    `HAVING SUM(total)` and its substitution `SUM(SUM(x))`. -/
+theorem nested_alias_error :
+    groupAlias totalAlias (fun _ => true) [totalRow] totalRow (.sum (.name "total")) = none ∧
+      groupFrom (fun _ => true) [totalRow] totalRow
+        (subst totalAlias (.sum (.name "total"))) = none := by
+  decide
 
 #print axioms on_eq
 #print axioms using_merged
@@ -240,8 +347,9 @@ theorem alias_column_counterexample : readings (some 1) (some 2) = [1, 2] := rfl
 #print axioms join_star_counterexample
 #print axioms ordinal_sound
 #print axioms ordinal_star_counterexample
-#print axioms alias_unique
-#print axioms same_column
-#print axioms alias_column_counterexample
+#print axioms row_alias
+#print axioms group_alias
+#print axioms column_first_counterexample
+#print axioms nested_alias_error
 
 end ResolveRules

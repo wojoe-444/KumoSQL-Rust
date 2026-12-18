@@ -1138,14 +1138,15 @@ fn having_reads_the_count_alias_after_ordinal_grouping() {
     let sql = format!("{grouped} HAVING b > 1");
     let result = simplify_sql(&sql, &schema, &executable()).unwrap();
     assert!(!result.changed(), "{}", result.sql());
-    // The local evaluator resolves a colliding HAVING name as an input. Spell
-    // out the SELECT alias to exercise BigQuery's intended predicate.
+    // BigQuery reads a HAVING name that is also a SELECT alias as the alias,
+    // even inside an aggregate. The local evaluator refuses such a name, so
+    // spell out the SELECT alias to exercise the intended predicate.
     let count = format!("{grouped} HAVING COUNT(*) > 1");
-    // MAX and ANY_VALUE both return zero on these identical rows.
-    let dependent = format!("{grouped} HAVING MAX(b) > 1");
     let expected = vec![vec![Value::Int(1), Value::Int(2), Value::Int(0)]];
     assert_eq!(evaluate_sql(&count, &db).unwrap().rows, expected);
-    assert!(evaluate_sql(&dependent, &db).unwrap().rows.is_empty());
+    // `MAX(b)` reads the alias: an aggregate of an aggregate, not the column.
+    let dependent = format!("{grouped} HAVING MAX(b) > 1");
+    assert!(evaluate_sql(&dependent, &db).is_err());
 }
 
 #[test]

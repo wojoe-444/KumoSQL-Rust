@@ -158,7 +158,7 @@
     {"id": "RF-ROUTINES", "file": "equivalence.rs", "item": "fn script_routine_calls_match", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "43ef787a48e92dbe50ae3865ffab8ae4073a9105ea002450916deb6300a8cf7b"},
     {"id": "RF-BIND", "file": "equivalence.rs", "item": "fn bound_options", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-05", "VP-06", "VP-07"], "sha256": "5c4e7a65b26aa8edf6b87a92854db9658dc99bc4907998a7b7afb5b2845e15f4"},
     {"id": "RF-TIE-DETERMINISM-FILE", "file": "tie_determinism.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "a21e66f3d35300cabc004e847428365accfcc9a383276e972bfecb82d1142d1d"},
-    {"id": "RF-EVAL-FILE", "file": "eval.rs", "item": "*", "paths": ["VP-02"], "sha256": "6b8fbede82d45a21879af1e93f1bd2e53787dd350fb1c042644543cfcbad7374"},
+    {"id": "RF-EVAL-FILE", "file": "eval.rs", "item": "*", "paths": ["VP-02"], "sha256": "57b1bb79261b58a3145d3348529c33cd3bbf0f238743782ebc7540dfe95e798f"},
     {"id": "RF-CANONICAL-RULES-FILE", "file": "canonical.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "eefc5ad95e4d322a6703af2917864da14c41613741dbf75c994fc21eab226c96"},
     {"id": "RF-FD-REWRITE-FILE", "file": "fd_rewrite.rs", "item": "*", "paths": ["VP-03", "VP-04"], "sha256": "34643fa697d9d7fed2c2570ff4b2975c072225e25305d114252fc31c947dfd36"},
     {"id": "RF-ROW-CONDITIONS-FILE", "file": "row_conditions.rs", "item": "*", "paths": ["VP-04"], "sha256": "074261dd81b673f27afe0a7073bd8eaa020e74f7026970fe49a5c6f25b38677d"},

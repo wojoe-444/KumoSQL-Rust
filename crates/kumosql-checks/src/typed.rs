@@ -73,8 +73,9 @@ pub(crate) fn ident(name: &str) -> String {
 
 /// `base`, with trailing `_` added until it is not in `taken`.
 pub(crate) fn fresh(base: &str, taken: &BTreeSet<String>) -> String {
+    // BigQuery column names are case-insensitive: `Violation` and `violation` collide.
     let mut s = base.to_owned();
-    while taken.contains(&s) {
+    while taken.iter().any(|t| t.to_lowercase() == s.to_lowercase()) {
         s.push('_');
     }
     s
