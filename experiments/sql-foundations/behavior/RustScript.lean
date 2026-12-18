@@ -31,11 +31,12 @@ structure Shape (S H Q : Type) where
 
 /-- `statement_pair`, successful verdicts only. `fs` is the schema, `parsed`
     the assumptions of a Proven `prove_parsed`, `cols` a passing
-    `columns_agree` and `gate` the blockers and assumptions of
-    `statement_nondeterminism`. -/
+    `columns_agree`, `order` the blockers and assumptions of
+    `header_nondeterminism` and `gate` those of `statement_nondeterminism`. -/
 def statementPair {S H Q F : Type} [DecidableEq S] [DecidableEq H] (p : Shape S H Q)
     (parsed : Option F → Bool → Q → Q → Option (List String))
     (cols : Option F → Bool → Q → Q → Bool)
+    (order : Option F → H → Q → Q → List String × List String)
     (gate : Option F → S → List String × List String)
     (fs : Option F) (dynamic : Bool) (l r : S) : Option (List String) :=
   match p.query l, p.query r with
@@ -48,7 +49,11 @@ def statementPair {S H Q F : Type} [DecidableEq S] [DecidableEq H] (p : Shape S 
       let inner := if (view && fs.isSome) then none else fs
       match parsed inner dynamic lq rq with
       | none => none
-      | some xs => if cols inner (!p.insert lh) lq rq then some xs else none
+      | some xs =>
+        if cols inner (!p.insert lh) lq rq then
+          let (blockers, premises) := order inner lh lq rq
+          if (!blockers.isEmpty) then none else some (PredicateVerdict.dedup (xs ++ premises))
+        else none
     | _, _ =>
       if l = r then
         let (blocking, assumptions) := gate fs l

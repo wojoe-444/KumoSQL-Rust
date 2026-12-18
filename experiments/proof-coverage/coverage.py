@@ -150,7 +150,6 @@ TRANSLATED = {
                              "order_decides", "count_inner_limits", "classify",
                              "count_inner_limits::<Limits as Visitor>::visit_query")} |
                          {"prover/smt:<ArrayUse as Visitor>::visit_expr",
-                          "prover/smt:<ArrayUse as Visitor>::visit_table_factor",
                           "prover/smt:nondeterminism_with_keys"},
                          {"Disclosure." + name for name in (
                              "order_iff", "call_mem", "inner_mem", "limit_iff", "array_mem", "window_mem",

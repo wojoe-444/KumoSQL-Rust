@@ -56,16 +56,13 @@ theorem window_mem (r : Report) (d : String) :
     exact ⟨.window d,h,rfl⟩
 
 theorem array_iff (v : Evidence) :
-    ((trace v).expansion && (trace v).constructed) = true ↔
-      Visit.unnest ∈ v.visits ∧ Visit.arraySubquery ∈ v.visits := by
+    (trace v).constructed = true ↔ Visit.arraySubquery ∈ v.visits := by
   simp [trace,List.any_eq_true]
   constructor
-  · rintro ⟨⟨a,h,e⟩,⟨b,k,f⟩⟩
-    constructor
-    · cases a <;> simp_all
-    · cases b <;> simp_all
-  · rintro ⟨h,k⟩
-    exact ⟨⟨.unnest,h,rfl⟩,⟨.arraySubquery,k,rfl⟩⟩
+  · rintro ⟨b,k,f⟩
+    cases b <;> simp_all
+  · intro k
+    exact ⟨.arraySubquery,k,rfl⟩
 
 #print axioms order_iff
 #print axioms call_mem
@@ -79,7 +76,7 @@ theorem array_iff (v : Evidence) :
 def Site (v : Evidence) (s : String) : Prop :=
   (∃ c, Visit.call c ∈ v.visits ∧ tieCall c = true ∧
     "order-dependent aggregate " ++ c.text = s) ∨
-  (Visit.unnest ∈ v.visits ∧ Visit.arraySubquery ∈ v.visits ∧
+  (Visit.arraySubquery ∈ v.visits ∧
     ∃ d, Finding.array d ∈ v.report.findings ∧ "tie-dependent array order: " ++ d = s) ∨
   (0 < (trace v).innerLimits ∧ v.report.unsupported = none ∧ .limit ∈ v.report.findings ∧
     s = "LIMIT inside a subquery can select different rows on each run") ∨
@@ -102,15 +99,14 @@ theorem site_iff (v : Evidence) (s : String) : s ∈ sites v ↔ Site v s := by
 
 theorem tie_opt_in {v : Evidence} {same : Bool} (clear : Clear (trace v) same)
     {s : String} (site : Site v s) : same = true := by
-  obtain ⟨_,_,_,arr,lim,win,agg⟩ := clear
+  obtain ⟨_,_,_,_,arr,lim,win,agg⟩ := clear
   rw [← Bool.not_eq_false]
   intro off
-  rcases site with ⟨c,h,t,_⟩ | ⟨u,a,d,h,_⟩ | ⟨l,_,m,_⟩ | ⟨w,d,h,_⟩
+  rcases site with ⟨c,h,t,_⟩ | ⟨a,d,h,_⟩ | ⟨l,_,m,_⟩ | ⟨w,d,h,_⟩
   · have hc := List.any_eq_true.mpr ⟨c,(call_mem v c).mpr h,t⟩
     rw [agg off] at hc
     contradiction
-  · obtain ⟨u',a'⟩ := Bool.and_eq_true_iff.mp ((array_iff v).mpr ⟨u,a⟩)
-    have empty := (arr u' a').2 off
+  · have empty := (arr ((array_iff v).mpr a)).2 off
     have mem := (array_mem _ _).mpr h
     simp [trace] at empty
     simp [empty] at mem
@@ -124,7 +120,7 @@ theorem tie_opt_in {v : Evidence} {same : Bool} (clear : Clear (trace v) same)
 /-- A necessary label on a clear trace. The array and inner LIMIT paths
     may both use the same unkeyed facts. -/
 def Required (v : Evidence) (t : String) : Prop :=
-  ((Visit.unnest ∈ v.visits ∧ Visit.arraySubquery ∈ v.visits) ∧ t ∈ v.report.facts) ∨
+  (Visit.arraySubquery ∈ v.visits ∧ t ∈ v.report.facts) ∨
   ((∃ c, Visit.call c ∈ v.visits ∧ stableCall c = true) ∧ t = sharedTime) ∨
   ((∃ c, Visit.call c ∈ v.visits ∧ routineCall c = true) ∧ t = ROUTINE_ASSUMPTION) ∨
   (0 < (trace v).innerLimits ∧ .limit ∉ v.report.findings ∧ t ∈ v.report.facts) ∨
@@ -136,7 +132,7 @@ theorem premise_iff {v : Evidence} {same : Bool} (clear : Clear (trace v) same)
   have opt (h : ∃ s, Site v s ∧ tieLabel s = t) : same = true := by
     obtain ⟨_,site,_⟩ := h
     exact tie_opt_in clear site
-  have supported (h : 0 < (trace v).innerLimits) := (clear.2.2.2.2.1 h).1
+  have supported (h : 0 < (trace v).innerLimits) := (clear.2.2.2.2.2.1 h).1
   have untied : (trace v).limitTie = false ↔ .limit ∉ v.report.findings := by simp [trace]
   have calls (p : Call → Bool) : (trace v).calls.any p = true ↔
       ∃ c, Visit.call c ∈ v.visits ∧ p c = true := by simp [List.any_eq_true,call_mem]

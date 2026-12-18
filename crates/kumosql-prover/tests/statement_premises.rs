@@ -232,6 +232,194 @@ fn rows_a_statement_reads_in_order_or_picks_must_not_depend_on_the_run() {
 }
 
 #[test]
+fn queries_a_statement_writes_must_be_deterministic() {
+    // Each was proven with no assumption through the header route (VP-05) or the query gate
+    // (VP-03.O1): a system variable differs between runs, an ARRAY(SELECT ...) without ORDER BY
+    // builds its elements in an unspecified order, and an ORDER BY ... LIMIT over a column that
+    // is not unique picks among tied rows the statement then writes.
+    for sql in [
+        "INSERT INTO u (a) SELECT @@current_job_id",
+        "INSERT INTO u (a) SELECT k FROM t WHERE a = @@current_job_id",
+        "INSERT INTO u (a) SELECT ARRAY(SELECT k FROM t)[OFFSET(0)]",
+        "CREATE TABLE d.x AS SELECT TO_JSON_STRING(ARRAY(SELECT k FROM t)) AS j",
+        "INSERT INTO u (a) SELECT k FROM t ORDER BY a LIMIT 1",
+        "CREATE TABLE d.x AS SELECT k FROM t ORDER BY a LIMIT 1",
+    ] {
+        let result = prove_statements(sql, sql, &keyed());
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+    }
+    // The query gate refuses the same reads in a plain query comparison.
+    for sql in [
+        "SELECT @@current_job_id",
+        "SELECT k FROM t WHERE a = (SELECT @@row_count)",
+        "SELECT ARRAY(SELECT k FROM t)[OFFSET(0)]",
+    ] {
+        let result = prove_statements(sql, sql, &keyed());
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+    }
+    // An order on a unique key decides the pick and the elements' order.
+    for sql in [
+        "INSERT INTO u (a) SELECT ARRAY(SELECT k FROM t ORDER BY k)[OFFSET(0)]",
+        "INSERT INTO u (a) SELECT k FROM t ORDER BY k LIMIT 1",
+    ] {
+        assert_proven(sql, sql, &keyed());
+    }
+    // Ties broken alike in both runs are a recorded assumption.
+    let alike = ProveOptions {
+        same_tie_breaking: true,
+        ..keyed()
+    };
+    for (sql, site) in [
+        (
+            "INSERT INTO u (a) SELECT k FROM t ORDER BY a LIMIT 1",
+            "LIMIT",
+        ),
+        (
+            "INSERT INTO u (a) SELECT ARRAY(SELECT k FROM t)[OFFSET(0)]",
+            "array order",
+        ),
+    ] {
+        let result = prove_statements(sql, sql, &alike);
+        assert!(result.proven(), "{result:#?}");
+        assert!(
+            result
+                .assumptions
+                .iter()
+                .any(|a| a.starts_with("rows that tie") && a.contains(site)),
+            "{result:#?}"
+        );
+    }
+}
+
+#[test]
+fn column_defaults_a_statement_writes_must_be_deterministic() {
+    let with_defaults = |defaults: &[(&str, &str)]| ProveOptions {
+        schema: Some(
+            ProverSchema::new().with_table(
+                "t",
+                TableSchema::new(["k", "a"])
+                    .with_types([("k", "INT64"), ("a", "STRING")])
+                    .with_unique_key(["k"])
+                    .with_defaults(defaults.iter().copied()),
+            ),
+        ),
+        ..ProveOptions::default()
+    };
+    let omitting = [
+        "INSERT INTO t (k) VALUES (1)",
+        "INSERT INTO t (k) SELECT 1",
+        "INSERT INTO t (k, a) VALUES (1, DEFAULT)",
+        "INSERT INTO t VALUES (1, DEFAULT)",
+        "UPDATE t SET a = DEFAULT WHERE TRUE",
+        "MERGE t USING u ON t.k = u.k WHEN NOT MATCHED THEN INSERT (k) VALUES (u.k)",
+        "BEGIN INSERT INTO t (k) VALUES (1); END",
+    ];
+    // A volatile default gives the omitted column a fresh value on each run. Each was proven
+    // with no assumption.
+    let volatile = with_defaults(&[("a", "GENERATE_UUID()")]);
+    for sql in omitting {
+        let result = prove_statements(sql, sql, &volatile);
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|d| d.contains("GENERATE_UUID")),
+            "{sql}: {result:#?}"
+        );
+    }
+    // Defaults read from a JSON schema are judged the same way.
+    let json = ProveOptions {
+        schema: Some(
+            ProverSchema::from_json(
+                r#"{"tables": {"t": {"columns": ["K", "A"], "defaults": {"A": "RAND()"}}}}"#,
+            )
+            .unwrap(),
+        ),
+        ..ProveOptions::default()
+    };
+    let result = prove_statements(omitting[0], omitting[0], &json);
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+    // A statement that writes every column reads no default.
+    assert_proven(
+        "INSERT INTO t (k, a) VALUES (1, 'x')",
+        "INSERT INTO t (k, a) VALUES (1, 'x')",
+        &volatile,
+    );
+    // A stable default is disclosed like a stable call; known absent defaults need nothing.
+    let stable = with_defaults(&[("a", "CAST(CURRENT_DATE() AS STRING)")]);
+    let none = with_defaults(&[]);
+    for sql in omitting {
+        let result = prove_statements(sql, sql, &stable);
+        assert!(result.proven(), "{sql}: {result:#?}");
+        assert!(
+            result
+                .assumptions
+                .iter()
+                .any(|a| a.contains("CURRENT_DATE")),
+            "{sql}: {result:#?}"
+        );
+        let result = prove_statements(sql, sql, &none);
+        assert!(result.proven(), "{sql}: {result:#?}");
+        assert!(
+            !result.assumptions.iter().any(|a| a.contains("DEFAULT")),
+            "{sql}: {result:#?}"
+        );
+    }
+    // Unrecorded defaults are a disclosed premise.
+    for sql in omitting {
+        let result = prove_statements(sql, sql, &keyed());
+        assert!(result.proven(), "{sql}: {result:#?}");
+        assert!(
+            result
+                .assumptions
+                .iter()
+                .any(|a| a.contains("DEFAULT expressions")),
+            "{sql}: {result:#?}"
+        );
+    }
+    let result = prove_statements(
+        "INSERT INTO t (a, k) VALUES ('x', 1)",
+        "INSERT INTO t (a, k) VALUES ('x', 1)",
+        &keyed(),
+    );
+    assert!(result.proven(), "{result:#?}");
+    assert!(result.assumptions.is_empty(), "{result:#?}");
+}
+
+#[test]
+fn table_functions_in_identical_statements_are_not_proven() {
+    // Each was proven with no assumption: the query paths refuse table functions, but the
+    // statement gate did not read them, and ML.GENERATE_TEXT or VECTOR_SEARCH are not
+    // deterministic.
+    for sql in [
+        "DELETE FROM t WHERE k IN (SELECT k FROM ML.GENERATE_TEXT(MODEL d.m, TABLE t))",
+        "DELETE FROM t WHERE k IN (SELECT base.k FROM VECTOR_SEARCH(TABLE t, 'a', TABLE t, top_k => 1))",
+        "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM d.tvf(1))",
+    ] {
+        let result = prove_statements(sql, sql, &keyed());
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+        assert!(result.reason.contains("deterministic"), "{result:#?}");
+    }
+}
+
+#[test]
 fn a_compound_statement_judges_ties_without_facts_its_own_statements_break() {
     // Alone, the declared key makes the window's order on `k` total.
     let first = "UPDATE t SET a = 1 WHERE a IN \

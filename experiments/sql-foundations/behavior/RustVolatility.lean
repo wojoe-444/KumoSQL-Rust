@@ -36,10 +36,10 @@ def tieCall (c : Call) :=
 
 def hard (e : Trace) :=
   let sampling := e.samples.any (fun s => s != .absent)
-  e.calls.any hardCall || sampling
+  e.calls.any hardCall || sampling || e.system
 
 def blocked (e : Trace) (same : Bool) :=
-  let arrays := (e.expansion && e.constructed)
+  let arrays := e.constructed
   let limits := (e.innerLimits > 0)
   let windows := (e.calls.any byWindow)
   let ties := e.calls.any tieCall || (arrays && e.arrayTie) ||
@@ -69,8 +69,8 @@ def trace (v : Evidence) : Trace where
       | _ => none) ++
     ((v.root :: queries v).flatMap fun q =>
       q.pipes.filterMap fun | .sample => some Sample.pipe | _ => none)
-  expansion := v.visits.any fun | .unnest => true | _ => false
   constructed := v.visits.any fun | .arraySubquery => true | _ => false
+  system := v.visits.any fun | .system => true | _ => false
   innerLimits := ((queries v).filter hasLimit).length
   limit := v.root.limit
   ordered := v.ordered
@@ -94,7 +94,7 @@ def sharedTime := "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same va
 def sites (v : Evidence) :=
   let e := trace v
   ((e.calls.filter tieCall).map fun c => "order-dependent aggregate " ++ c.text) ++
-  (if (e.expansion && e.constructed) then (arraysOf v.report).map fun d => "tie-dependent array order: " ++ d else []) ++
+  (if e.constructed then (arraysOf v.report).map fun d => "tie-dependent array order: " ++ d else []) ++
   (if (e.innerLimits > 0) && !e.unsupported && e.limitTie then
      ["LIMIT inside a subquery can select different rows on each run"] else []) ++
   (if (e.calls.any byWindow) then (windowsOf v.keyed).map fun d => "tie-dependent window: " ++ d else [])
@@ -103,7 +103,7 @@ def tieLabel (t : String) := PremiseRegistry.SAME_TIE_BREAKING_ASSUMPTION ++ ": 
 
 def assumptions (v : Evidence) (same : Bool) :=
   let e := trace v
-  (if (e.expansion && e.constructed) then v.report.facts else []) ++
+  (if e.constructed then v.report.facts else []) ++
   (if (e.calls.any stableCall) then [sharedTime] else []) ++
   (if (e.calls.any routineCall) then [PremiseRegistry.ROUTINE_ASSUMPTION] else []) ++
   (if (e.innerLimits > 0) && !e.unsupported && !e.limitTie then v.report.facts else []) ++
