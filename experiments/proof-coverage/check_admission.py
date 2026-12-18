@@ -37,7 +37,9 @@ VOLATILITY = BEHAVIOR / "RustVolatility.lean"
 IDENTITY = BEHAVIOR / "RustIdentity.lean"
 SCRIPT = BEHAVIOR / "RustScript.lean"
 CANONICAL_EXIT = BEHAVIOR / "RustCanonical.lean"
+WRITES = BEHAVIOR / "RustWrites.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
+PREMISES = "crates/kumosql-prover/src/statement_premises.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
 CANONICAL = "crates/kumosql-prover/src/canonical.rs"
 EXACT = "crates/kumosql-prover/src/exact.rs"
@@ -54,7 +56,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
             CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
-            SCRIPT: "--script", CANONICAL_EXIT: "--canonical"}
+            SCRIPT: "--script", CANONICAL_EXIT: "--canonical", WRITES: "--writes"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -174,6 +176,7 @@ def challenge(lean, compiled):
     challenge_identity(lean, compiled)
     challenge_script(lean, compiled)
     challenge_canonical(lean, compiled)
+    challenge_writes(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
 
@@ -257,6 +260,32 @@ def challenge_canonical(lean, compiled):
     verify_mutations(lean, compiled, sources, [(SMT, "assumptions.extend(proof.assumptions);", "", None)],
                      BEHAVIOR / "CanonicalRoute.lean", CANONICAL_EXIT, "unsupported Rust in")
     print("Canonical exit controls rejected two translated mutations and one unsupported bypass")
+
+def challenge_writes(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (PREMISES, AST, SCHEMA)}
+    module = BEHAVIOR / "WritesProof.lean"
+    verify_mutations(lean, compiled, sources, [
+        (PREMISES, "Statement::Insert(i) => Writes::rows(&i.table),",
+         "Statement::Insert(i) => Writes::default(),", "written_covers"),
+        (PREMISES, "Statement::Truncate { name } => Writes::rows(name),",
+         "Statement::Truncate { name } => Writes::default(),", "written_covers"),
+        (PREMISES, "t if t.is_relation() => Writes::schema(&d.name),",
+         "t if t.is_relation() => Writes::default(),", "written_covers"),
+        (AST, "                | ObjectType::View\n", "", "written_covers"),
+        (PREMISES, ".retain(|fk| !touched(&crate::schema::normalize_table_key(&fk.parent)));",
+         ".retain(|fk| !touched(&fk.parent));", "mem_restrict"),
+        (PREMISES, "if writes.schema.contains(&b) {", "if writes.rows.contains(&b) {", "mem_restrict"),
+        (PREMISES, "writes.rows.contains(&b) || writes.schema.contains(&b)",
+         "writes.rows.contains(&b) && writes.schema.contains(&b)", "mem_restrict"),
+        (PREMISES, "if writes.is_empty() {", "if !writes.is_empty() {", "mem_restrict"),
+    ], module, WRITES)
+    for old in ("out.extend(Writes::schema(to));",
+                "        Statement::Call { .. } | Statement::ExecuteImmediate { .. } | Statement::Raw(_) => {\n"
+                "            Writes::all()\n        }\n"):
+        verify_mutations(lean, compiled, sources, [(PREMISES, old, "", None)], module, WRITES,
+                         "unsupported Rust in")
+    print("Write controls rejected eight translated mutations and two unsupported bypasses")
+
 
 def challenge_substitution(lean, compiled):
     sql = "crates/kumosql-sql/src/sqlx.rs"

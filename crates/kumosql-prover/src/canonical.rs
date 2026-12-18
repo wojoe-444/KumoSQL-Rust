@@ -4438,34 +4438,43 @@ pub(crate) fn select_aliases(s: &Select) -> Vec<String> {
 
 /// Aliases whose columns an outer join may fill with NULLs in a select's result.
 pub(crate) fn null_supplied(s: &Select) -> HashSet<String> {
-    fn twj(t: &TableWithJoins, out: &mut HashSet<String>) {
-        nested(&t.relation, out);
-        let mut left = factor_aliases(&t.relation);
-        for j in &t.joins {
-            nested(&j.relation, out);
-            let right = factor_aliases(&j.relation);
-            match j.kind {
-                JoinKind::Left => out.extend(right.iter().cloned()),
-                JoinKind::Right => out.extend(left.iter().cloned()),
-                JoinKind::Full => {
-                    out.extend(left.iter().cloned());
-                    out.extend(right.iter().cloned());
-                }
-                _ => {}
-            }
-            left.extend(right);
-        }
-    }
-    fn nested(f: &TableFactor, out: &mut HashSet<String>) {
-        if let TableFactor::NestedJoin { table, .. } = f {
-            twj(table, out);
-        }
-    }
     let mut out = HashSet::new();
     for t in &s.from {
-        twj(t, &mut out);
+        null_supplied_twj(t, &mut out);
     }
     out
+}
+
+/// The aliases an outer join inside a parenthesized join `f` may NULL-supply.
+pub(crate) fn null_supplied_inside(f: &TableFactor) -> HashSet<String> {
+    let mut out = HashSet::new();
+    null_supplied_nested(f, &mut out);
+    out
+}
+
+fn null_supplied_twj(t: &TableWithJoins, out: &mut HashSet<String>) {
+    null_supplied_nested(&t.relation, out);
+    let mut left = factor_aliases(&t.relation);
+    for j in &t.joins {
+        null_supplied_nested(&j.relation, out);
+        let right = factor_aliases(&j.relation);
+        match j.kind {
+            JoinKind::Left => out.extend(right.iter().cloned()),
+            JoinKind::Right => out.extend(left.iter().cloned()),
+            JoinKind::Full => {
+                out.extend(left.iter().cloned());
+                out.extend(right.iter().cloned());
+            }
+            _ => {}
+        }
+        left.extend(right);
+    }
+}
+
+fn null_supplied_nested(f: &TableFactor, out: &mut HashSet<String>) {
+    if let TableFactor::NestedJoin { table, .. } = f {
+        null_supplied_twj(table, out);
+    }
 }
 
 fn reads_alias(e: &Expr, alias: &str) -> bool {

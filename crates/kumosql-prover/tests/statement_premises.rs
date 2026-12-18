@@ -114,6 +114,8 @@ fn identical_volatile_statements_are_not_proven() {
         "DELETE FROM t WHERE RAND() < 0.5",
         "INSERT INTO t (k, a) VALUES ((SELECT ANY_VALUE(k) FROM t), 1)",
         "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM t LIMIT 1)",
+        "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM t ORDER BY a LIMIT 1)",
+        "DELETE FROM t WHERE a = (SELECT a FROM t ORDER BY a + 0 LIMIT 1 OFFSET 1)",
         "BEGIN DELETE FROM t WHERE RAND() < 0.5; END",
         "EXECUTE IMMEDIATE 'DELETE FROM t WHERE RAND() < 0.5'",
     ] {
@@ -162,6 +164,65 @@ fn identical_volatile_statements_are_not_proven() {
         .any(|a| a == kumosql_prover::canonical::ROUTINE_ASSUMPTION));
 }
 
+#[test]
+fn an_ordered_limit_in_a_statement_must_pick_a_unique_row() {
+    // The key makes the row ordered first unique; without it, tied rows may be picked differently.
+    let keyed_pick = "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM t ORDER BY k LIMIT 1)";
+    assert_proven(keyed_pick, keyed_pick, &keyed());
+    let sql = "UPDATE t SET a = 1 WHERE a IN (SELECT a FROM t ORDER BY k LIMIT 1)";
+    let result = prove_statements(sql, sql, &ProveOptions::default());
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+    assert!(result.reason.contains("deterministic"), "{result:#?}");
+    let alike = ProveOptions {
+        same_tie_breaking: true,
+        ..ProveOptions::default()
+    };
+    let result = prove_statements(sql, sql, &alike);
+    assert!(result.proven(), "{result:#?}");
+    assert!(
+        result.assumptions.iter().any(|a| a.contains("LIMIT")),
+        "{result:#?}"
+    );
+}
+
+#[test]
+fn a_compound_statement_judges_ties_without_facts_its_own_statements_break() {
+    // Alone, the declared key makes the window's order on `k` total.
+    let first = "UPDATE t SET a = 1 WHERE a IN \
+        (SELECT a FROM (SELECT a, ROW_NUMBER() OVER (ORDER BY k) AS rn FROM t) WHERE rn = 1)";
+    assert_proven(first, first, &keyed());
+    // An earlier statement of the block, or an earlier iteration of the loop, may duplicate `k`,
+    // so two runs of the identical block may update different rows.
+    for sql in [
+        format!("BEGIN INSERT INTO t (k, a) VALUES (1, 2); {first}; END"),
+        format!("LOOP {first}; INSERT INTO t (k, a) VALUES (1, 2); END LOOP"),
+        format!("WHILE TRUE DO {first}; INSERT INTO t (k, a) VALUES (1, 2); END WHILE"),
+        format!("IF TRUE THEN INSERT INTO t (k, a) VALUES (1, 2); {first}; END IF"),
+    ] {
+        let result = prove_statements(&sql, &sql, &keyed());
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+    }
+    // A statement's own write, and a write that only follows it, leave the key in place.
+    for sql in [
+        format!("BEGIN {first}; END"),
+        format!(
+            "BEGIN INSERT INTO u (k) VALUES (1); {first}; INSERT INTO t (k, a) VALUES (1, 2); END"
+        ),
+        format!("IF TRUE THEN {first}; ELSE INSERT INTO t (k, a) VALUES (1, 2); END IF"),
+        format!("BEGIN {first}; EXCEPTION WHEN ERROR THEN SELECT 1; END"),
+    ] {
+        assert_proven(&sql, &sql, &keyed());
+    }
+    let handler =
+        format!("BEGIN INSERT INTO t (k, a) VALUES (1, 2); EXCEPTION WHEN ERROR THEN {first}; END");
+    let result = prove_statements(&handler, &handler, &keyed());
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+}
+
 // ------------------------------------------------------------------ VP-07.O2
 
 #[test]
@@ -202,6 +263,56 @@ fn facts_broken_by_earlier_statements_are_not_used() {
         "INSERT INTO t (k, a) VALUES (1, 1); CREATE TABLE d.out AS SELECT 1 AS x FROM t WHERE a = 1",
         &keyed(),
     );
+}
+
+#[test]
+fn a_foreign_key_to_a_written_parent_is_dropped_however_the_parent_is_spelled() {
+    // `ForeignKey` is public: a caller can spell the parent with backticks. Proofs resolve it
+    // through `normalize_table_key`, so dropping the key must read the parent the same way.
+    let schema = |parent: &str| ProveOptions {
+        schema: Some(
+            ProverSchema::new()
+                .with_table(
+                    "shop.orders",
+                    TableSchema {
+                        foreign_keys: vec![kumosql_prover::schema::ForeignKey {
+                            columns: vec!["customer_id".into()],
+                            parent: parent.into(),
+                            parent_columns: vec!["id".into()],
+                        }],
+                        ..TableSchema::new(["id", "customer_id"])
+                            .with_types([("id", "INT64"), ("customer_id", "INT64")])
+                            .with_not_null(["id", "customer_id"])
+                    },
+                )
+                .with_table(
+                    "shop.customers",
+                    TableSchema::new(["id", "name"])
+                        .with_types([("id", "INT64")])
+                        .with_not_null(["id"])
+                        .with_unique_key(["id"]),
+                ),
+        ),
+        ..ProveOptions::default()
+    };
+    let left =
+        "SELECT o.id, c.name FROM shop.orders o LEFT JOIN shop.customers c ON o.customer_id = c.id";
+    let right =
+        "SELECT o.id, c.name FROM shop.orders o JOIN shop.customers c ON o.customer_id = c.id";
+    for parent in ["shop.customers", "`shop.customers`", "`shop`.customers"] {
+        // Alone, the foreign key proves the LEFT JOIN inner.
+        assert_proven(left, right, &schema(parent));
+        // After the parent's rows may change, it does not.
+        let delete = "DELETE FROM shop.customers WHERE id = 1; ";
+        for (l, r) in [(left, right), (right, left)] {
+            let result = prove_statements(
+                &format!("{delete}{l}"),
+                &format!("{delete}{r}"),
+                &schema(parent),
+            );
+            assert!(!result.proven(), "{parent}: {result:#?}");
+        }
+    }
 }
 
 // ------------------------------------------------------------------ VP-05.O1
