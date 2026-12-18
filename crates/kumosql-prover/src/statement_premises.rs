@@ -450,6 +450,21 @@ const ORDERED_LIMIT: &str =
 const PIPE_LIMIT: &str = "a pipe LIMIT in a statement can select different rows on each run";
 const ROW_ORDER: &str =
     "ARRAY(SELECT ...) or FOR ... IN in a statement can read the rows in a different order on each run";
+const NESTED_ROUTINE: &str =
+    "a routine created inside a compound statement is not compared with the calls that use it";
+
+/// Whether a statement or any statement nested in it creates a routine.
+fn creates_routine(statement: &Statement) -> bool {
+    struct Creates(bool);
+    impl Visitor for Creates {
+        fn visit_statement(&mut self, statement: &Statement) {
+            self.0 |= matches!(statement, Statement::CreateFunction(_));
+        }
+    }
+    let mut v = Creates(false);
+    walk_statement(statement, &mut v);
+    v.0
+}
 
 /// What a statement that omits a column, or sets it to `DEFAULT`, rests on when the schema does
 /// not record the target's column defaults.
@@ -755,6 +770,11 @@ pub(crate) fn statement_nondeterminism(
         }
         Statement::Raw(_) => blocking.push("a statement the prover does not model".to_string()),
         Statement::Call { .. } => assumptions.push(ROUTINE_ASSUMPTION.to_string()),
+        Statement::CreateFunction(_) => {}
+        // script_routine_calls_match reads the routines a script creates at the top level
+        // only. One created in a block, branch, loop or handler could shadow a built-in that
+        // a later query calls with a different case on each side.
+        _ if creates_routine(statement) => blocking.push(NESTED_ROUTINE.to_string()),
         _ => {}
     }
     let crate::volatile::Shallow {

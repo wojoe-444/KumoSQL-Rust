@@ -6,7 +6,9 @@
 //! Identical and nested periods do, and so do duplicate rows.
 //!
 //! The generated query returns **zero rows exactly when** every row is well-formed and no two
-//! well-formed rows of one entity overlap. Each returned row is one violation of one entity:
+//! well-formed rows of one entity overlap. Entities are matched with `=`, so a `FLOAT64` entity
+//! value that is `NaN` matches no row, itself included, and its overlaps are not reported. Each
+//! returned row is one violation of one entity:
 //!
 //! | `violation` | Meaning | `violation_count` |
 //! | --- | --- | --- |

@@ -305,7 +305,13 @@ theorem limited_output_name_counterexample :
 /- R-REL-08 (identity_inner). `SELECT a.c₁ AS c₁, ..., a.cₙ AS cₙ FROM (q) AS a`
    is `q` when the items name every output column of `q` in order, under the
    same names, and those names are distinct (`SELECT *` reads them in order
-   by definition). A row is a list of named cells. -/
+   by definition), and `q` is not a value table. A row is a list of named
+   cells, so value tables are outside the model: `SELECT AS STRUCT` and
+   `SELECT AS VALUE` return one STRUCT column, which reading its fields turns
+   into several. Rust kept no such guard and proved `SELECT d.x, d.y FROM
+   (SELECT AS STRUCT ...) AS d` equal to the bare value-table query;
+   identity_inner now keeps the projection over a value table or a pipe
+   query (an_identity_projection_over_a_value_table_is_kept). -/
 
 def lookup {V : Type} (r : List (String × V)) (c : String) : Option V :=
   (r.find? (·.1 == c)).map (·.2)
@@ -844,5 +850,80 @@ theorem union_distinct_prune_counterexample :
 #print axioms group_all_prune_counterexample
 #print axioms failing_prune_counterexample
 #print axioms union_distinct_prune_counterexample
+
+/-! ## R-REL-10 (aggregates_over_nothing) -/
+
+/-- The aggregates aggregates_over_nothing folds, over a group's argument
+    values (NULL is none; a BOOL argument is 0 or 1). -/
+inductive Agg
+  | count | countIf | sum | avg | min | max | anyValue | logicalAnd | logicalOr
+
+def Agg.eval : Agg → List (Option Int) → Option Int
+  | .count, vs => some (vs.filter (·.isSome)).length
+  | .countIf, vs => some (vs.filter (· == some 1)).length
+  | .sum, vs => if (vs.filterMap id).isEmpty then none else some (vs.filterMap id).sum
+  | .avg, vs => if (vs.filterMap id).isEmpty then none
+      else some ((vs.filterMap id).sum / (vs.filterMap id).length)
+  | .min, vs => (vs.filterMap id).min?
+  | .max, vs => (vs.filterMap id).max?
+  | .anyValue, vs => (vs.filterMap id).head?
+  | .logicalAnd, vs => if (vs.filterMap id).isEmpty then none
+      else some (if (vs.filterMap id).all (· == 1) then 1 else 0)
+  | .logicalOr, vs => if (vs.filterMap id).isEmpty then none
+      else some (if (vs.filterMap id).any (· == 1) then 1 else 0)
+
+/-- What Rust writes in place of each aggregate: 0 for COUNT and COUNTIF,
+    NULL otherwise. -/
+def Agg.folded : Agg → Option Int
+  | .count | .countIf => some 0
+  | _ => none
+
+/-- A select item aggregates_over_nothing accepts: a constant or a plain
+    aggregate call. -/
+inductive Item (ρ : Type) where
+  | const (v : Option Int)
+  | agg (a : Agg) (arg : ρ → Option Int)
+
+def Item.isAgg : Item ρ → Bool
+  | .const _ => false
+  | .agg .. => true
+
+def Item.eval (g : List ρ) : Item ρ → Option Int
+  | .const v => v
+  | .agg a arg => a.eval (g.map arg)
+
+def Item.folded : Item ρ → Option Int
+  | .const v => v
+  | .agg a _ => a.folded
+
+/-- `SELECT items FROM t WHERE w`, an aggregate select when any item is. -/
+def itemsSelect (w : Where ρ) (items : List (Item ρ)) : Select ρ (List (Option Int)) :=
+  ⟨w, .none, items.any Item.isAgg, none, fun g => items.map (Item.eval g)⟩
+
+/-- R-REL-10: with WHERE FALSE or NULL, no GROUP BY or HAVING and an
+    aggregate among the items, the select returns exactly one row, the one
+    Rust writes (`SELECT 0, NULL, constant` without FROM). -/
+theorem empty_aggregate_row (v : Option Bool) (hv : v ≠ some true) (items : List (Item ρ))
+    (agg : items.any Item.isAgg = true) (rows : List ρ) :
+    (itemsSelect (.lit v) items).eval rows = [items.map Item.folded] := by
+  have kept : rows.filter (Where.lit v).keeps = [] :=
+    List.filter_eq_nil_iff.mpr fun _ _ => by simpa [Where.keeps] using hv
+  simp only [Select.eval, itemsSelect, Select.groups, kept, agg, Bool.true_or, if_true,
+    Option.getD_none, List.filter_cons, List.filter_nil, List.map_cons, List.map_nil]
+  congr 1
+  apply List.map_congr_left
+  intro i _
+  cases i with
+  | const v => rfl
+  | agg a arg => cases a <;> rfl
+
+/-- Negative control: without an aggregate the select returns no row, so
+    folding its constants into one row would add a row. -/
+theorem constants_over_nothing_counterexample :
+    (itemsSelect (.lit (some false)) [(.const (some 1) : Item Nat)]).eval [7] = [] := by
+  decide
+
+#print axioms empty_aggregate_row
+#print axioms constants_over_nothing_counterexample
 
 end RelRewrite

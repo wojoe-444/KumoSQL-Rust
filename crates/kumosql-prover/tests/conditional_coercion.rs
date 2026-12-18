@@ -143,3 +143,47 @@ fn unreachable_coalesce_tail_still_sets_type() {
         assert_eq!(r.status, SmtStatus::Unknown, "{r:?}");
     }
 }
+
+#[test]
+fn simple_case_keeps_its_common_comparison_domain() {
+    // With x = 2^53, the simple CASE compares in FLOAT64 (a FLOAT64 WHEN value widens every
+    // comparison) and matches 2^53 + 1; the searched CASE compares that pair as INT64.
+    let s = schema();
+    let simple =
+        "SELECT CASE x WHEN 9007199254740993 THEN 1 WHEN 1.5 THEN 2 ELSE 0 END AS c FROM probes";
+    let searched =
+        "SELECT CASE WHEN x = 9007199254740993 THEN 1 WHEN x = 1.5 THEN 2 ELSE 0 END AS c FROM probes";
+    for schema in [Some(s.clone()), None] {
+        let opts = ProveOptions {
+            schema,
+            counterexamples: false,
+            conditional: false,
+            ..Default::default()
+        };
+        for (a, b) in [(simple, searched), (searched, simple)] {
+            let verdict = prove_equivalent(a, b, &opts);
+            assert!(!verdict.proven(), "{verdict:?}");
+        }
+        // WHEN values of one type still convert.
+        for (a, b) in [
+            (
+                "SELECT CASE x WHEN 1 THEN 'a' WHEN -2 THEN 'b' END AS c FROM probes",
+                "SELECT CASE WHEN x = 1 THEN 'a' WHEN x = -2 THEN 'b' END AS c FROM probes",
+            ),
+            (
+                "SELECT CASE f WHEN 1.5 THEN 'a' WHEN NULL THEN 'b' WHEN 2.5 THEN 'c' END AS c FROM probes",
+                "SELECT CASE WHEN f = 1.5 THEN 'a' WHEN f = NULL THEN 'b' WHEN f = 2.5 THEN 'c' END AS c FROM probes",
+            ),
+        ] {
+            let verdict = prove_equivalent(a, b, &opts);
+            assert!(verdict.proven(), "{verdict:?}");
+        }
+        // A literal of another type widens the comparison again.
+        let verdict = prove_equivalent(
+            "SELECT CASE x WHEN 1 THEN 'a' WHEN 2.5 THEN 'b' END AS c FROM probes",
+            "SELECT CASE WHEN x = 1 THEN 'a' WHEN x = 2.5 THEN 'b' END AS c FROM probes",
+            &opts,
+        );
+        assert!(!verdict.proven(), "{verdict:?}");
+    }
+}

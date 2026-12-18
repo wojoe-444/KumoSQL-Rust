@@ -1057,9 +1057,13 @@ pub fn search(
     let lits = Literals::of(&[left, right]);
     let domains = Domains::new(&lits);
     let mut rng = StdRng::seed_from_u64(cfg.seed);
-    let has_dependencies = specs
-        .iter()
-        .any(|s| !s.functional_dependencies.is_empty() || !s.scoped_unique_keys.is_empty());
+    // The generator enforces NOT NULL, unique keys and foreign keys by construction; every
+    // other declared fact is checked on each trial.
+    let has_dependencies = specs.iter().any(|s| {
+        !s.functional_dependencies.is_empty()
+            || !s.scoped_unique_keys.is_empty()
+            || !s.row_conditions.is_empty()
+    });
     for trial in 0..cfg.trials.max(1) {
         if crate::deadline::expired() {
             return None;

@@ -67,7 +67,9 @@ theorem distinct_by_key {α β κ : Type} (eq : β → β → Bool) (out : α �
 
 /-- Declared key column types, by how they group. `exact` stands for every
     type whose grouping is value identity (INT64, NUMERIC, BIGNUMERIC, BOOL,
-    BYTES, DATE, DATETIME, TIME, TIMESTAMP). -/
+    BYTES, DATE, DATETIME, TIME, TIMESTAMP). Rust's key_comparison also
+    refuses INTERVAL and the FLOAT and DOUBLE spellings; the model's inexact
+    cases are FLOAT64 and a collated STRING. -/
 inductive Declared
   | exact
   | binaryString

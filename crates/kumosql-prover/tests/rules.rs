@@ -945,3 +945,26 @@ fn an_ordinal_after_a_star_is_not_read_as_the_select_item() {
         "SELECT a, b, c FROM s ORDER BY b LIMIT 1"
     ));
 }
+
+#[test]
+fn an_identity_projection_over_a_value_table_is_kept() {
+    // The subquery returns one STRUCT column; reading its fields returns two columns.
+    for outer in [
+        "SELECT * FROM (SELECT AS STRUCT t.a AS x, t.b AS y FROM t)",
+        "SELECT d.x AS x, d.y AS y FROM (SELECT AS STRUCT t.a AS x, t.b AS y FROM t) AS d",
+    ] {
+        assert!(
+            !proves(outer, "SELECT AS STRUCT t.a AS x, t.b AS y FROM t"),
+            "{outer}"
+        );
+    }
+    assert!(!proves(
+        "SELECT * FROM (SELECT AS VALUE STRUCT(t.a AS x, t.b AS y) FROM t)",
+        "SELECT AS VALUE STRUCT(t.a AS x, t.b AS y) FROM t"
+    ));
+    // Over a plain subquery the projection still goes.
+    assert!(proves(
+        "SELECT d.x AS x, d.y AS y FROM (SELECT t.a AS x, t.b AS y FROM t) AS d",
+        "SELECT t.a AS x, t.b AS y FROM t"
+    ));
+}
