@@ -41,6 +41,7 @@ FD_REWRITE = BEHAVIOR / "RustFdRewrite.lean"
 WRITES = BEHAVIOR / "RustWrites.lean"
 FACTS = BEHAVIOR / "RustFacts.lean"
 EXTERNAL = BEHAVIOR / "RustExternal.lean"
+PROPAGATE = BEHAVIOR / "RustPropagate.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 PREMISES = "crates/kumosql-prover/src/statement_premises.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
@@ -64,7 +65,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
             SCRIPT: "--script", CANONICAL_EXIT: "--canonical",
             FD_REWRITE: "--fd-rewrite", WRITES: "--writes", FACTS: "--facts",
-            EXTERNAL: "--external"}
+            EXTERNAL: "--external", PROPAGATE: "--propagate"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -188,6 +189,7 @@ def challenge(lean, compiled):
     challenge_writes(lean, compiled)
     challenge_facts(lean, compiled)
     challenge_external(lean, compiled)
+    challenge_propagate(lean, compiled)
     challenge_volatility(lean, compiled)
     challenge_disclosure(lean, compiled)
 
@@ -1047,7 +1049,7 @@ def challenge_closed(lean, compiled):
 
 
 def challenge_external(lean, compiled):
-    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (Z3, SQLSOLVER)}
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (Z3, SQLSOLVER, AST)}
     verify_mutations(lean, compiled, sources, [
         (Z3, "if verdict_of(Check::Lazy) == Some(Verdict::Sat) {",
          "if verdict_of(Check::Lazy) == Some(Verdict::Unknown) {", "z3_verdict"),
@@ -1072,7 +1074,78 @@ def challenge_external(lean, compiled):
     ):
         verify_mutations(lean, compiled, sources, [(path, old, new, None)],
                          BEHAVIOR / "ExternalProof.lean", EXTERNAL, "unsupported Rust in")
+    bags = [
+        (Z3, "if !matches!(join.kind, JoinKind::Inner | JoinKind::Cross) || join.natural {",
+         "if !matches!(join.kind, JoinKind::Inner | JoinKind::Left) || join.natural {", "joined_plain"),
+        (Z3, "|| join.natural {", "|| false {", "joined_plain"),
+        (Z3, "if system_time.is_some() || sample.is_some() {", "if system_time.is_some() {",
+         "source_plain"),
+        (Z3, "if select.group_by.is_some() || select.having.is_some() {",
+         "if select.group_by.is_some() {", "side_plain"),
+        (Z3, "if select.distinct {", "if false {", "side_plain"),
+        (Z3, "if select.from.is_empty() {", "if false {", "side_plain"),
+        (Z3, "if l.tables != r.tables {", "if l.tables == r.tables {", "sameTables_eq"),
+    ]
+    verify_mutations(lean, compiled, sources, bags, BEHAVIOR / "ExternalBags.lean", EXTERNAL)
+    for path, old, new in (
+        (Z3, 'JoinConstraint::Using(_) => return Err("JOIN ... USING is not encoded".into()),',
+         "JoinConstraint::Using(_) => {}"),
+        (Z3, "tables: self.sources.iter().map(|s| s.table.clone()).collect(),",
+         "tables: self.sources.iter().rev().map(|s| s.table.clone()).collect(),"),
+        # the tables come from self.sources, which nothing but side and add_source may change
+        (Z3, "        if let Some(existing) = self.rows.get(&(index, col.clone())) {",
+         "        self.sources.reverse();\n        if let Some(existing) = self.rows.get(&(index, col.clone())) {"),
+        (Z3, "let r = enc.side(right)?;", "let r = enc.side(left)?;"),
+    ):
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)],
+                         BEHAVIOR / "ExternalBags.lean", EXTERNAL, "unsupported Rust in")
     print("External backend controls rejected seven translated mutations and five unsupported bypasses")
+    print("Z3 FROM controls rejected seven translated mutations and four unsupported bypasses")
+
+
+def challenge_propagate(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (CANONICAL, UTIL, AST)}
+    module = BEHAVIOR / "PropagateProof.lean"
+    mutations = [
+        (CANONICAL, "                    op: BinaryOperator::Eq,\n                    right,\n"
+         "                } => match (int_value(left), int_value(right)) {",
+         "                    op: BinaryOperator::NotEq,\n                    right,\n"
+         "                } => match (int_value(left), int_value(right)) {", "fixedOf_spec"),
+        (CANONICAL, "                    negated: false,\n                } => ((**expr).clone(), Expr::null()),",
+         "                    negated: true,\n                } => ((**expr).clone(), Expr::null()),",
+         "fixedOf_spec"),
+        (CANONICAL, 'if !fact.ends_with(" holds INT64 values (declared type)") {',
+         'if !fact.ends_with(" holds NUMERIC values (declared type)") {', "fixedOf_spec"),
+        (CANONICAL, "            || s.qualify.is_some()\n            || !s.window.is_empty()\n"
+         "            || s.select_as.is_some()\n        {\n            return;\n        }\n"
+         "        let Some(w) = s.where_clause.clone() else {",
+         "            || !s.window.is_empty()\n"
+         "            || s.select_as.is_some()\n        {\n            return;\n        }\n"
+         "        let Some(w) = s.where_clause.clone() else {", "propagate_plain"),
+        (CANONICAL, "SelectItem::Expr { expr, .. } => contains_aggregate(expr) || contains_window(expr),",
+         "SelectItem::Expr { expr, .. } => contains_aggregate(expr),", "propagate_plain"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, module, PROPAGATE)
+    for path, old, new in (
+        (CANONICAL, "(None, Some(v)) => ((**left).clone(), int_expr(v)),",
+         "(None, Some(v)) => ((**right).clone(), int_expr(v)),"),
+        # replacing inside subqueries would read a shadowing column as the constant
+        (CANONICAL, "                walk_expr_mut(expr, false, &mut |x| {\n"
+         "                    if let Some((_, value, fact)) = fixed.iter().find(|(c, _, _)| c == x) {",
+         "                walk_expr_mut(expr, true, &mut |x| {\n"
+         "                    if let Some((_, value, fact)) = fixed.iter().find(|(c, _, _)| c == x) {"),
+        (CANONICAL, 'Some(t @ ("INT64" | "NUMERIC" | "BIGNUMERIC")) => {',
+         'Some(t @ ("INT64" | "NUMERIC" | "BIGNUMERIC" | "FLOAT64")) => {'),
+        (CANONICAL, "            None => Expr::Literal(Literal::Int(v.to_string())),",
+         "            None => Expr::Literal(Literal::Int(\"0\".to_string())),"),
+        (UTIL, "                op: BinaryOperator::And,\n                right,\n            } => {\n"
+         "                go(left, out);",
+         "                op: BinaryOperator::Or,\n                right,\n            } => {\n"
+         "                go(left, out);"),
+    ):
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)], module, PROPAGATE,
+                         "unsupported Rust in")
+    print("Constant propagation controls rejected five translated mutations and five unsupported bypasses")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT,
