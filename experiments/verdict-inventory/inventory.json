@@ -435,7 +435,7 @@
                 },
                 {
                   "file": "crates/kumosql-prover/src/smt.rs",
-                  "contains": "let proof = static_proof(pl, pr, opts.schema, &proof_opts);"
+                  "contains": "assumptions.extend(proof.assumptions);"
                 },
                 {
                   "file": "experiments/proof-coverage/src/admission/canonical.rs",
