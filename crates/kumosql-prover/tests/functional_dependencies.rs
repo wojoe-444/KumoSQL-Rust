@@ -763,15 +763,14 @@ fn a_dependent_read_without_its_qualifier_keeps_the_group_by() {
         );
     }
     // qualified or aggregated, the dependent is still rewritten
-    for (sql, expected) in [
-        (
-            "SELECT o.cid, UPPER(c.name) AS u, MAX(name) AS m FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name",
-            "SELECT o.cid, UPPER(MAX(c.name)) AS u, MAX(name) AS m FROM o JOIN c ON o.cid = c.id GROUP BY o.cid",
-        ),
-    ] {
-        let s = simplify_sql(sql, &schema, &executable()).unwrap();
-        assert_eq!(s.sql(), expected, "{:?}", s.declined);
-    }
+    let sql = "SELECT o.cid, UPPER(c.name) AS u, MAX(name) AS m FROM o JOIN c ON o.cid = c.id GROUP BY o.cid, c.name";
+    let s = simplify_sql(sql, &schema, &executable()).unwrap();
+    assert_eq!(
+        s.sql(),
+        "SELECT o.cid, UPPER(MAX(c.name)) AS u, MAX(name) AS m FROM o JOIN c ON o.cid = c.id GROUP BY o.cid",
+        "{:?}",
+        s.declined
+    );
 }
 
 fn small_orders() -> Vec<Vec<(i64, i64)>> {

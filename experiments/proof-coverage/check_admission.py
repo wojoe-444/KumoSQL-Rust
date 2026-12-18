@@ -397,6 +397,12 @@ FACTS_NUMERIC = ("                    facts.exact.insert(term);\n               
                  "                    ));")
 
 
+FACTS_HAVING = ("            kind: SlotKind::Having,\n            expr: h,\n"
+                "            facts: PredicateFacts::default(),")
+FACTS_QUALIFY = ("            kind: SlotKind::Qualify,\n            expr: q,\n"
+                 "            facts: PredicateFacts::default(),")
+
+
 def challenge_facts(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (CANONICAL, SMT, AST)}
     module = BEHAVIOR / "FactsSlots.lean"
@@ -441,10 +447,13 @@ def challenge_facts(lean, compiled):
         (SMT, FACTS_NUMERIC, "                    texts.push({\n                        facts.integer.insert(term.clone());\n"
          "                        format!(\"{key}.{c} holds exact NUMERIC values (declared type)\")\n"
          "                    });\n                    facts.exact.insert(term);"),
+        # HAVING and QUALIFY read groups and window values: no per-row fact holds for them
+        (SMT, FACTS_HAVING, FACTS_HAVING.replace("PredicateFacts::default()", "facts.clone()")),
+        (SMT, FACTS_QUALIFY, FACTS_QUALIFY.replace("PredicateFacts::default()", "facts.clone()")),
     ):
         verify_mutations(lean, compiled, sources, [(path, old, new, None)], module, FACTS,
                          "unsupported Rust in")
-    print("Fact provenance controls rejected fourteen translated mutations and four unsupported bypasses")
+    print("Fact provenance controls rejected fourteen translated mutations and six unsupported bypasses")
 
 
 def challenge_substitution(lean, compiled):
@@ -819,7 +828,8 @@ MASKED_EXIT = '    out.diagnostics.push("masked SQLX expression".into());\n    o
 
 def challenge_deadline(lean, compiled):
     clock = "crates/kumosql-prover/src/deadline.rs"
-    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (SMT, clock)}
+    backends = "crates/kumosql-prover/src/sqlsolver.rs"
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (SMT, clock, backends)}
     mutations = [
         (clock, "a.min(b)", "a.max(b)", "earlier_iff"),
         (clock, "Instant::now() >= limit)", "Instant::now() > limit)", "enter_hit"),
@@ -883,10 +893,21 @@ def challenge_deadline(lean, compiled):
          "/// Keeps a deadline installed; dropping it restores the previous one.\n",
          "/// Keeps a deadline installed; dropping it restores the previous one.\n"
          "#[derive(Clone)]\n"),
+        # D-4: SQLSolver and Z3 settle their result like dynamic identity
+        ("prove_equivalent_with_backend", backends,
+         "    };\n    crate::smt::settle_deadline(result, &opts)\n}", "    };\n    result\n}"),
+        ("prove_equivalent_with_backend", backends, "timeout: Some(timeout),", "timeout: None,"),
+        ("producer visibility", backends, "\nfn backend_within(", "\npub fn backend_within("),
+        ("producer calls", backends,
+         "// ----------------------------------------------------------------------------- backends",
+         "pub fn sqlsolver_now(\n    l: &str,\n    r: &str,\n    schema: &SqlSolverSchema,\n"
+         "    timeout: Duration,\n    runner: &dyn SqlSolverRunner,\n) -> SmtEquivalenceResult {\n"
+         "    run_sqlsolver(l, r, schema, None, timeout, runner)\n}\n\n"
+         "// ----------------------------------------------------------------------------- backends"),
     ]:
         verify_mutations(lean, compiled, sources, [(path, old, new, None)], proof, DEADLINE,
                          f"unsupported Rust in deadline {unit}")
-    print(f"Deadline controls rejected {len(mutations)} translated mutations and fifteen bypasses")
+    print(f"Deadline controls rejected {len(mutations)} translated mutations and nineteen bypasses")
 
 
 def challenge_closed_syntax(lean, compiled):

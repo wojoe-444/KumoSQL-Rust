@@ -828,7 +828,8 @@ fn run_in_folder(
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
-                if started.elapsed() >= timeout {
+                // an earlier caller deadline also stops the JVM: its result would not be reported
+                if started.elapsed() >= timeout || crate::deadline::expired() {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Ok(vec!["TIMEOUT".to_string(); pairs.len()]);
@@ -993,7 +994,37 @@ impl Backend {
 /// prover refutes is not sent to SQLSolver. [`Backend::Z3`] bypasses both: it runs the external Z3
 /// executable alone ([`crate::z3::prove_equivalent_z3`], `timeout` bounding the run) and reports
 /// that Z3 is unavailable when there is none.
+///
+/// The whole attempt runs under a deadline `timeout` from now, inside any earlier caller deadline
+/// ([`crate::deadline::scope`]). A result reached after either has passed is reported as
+/// [`SmtStatus::Unknown`] with [`SmtEquivalenceResult::timed_out`] set, never as a proof, as
+/// [`crate::smt::prove_equivalent_smt`] does.
 pub fn prove_equivalent_with_backend(
+    left_sql: &str,
+    right_sql: &str,
+    schema: Option<&SqlSolverSchema>,
+    backend: Backend,
+    timeout: Duration,
+    runner: &dyn SqlSolverRunner,
+    runtime: Option<&SqlSolverRuntime>,
+) -> SmtEquivalenceResult {
+    let opts = SmtOptions {
+        timeout: Some(timeout),
+        ..SmtOptions::default()
+    };
+    let _limit = crate::deadline::scope(opts.timeout);
+    let result = if crate::deadline::expired() {
+        SmtEquivalenceResult::unknown("")
+    } else {
+        backend_within(
+            left_sql, right_sql, schema, backend, timeout, runner, runtime,
+        )
+    };
+    crate::smt::settle_deadline(result, &opts)
+}
+
+/// [`prove_equivalent_with_backend`] before its deadline is settled. Only that function calls it.
+fn backend_within(
     left_sql: &str,
     right_sql: &str,
     schema: Option<&SqlSolverSchema>,
@@ -1268,6 +1299,51 @@ mod tests {
             assert_eq!(result.status, SmtStatus::Unknown, "{verdicts:?}");
             assert!(result.reason.contains("did not accept one of the queries"));
         }
+    }
+
+    /// Answers like [`Stub`] after `delay`.
+    struct Slow(Stub, Duration);
+
+    impl SqlSolverRunner for Slow {
+        fn run(
+            &self,
+            pairs: &[(String, String)],
+            ddl: &str,
+            runtime: &SqlSolverRuntime,
+            timeout: Duration,
+        ) -> Result<Vec<String>, String> {
+            std::thread::sleep(self.1);
+            self.0.run(pairs, ddl, runtime, timeout)
+        }
+    }
+
+    #[test]
+    fn an_eq_after_the_time_limit_or_a_caller_deadline_is_not_a_proof() {
+        // a runner that answers EQ after the per-attempt timeout
+        let slow = Slow(Stub::new(&["EQ", "NEQ", "NEQ"]), Duration::from_millis(200));
+        let result = prove_equivalent_with_backend(
+            L,
+            R,
+            Some(&orders()),
+            Backend::Sqlsolver,
+            Duration::from_millis(50),
+            &slow,
+            Some(&runtime()),
+        );
+        assert_eq!(result.status, SmtStatus::Unknown, "{result:?}");
+        assert!(result.timed_out);
+        assert!(crate::deadline::is_timeout_reason(&result.reason));
+        assert!(result.assumptions.is_empty() && result.method.is_none());
+        // an instant EQ under a caller deadline that has passed
+        let stub = Stub::new(&["EQ", "NEQ", "NEQ"]);
+        let outer = crate::deadline::scope(Some(Duration::ZERO));
+        let result = prove(&stub, L, R);
+        drop(outer);
+        assert_eq!(result.status, SmtStatus::Unknown, "{result:?}");
+        assert!(result.timed_out);
+        assert!(stub.seen.borrow().is_empty());
+        // and in time it is
+        assert!(prove(&stub, L, R).proven());
     }
 
     #[test]
