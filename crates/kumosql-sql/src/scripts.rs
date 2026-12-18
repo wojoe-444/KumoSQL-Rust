@@ -1435,6 +1435,9 @@ pub struct ScriptAnalysis {
     /// Permanent tables a `CREATE TABLE` defines with a column list, and those columns
     /// in order (`CREATE TABLE IF NOT EXISTS t (a INT64, b STRING)`), as written.
     pub declared_columns: Vec<(TableName, Vec<String>)>,
+    /// Permanent tables a `CREATE TABLE t LIKE source` defines, each with its source, as written:
+    /// the table has the source's columns, in order.
+    pub like_tables: Vec<(TableName, TableName)>,
     /// The SQL text each `EXECUTE IMMEDIATE` of the script itself (not of a procedure body or of
     /// other dynamic SQL) was read as, when that text is known before the script runs. Holds SQL
     /// text: [`ScriptAnalysis::report`] and [`ScriptAnalysis::summary`] never include it.
@@ -1908,12 +1911,16 @@ fn parse_error_line(sql: &str) -> String {
     }
 }
 
-/// The data flow a statement reads from. Model a table copy as a star projection for lineage.
+/// The data flow a statement reads from. Model a table copy or clone (same rows, same columns)
+/// as a star projection for lineage.
 fn query_of(statement: &Statement) -> Option<Query> {
     match statement {
         Statement::Query(q) => Some((**q).clone()),
         Statement::CreateTable(c) => c.query.as_deref().cloned().or_else(|| {
-            let copy = c.copy.as_ref().filter(|copy| copy.kind == CopyKind::Copy)?;
+            let copy = c
+                .copy
+                .as_ref()
+                .filter(|copy| matches!(copy.kind, CopyKind::Copy | CopyKind::Clone))?;
             let mut select = Select::new(vec![SelectItem::Wildcard(WildcardOptions::default())]);
             select.from.push(TableWithJoins {
                 relation: TableFactor::Table {
@@ -2038,6 +2045,33 @@ fn union_all(queries: Vec<Query>, by_name: bool) -> Option<Query> {
         };
     }
     Some(Query::from_body(body))
+}
+
+/// A temporary table `previous` defined, then defined again by `next` on one path only (an `IF`
+/// branch, a loop, a handler): the rows of either, as `previous UNION ALL next` (by name when the
+/// same columns come in another order). `None` when either is not known as a query or their
+/// columns differ.
+fn either_definition(previous: &Temp, next: &Temp) -> Option<Query> {
+    if !previous.opaque_reason.is_empty() || !next.opaque_reason.is_empty() {
+        return None;
+    }
+    let (Some(before), Some(after)) = (&previous.query, &next.query) else {
+        return None;
+    };
+    let lower = |columns: &Option<Vec<String>>| -> Option<Vec<String>> {
+        columns
+            .as_ref()
+            .map(|c| c.iter().map(|n| n.to_lowercase()).collect())
+    };
+    let (left, right) = (lower(&previous.columns)?, lower(&next.columns)?);
+    if left == right {
+        return union_all(vec![before.clone(), after.clone()], false);
+    }
+    let (mut a, mut b) = (left.clone(), right.clone());
+    a.sort();
+    b.sort();
+    let unique = a.windows(2).all(|w| w[0] != w[1]);
+    (a == b && unique).then(|| union_all(vec![before.clone(), after.clone()], true))?
 }
 
 /// The column a `SET` or `INSERT` writes: `t.v` and `v` are `v`, `t.a.b` is `a` (the struct column).
@@ -3813,6 +3847,10 @@ impl Run {
                 c.name.table_name(),
                 if c.query.is_none() && c.copy.as_ref().is_some_and(|c| c.kind == CopyKind::Copy) {
                     "copy"
+                } else if c.query.is_none()
+                    && c.copy.as_ref().is_some_and(|c| c.kind == CopyKind::Clone)
+                {
+                    "clone"
                 } else {
                     "create_table"
                 },
@@ -3878,6 +3916,11 @@ impl Run {
                 } else {
                     "clone"
                 };
+                if copy.kind == CopyKind::Like && !temp && columns.is_none() {
+                    self.a
+                        .like_tables
+                        .push((target.clone(), copy.source.table_name()));
+                }
                 let s = self.record(AnalysedStatement::new(
                     index,
                     line,
@@ -4073,9 +4116,24 @@ impl Run {
                 let mut merged = previous.sources.clone();
                 merged.extend(temp.sources);
                 temp.sources = merged;
-                temp.query = None;
+                // defined on more than one path with the same columns: either definition's rows
+                let either = either_definition(&previous, &temp);
                 temp.empty = false;
-                temp.opaque_reason = "defined on more than one path".to_string();
+                match either {
+                    Some(query) => {
+                        temp.query = Some(query);
+                        temp.columns = previous.columns.clone();
+                        for d in &previous.deps {
+                            if !temp.deps.contains(d) {
+                                temp.deps.push(*d);
+                            }
+                        }
+                    }
+                    None => {
+                        temp.query = None;
+                        temp.opaque_reason = "defined on more than one path".to_string();
+                    }
+                }
                 let mut statements = previous.statements.clone();
                 statements.extend(temp.statements);
                 temp.statements = statements;
