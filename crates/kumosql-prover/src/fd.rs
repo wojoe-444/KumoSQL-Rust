@@ -733,12 +733,12 @@ impl Resolver<'_> {
     }
 
     // Only accept identical known comparison domains. In particular, conversion to FLOAT64
-    // can collapse distinct integers. STRING needs collation metadata we do not have.
+    // can collapse distinct integers. STRING needs collation metadata we do not have. FLOAT64
+    // equality holds for 0.0 and -0.0, so it fixes no value either.
     fn domain(&self, e: &Expr) -> Option<&str> {
         let Some((idx, name)) = self.column(e) else {
             return Some(match e.unnested() {
                 Expr::Literal(Literal::Int(_)) => "INT64",
-                Expr::Literal(Literal::Float(_)) => "FLOAT64",
                 Expr::Literal(Literal::Numeric(_)) => "NUMERIC",
                 Expr::Literal(Literal::BigNumeric(_)) => "BIGNUMERIC",
                 Expr::Literal(Literal::Bool(_)) => "BOOL",
@@ -754,7 +754,6 @@ impl Resolver<'_> {
         matches!(
             ty,
             "INT64"
-                | "FLOAT64"
                 | "NUMERIC"
                 | "BIGNUMERIC"
                 | "BOOL"

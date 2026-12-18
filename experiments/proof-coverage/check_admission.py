@@ -37,6 +37,7 @@ VOLATILITY = BEHAVIOR / "RustVolatility.lean"
 IDENTITY = BEHAVIOR / "RustIdentity.lean"
 SCRIPT = BEHAVIOR / "RustScript.lean"
 CANONICAL_EXIT = BEHAVIOR / "RustCanonical.lean"
+FD_REWRITE = BEHAVIOR / "RustFdRewrite.lean"
 WRITES = BEHAVIOR / "RustWrites.lean"
 FACTS = BEHAVIOR / "RustFacts.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
@@ -46,6 +47,7 @@ CANONICAL = "crates/kumosql-prover/src/canonical.rs"
 EXACT = "crates/kumosql-prover/src/exact.rs"
 SCHEMA = "crates/kumosql-prover/src/schema.rs"
 SMT = "crates/kumosql-prover/src/smt.rs"
+FD_REWRITE_SRC = "crates/kumosql-prover/src/fd_rewrite.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             READONLY: "--readonly", FILTER: "--filters", VERDICT: "--verdict", FLOAT: "--float",
@@ -57,8 +59,8 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             CLOSED: "--closed", CLOSED_TYPES: "--closed-types",
             CLOSED_UNION: "--closed-union", CLOSED_SOURCES: "--closed-sources",
             CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
-            SCRIPT: "--script", CANONICAL_EXIT: "--canonical", WRITES: "--writes",
-            FACTS: "--facts"}
+            SCRIPT: "--script", CANONICAL_EXIT: "--canonical",
+            FD_REWRITE: "--fd-rewrite", WRITES: "--writes", FACTS: "--facts"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -178,6 +180,7 @@ def challenge(lean, compiled):
     challenge_identity(lean, compiled)
     challenge_script(lean, compiled)
     challenge_canonical(lean, compiled)
+    challenge_fd_rewrite(lean, compiled)
     challenge_writes(lean, compiled)
     challenge_facts(lean, compiled)
     challenge_volatility(lean, compiled)
@@ -264,6 +267,44 @@ def challenge_canonical(lean, compiled):
                      BEHAVIOR / "CanonicalRoute.lean", CANONICAL_EXIT, "unsupported Rust in")
     print("Canonical exit controls rejected two translated mutations and one unsupported bypass")
 
+def challenge_fd_rewrite(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (FD_REWRITE_SRC, SCHEMA)}
+    route = BEHAVIOR / "FdRewriteRoute.lean"
+    mutations = [
+        (FD_REWRITE_SRC, "if kept.len() == 1 {\n                // never a GROUP BY",
+         "if kept.len() == 0 {\n                // never a GROUP BY", "groupStep_cases"),
+        (FD_REWRITE_SRC, "if c.contains(&elems[i]) {", "if !c.contains(&elems[i]) {",
+         "distinctStep_cases"),
+        (FD_REWRITE_SRC, "if closure.contains(el) {\n                    removed.push",
+         "if !closure.contains(el) {\n                    removed.push", "partitionStep_cases"),
+        (FD_REWRITE_SRC, "KeyComparison::Inexact => {\n                    return Err(format!(\n"
+         '                        "{e} groups distinct values together (FLOAT64, INTERVAL or a '
+         'non-binary collation)"\n                    ))\n                }',
+         "KeyComparison::Inexact => {}", "exactComparison_mem"),
+        (FD_REWRITE_SRC, '(Representative::AnyValue, _) => Ok("ANY_VALUE"),',
+         '(Representative::AnyValue, _) => Ok("SUM"),', "representative_names"),
+        (FD_REWRITE_SRC, "if !s.distinct || s.group_by.is_some() || s.having.is_some()",
+         "if !s.distinct || s.having.is_some()", "distinct_to_group_by_keeps"),
+        (FD_REWRITE_SRC, ".all(|a| !a.is_empty() && closure.determines_source(a))",
+         ".any(|a| !a.is_empty() && closure.determines_source(a))", "distinct_removed_keeps"),
+        (FD_REWRITE_SRC, "\n            || !s.window.is_empty()\n", "\n", "partition_keeps"),
+        (FD_REWRITE_SRC, '"ANY_VALUE" | "MIN" | "MAX")', '"ANY_VALUE" | "MIN" | "MAX" | "SUM")',
+         "canonicalCall_some"),
+        (FD_REWRITE_SRC, "if !closure.contains(&el) {", "if closure.contains(&el) {",
+         "canonicalCall_some"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, route, FD_REWRITE)
+    bypasses = [
+        "let Ok(comparison) = env.exact_comparison(&group) else {\n            return;\n        };",
+        'if ty.as_deref() == Some("FLOAT64") {\n                return;\n            }',
+        "if let Some(why) = Self::grouping_blocker(s) {\n            self.decline(label, "
+        'format!("GROUP BY left alone: {why}"));\n            return;\n        }',
+    ]
+    for old in bypasses:
+        verify_mutations(lean, compiled, sources, [(FD_REWRITE_SRC, old, "", None)], route,
+                         FD_REWRITE, "unsupported Rust in")
+    print(f"FD rewrite controls rejected {len(mutations)} translated mutations and "
+          f"{len(bypasses)} unsupported bypasses")
 def challenge_writes(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (PREMISES, AST, SCHEMA)}
     module = BEHAVIOR / "WritesProof.lean"

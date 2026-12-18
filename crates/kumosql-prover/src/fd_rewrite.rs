@@ -288,6 +288,9 @@ impl Env {
     }
 }
 
+/// The assumption a rewrite records when it reads a dependent column of unknown type from a group.
+const UNKNOWN_DEPENDENT: &str = "dependent columns of unknown type hold values that cannot be told apart when they compare equal (no FLOAT64 0.0/-0.0)";
+
 const ORDERABLE: &[&str] = &[
     "INT64",
     "NUMERIC",
@@ -549,10 +552,7 @@ impl Ctx<'_> {
             ));
         }
         if ty.is_none() {
-            self.assumptions.push(
-                "dependent columns of unknown type hold values that cannot be told apart when they compare equal (no FLOAT64 0.0/-0.0)"
-                    .to_string(),
-            );
+            self.assumptions.push(UNKNOWN_DEPENDENT.to_string());
         }
         let orderable = ty.as_deref().is_some_and(|t| ORDERABLE.contains(&t));
         match (self.opts.representative, ty.as_deref()) {
@@ -925,8 +925,14 @@ impl Ctx<'_> {
         if s.qualify.is_some() {
             return;
         }
+        // The rows of a group agree on a determined column only when the grouping compares by
+        // value: under und:ci ('A', 1) and ('a', 2) are one group of k although k -> x (F-01).
+        let Ok(comparison) = env.exact_comparison(&group) else {
+            return;
+        };
         let closure = env.fds.closure(group);
         let mut notes: Vec<(String, Vec<String>)> = Vec::new();
+        let mut untyped = false;
         let mut visit = |e: &mut Expr| {
             let Expr::Function(func) = e else { return };
             if !is_aggregate_call(func) {
@@ -950,7 +956,13 @@ impl Ctx<'_> {
             if !closure.contains(&el) {
                 return;
             }
+            // as for a dependent leaving a GROUP BY: 0.0 and -0.0 compare equal but differ
+            let ty = env.type_of(&el);
+            if ty.as_deref() == Some("FLOAT64") {
+                return;
+            }
             if name != "MAX" {
+                untyped |= ty.is_none();
                 notes.push((el.clone(), closure.explain(std::slice::from_ref(&el))));
                 func.name = ObjectName::new(["MAX"]);
             }
@@ -966,8 +978,11 @@ impl Ctx<'_> {
         if notes.is_empty() {
             return;
         }
+        if untyped {
+            self.assumptions.push(UNKNOWN_DEPENDENT.to_string());
+        }
         let names: Vec<String> = notes.iter().map(|(n, _)| n.clone()).collect();
-        let premises = crate::util::dedup(notes.into_iter().flat_map(|(_, p)| p));
+        let premises = crate::util::dedup(notes.into_iter().flat_map(|(_, p)| p).chain(comparison));
         self.applied.push(AppliedRewrite {
             kind: RewriteKind::AggregateOverDetermined,
             location: label.to_string(),
