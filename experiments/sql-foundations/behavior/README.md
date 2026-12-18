@@ -709,7 +709,12 @@ AST readings are inputs, not checked against Rust.
   observations. It also proves constant propagation, several relational
   rewrites, and why floating-point reductions stay structural-only.
   [FdRewriteProof](FdRewriteProof.lean) covers the functional-dependency
-  rewrites.
+  rewrites. [DistinctKeyProof](DistinctKeyProof.lean) proves how dropping
+  `DISTINCT` over a declared key, and the functional-dependency grouping
+  rewrites, classify a key column by how it compares (F-01): a declared type
+  whose grouping is value identity is sound unconditionally, a column whose
+  type does not say is sound under the disclosed exact-value premise and
+  needs it, and `FLOAT64` or a non-binary collation has a counterexample.
 * [RelRewriteProof](RelRewriteProof.lean) covers the remaining relational
   rewrites under the conditions Rust checks: merging derived tables,
   projections over an ordered LIMIT, identity projections, EXISTS and

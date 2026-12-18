@@ -35,13 +35,25 @@ fn unique_id() -> Fact {
     Fact::unique("orders").columns(["id"]).build().unwrap()
 }
 
+/// A proof also discloses that the key compares by exact value: the contracts declare no column
+/// type, and `DISTINCT` merges 'A' and 'a' under a case-insensitive collation (F-01).
 fn proven(schema: &ProverSchema) -> bool {
     let options = ProveOptions {
         schema: Some(schema.clone()),
         counterexamples: false,
         ..ProveOptions::default()
     };
-    prove_equivalent(DISTINCT_KEY, PLAIN, &options).status == EquivalenceStatus::Proven
+    let result = prove_equivalent(DISTINCT_KEY, PLAIN, &options);
+    let proven = result.status == EquivalenceStatus::Proven;
+    if proven {
+        let premise = format!("orders.id {}", kumosql_prover::EXACT_VALUE_PREMISE);
+        assert!(
+            result.assumptions.contains(&premise),
+            "{:?}",
+            result.assumptions
+        );
+    }
+    proven
 }
 
 fn set_of(contract: Contract) -> ContractSet {

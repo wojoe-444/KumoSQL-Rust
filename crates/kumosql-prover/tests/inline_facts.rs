@@ -2,13 +2,22 @@ use kumosql_prover::{
     prove_equivalent, ProveOptions, ProverSchema, TableSchema, DECLARED_FACTS_NOTE,
 };
 
+/// Declared INT64 columns. Dropping DISTINCT over a key needs a declared type whose grouping
+/// reflects value identity (a STRING key may carry a collation the schema cannot state).
+fn int64(table: &str, columns: &[&str]) -> ProveOptions {
+    ProveOptions::default().with_schema(ProverSchema::new().with_table(
+        table,
+        TableSchema::default().with_types(columns.iter().map(|c| (*c, "INT64"))),
+    ))
+}
+
 #[test]
 fn inline_facts_are_explicit_proof_assumptions() {
     for (left, right, opts, premise) in [
         (
             "SELECT DISTINCT id FROM orders",
             "SELECT id FROM orders",
-            ProveOptions::default().with_unique_key("orders", ["id"]),
+            int64("orders", &["id"]).with_unique_key("orders", ["id"]),
             "(id) is unique in orders (declared key)",
         ),
         (
@@ -34,8 +43,8 @@ fn inline_facts_are_explicit_proof_assumptions() {
 fn a_proof_can_require_both_inline_facts() {
     let left = "SELECT DISTINCT id FROM orders WHERE id IS NOT NULL";
     let right = "SELECT id FROM orders";
-    let key = ProveOptions::default().with_unique_key("orders", ["id"]);
-    let non_null = ProveOptions::default().with_not_null("orders", ["id"]);
+    let key = int64("orders", &["id"]).with_unique_key("orders", ["id"]);
+    let non_null = int64("orders", &["id"]).with_not_null("orders", ["id"]);
     assert!(!prove_equivalent(left, right, &key).proven());
     assert!(!prove_equivalent(left, right, &non_null).proven());
 
@@ -51,8 +60,7 @@ fn a_proof_can_require_both_inline_facts() {
 
 #[test]
 fn a_composite_key_does_not_imply_individual_uniqueness_or_non_nullness() {
-    let schema = ProverSchema::new().with_unique_key("orders", ["tenant", "id"]);
-    let opts = ProveOptions::default().with_schema(schema);
+    let opts = int64("orders", &["tenant", "id"]).with_unique_key("orders", ["tenant", "id"]);
     let distinct = |cols: &str| {
         prove_equivalent(
             &format!("SELECT DISTINCT {cols} FROM orders"),

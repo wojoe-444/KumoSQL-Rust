@@ -376,6 +376,90 @@ pub(crate) fn column_type_premise(column: &str, ty: &str) -> String {
     format!("{column} holds {ty} values (declared type)")
 }
 
+/// What a proof assumes about a column whose type does not say how `DISTINCT`, `GROUP BY` and
+/// `PARTITION BY` compare its values: no type is declared, or the declared type is not classified.
+/// A recorded premise reads `<column> ` followed by this text. Admission does not recognize it, so
+/// a proof that consumes it is conditional and is not applied automatically.
+pub const EXACT_VALUE_PREMISE: &str =
+    "compares by exact value: binary collation, no FLOAT64 (assumed; its type does not say)";
+
+/// The premise a proof records for a declared `STRING` column with no other collation declared.
+pub const BINARY_COLLATION_PREMISE: &str =
+    "holds STRING values compared by binary collation (declared type; no other collation declared)";
+
+/// How `DISTINCT`, `GROUP BY` and `PARTITION BY` compare the values of a column, for a rule that
+/// needs grouping to be value identity, such as dropping `DISTINCT` over a unique key (F-01).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyComparison {
+    /// The declared type groups by value identity. The text is the premise to record.
+    Exact(String),
+    /// No type, or an unclassified one, is declared. The rule holds only if the column compares
+    /// by exact value. The text is that premise ([`EXACT_VALUE_PREMISE`]), to record and disclose.
+    Assumed(String),
+    /// The declared type groups distinct values together: `FLOAT64` (`0.0` and `-0.0`),
+    /// `INTERVAL`, or `STRING` with a non-binary collation (`'A'` and `'a'` under `und:ci`).
+    Inexact,
+}
+
+/// A declared type split into the type and its `COLLATE` specification, if any:
+/// `STRING COLLATE 'und:ci'` is `("STRING", Some("und:ci"))`.
+pub fn split_collation(declared: &str) -> (&str, Option<&str>) {
+    let upper = declared.to_ascii_uppercase();
+    match upper.find(" COLLATE ") {
+        Some(i) => {
+            let spec = declared[i + " COLLATE ".len()..]
+                .trim()
+                .trim_matches(|c: char| c == '\'' || c == '"');
+            (declared[..i].trim(), Some(spec))
+        }
+        None => (declared.trim(), None),
+    }
+}
+
+/// How the values of `column` (the label premises name it by, such as `t.k`) are compared by
+/// grouping, given its declared type. A declared `COLLATE` is read from the type (BigQuery's
+/// `STRING COLLATE 'und:ci'`); a `STRING` without one compares by binary collation, as BigQuery's
+/// default does.
+pub fn key_comparison(column: &str, declared: Option<&str>) -> KeyComparison {
+    use crate::comparison::{compare, Domain, Relation};
+    let assumed = || KeyComparison::Assumed(format!("{column} {EXACT_VALUE_PREMISE}"));
+    let Some(declared) = declared else {
+        return assumed();
+    };
+    let (ty, collation) = split_collation(declared);
+    if collation.is_some_and(|c| {
+        let c = c.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':');
+        !(c.is_empty() || c.eq_ignore_ascii_case("binary"))
+    }) {
+        return KeyComparison::Inexact;
+    }
+    let inexact_part = ty
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|t| {
+            ["FLOAT64", "FLOAT", "DOUBLE", "INTERVAL"]
+                .iter()
+                .any(|f| t.eq_ignore_ascii_case(f))
+        });
+    if inexact_part {
+        return KeyComparison::Inexact;
+    }
+    let base = base_type(ty);
+    let domain = Domain::from_base_type(&base);
+    if domain != Domain::Unknown
+        && domain != Domain::Float64
+        && compare(domain, domain, domain, Relation::Grouping)
+            .reflects_identity
+            .established()
+    {
+        return KeyComparison::Exact(column_type_premise(column, &base));
+    }
+    match base.as_str() {
+        "STRING" => KeyComparison::Exact(format!("{column} {BINARY_COLLATION_PREMISE}")),
+        "BYTES" => KeyComparison::Exact(column_type_premise(column, "BYTES")),
+        _ => assumed(),
+    }
+}
+
 /// Case-preserving dotted table key without backticks.
 pub fn normalize_table_key(name: &str) -> String {
     kumosql_sql::TableName::parse(name).dotted()
@@ -543,12 +627,22 @@ impl ProverSchema {
             let column = column.to_lowercase();
             table.columns.push(column.clone());
             if let Some(t) = field.get("type").and_then(|t| t.as_str()) {
-                let t = match t.to_ascii_uppercase().as_str() {
+                let mut t = match t.to_ascii_uppercase().as_str() {
                     "INTEGER" => "INT64".to_string(),
                     "FLOAT" => "FLOAT64".to_string(),
                     "BOOLEAN" => "BOOL".to_string(),
                     other => other.to_string(),
                 };
+                // A collation changes how the column groups and compares (F-01): keep it in the
+                // type, as DDL writes it. The table default applies to a field without its own.
+                let collation = field
+                    .get("collation")
+                    .or_else(|| metadata.get("defaultCollation"))
+                    .and_then(|c| c.as_str())
+                    .filter(|c| !c.trim().is_empty());
+                if let (Some(c), "STRING") = (collation, t.as_str()) {
+                    t = format!("STRING COLLATE '{c}'");
+                }
                 let repeated = field
                     .get("mode")
                     .and_then(|m| m.as_str())

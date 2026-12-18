@@ -24,6 +24,21 @@ The check declines computed operands, casts, mixed or missing types, NULL-safe c
 
 The guard looks up two declared types per candidate equality. Matching a composite foreign key of width k uses O(k) temporary references and at most O(k²) pair comparisons per candidate key. It reads no table data. Run `cargo test --offline -p kumosql-prover --test join_comparisons` for the offline boundary cases.
 
+## DISTINCT over a declared key
+
+`SELECT DISTINCT k, v FROM t` equals `SELECT k, v FROM t` when `k` is a unique key of `t`: no two rows are equal. But `DISTINCT` compares `k` the way `GROUP BY` does, under the column's collation and float classes, while a key is about values. Under a case-insensitive collation `'A'` and `'a'` are two key values and one `DISTINCT` row; `0.0` and `-0.0` are one `FLOAT64` group. So each key column is classified by its declared type (`kumosql::prover::key_comparison`):
+
+| Key column | Result | Recorded premise |
+| --- | --- | --- |
+| `INT64`, `NUMERIC`, `BIGNUMERIC`, `BOOL`, `BYTES`, `DATE`, `DATETIME`, `TIME`, `TIMESTAMP` | `DISTINCT` dropped | `t.k holds INT64 values (declared type)` |
+| `STRING` with no collation, or a binary one (`STRING COLLATE ''`) | `DISTINCT` dropped | `t.k holds STRING values compared by binary collation (declared type; no other collation declared)` |
+| no declared type, or one not classified (`JSON`, `STRUCT<...>`) | `DISTINCT` dropped under a disclosed premise | `t.k compares by exact value: binary collation, no FLOAT64 (assumed; its type does not say)` |
+| `FLOAT64`, `INTERVAL`, `STRING COLLATE 'und:ci'` (any non-binary collation) | `DISTINCT` kept | none |
+
+A collation is declared in the type, as DDL writes it: `TableSchema::with_types([("k", "STRING COLLATE 'und:ci'")])`. BigQuery table metadata (`ProverSchema::add_bigquery_table`) carries a field's `collation`, or the table's `defaultCollation`, into the type. Other sources of column types (for example `INFORMATION_SCHEMA.COLUMNS.data_type`) do not carry the collation, so a `STRING` key read from them is taken as binary, and the premise says so.
+
+The exact-value premise is an ordinary listed assumption. `kumosql_prover::admission` does not recognize it, so a proof that consumes it is `conditional` and is never applied automatically, even when the declared facts are authorized: model reuse, for example, reports such a replacement as `proven_with_assumptions`. Declare the key's type to remove the premise. The rule is modeled in [DistinctKeyProof.lean](../experiments/sql-foundations/behavior/DistinctKeyProof.lean): exact types are sound unconditionally, an untyped key is sound under the premise and needs it, and each refused type has a counterexample. The [functional-dependency rewrites](functional-dependencies.md) classify the columns they group by the same way.
+
 ## Array expansion and membership
 
 The prover treats each explicit `UNNEST` as an expansion of its input row. It keeps duplicates, binds the array before introducing the element and optional offset, and preserves the order of lateral sources. For example, these queries return the same bag.
