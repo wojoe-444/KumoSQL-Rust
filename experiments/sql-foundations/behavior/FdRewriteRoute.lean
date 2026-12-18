@@ -1139,6 +1139,72 @@ example : groupBy (fun xs e => xs == ["t.a"] && e == "t.b") (fun _ _ => ["t.a ->
     some ⟨[0], [1], [("t.b", "MAX")], ["t.a -> t.b", "t.a holds INT64 values (declared type)"]⟩ := by
   rfl
 
+
+/-- The BigQuery types MAX is defined for (trusted: BigQuery's aggregate
+    reference; MAX takes any orderable type except ARRAY). GEOGRAPHY, JSON,
+    STRUCT and ARRAY are not among them. -/
+def maxTypes : List String :=
+  ["INT64", "NUMERIC", "BIGNUMERIC", "FLOAT64", "STRING", "BOOL", "DATE", "TIMESTAMP",
+    "DATETIME", "TIME", "BYTES"]
+
+/-- A stand-in `representative` reads through MAX has a type MAX is defined
+    for, or an unknown type (which Rust records as an assumption). -/
+theorem representative_max_defined {mode : Mode} {ty : Option String} :
+    representative mode ty = some "MAX" → (ty = none ∧ mode = .max) ∨ ∃ t, ty = some t ∧ t ∈ maxTypes := by
+  have sub : ∀ t ∈ orderable, t ∈ maxTypes := by decide
+  unfold representative
+  intro h
+  cases ty with
+  | none =>
+    left
+    refine ⟨rfl, ?_⟩
+    dsimp only at h
+    repeat' (split at h <;> first | (cases h; done) | skip)
+    all_goals simp_all
+  | some t =>
+    right
+    refine ⟨t, rfl, sub t ?_⟩
+    dsimp only at h
+    repeat' (split at h <;> first | (cases h; done) | skip)
+    all_goals simp_all
+
+/-- VP-03.O13, GROUP BY with an aggregate ORDER BY: a site whose cover is the
+    kept GROUP BY and the aggregate's ORDER BY (ARRAY_AGG ... ORDER BY), judged
+    on the rewritten query, is deterministic in the original. -/
+theorem group_order_site_transfer
+    (cl : List String → String → Bool) (explain : List String → List String → List String)
+    (cmp : String → Comparison) (rep : String → Option String) (blocked : Bool)
+    (allows : List Nat → List (String × String) → Bool) (elems : List (Option String))
+    (plan : Plan) (col : String → Nat) (order : List Nat) (s : TieGate.Site) (reads : List Nat)
+    (n : Nat) (le : TieGate.Row → TieGate.Row → Prop) (rowsQ rowsR : List TieGate.Row)
+    (cover : s.cover = (elementsAt elems plan.kept).map col ++ order)
+    (hr : ∀ c ∈ reads, c ∈ s.reads ∨ c ∈ (elementsAt elems (List.range elems.length)).map col)
+    (tie : ∀ a b, le a b → le b a →
+      TieGate.Agree ((elementsAt elems (List.range elems.length)).map col ++ order) a b)
+    (perm : rowsQ.Perm rowsR) (valid : TieGate.Valid s rowsR) :
+    groupBy cl explain cmp rep blocked allows elems = some plan → TieGate.judge n s = true →
+    TieGate.Deterministic le
+      { s with cover := (elementsAt elems (List.range elems.length)).map col ++ order,
+               reads := reads } rowsQ := by
+  intro h ok
+  unfold groupBy at h
+  split at h
+  · cases h
+  dsimp only at h
+  generalize hd : loop (groupStep cl explain elems) elems.length = d at h
+  repeat' (split at h <;> first | (cases h; done) | skip)
+  cases h
+  have sub := elements_sub (hd ▸ kept_sub (groupStep_cases cl explain elems) fun _ => by omega)
+  refine site_transfer (fun c m => ?_) (fun c m => ?_) tie perm valid ok
+  · rw [cover] at m
+    rcases List.mem_append.mp m with m | m
+    · obtain ⟨e, he, rfl⟩ := List.mem_map.mp m
+      exact List.mem_append_left _ (List.mem_map_of_mem (sub e he))
+    · exact List.mem_append_right _ m
+  · rcases hr c m with r | r
+    · exact Or.inl r
+    · exact Or.inr (List.mem_append_left _ r)
+
 #print axioms groupStep_cases
 #print axioms distinctStep_cases
 #print axioms partitionStep_cases
@@ -1154,5 +1220,7 @@ example : groupBy (fun xs e => xs == ["t.a"] && e == "t.b") (fun _ _ => ["t.a ->
 #print axioms site_transfer
 #print axioms window_transfer
 #print axioms group_site_transfer
+#print axioms representative_max_defined
+#print axioms group_order_site_transfer
 
 end RustFdRewrite

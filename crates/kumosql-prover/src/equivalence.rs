@@ -672,7 +672,9 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
         let restricted = opts
             .schema
             .as_ref()
-            .map(|schema| crate::statement_premises::restrict(schema, &writes))
+            .map(|schema| {
+                crate::statement_premises::restrict(schema, &left.aliased_writes(&writes))
+            })
             .filter(|restricted| Some(restricted) != opts.schema.as_ref());
         let pair_opts = restricted.map(|schema| ProveOptions {
             schema: Some(schema),

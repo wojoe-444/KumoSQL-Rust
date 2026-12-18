@@ -243,6 +243,30 @@ impl<'a> Input<'a> {
         out
     }
 
+    /// `writes` with each reference and the table it is bound to written together:
+    /// [`Self::schema`] gives both names the table's declared facts, and both name one stored
+    /// table, so a write through either name breaks the facts of both.
+    pub(crate) fn aliased_writes(
+        &self,
+        writes: &crate::statement_premises::Writes,
+    ) -> crate::statement_premises::Writes {
+        let base = |k: &str| k.rsplit('.').next().unwrap_or(k).to_lowercase();
+        let mut out = writes.clone();
+        for (key, target) in &self.targets {
+            let (k, t) = (base(key), base(target));
+            for (from, to) in [
+                (&writes.rows, &mut out.rows),
+                (&writes.schema, &mut out.schema),
+            ] {
+                if from.contains(&k) || from.contains(&t) {
+                    to.insert(k.clone());
+                    to.insert(t.clone());
+                }
+            }
+        }
+        out
+    }
+
     pub fn schema(&self, schema: &crate::ProverSchema) -> Option<crate::ProverSchema> {
         self.bindings(&schema.tables)
             .map(|tables| crate::ProverSchema { tables })

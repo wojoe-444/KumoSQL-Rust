@@ -175,14 +175,20 @@ fn comparison_arms(
             }
             p => vec![p],
         };
+        let translated = body(&arm.body)?;
+        // An arm that drops its premise must not bind it: Lean rejects an unused name.
+        let uses = translated
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|w| w == "p");
+        let premise = if uses { "p" } else { "_" };
         for p in cases {
             let variant = match text(p).as_str() {
-                "KeyComparison :: Exact (p)" => ".exact p",
-                "KeyComparison :: Assumed (p)" => ".assumed p",
-                "KeyComparison :: Inexact" => ".inexact",
+                "KeyComparison :: Exact (p)" => format!(".exact {premise}"),
+                "KeyComparison :: Assumed (p)" => format!(".assumed {premise}"),
+                "KeyComparison :: Inexact" => ".inexact".to_string(),
                 _ => return Err(unsupported(part, p)),
             };
-            out.push(format!("    | {variant} => {}", body(&arm.body)?));
+            out.push(format!("    | {variant} => {translated}"));
         }
     }
     Ok(out.join("\n"))
@@ -441,6 +447,17 @@ pub fn run() -> Result<()> {
             _ => return Err("fd-rewrite template".into()),
         }
     }
+    // canonical_aggregates and rewrite_outside_aggregates read only aggregate calls; a window
+    // call (MIN(b) OVER ()) must not count as one
+    let volatile = syn::parse_file(&fs::read_to_string(
+        "crates/kumosql-prover/src/volatile.rs",
+    )?)?;
+    for item in &syn::parse_file(AGGREGATE_CALL)?.items {
+        let Item::Fn(f) = item else {
+            return Err("fd-rewrite template".into());
+        };
+        matched(&volatile, "", &f.sig, &f.block, &mut slots)?;
+    }
     check(slots.len() == 15, "fd-rewrite slots")?;
     let g = |slot: &str, atoms: &[(&str, &str)]| guard(&parse(&slots, slot)?, atoms);
     let stop = [("kept.len()", "d.kept.length")];
@@ -523,6 +540,11 @@ pub fn run() -> Result<()> {
     print!("{lean}");
     Ok(())
 }
+
+const AGGREGATE_CALL: &str = r####"pub fn is_aggregate_call(f: &Function) -> bool {
+    f.over.is_none() && is_aggregate_name(&f.upper_name())
+}
+"####;
 
 const TEMPLATE: &str = r####"pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) -> Simplification {
     let mut ctx = Ctx {
@@ -737,14 +759,20 @@ impl Ctx<'_> {
 
     fn sources(&self, f: &TableFactor, out: &mut Vec<(SourceFacts, Option<TableSchema>)>) {
         match f {
-            TableFactor::Table { name, alias, .. } => {
+            TableFactor::Table {
+                name,
+                alias,
+                system_time,
+                ..
+            } => {
                 let alias = alias
                     .as_ref()
                     .map(|a| a.value.to_lowercase())
                     .unwrap_or_else(|| name.base_name().to_lowercase());
                 let parts = name.parts();
                 let shadowed = parts.len() == 1 && self.ctes.contains(&parts[0].to_lowercase());
-                let table = if shadowed {
+                // A snapshot need not meet the declarations about the current table.
+                let table = if shadowed || system_time.is_some() {
                     None
                 } else {
                     self.schema.table(&name.dotted()).cloned()

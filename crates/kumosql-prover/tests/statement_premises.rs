@@ -4,7 +4,7 @@
 //! Each reproducer was proven before these checks existed.
 
 use kumosql_prover::{
-    prove_statements, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+    prove_statements, EquivalenceStatus, ProveOptions, ProverSchema, ScopedUniqueKey, TableSchema,
 };
 
 fn keyed() -> ProveOptions {
@@ -576,4 +576,72 @@ fn stored_views_need_proofs_without_declared_facts() {
         "CREATE OR REPLACE VIEW d.v AS SELECT a FROM t WHERE a NOT IN (1, 2)",
         &keyed(),
     );
+}
+
+fn qualified_orders() -> ProveOptions {
+    ProveOptions {
+        schema: Some(
+            ProverSchema::new().with_table(
+                "shop.orders",
+                TableSchema::new(["k", "a"])
+                    .with_types([("k", "INT64"), ("a", "INT64")])
+                    .with_unique_key(["k"]),
+            ),
+        ),
+        ..ProveOptions::default()
+    }
+}
+
+/// `${ref("shop", "orders")}` and `shop.orders` name the same stored table. The reference is
+/// masked to a sentinel name whose schema entry copies `shop.orders`; a write through the literal
+/// name must drop the copy's facts too.
+#[test]
+fn a_literal_write_breaks_the_facts_of_a_reference_to_the_same_table() {
+    let left = "INSERT INTO shop.orders (k, a) VALUES (1, 1); \
+                CREATE TABLE shop.out AS SELECT DISTINCT k FROM ${ref(\"shop\", \"orders\")}";
+    let right = "INSERT INTO shop.orders (k, a) VALUES (1, 1); \
+                 CREATE TABLE shop.out AS SELECT k FROM ${ref(\"shop\", \"orders\")}";
+    for (l, r) in [(left, right), (right, left)] {
+        let result = prove_statements(l, r, &qualified_orders());
+        assert!(!result.proven(), "{result:#?}");
+    }
+    // Control: with no earlier write the key is used.
+    let alone = prove_statements(
+        "CREATE TABLE shop.out AS SELECT DISTINCT k FROM ${ref(\"shop\", \"orders\")}",
+        "CREATE TABLE shop.out AS SELECT k FROM ${ref(\"shop\", \"orders\")}",
+        &qualified_orders(),
+    );
+    assert!(alone.proven(), "{alone:#?}");
+}
+
+/// A scoped key whose scope calls a persistent UDF is a fact about the table and the UDF. An
+/// earlier `CREATE OR REPLACE FUNCTION` replaces the UDF, so the key may no longer hold: with the
+/// new body `TRUE`, two customers rows with `customer_id = 1` that the old body excluded now
+/// both match and duplicate the order.
+#[test]
+fn a_scope_that_calls_a_replaced_routine_is_not_used() {
+    let customers = TableSchema::new(["customer_id", "status"])
+        .with_types([("customer_id", "INT64"), ("status", "STRING")])
+        .with_scoped_unique_key(
+            ScopedUniqueKey::new(["customer_id"], ["d.is_active(status)"]).unwrap(),
+        );
+    let opts = ProveOptions::default().with_schema(
+        ProverSchema::new()
+            .with_table(
+                "orders",
+                TableSchema::new(["order_id", "customer_id"])
+                    .with_types([("order_id", "INT64"), ("customer_id", "INT64")])
+                    .with_not_null(["order_id", "customer_id"]),
+            )
+            .with_table("customers", customers),
+    );
+    let joined = "SELECT o.order_id FROM orders o \
+                  LEFT JOIN customers c ON o.customer_id = c.customer_id AND d.is_active(c.status)";
+    // Same routine calls per statement, as `script_routine_calls_match` requires.
+    let base = "SELECT o.order_id FROM orders o WHERE d.is_active('x') OR TRUE";
+    let redefine = "CREATE OR REPLACE FUNCTION d.is_active(s STRING) AS (TRUE); ";
+    for (l, r) in [(joined, base), (base, joined)] {
+        let result = prove_statements(&format!("{redefine}{l}"), &format!("{redefine}{r}"), &opts);
+        assert!(!result.proven(), "{result:#?}");
+    }
 }

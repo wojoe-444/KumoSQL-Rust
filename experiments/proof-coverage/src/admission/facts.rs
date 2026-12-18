@@ -149,6 +149,24 @@ fn word(e: &Expr, vocabulary: &[(&str, &str)], part: &str) -> Result<String> {
         .ok_or_else(|| format!("unsupported Rust in {part}: {t}").into())
 }
 
+/// `texts.push(format!("..."))` with a single string literal: a diagnostic
+/// that cannot touch the facts.
+fn is_text_push(e: &Expr) -> bool {
+    let Expr::MethodCall(c) = e else {
+        return false;
+    };
+    let [Expr::Macro(m)] = c.args.iter().collect::<Vec<_>>().as_slice() else {
+        return false;
+    };
+    c.attrs.is_empty()
+        && c.method == "push"
+        && c.turbofish.is_none()
+        && text(&c.receiver) == "texts"
+        && m.attrs.is_empty()
+        && m.mac.path.is_ident("format")
+        && syn::parse2::<syn::LitStr>(m.mac.tokens.clone()).is_ok()
+}
+
 /// The declared-type match of `facts_for`: for `integer` and `exact`, the
 /// type names whose arm inserts the term, and whether the wildcard does.
 fn type_match(m: &ExprMatch) -> Result<(String, String)> {
@@ -182,7 +200,7 @@ fn type_match(m: &ExprMatch) -> Result<(String, String)> {
                 "facts . exact . insert (term . clone ())" | "facts . exact . insert (term)" => {
                     exact = true
                 }
-                _ if t.starts_with("texts . push (") => {}
+                _ if is_text_push(e) => {}
                 _ => return Err(format!("unsupported Rust in {part}: {t}").into()),
             }
         }

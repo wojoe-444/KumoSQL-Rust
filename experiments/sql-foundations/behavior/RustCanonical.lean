@@ -38,8 +38,9 @@ def within {Q : Type} (errors note : String) (forms : List String) (structural :
 
 /-- The canonical exit of `static_proof_with`. `canon` is `canonicalize_query`
     under the pass's options: canonical text, canonical query and assumptions,
-    or none on a refusal. `sorted q` holds when `q` has an ORDER BY. -/
-def canonicalExit {Q : Type} [DecidableEq Q] (canon : Q → Option (String × Q × List String))
+    or none on a refusal. `sorted q` holds when `q` has an ORDER BY. `==` on
+    queries is Rust's `PartialEq`, which ignores identifier quoting. -/
+def canonicalExit {Q : Type} [BEq Q] (canon : Q → Option (String × Q × List String))
     (sorted : Q → Bool) (unordered : Bool) (l r : Q) : Option (List String) :=
   match canon l with
   | none => none
