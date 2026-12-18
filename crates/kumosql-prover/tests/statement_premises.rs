@@ -186,6 +186,52 @@ fn an_ordered_limit_in_a_statement_must_pick_a_unique_row() {
 }
 
 #[test]
+fn rows_a_statement_reads_in_order_or_picks_must_not_depend_on_the_run() {
+    // Each was proven with no assumption: a pipe LIMIT at the top of a statement's query, an
+    // ARRAY outside queries and a FOR ... IN loop read rows in an order ties can change, and
+    // system variables such as @@current_job_id differ between runs.
+    for sql in [
+        "UPDATE t SET a = 1 WHERE k IN (FROM t |> SELECT k |> LIMIT 1)",
+        "UPDATE t SET a = 1 WHERE k IN (FROM t |> ORDER BY a |> SELECT k |> LIMIT 1)",
+        "INSERT INTO t (k, a) VALUES (1, ARRAY(SELECT k FROM t)[OFFSET(0)])",
+        "UPDATE t SET a = ARRAY(SELECT k FROM t AS s ORDER BY a)[OFFSET(0)] WHERE TRUE",
+        "SET x = ARRAY(SELECT k FROM t)",
+        "BEGIN DECLARE x INT64; FOR r IN (SELECT k FROM t ORDER BY a) DO SET x = r.k; END FOR; \
+         INSERT INTO t (k, a) VALUES (x, 0); END",
+        "INSERT INTO t (k, a) VALUES (1, @@current_job_id)",
+        "UPDATE t SET a = (SELECT @@script.job_id) WHERE TRUE",
+    ] {
+        let result = prove_statements(sql, sql, &keyed());
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+        assert!(result.reason.contains("deterministic"), "{result:#?}");
+    }
+    // An order on a unique key decides the rows' order; assigning a system variable reads none.
+    for sql in [
+        "UPDATE t SET a = ARRAY(SELECT k FROM t AS s ORDER BY k)[OFFSET(0)] WHERE TRUE",
+        "FOR r IN (SELECT k FROM t ORDER BY k) DO INSERT INTO u (a) VALUES (r.k); END FOR",
+        "SET @@dataset_id = 'x'",
+    ] {
+        assert_proven(sql, sql, &keyed());
+    }
+    // Ties broken alike in both runs are a recorded assumption.
+    let alike = ProveOptions {
+        same_tie_breaking: true,
+        ..keyed()
+    };
+    let sql = "SET x = ARRAY(SELECT k FROM t ORDER BY a)";
+    let result = prove_statements(sql, sql, &alike);
+    assert!(result.proven(), "{result:#?}");
+    assert!(
+        result.assumptions.iter().any(|a| a.contains("FOR ... IN")),
+        "{result:#?}"
+    );
+}
+
+#[test]
 fn a_compound_statement_judges_ties_without_facts_its_own_statements_break() {
     // Alone, the declared key makes the window's order on `k` total.
     let first = "UPDATE t SET a = 1 WHERE a IN \
