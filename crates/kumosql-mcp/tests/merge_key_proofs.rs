@@ -120,6 +120,26 @@ struct Verdict {
     excluded: Vec<String>,
 }
 
+/// Whether a proof discloses that the untyped key `id` of `m` compares by exact value. The models'
+/// column types are not carried into the prover schema, so dropping `DISTINCT` over their key
+/// rests on that premise (F-01: `DISTINCT` merges 'A' and 'a' under a case-insensitive collation).
+fn assumes_exact_id(assumptions: &[String], name: &str) -> bool {
+    assumptions.contains(&format!(
+        "p.d.{name}.id {}",
+        kumosql_prover::EXACT_VALUE_PREMISE
+    ))
+}
+
+/// `compare_queries` reads the models' column types, so its proof rests on the declared type of
+/// `id` instead, and says so.
+fn discloses_exact_id(body: &Value, name: &str) -> bool {
+    body["assumptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a == &format!("p.d.{name}.id holds INT64 values (declared type)"))
+}
+
 fn ask(p: &Pipeline, name: &str, contracts: Option<Arc<ProverBridge>>) -> Verdict {
     let options = ProveModelsOptions {
         contracts,
@@ -175,6 +195,11 @@ fn a_real_assertion_proves_the_pair_and_the_proof_names_its_assumption() {
             v.assumptions
                 .iter()
                 .any(|a| a.contains("declared") || a.contains("assum")),
+            "{name}: {:?}",
+            v.assumptions
+        );
+        assert!(
+            assumes_exact_id(&v.assumptions, name),
             "{name}: {:?}",
             v.assumptions
         );
@@ -278,6 +303,11 @@ fn the_contractual_policy_admits_a_real_assertion_and_the_exploratory_one_author
         Some(bridge(SelectionPolicy::contractual())),
     );
     assert!(contractual.proven);
+    assert!(
+        assumes_exact_id(&contractual.assumptions, "asserted_table"),
+        "{:?}",
+        contractual.assumptions
+    );
     // other models' merge keys are reported, but nothing is said against the asserted model
     assert!(
         !contractual
@@ -324,6 +354,11 @@ fn a_caller_supplied_schema_is_used_as_given() {
     )
     .unwrap();
     assert!(r.proven());
+    assert!(
+        assumes_exact_id(&r.assumptions, "asserted_table"),
+        "{:?}",
+        r.assumptions
+    );
     let bare = ProveModelsOptions {
         schema: Some(kumosql_prover::ProverSchema::new()),
         ..ProveModelsOptions::default()
@@ -467,13 +502,26 @@ fn both_entry_points_agree_on_every_model_and_policy_and_use_the_same_premises()
     let p = project();
     for (policy, contracts) in policies() {
         for (name, _) in KEYED {
-            let pipeline_says = ask(&p, name, contracts.clone()).proven;
+            let verdict = ask(&p, name, contracts.clone());
+            let pipeline_says = verdict.proven;
             let body = compare(&p, name, contracts.clone());
             assert_eq!(
                 pipeline_says,
                 equivalent(&body),
                 "{name} under {policy}: {body}"
             );
+            // both disclose what the key's comparison rests on
+            if pipeline_says {
+                assert!(
+                    assumes_exact_id(&verdict.assumptions, name),
+                    "{name} under {policy}: {:?}",
+                    verdict.assumptions
+                );
+                assert!(
+                    discloses_exact_id(&body, name),
+                    "{name} under {policy}: {body}"
+                );
+            }
             let expected = matches!(*name, "asserted_table" | "asserted_incremental")
                 && matches!(policy, "no bridge" | "contractual");
             assert_eq!(pipeline_says, expected, "{name} under {policy}");
@@ -522,6 +570,7 @@ fn compare_queries_names_a_real_assertion_as_checked_with_a_query() {
     for name in ["asserted_table", "asserted_incremental"] {
         let body = compare(&p, name, None);
         assert!(equivalent(&body), "{name}: {body}");
+        assert!(discloses_exact_id(&body, name), "{name}: {body}");
         let rests = listed(&body, "rests_on");
         assert!(
             rests.contains(&format!("uniqueKey assertion of model {name}"))

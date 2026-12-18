@@ -41,6 +41,7 @@ Scoped premises identify the declaration by its one-based position in the table?
 * `GROUP BY k, dep` becomes `GROUP BY k`, and `dep` in the select list becomes `ANY_VALUE(dep)` (or `MAX`, which the in-repo evaluator can run; `Representative`). Aggregates of a determined column are canonicalized.
 * `SELECT DISTINCT k, dep` becomes a `GROUP BY k` with a representative for `dep`. `DISTINCT` is dropped only when a unique key determines every source.
 * The last `GROUP BY` column is never removed (the query would become a global aggregate, which returns a row for an empty input). `FLOAT64` dependents are refused, an unknown type adds an assumption, and `ROLLUP`/`CUBE`/`GROUPING SETS`, `QUALIFY`, windows beside `GROUP BY` and subqueries are declined.
+* `GROUP BY`, `PARTITION BY` and `DISTINCT` compare values under the column's collation or float classes, while keys and dependencies are about values. Under `und:ci` the rows `('A', 1)` and `('a', 2)` satisfy `(k) -> (dep)` yet are two `DISTINCT k, dep` rows and one `GROUP BY k` group. So the columns a rewrite keeps grouping by, and the selected columns that reach a key, are classified the same way as for [dropping `DISTINCT` over a key](rewrite-rules.md#distinct-over-a-declared-key): an exact declared type is used and listed; a column whose type does not say is used under the listed premise `<column> compares by exact value: binary collation, no FLOAT64 (assumed; its type does not say)`; `FLOAT64`, `INTERVAL` and `STRING COLLATE` with a non-binary collation decline the rewrite.
 
 ### Equivalence proofs
 

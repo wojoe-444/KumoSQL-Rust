@@ -9,7 +9,18 @@
 //! | `GROUP BY k, dep` | `dep` is in the closure of the other grouping columns | `GROUP BY k`, every use of `dep` outside an aggregate becomes `MAX(dep)` (or `ANY_VALUE(dep)`), output names kept |
 //! | `PARTITION BY k, dep` | same | `PARTITION BY k` |
 //! | `SELECT DISTINCT k, dep` | same, and the select reads plain columns only | `SELECT k, MAX(dep) AS dep ... GROUP BY k` |
-//! | `SELECT DISTINCT cols` | the closure of `cols` determines **every column of every source through a unique key** | `SELECT cols`, the rows are already distinct |
+//! | `SELECT DISTINCT cols` | the closure of the columns of `cols` that do not group distinct values together determines **every column of every source through a unique key** | `SELECT cols`, the rows are already distinct |
+//!
+//! `DISTINCT`, `GROUP BY` and `PARTITION BY` compare values under the column's collation or float
+//! classes, while keys and dependencies are about values (F-01). So every column a rewrite groups
+//! by, and every selected column that reaches a key, is classified by
+//! [`key_comparison`](crate::schema::key_comparison). A declared type that groups by value identity
+//! (`INT64`, `DATE`, `STRING` with no collation other than binary declared, ...) is used, and its
+//! type is a premise. A column whose type does not say (none declared, or one not classified) is
+//! used under the premise that it compares by exact value
+//! ([`EXACT_VALUE_PREMISE`](crate::schema::EXACT_VALUE_PREMISE)), which the rewrite lists. A
+//! column that groups distinct values together (`FLOAT64`, `INTERVAL`, `STRING COLLATE 'und:ci'`)
+//! is not: the rewrite is declined.
 //!
 //! # What is never done
 //!
@@ -43,7 +54,7 @@ use kumosql_sql::ast::*;
 use kumosql_sql::printer::query_to_sql_compact;
 
 use crate::fd::{self, FdSet, SourceFacts};
-use crate::schema::{ProverSchema, TableSchema};
+use crate::schema::{key_comparison, KeyComparison, ProverSchema, TableSchema};
 use crate::util::{contains_aggregate, contains_subquery, contains_window};
 use crate::volatile::is_aggregate_call;
 
@@ -252,6 +263,28 @@ impl Env {
         let (alias, column) = element.split_once('.')?;
         let idx = self.aliases.iter().position(|a| a == alias)?;
         self.tables[idx].as_ref()?.base_type_of(column)
+    }
+
+    fn comparison(&self, element: &str) -> KeyComparison {
+        key_comparison(element, self.type_of(element).as_deref())
+    }
+
+    /// The premises under which `DISTINCT`, `GROUP BY` and `PARTITION BY` compare `elements` by
+    /// value identity, or why they do not (F-01). A determinant that groups distinct values
+    /// together (`'A'` and `'a'` under `und:ci`) can merge rows whose dependents differ.
+    fn exact_comparison(&self, elements: &[String]) -> Result<Vec<String>, String> {
+        let mut premises = Vec::new();
+        for e in elements {
+            match self.comparison(e) {
+                KeyComparison::Exact(p) | KeyComparison::Assumed(p) => premises.push(p),
+                KeyComparison::Inexact => {
+                    return Err(format!(
+                        "{e} groups distinct values together (FLOAT64, INTERVAL or a non-binary collation)"
+                    ))
+                }
+            }
+        }
+        Ok(premises)
     }
 }
 
@@ -590,6 +623,14 @@ impl Ctx<'_> {
             self.decline(label, format!("GROUP BY left alone: {why}"));
             return;
         }
+        let determinant: Vec<String> = kept.iter().filter_map(|&j| elems[j].clone()).collect();
+        let comparison = match env.exact_comparison(&determinant) {
+            Ok(p) => p,
+            Err(why) => {
+                self.decline(label, format!("GROUP BY left alone: {why}"));
+                return;
+            }
+        };
         // a dropped column that another kept item names too needs no stand-in
         let kept_elements: BTreeSet<&String> =
             kept.iter().filter_map(|&j| elems[j].as_ref()).collect();
@@ -635,7 +676,8 @@ impl Ctx<'_> {
             .iter()
             .filter_map(|(i, _)| elems[*i].clone())
             .collect();
-        let premises = crate::util::dedup(dropped.into_iter().flat_map(|(_, p)| p));
+        let premises =
+            crate::util::dedup(dropped.into_iter().flat_map(|(_, p)| p).chain(comparison));
         self.applied.push(AppliedRewrite {
             kind: RewriteKind::GroupByDependentsRemoved,
             location: label.to_string(),
@@ -666,21 +708,47 @@ impl Ctx<'_> {
         if elems.is_empty() || elems.iter().collect::<BTreeSet<_>>().len() != elems.len() {
             return;
         }
-        // a key: the projected columns determine every source through a unique key
-        let closure = env.fds.closure(elems.clone());
-        let sources_determined = !env.aliases.is_empty()
-            && env
-                .aliases
-                .iter()
-                .all(|a| !a.is_empty() && closure.determines_source(a));
-        if sources_determined {
+        // a key: the projected columns determine every source through a unique key. DISTINCT
+        // compares them under their collation or float classes, which neither a key nor a
+        // dependency bounds (F-01). A column of an exact type may reach the key; one whose type
+        // does not say may too, under a recorded premise that it compares by exact value; one
+        // that groups distinct values together (FLOAT64, a non-binary collation) may not. The
+        // exact columns are tried alone first, so a premise is recorded only when it is needed.
+        let mut exact: Vec<(String, String)> = Vec::new();
+        let mut assumed: Vec<(String, String)> = Vec::new();
+        for e in &elems {
+            match env.comparison(e) {
+                KeyComparison::Exact(p) => exact.push((e.clone(), p)),
+                KeyComparison::Assumed(p) => assumed.push((e.clone(), p)),
+                KeyComparison::Inexact => {}
+            }
+        }
+        let determines = |columns: Vec<String>| {
+            let closure = env.fds.closure(columns);
+            let all = !env.aliases.is_empty()
+                && env
+                    .aliases
+                    .iter()
+                    .all(|a| !a.is_empty() && closure.determines_source(a));
+            all.then_some(closure)
+        };
+        let found = determines(exact.iter().map(|(e, _)| e.clone()).collect())
+            .map(|c| (c, exact.clone()))
+            .or_else(|| {
+                let both: Vec<(String, String)> =
+                    exact.iter().chain(assumed.iter()).cloned().collect();
+                determines(both.iter().map(|(e, _)| e.clone()).collect()).map(|c| (c, both))
+            });
+        if let Some((closure, used)) = found {
             let goals: Vec<String> = env.aliases.iter().map(|a| format!("{a}.*")).collect();
             s.distinct = false;
+            let mut premises = closure.explain(&goals);
+            premises.extend(used.into_iter().map(|(_, p)| p));
             self.applied.push(AppliedRewrite {
                 kind: RewriteKind::DistinctRemovedByKey,
                 location: label.to_string(),
                 detail: "DISTINCT removed: the selected columns determine a unique key of every source, so no two rows are equal".into(),
-                premises: closure.explain(&goals),
+                premises,
             });
             return;
         }
@@ -709,6 +777,14 @@ impl Ctx<'_> {
             self.decline(label, format!("DISTINCT left alone: {why}"));
             return;
         }
+        let determinant: Vec<String> = kept.iter().map(|&j| elems[j].clone()).collect();
+        let comparison = match env.exact_comparison(&determinant) {
+            Ok(p) => p,
+            Err(why) => {
+                self.decline(label, format!("DISTINCT left alone: {why}"));
+                return;
+            }
+        };
         let mut targets: Vec<(String, Expr, &'static str)> = Vec::new();
         for (i, _) in &dropped {
             match self.representative(env, &elems[*i]) {
@@ -735,7 +811,8 @@ impl Ctx<'_> {
                 .collect(),
         ));
         let names: Vec<String> = dropped.iter().map(|(i, _)| elems[*i].clone()).collect();
-        let premises = crate::util::dedup(dropped.into_iter().flat_map(|(_, p)| p));
+        let premises =
+            crate::util::dedup(dropped.into_iter().flat_map(|(_, p)| p).chain(comparison));
         self.applied.push(AppliedRewrite {
             kind: RewriteKind::DistinctToGroupBy,
             location: label.to_string(),
@@ -788,9 +865,14 @@ impl Ctx<'_> {
             if removed.is_empty() {
                 return;
             }
+            let determinant: Vec<String> = kept.iter().filter_map(|&j| elems[j].clone()).collect();
+            let Ok(comparison) = env.exact_comparison(&determinant) else {
+                return;
+            };
             let new: Vec<Expr> = kept.iter().map(|&j| spec.partition_by[j].clone()).collect();
             spec.partition_by = new;
-            for (i, p) in removed {
+            for (i, mut p) in removed {
+                p.extend(comparison.iter().cloned());
                 notes.push((elems[i].clone().unwrap_or_default(), p));
             }
         };
@@ -1189,6 +1271,105 @@ mod tests {
         // without the key columns the rows may repeat
         let r = simplify("SELECT DISTINCT x, y FROM u");
         assert!(r.sql().contains("DISTINCT"));
+    }
+
+    #[test]
+    fn distinct_over_a_key_depends_on_how_the_key_compares() {
+        // DISTINCT may merge 'A' and 'a' under a collation, so a key that groups distinct values
+        // together does not make the rows distinct, a key whose type does not say does under a
+        // listed premise, and an exact one does (F-01)
+        for (ty, premise) in [
+            (
+                Some("INT64"),
+                Some("v.k holds INT64 values (declared type)"),
+            ),
+            (
+                Some("STRING"),
+                Some("v.k holds STRING values compared by binary collation"),
+            ),
+            (
+                None,
+                Some("v.k compares by exact value: binary collation, no FLOAT64"),
+            ),
+            (Some("STRING COLLATE 'und:ci'"), None),
+            (Some("FLOAT64"), None),
+        ] {
+            let mut t = TableSchema::new(["k", "x"]).with_unique_key(["k"]);
+            if let Some(ty) = ty {
+                t = t.with_types([("k", ty)]);
+            }
+            let s = ProverSchema::new().with_table("v", t);
+            let r = simplify_sql(
+                "SELECT DISTINCT k, x FROM v",
+                &s,
+                &SimplifyOptions::default(),
+            )
+            .unwrap();
+            let removed = r
+                .applied
+                .iter()
+                .find(|a| a.kind == RewriteKind::DistinctRemovedByKey);
+            assert_eq!(removed.is_some(), premise.is_some(), "{ty:?}: {}", r.sql());
+            if let (Some(a), Some(premise)) = (removed, premise) {
+                assert_eq!(r.sql(), "SELECT k, x FROM v");
+                assert!(
+                    a.premises.iter().any(|p| p.starts_with(premise)),
+                    "{ty:?}: {:?}",
+                    a.premises
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn distinct_to_group_by_needs_a_determinant_that_compares_exactly() {
+        // DISTINCT k, d to GROUP BY k: under und:ci the rows ('A', 1) and ('a', 2) satisfy k -> d
+        // and are two DISTINCT rows, but one group of k (F-01)
+        for (ty, premise) in [
+            (
+                Some("INT64"),
+                Some("v.k holds INT64 values (declared type)"),
+            ),
+            (None, Some("v.k compares by exact value")),
+            (Some("STRING COLLATE 'und:ci'"), None),
+            (Some("FLOAT64"), None),
+        ] {
+            let mut t = TableSchema::new(["k", "d"])
+                .with_functional_dependency(FunctionalDependency::new(["k"], ["d"]))
+                .with_types([("d", "INT64")]);
+            if let Some(ty) = ty {
+                t = t.with_types([("k", ty)]);
+            }
+            let s = ProverSchema::new().with_table("v", t);
+            for (sql, kind) in [
+                (
+                    "SELECT DISTINCT k, d FROM v",
+                    RewriteKind::DistinctToGroupBy,
+                ),
+                (
+                    "SELECT k, d, COUNT(*) AS n FROM v GROUP BY k, d",
+                    RewriteKind::GroupByDependentsRemoved,
+                ),
+            ] {
+                let r = simplify_sql(sql, &s, &SimplifyOptions::default()).unwrap();
+                let applied = r.applied.iter().find(|a| a.kind == kind);
+                assert_eq!(applied.is_some(), premise.is_some(), "{ty:?}: {}", r.sql());
+                match (applied, premise) {
+                    (Some(a), Some(premise)) => assert!(
+                        a.premises.iter().any(|p| p.starts_with(premise)),
+                        "{ty:?}: {:?}",
+                        a.premises
+                    ),
+                    _ => assert!(
+                        r.declined
+                            .iter()
+                            .any(|d| d.reason.contains("groups distinct values together")),
+                        "{ty:?}: {:?}",
+                        r.declined
+                    ),
+                }
+            }
+        }
     }
 
     #[test]

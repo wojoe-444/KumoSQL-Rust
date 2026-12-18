@@ -150,6 +150,9 @@ fn a_declared_key_is_admitted_only_when_authorized() {
         .reasons
         .iter()
         .any(|r| r.code == AdmissionCode::ExternalPremise));
+    // Authorizing the declared facts admits the key, but not the premise that the untyped key
+    // compares by exact value (DISTINCT merges 'A' and 'a' under a case-insensitive collation;
+    // F-01). Reuse options declare no column types, so that premise stays disclosed and external.
     let authorized = check_replacement(
         query,
         model,
@@ -159,7 +162,16 @@ fn a_declared_key_is_admitted_only_when_authorized() {
             accept_error_scope: false,
         }),
     );
-    assert_eq!(authorized.status, "proven", "{authorized:#?}");
+    let premise = format!("orders.id {}", kumosql_prover::EXACT_VALUE_PREMISE);
+    assert_eq!(
+        authorized.status, "proven_with_assumptions",
+        "{authorized:#?}"
+    );
+    assert!(authorized.assumptions.contains(&premise), "{authorized:#?}");
+    let reasons = &authorized.admission.as_ref().unwrap().reasons;
+    assert_eq!(reasons.len(), 1, "{reasons:#?}");
+    assert_eq!(reasons[0].code, AdmissionCode::ExternalPremise);
+    assert_eq!(reasons[0].detail, premise);
 }
 
 #[test]
