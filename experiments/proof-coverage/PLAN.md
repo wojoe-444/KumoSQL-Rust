@@ -69,7 +69,7 @@ VP-02 is first because it composes no other route and its BigQuery fragment is s
 - [ ] Kernel translator, KERNEL.md, drift check, mutation harness. Closed-route decision moved into a kernel module. Branch `lean/kernel-translator`.
 - [ ] BigQuery semantics of the closed fragment (`sql-foundations/bigquery`, namespace `BqClosed`). Branch `lean/bq-closed-spec`.
 - [x] Implementation-evidence schema for focused obligations (`check_implementation` in coverage.py). This replaces `implementation == []`. An entry names a registered `--kernel` module, transparent generated definitions, theorems that import the module, state a result about a cited definition, print their axioms and are challenged by a registered source mutation, and a production call site of the kernel function. Drift and the mutation runs happen in `check_kernel.py`.
-- [ ] The same binding kind (`checker: kernel`) for verdict obligations in check_inventory.py. Lead, after the kernel translator lands.
+- [x] The same binding kind (`checker: kernel`) for verdict obligations in check_inventory.py. Its statements keep the per-binder rules of source projections. `exact_by_checker` reports exact obligations by tier.
 - [ ] Refinement proof: the translated kernel decision implies BigQuery equivalence (VP-02.O1, O2). VP-02.O3 is lifted from tier 2 to tier 3.
 - [ ] Route theorem for VP-02 and a demonstrated failing mutation for each obligation.
 
