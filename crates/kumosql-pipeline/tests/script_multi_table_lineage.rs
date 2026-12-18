@@ -637,7 +637,38 @@ CREATE OR REPLACE TABLE `proj.s.b` AS SELECT id, name FROM `proj.s.stage`;
 DROP TABLE `proj.s.stage`;";
     let p = pipeline(script(text));
     assert_traces(&p, "proj.s.a", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.a", "id", &[SRC_OID]);
     assert_traces(&p, "proj.s.b", "name", &[CUST_NAME]);
+    assert_traces(&p, "proj.s.b", "id", &["proj.raw.cust.cid"]);
+}
+
+#[test]
+fn two_scripts_share_a_staging_name_with_different_shapes() {
+    let rows = vec![
+        row(
+            "orders_job",
+            "SCRIPT",
+            None,
+            "CREATE OR REPLACE TABLE `proj.s.scratch` AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+CREATE OR REPLACE TABLE `proj.s.a` AS SELECT id, amount FROM `proj.s.scratch`;
+DROP TABLE `proj.s.scratch`;",
+            DAY,
+        ),
+        row(
+            "customers_job",
+            "SCRIPT",
+            None,
+            "CREATE OR REPLACE TABLE `proj.s.scratch` AS SELECT cid AS id, name FROM `proj.raw.cust`;
+CREATE OR REPLACE TABLE `proj.s.b` AS SELECT id, name FROM `proj.s.scratch`;
+DROP TABLE `proj.s.scratch`;",
+            "2026-11-01T07:00:00Z",
+        ),
+    ];
+    let p = pipeline(rows);
+    assert_traces(&p, "proj.s.a", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.a", "id", &[SRC_OID]);
+    assert_traces(&p, "proj.s.b", "name", &[CUST_NAME]);
+    assert_traces(&p, "proj.s.b", "id", &["proj.raw.cust.cid"]);
 }
 
 #[test]
@@ -935,5 +966,147 @@ fn final_select_with_a_history_destination() {
 SELECT id, amount FROM a;";
     let rows = vec![row("job1", "SCRIPT", Some("proj.s.t"), text, DAY)];
     let p = pipeline(rows);
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+// ------------------------------------------------------------------ values through variables and loops
+
+#[test]
+#[ignore = "known gap: EXECUTE IMMEDIATE ... USING is not inlined (bound parameters are not substituted)"]
+fn execute_immediate_with_using_parameters() {
+    let text = "DECLARE since INT64 DEFAULT 10;
+CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+EXECUTE IMMEDIATE \"INSERT INTO `proj.s.t` (id, amount) SELECT id, amount FROM a WHERE id > ?\" USING since;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+#[ignore = "known gap: FOR row variables in INSERT ... VALUES are not traced to the loop query"]
+fn for_loop_row_values_inserted() {
+    let text = "FOR r IN (SELECT oid, total FROM `proj.raw.src`) DO
+  INSERT INTO `proj.s.t` (id, amount) VALUES (r.oid, r.total);
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+#[ignore = "known gap: script variables set from a query are not traced as values"]
+fn variable_set_from_a_query_then_inserted() {
+    let text = "DECLARE grand NUMERIC;
+SET grand = (SELECT SUM(total) FROM `proj.raw.src`);
+INSERT INTO `proj.s.t` (id, amount) VALUES (1, grand);
+CREATE OR REPLACE TABLE `proj.s.u` AS SELECT oid AS id, grand AS amount FROM `proj.raw.src`;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.u", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn temp_created_by_a_called_procedure_is_read_after_the_call() {
+    let text = "CREATE OR REPLACE PROCEDURE `proj.s.prep`()
+BEGIN
+  CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+END;
+CALL `proj.s.prep`();
+CREATE OR REPLACE TABLE `proj.s.t` AS SELECT id, amount FROM a;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn merge_insert_row_from_a_dropped_stage() {
+    let text = "CREATE OR REPLACE TABLE `proj.s.stage` AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+CREATE TABLE IF NOT EXISTS `proj.s.t` (id INT64, amount NUMERIC);
+MERGE `proj.s.t` T USING `proj.s.stage` S ON T.id = S.id
+  WHEN MATCHED THEN UPDATE SET amount = S.amount
+  WHEN NOT MATCHED THEN INSERT ROW;
+DROP TABLE `proj.s.stage`;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+#[ignore = "known gap: ALTER TABLE ADD COLUMN is not applied to a table read as one query with its fills"]
+fn table_altered_then_updated_in_the_script() {
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, total AS amount, cust FROM `proj.raw.src`;
+ALTER TABLE `proj.s.t` ADD COLUMN IF NOT EXISTS name STRING;
+UPDATE `proj.s.t` t SET name = c.name FROM `proj.raw.cust` c WHERE t.cust = c.cid;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+}
+
+#[test]
+#[ignore = "known gap: ALTER TABLE ADD COLUMN on a temporary table makes a later UPDATE of that column opaque"]
+fn temp_altered_then_updated() {
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount, cust FROM `proj.raw.src`;
+ALTER TABLE a ADD COLUMN name STRING;
+UPDATE a SET name = c.name FROM `proj.raw.cust` c WHERE a.cust = c.cid;
+CREATE OR REPLACE TABLE `proj.s.t` AS SELECT id, amount, name FROM a;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+}
+
+#[test]
+fn temp_with_the_name_of_a_real_table() {
+    let text = "CREATE TEMP TABLE orders AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+CREATE OR REPLACE TABLE `proj.s.orders` AS SELECT * FROM orders;
+INSERT INTO `proj.s.orders` (id, amount) SELECT oid, rate FROM `proj.raw.fx`;
+DROP TABLE orders;";
+    let p = pipeline(script(text));
+    assert_traces(
+        &p,
+        "proj.s.orders",
+        "amount",
+        &[SRC_TOTAL, "proj.raw.fx.rate"],
+    );
+}
+
+#[test]
+fn union_of_three_temps_built_with_ctes_and_labels() {
+    let text = "blk: BEGIN
+  CREATE TEMP TABLE a AS WITH x AS (SELECT oid, total FROM `proj.raw.src`) SELECT oid AS id, total AS amount FROM x;
+  CREATE TEMP TABLE b AS SELECT cid AS id, CAST(NULL AS NUMERIC) AS amount FROM `proj.raw.cust`;
+  CREATE TEMP TABLE c AS SELECT 0 AS id, rate AS amount FROM `proj.raw.fx`;
+END blk;
+INSERT INTO `proj.s.t` (id, amount)
+  SELECT id, amount FROM a UNION ALL SELECT id, amount FROM b UNION ALL SELECT id, amount FROM c;
+DROP TABLE a; DROP TABLE b; DROP TABLE c;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL, "proj.raw.fx.rate"]);
+}
+
+#[test]
+fn temp_dropped_before_its_reader_is_built() {
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+CREATE TEMP TABLE b AS SELECT * FROM a;
+DROP TABLE a;
+CREATE OR REPLACE TABLE `proj.s.t` AS SELECT * FROM b;
+DROP TABLE b;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn return_break_and_raise_in_a_script() {
+    let text = "DECLARE n INT64 DEFAULT (SELECT COUNT(*) FROM `proj.raw.src`);
+IF n = 0 THEN
+  RETURN;
+END IF;
+CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+WHILE TRUE DO
+  INSERT INTO `proj.s.t` (id, amount) SELECT id, amount FROM a;
+  BREAK;
+END WHILE;
+IF (SELECT COUNT(*) FROM a) = 0 THEN
+  RAISE USING MESSAGE = 'empty';
+END IF;";
+    let p = pipeline(script(text));
     assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
 }

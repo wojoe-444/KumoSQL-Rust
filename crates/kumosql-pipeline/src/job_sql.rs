@@ -1517,6 +1517,8 @@ struct Leaf {
     /// For `ALTER TABLE old RENAME TO new` (kind `rename`): the old table, as spelled (parts).
     /// The new table is in `writes` (read as a copy of the old one), the old one in `touches`.
     renamed_from: Option<Vec<String>>,
+    /// Real tables it reads, as spelled (parts).
+    reads: Vec<Vec<String>>,
 }
 
 /// The steps of an inlined procedure body, and what in it was not inlined.
@@ -1564,6 +1566,30 @@ struct Script {
     own_temps: BTreeSet<String>,
     /// Spans of the procedure definitions in the script.
     procedures: Vec<(usize, usize)>,
+    /// States of real tables the script builds and then replaces (see [`replaced_states`]).
+    replaced: Vec<ReplacedState>,
+}
+
+/// A state of a real table that the script builds and then replaces with a new one (a later
+/// `CREATE OR REPLACE`, or a `DROP` and a new `CREATE`) or drops, before anything else changes
+/// it. It is a model under a script-local key, and the statements of the script that read the
+/// table while it holds this state read that key, so another state of the table (built later in
+/// the script, or by another job) never reaches them. Nothing outside the script sees a replaced
+/// state; the last state, dropped, keeps its step under the real table's key too.
+#[derive(Debug, Clone, Default)]
+struct ReplacedState {
+    /// The table, completed with the job's project and dataset.
+    table: Vec<String>,
+    /// The last statement that builds the state.
+    last: usize,
+    /// The statement that replaces it (it reads this state too, if it reads the table), or that
+    /// drops it.
+    until: usize,
+    /// Dropped (or renamed away) and not built again: the table's last state in the script. Its
+    /// step stays a writer of the real table too, so a later job that reads it finds it.
+    ends_script: bool,
+    /// Its model key: [`script_table_key`] of `<dataset>__<table>__<last>`.
+    key: Vec<String>,
 }
 
 fn is_temp_table(table: &TableName, temps: &BTreeSet<String>) -> bool {
@@ -1719,7 +1745,7 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
                 }
             } else if !in_procedure {
                 let mut block = Block {
-                    start: node.start,
+                    start: labelled_start(text, node.start),
                     end: node.end,
                     parent: inside.last().copied(),
                     ..Block::default()
@@ -1854,6 +1880,11 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
             .filter(|t| is_temp_table(t, &temps))
             .map(|t| t.name.to_lowercase())
             .collect();
+        leaf.reads = reads
+            .iter()
+            .filter(|t| !is_temp_table(t, &temps) && !t.name.is_empty())
+            .map(parts_of)
+            .collect();
         // a dynamic SELECT's result is not where a scheduled query's destination is written
         leaf.query = leaf.kind == "select"
             && leaf.dynamic.is_none()
@@ -1869,6 +1900,30 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
         temps,
         own_temps,
         procedures,
+        replaced: Vec::new(),
+    }
+}
+
+/// Where a block that starts at `start` really starts: at its label, when one comes before it
+/// (`outer: LOOP`, `blk: BEGIN`), so blanking the block leaves no dangling `label:`.
+fn labelled_start(text: &str, start: usize) -> usize {
+    let Some(before) = text.get(..start) else {
+        return start;
+    };
+    let trimmed = before.trim_end();
+    let Some(head) = trimmed.strip_suffix(':') else {
+        return start;
+    };
+    let head = head.trim_end();
+    let label = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_alphanumeric() || *c == '_')
+        .last()
+        .map(|(at, _)| at);
+    match label {
+        Some(at) if !head[at..].starts_with(|c: char| c.is_ascii_digit()) => at,
+        _ => start,
     }
 }
 
@@ -2032,7 +2087,11 @@ struct Read {
 fn read_steps(script: &JobScript, scope: &Scope) -> Read {
     let defaults = script_defaults(script);
     let script: &JobScript = &defaults;
-    let parsed = leaves(script, scope);
+    let mut parsed = leaves(script, scope);
+    let folds = fold_groups(script, &parsed);
+    if script.steps.is_none() {
+        parsed.replaced = replaced_states(script, &parsed, &folds);
+    }
     let all = &parsed.leaves;
     let top: Vec<&Leaf> = all.iter().filter(|l| !l.in_procedure).collect();
     let mut problems: Vec<String> = Vec::new();
@@ -2058,7 +2117,6 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
         .find(|l| !l.conditional)
         .filter(|l| l.query)
         .map(|l| l.number);
-    let folds = fold_groups(script, &parsed);
     match &script.steps {
         None => {
             let mut body_temps: Vec<(usize, Vec<String>, usize)> = Vec::new();
@@ -2213,6 +2271,8 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
     let states = temp_states(script, &parsed, scope);
     let mut used: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut steps = Vec::new();
+    // the dropped last states of real tables, as the script's own statements read them
+    let mut state_steps: Vec<JobStep> = Vec::new();
     for (number, statement, destination, inlined) in chosen {
         let parts = qualified(&destination, &script.project, &script.dataset);
         if parts.is_empty() || parts.len() > 3 {
@@ -2265,6 +2325,11 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             None => "sql",
         };
         let dropped = dropped_after(script, &parsed, &parts, leaf.number);
+        // a state of a real table the script replaces later is a model of its own
+        let replaced = parsed.replaced.iter().find(|r| {
+            body.is_none() && r.last == leaf.number && table_key(&r.table) == table_key(&parts)
+        });
+        let dropped = dropped || replaced.is_some_and(|r| !r.ends_script);
         let (statements, lifecycle) = match body {
             Some(inner) if inner.lifecycle.is_persistent() && dropped => {
                 (vec![leaf.number], TableLifecycle::Dropped)
@@ -2284,7 +2349,7 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             (None, "update") => update_as_merge(&sql).unwrap_or(sql),
             _ => sql,
         };
-        steps.push(JobStep {
+        let step = JobStep {
             job_id: script.job_id.clone(),
             step: number,
             statement: leaf.number,
@@ -2298,7 +2363,34 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             statements,
             lifecycle,
             inlined_temps,
-        });
+        };
+        match replaced {
+            // the last state, dropped: the real table's step, and the state the script reads
+            Some(state) if state.ends_script => {
+                let read_here = top.iter().any(|l| {
+                    l.number > state.last
+                        && l.number <= state.until
+                        && names_table(script, &l.reads, &state.table)
+                });
+                if read_here {
+                    state_steps.push(JobStep {
+                        destination: state.key.clone(),
+                        ..step.clone()
+                    });
+                }
+                steps.push(step);
+            }
+            Some(state) => steps.push(JobStep {
+                destination: state.key.clone(),
+                ..step
+            }),
+            None => steps.push(step),
+        }
+    }
+    let next = steps.iter().map(|s| s.step).max().unwrap_or(0) + 1;
+    for (number, mut step) in (next..).zip(state_steps) {
+        step.step = number;
+        steps.push(step);
     }
     // every state of a temporary table those steps read, each a step of its own
     let mut reached: BTreeSet<(usize, String)> = BTreeSet::new();
@@ -2409,6 +2501,111 @@ fn dropped_after(script: &JobScript, parsed: &Script, table: &[String], after: u
     dropped
 }
 
+/// Whether `statement`, a `CREATE TABLE`, names the table's columns: a column list, or a query
+/// whose output columns are all named (no `*`).
+fn lists_its_columns(statement: &str) -> bool {
+    match kumosql_sql::parse_statement(statement) {
+        Ok(Statement::CreateTable(create)) => {
+            !create.columns.is_empty()
+                || create
+                    .query
+                    .as_ref()
+                    .is_some_and(|q| q.output_names().is_some())
+        }
+        _ => false,
+    }
+}
+
+/// The states of real tables the script builds and then replaces or drops (see
+/// [`ReplacedState`]): a step of the table whose next changes are only unconditional `DROP`s of it
+/// (or a rename to another name), then possibly an unconditional `CREATE` (not `IF NOT EXISTS`),
+/// copy, clone or rename into it.
+fn replaced_states(script: &JobScript, parsed: &Script, folds: &Folds) -> Vec<ReplacedState> {
+    static KEEPS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let keeps = KEEPS.get_or_init(|| {
+        regex::Regex::new(r"(?is)^\s*CREATE\b[^(;]*?\bIF\s+NOT\s+EXISTS\b").expect("valid regex")
+    });
+    let tops: Vec<&Leaf> = top_leaves(parsed).collect();
+    let mut out: Vec<ReplacedState> = Vec::new();
+    for leaf in tops.iter().filter(|l| l.call.is_none()) {
+        for written in &leaf.writes {
+            let table = qualified(written, &script.project, &script.dataset);
+            if folds.away.contains(&(leaf.number, table_key(&table)))
+                || out
+                    .iter()
+                    .any(|r| r.last == leaf.number && table_key(&r.table) == table_key(&table))
+            {
+                continue;
+            }
+            let mut until = None;
+            let mut ended = None;
+            for later in tops.iter().filter(|l| l.number > leaf.number) {
+                let writes = names_table(script, &later.writes, &table);
+                let away = renames_away(script, later, &table);
+                let touches = names_table(script, &later.touches, &table) && !away;
+                if !writes && !touches && !away {
+                    continue;
+                }
+                // a new table of this name: created, copied, cloned or renamed into it
+                let replaces = match later.kind.as_str() {
+                    "create_table" | "copy" | "clone" | "like" => writes || touches,
+                    "rename" => writes,
+                    _ => false,
+                } && !keeps.is_match(&later.text)
+                    && later.call.is_none();
+                // a DROP, or a rename to another name, leaves no table of this name
+                let gone = later.kind == "drop" || away;
+                if later.conditional || !(replaces || gone) {
+                    break;
+                }
+                if replaces {
+                    until = Some(later.number);
+                    break;
+                }
+                ended = ended.or(Some(later.number));
+            }
+            let (until, ends_script) = match (until, ended) {
+                (Some(until), _) => (until, false),
+                (None, Some(ended)) => (ended, true),
+                (None, None) => continue,
+            };
+            let local = table[table.len().saturating_sub(2)..]
+                .iter()
+                .map(|p| p.to_lowercase())
+                .collect::<Vec<_>>()
+                .join("__");
+            out.push(ReplacedState {
+                key: script_key_parts(
+                    &script.project,
+                    &script.job_id,
+                    &format!("{local}__{}", leaf.number),
+                ),
+                table,
+                last: leaf.number,
+                until,
+                ends_script,
+            });
+        }
+    }
+    out
+}
+
+/// The real-table states (see [`ReplacedState`]) that statement `leaf` reads, by table key, to
+/// their model keys.
+fn state_renames(
+    script: &JobScript,
+    parsed: &Script,
+    leaf: &Leaf,
+) -> BTreeMap<String, Vec<String>> {
+    parsed
+        .replaced
+        .iter()
+        .filter(|r| r.last < leaf.number && leaf.number <= r.until)
+        .filter(|r| names_table(script, &leaf.reads, &r.table))
+        .map(|r| (table_key(&r.table), r.key.clone()))
+        .collect()
+}
+
 /// Real tables the script builds with several statements in a row that can be read as one query.
 #[derive(Debug, Default)]
 struct Folds {
@@ -2461,6 +2658,11 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
             let statements: Vec<usize> = create.into_iter().chain(fills.iter().copied()).collect();
             // fills of a table the script did not create are separate writers, unioned
             if parsed.leaves[statements[0] - 1].kind != "create_table" {
+                return;
+            }
+            // read as one query, the fills need the columns the CREATE gives (a `SELECT *` of
+            // another table does not list them); otherwise they stay writers of their own
+            if !lists_its_columns(&parsed.leaves[statements[0] - 1].text) {
                 return;
             }
             let readable = statements.iter().all(|n| {
@@ -3108,7 +3310,7 @@ fn step_sql(
                 drop_empty_statements(&crate::procedures::fit_lines(&block, original)),
             ));
         } else if keep.contains(&leaf.number) {
-            let local = renames(
+            let mut local = renames(
                 parsed,
                 states,
                 &leaf.temp_reads,
@@ -3116,6 +3318,7 @@ fn step_sql(
                 &skip,
                 &mut used,
             );
+            local.extend(state_renames(script, parsed, leaf));
             let folded = build
                 .folded
                 .filter(|_| own.contains(&leaf.number))
@@ -3159,7 +3362,8 @@ fn step_sql(
                     &local,
                 )
             };
-            let renamed = || rename_as_copy(leaf, original, &script.project, &script.dataset);
+            let renamed =
+                || rename_as_copy(leaf, original, &script.project, &script.dataset, &local);
             let rewritten = folded
                 .or_else(renamed)
                 .or_else(inlined)
@@ -3198,16 +3402,26 @@ fn step_sql(
 }
 
 /// `ALTER TABLE old RENAME TO new` (`leaf`) as the copy it equals for lineage, in place of
-/// `original`: `CREATE OR REPLACE TABLE new COPY old`, names qualified, on one line, followed by as
-/// many line breaks as `original` has. `None` for any other statement.
-fn rename_as_copy(leaf: &Leaf, original: &str, project: &str, dataset: &str) -> Option<String> {
+/// `original`: `CREATE OR REPLACE TABLE new COPY old`, names qualified (and named by the keys in
+/// `local`), on one line, followed by as many line breaks as `original` has. `None` for any other
+/// statement.
+fn rename_as_copy(
+    leaf: &Leaf,
+    original: &str,
+    project: &str,
+    dataset: &str,
+    local: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
     let from = leaf.renamed_from.as_ref()?;
     let to = leaf.writes.first()?;
-    let name = |parts: &[String]| format!("`{}`", qualified(parts, project, dataset).join("."));
+    let to = qualified(to, project, dataset);
+    let from = qualified(from, project, dataset);
+    // the old table in the state the script built, when that state has a model of its own
+    let from = local.get(&table_key(&from)).cloned().unwrap_or(from);
     Some(format!(
-        "CREATE OR REPLACE TABLE {} COPY {}{}",
-        name(to),
-        name(from),
+        "CREATE OR REPLACE TABLE `{}` COPY `{}`{}",
+        to.join("."),
+        from.join("."),
         "\n".repeat(original.matches('\n').count())
     ))
 }
@@ -3251,9 +3465,12 @@ fn as_temp(
     local: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
     let mut parsed = kumosql_sql::parse_statement(statement).ok()?;
+    // a bare name of one of the script's temporary tables is that table, not the real one
     let is_it = |name: &ObjectName| {
         let found = name.table_name();
-        !found.name.is_empty() && same_table(&qualified(&parts_of(&found), project, dataset), table)
+        !found.name.is_empty()
+            && !is_temp_table(&found, temps)
+            && same_table(&qualified(&parts_of(&found), project, dataset), table)
     };
     let renamed = ObjectName(vec![kumosql_sql::ast::Ident::new(alias)]);
     match &mut parsed {
@@ -3421,6 +3638,11 @@ fn qualify_parsed(
                 return;
             }
             changed |= qualify_name(name, project, dataset);
+            // a real table read in a state the script replaces later: that state's model
+            if let Some(key) = local.get(&table_key(&parts_of(&name.table_name()))) {
+                *name = object_name(key.clone());
+                changed = true;
+            }
         }
     });
     let mut target = |name: &mut ObjectName| {
