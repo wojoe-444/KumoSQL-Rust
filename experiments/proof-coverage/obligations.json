@@ -2594,7 +2594,7 @@
         "analysis/model_reuse:prove"
       ],
       "rule": "Schema construction, retries and consumers preserve scope and surface every assumption behind a success.",
-      "trust": "Model identity, schema provenance, derived table merging and policy selection are supplied by Rust. The models cover how the MCP retry, model reuse and pipeline fact folding keep scope and assumptions; schemas, statuses and proofs are abstract.",
+      "trust": "Model identity, schema provenance, derived table merging and policy selection are supplied by Rust. The models cover how the MCP retry, model reuse and pipeline fact folding keep scope and assumptions; schemas, statuses and proofs are abstract. The MCP answer's rendering is Rust: it lists every assumption of the reported verdict as a premise list that is never cut without an `incomplete` note.",
       "requires": [
         "proof.authorize"
       ],

@@ -658,6 +658,25 @@ fn colliding_column_names_get_fresh_aliases_and_outputs() {
 }
 
 #[test]
+fn output_names_differ_from_key_columns_in_any_case() {
+    // BigQuery column names are case-insensitive, and a query result cannot repeat one.
+    for name in ["Violating_Rows", "MATCHES", "Violation"] {
+        let check = JoinMatchCheck::new(KeySide::new("c", [name]), KeySide::new("p", [name]));
+        let columns = check.violation_sql(&CheckOptions::new()).unwrap().columns;
+        let mut lower: Vec<String> = columns.iter().map(|c| c.to_lowercase()).collect();
+        lower.sort();
+        lower.dedup();
+        assert_eq!(lower.len(), columns.len(), "{columns:?}");
+    }
+    let check = DisjointKeysCheck::new(
+        KeySide::new("a", ["LEFT_ROWS"]),
+        KeySide::new("b", ["LEFT_ROWS"]),
+    );
+    let columns = check.violation_sql(&CheckOptions::new()).unwrap().columns;
+    assert_eq!(columns, ["LEFT_ROWS", "left_rows_", "right_rows"]);
+}
+
+#[test]
 fn names_are_quoted_against_injection() {
     let check = JoinMatchCheck::new(
         KeySide::new("p.d.orders` WHERE 1=1; --", ["k`) OR TRUE --"]),

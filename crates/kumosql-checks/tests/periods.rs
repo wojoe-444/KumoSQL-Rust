@@ -242,6 +242,23 @@ fn output_names_avoid_entity_columns_and_quote_identifiers() {
 }
 
 #[test]
+fn output_names_avoid_entity_columns_in_any_case() {
+    // BigQuery column names are case-insensitive, and a query result cannot repeat one.
+    let check = PeriodOverlap::new("p.d.t", ["Violation", "VIOLATION_COUNT"], "s", "e")
+        .violation_sql()
+        .unwrap();
+    assert_eq!(
+        check.columns,
+        [
+            "Violation",
+            "VIOLATION_COUNT",
+            "violation_",
+            "violation_count_"
+        ]
+    );
+}
+
+#[test]
 fn entity_columns_named_like_internal_names_do_not_change_the_result() {
     let check = PeriodOverlap::new(TABLE, ["status", "k0"], "n", "period_start")
         .violation_sql()
