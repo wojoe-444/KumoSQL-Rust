@@ -59,12 +59,20 @@ def flagsI (env : Nat → Enc) : IExpr → List Bool
   | .bin op a b => flagsI env a ++ flagsI env b ++ [overflow (encI env (.bin op a b))]
   | .neg a => flagsI env a ++ [overflow (encI env (.neg a))]
 
-/-- Literals are checked against INT64 before encoding. -/
+/-- Literals are checked against INT64 before encoding. As in BigQuery, `-`
+    written directly before an integer literal is the one literal `.lit (-n)`;
+    before a parenthesized literal it is `.neg (.lit n)`. -/
 def litsI : IExpr → Bool
   | .col _ => true
   | .lit n => inRange n
   | .bin _ a b => litsI a && litsI b
   | .neg a => litsI a
+
+/-- `-9223372036854775808` is INT64_MIN, but `-(9223372036854775808)` negates
+    a literal outside INT64 and is refused (BigQuery rejects it). -/
+theorem int64_min_literal :
+    litsI (.lit (-9223372036854775808)) = true ∧
+    litsI (.neg (.lit 9223372036854775808)) = false := by decide
 
 /-- BigQuery: NULL operands give NULL; a non-NULL result outside INT64 is an
     error (`none`). Both operands are evaluated. -/

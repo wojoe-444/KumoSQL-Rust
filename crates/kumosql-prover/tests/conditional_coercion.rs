@@ -143,3 +143,61 @@ fn unreachable_coalesce_tail_still_sets_type() {
         assert_eq!(r.status, SmtStatus::Unknown, "{r:?}");
     }
 }
+
+/// A simple `CASE` and an `IN` list compare in the common supertype of the operand and every
+/// value: with a FLOAT64 among them, 2^53 matches 2^53 + 1. The evaluator that checks
+/// counterexamples must not compare such a pair as two INT64s.
+#[test]
+fn the_evaluator_keeps_the_shared_comparison_domain() {
+    let mut s = ProverSchema::new();
+    s.add_table(
+        "probes",
+        TableSchema::new(["x"]).with_types([("x", "INT64")]),
+    );
+    let public = ProveOptions {
+        schema: Some(s),
+        ..Default::default()
+    };
+    for (left, right) in [
+        (
+            "SELECT CASE 9007199254740992 WHEN 9007199254740993 THEN 1 WHEN 1.5 THEN 2 ELSE 0 END AS v",
+            "SELECT 1 AS v",
+        ),
+        (
+            "SELECT CASE x WHEN 9007199254740993 THEN 1 WHEN 1.5 THEN 2 ELSE 0 END AS v FROM probes",
+            "SELECT CASE CAST(x AS FLOAT64) WHEN 9007199254740993 THEN 1 WHEN 1.5 THEN 2 ELSE 0 END AS v FROM probes",
+        ),
+        (
+            "SELECT 9007199254740992 IN (9007199254740993, 1.5) AS v",
+            "SELECT TRUE AS v",
+        ),
+        (
+            "SELECT x FROM probes WHERE x IN (9007199254740993, 1.5)",
+            "SELECT x FROM probes WHERE CAST(x AS FLOAT64) IN (9007199254740993, 1.5)",
+        ),
+    ] {
+        let verdict = prove_equivalent(left, right, &public);
+        assert_ne!(
+            verdict.status,
+            EquivalenceStatus::NotEquivalent,
+            "{left} / {right}: {verdict:?}"
+        );
+    }
+    let db = Database::default();
+    assert!(evaluate_sql(
+        "SELECT CASE 9007199254740992 WHEN 9007199254740993 THEN 1 WHEN 1.5 THEN 2 END",
+        &db
+    )
+    .is_err());
+    // Control: a genuine difference is still found.
+    let verdict = prove_equivalent(
+        "SELECT CASE x WHEN 3 THEN 1 WHEN 1.5 THEN 2 ELSE 0 END AS v FROM probes",
+        "SELECT CASE x WHEN 3 THEN 1 ELSE 2 END AS v FROM probes",
+        &public,
+    );
+    assert_eq!(
+        verdict.status,
+        EquivalenceStatus::NotEquivalent,
+        "{verdict:?}"
+    );
+}

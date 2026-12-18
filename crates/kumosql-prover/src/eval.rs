@@ -414,6 +414,9 @@ impl Evaluator<'_> {
                     group: Some(group.clone()),
                 });
                 if let Some(h) = &s.having {
+                    if names_shadowing_alias(s, h) {
+                        return unsupported("a HAVING name that is also a select alias");
+                    }
                     if self.truth(h, &e2)? != Some(true) {
                         continue;
                     }
@@ -525,6 +528,9 @@ impl Evaluator<'_> {
             if let Expr::Identifier(id) = e.unnested() {
                 let name = lower(&id.value);
                 let is_column = sources.iter().any(|src| src.columns.contains(&name));
+                if is_column && shadowing_alias(s, &name) {
+                    return unsupported("a GROUP BY name that is also a select alias");
+                }
                 if !is_column {
                     if let Some(SelectItem::Expr { expr, .. }) = s
                         .projection
@@ -1219,7 +1225,7 @@ impl Evaluator<'_> {
                             if v.is_null() || w.is_null() {
                                 false
                             } else {
-                                compare(v, &w)? == std::cmp::Ordering::Equal
+                                shared_domain_eq(v, &w)?
                             }
                         }
                         None => self.truth(&b.condition, env)? == Some(true),
@@ -1466,6 +1472,45 @@ impl Evaluator<'_> {
     }
 }
 
+/// Whether a select item is named `name` (lower case) and is not the column of that name. In
+/// `GROUP BY`, `HAVING` and `ORDER BY` such an alias overrides a `FROM` column of the same name,
+/// even inside an aggregate's arguments. This evaluator resolves names to columns, so it
+/// refuses those names rather than read the column.
+fn shadowing_alias(s: &Select, name: &str) -> bool {
+    s.projection.iter().any(|item| match item {
+        SelectItem::Expr { expr, .. } => {
+            item.output_name().is_some_and(|n| lower(&n) == name)
+                && !expr
+                    .unnested()
+                    .column_parts()
+                    .and_then(|parts| parts.last().map(|last| lower(last) == name))
+                    .unwrap_or(false)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `e` or anything inside it (subqueries included) names a [`shadowing_alias`].
+fn names_shadowing_alias(s: &Select, e: &Expr) -> bool {
+    struct Names<'a> {
+        select: &'a Select,
+        found: bool,
+    }
+    impl Visitor for Names<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            if let Expr::Identifier(id) = expr {
+                self.found |= shadowing_alias(self.select, &lower(&id.value));
+            }
+        }
+    }
+    let mut names = Names {
+        select: s,
+        found: false,
+    };
+    walk_expr(e, &mut names);
+    names.found
+}
+
 fn unnest_source(alias: &Option<Ident>, with_offset: &Option<Option<Ident>>, offset: usize) -> Src {
     let mut columns = vec![alias.as_ref().map(|a| lower(&a.value)).unwrap_or_default()];
     if let Some(name) = with_offset {
@@ -1606,11 +1651,27 @@ fn in_values(x: &Value, values: &[Value]) -> R<Option<bool>> {
             saw_null = true;
             continue;
         }
-        if compare(x, v)? == std::cmp::Ordering::Equal {
+        if shared_domain_eq(x, v)? {
             return Ok(Some(true));
         }
     }
     Ok(if saw_null { None } else { Some(false) })
+}
+
+/// Equality of two non-NULL values of a simple `CASE` or an `IN` list. BigQuery compares the
+/// operand and every `WHEN` value (or list item) in one common supertype, which a FLOAT64 among
+/// them makes FLOAT64. This evaluator sees values, not types, so two exact numbers (INT64 or
+/// NUMERIC) that differ but become the same FLOAT64 are refused: whether they match depends on a
+/// type it does not know.
+fn shared_domain_eq(a: &Value, b: &Value) -> R<bool> {
+    let equal = compare(a, b)? == std::cmp::Ordering::Equal;
+    let exact = |v: &Value| matches!(v, Value::Int(_) | Value::Numeric(_));
+    if !equal && exact(a) && exact(b) && a.as_f64().is_some() && a.as_f64() == b.as_f64() {
+        return unsupported(
+            "a simple CASE or IN comparison whose result depends on the common type",
+        );
+    }
+    Ok(equal)
 }
 
 fn compare(a: &Value, b: &Value) -> R<std::cmp::Ordering> {

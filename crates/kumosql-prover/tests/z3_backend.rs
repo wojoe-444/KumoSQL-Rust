@@ -259,6 +259,13 @@ fn what_is_outside_the_fragment_never_reaches_z3() {
             "FLOAT64 column",
         ),
         (
+            // BigQuery folds `-` into an integer literal only when the literal is not
+            // parenthesized: `(9223372036854775808)` is an invalid INT64 literal on its own.
+            format!("SELECT -(9223372036854775808) AS x {s}"),
+            format!("SELECT -9223372036854775808 AS x {s}"),
+            "outside INT64",
+        ),
+        (
             format!("SELECT a + 1.5 AS x {s}"),
             format!("SELECT a + 1.5 AS x {s}"),
             "FLOAT64 and NUMERIC literals",
