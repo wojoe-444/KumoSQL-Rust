@@ -158,7 +158,7 @@ There is one row per table, writer and column. A table with two writers, such as
 | `writer_job_id` | string | Job id of the writer's latest run. For a union row it is empty when the table has more than one writer. For a project model with no job, it is empty. |
 | `writer_step` | integer | The writer's step within its job (1-based). |
 | `statements` | list of integers | Script statements (1-based) that build the table in this writer: the `CREATE`, then each fill. |
-| `statement_kind` | string | `create_table`, `create_view`, `insert`, `merge`, `update`, `select` (a scheduled query's destination), `copy` or `clone`. |
+| `statement_kind` | string | `create_table`, `create_view`, `insert`, `merge`, `update`, `select` (a scheduled query's destination), `copy`, `clone` or `rename` (`ALTER TABLE … RENAME TO`, read as a copy). |
 | `writer_last_end_time` | timestamp text | End time of the writer's latest run in the history. This is the version of the table the row describes. |
 | `writer_last_run`, `writer_first_run` | timestamp text | Start (or creation) time of the latest and earliest runs. |
 | `writer_runs` | integer | How many runs were folded into the writer. |

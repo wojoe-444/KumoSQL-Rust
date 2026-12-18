@@ -1061,12 +1061,24 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         let key = pipeline.resolve(table).unwrap_or_else(|| table.clone());
         declared.entry(key).or_insert_with(|| columns.clone());
     }
+    // Tables a `CREATE TABLE t LIKE source` defines, to their sources (keys): `t` has the
+    // columns of `source`, in order.
+    let mut like_sources: BTreeMap<String, String> = BTreeMap::new();
     let mut note_declared = |sa: &ScriptAnalysis| {
         for (table, columns) in &sa.declared_columns {
             // a table outside the pipeline keeps its name: readers of it see these columns
             let name = table.dotted();
             let key = pipeline.resolve(&name).unwrap_or(name);
             declared.entry(key).or_insert_with(|| columns.clone());
+        }
+        for (table, source) in &sa.like_tables {
+            let name = table.dotted();
+            let key = pipeline.resolve(&name).unwrap_or(name);
+            let from = source.dotted();
+            let from = pipeline.resolve(&from).unwrap_or(from);
+            if from != key {
+                like_sources.entry(key).or_insert(from);
+            }
         }
     };
 
@@ -1707,15 +1719,24 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 Naming::Own => None,
                 Naming::Columns(names) => apply_naming(&mut traced, names),
                 Naming::Positional => {
-                    // the target's columns: loaded SQL or declared, then the snapshot
-                    let target = schema
-                        .get(&key.to_lowercase())
-                        .cloned()
-                        .map(|columns| (columns, origin_of(&schema, &origins, &key)))
-                        .or_else(|| {
-                            warehouse_columns(pipeline, &key)
-                                .map(|columns| (columns, SchemaOrigin::Snapshot))
-                        });
+                    // the target's columns: loaded SQL or declared, then the snapshot; for a
+                    // table defined `LIKE` another, that table's
+                    let columns_of = |table: &str| {
+                        schema
+                            .get(&table.to_lowercase())
+                            .cloned()
+                            .map(|columns| (columns, origin_of(&schema, &origins, table)))
+                            .or_else(|| {
+                                warehouse_columns(pipeline, table)
+                                    .map(|columns| (columns, SchemaOrigin::Snapshot))
+                            })
+                    };
+                    let target = columns_of(&key).or_else(|| {
+                        like_sources
+                            .get(&key)
+                            .and_then(|source| columns_of(source))
+                            .filter(|(columns, _)| !columns.iter().any(|c| c == "*"))
+                    });
                     // Nothing lists the table's columns: when every selected column has a name
                     // of its own, a reader of the SQL takes those as the table's columns. Kept
                     // as an assumption (an expansion of its own and a diagnostic), not a guess

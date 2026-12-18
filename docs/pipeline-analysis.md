@@ -77,6 +77,7 @@ The key is script-local and stable:
 - The table name is in lower case. A job id character other than a letter, digit or `_` becomes `_`. Then the first 8 hex digits of the job id's SHA-256 are added, so two jobs never share a key. Two scripts that use the same temporary-table name therefore get separate models.
 - When the script reads a temporary table, fills it again and then reads it again, the earlier state gets its own key with the number of the last statement that built it: `staged__4`. The final state keeps the plain name.
 - A temporary table built inside a procedure body that a `CALL` inlines gets `call<n>__` in front of its name, where `n` is the statement number of the `CALL`.
+- A `CREATE` or `DROP` of a temporary table that may not run (inside `IF`, `CASE`, a loop or an exception handler) does not end what came before it. A table created in each branch of an `IF` with the same columns has the rows of either branch, so a reader after `END IF` traces to every branch's sources.
 - A bare name never resolves to one of these keys. A reference must name the `_script_…` dataset to reach it.
 
 **Temporary tables changed by DML.** A `MERGE` or `UPDATE` of a temporary table is traced like one of a real table (see [Every writer of a job-built table](#every-writer-of-a-job-built-table)):
@@ -102,11 +103,18 @@ When none of these gives the columns, the temporary table stays inside the SQL o
 - `CREATE TABLE ds.t (a INT64, …)` followed by an `INSERT` or `MERGE`: the step's SQL keeps the `CREATE`, so an `INSERT` without a column list maps by position.
 - `CREATE TABLE ds.t AS SELECT …` followed by further `INSERT … SELECT`s, `MERGE`s or `UPDATE`s, up to the next `CREATE`, `DROP` or `TRUNCATE` of the table: the statements are read together as one query, so every fill is a source. `statements` lists every one of them in order. A `MERGE` or `UPDATE` in the group is read as the fills it equals, and its `ON` condition and `THEN DELETE` clauses are the step's row scope.
 - Fills of a table the script did not create (no `CREATE` before them) stay one step per statement. Each is a writer of the table, and the table's lineage is their union.
+- `CREATE TABLE ds.t LIKE ds.src` before an `INSERT` without a column list: `t` has the columns of `src`, so the insert maps by position.
+- `CREATE TABLE ds.t COPY ds.src` and `CREATE TABLE ds.t CLONE ds.src` read every column of `src`.
+- `ALTER TABLE ds.t_new RENAME TO t` is a step of `ds.t` (statement kind `rename`) read as a copy of `ds.t_new`. `ds.t_new` counts as dropped from that statement on.
+- A state of a real table that the script later replaces (a new `CREATE OR REPLACE`, or a `DROP` and a new `CREATE`) gets a script-local key, `<project>._script_<job id>.<dataset>__<table>__<n>`, `n` being the last statement that built it. The statements that read the table while it holds that state read that key, so a later shape of the table never reaches them. Nothing outside the script sees a replaced state.
+- The last state of a table the script drops keeps its step under the real key, so a later job that reads the table still finds it. When another loaded script also writes that table, the script's own statements that read it read a copy of that step under the script-local key, so two scripts that build and drop a scratch table of the same name never mix.
+
+**Names.** Unqualified names take the job's project and dataset. When the script sets `SET @@dataset_id = 'd'` (or `@@dataset_project_id`) to a string literal, outside blocks, branches and procedures, and every such statement agrees, its unqualified names are tables of that dataset.
 
 **Where each table was built, and whether it is gone.** Every job model, `JobStep` and `TraceHop` carries:
 
 - `statements`: the script statements (1-based) that build the table, from the defining `CREATE` to the last fill. The last one is also `JobStep::statement`.
-- `lifecycle`: `TableLifecycle::Persistent`, `Temporary` (a temporary table), or `Dropped`. `Dropped` means a later statement of the same script drops the table with `DROP TABLE` and nothing fills it again. A `DROP TABLE IF EXISTS` before the `CREATE` does not count.
+- `lifecycle`: `TableLifecycle::Persistent`, `Temporary` (a temporary table), or `Dropped`. `Dropped` means a later statement of the same script drops the table with `DROP TABLE` (or renames it) and nothing fills it again. A `DROP TABLE IF EXISTS` before the `CREATE` does not count.
 
 A dropped table keeps its model, so a job loaded later that reads it still resolves to the script that built it, flagged `dropped`. That works only when the building script is in the loaded job history. `lineage_report` rows and the full report's `node_provenance` show `job_id`, `step`, `statements` and `lifecycle` for job models.
 
