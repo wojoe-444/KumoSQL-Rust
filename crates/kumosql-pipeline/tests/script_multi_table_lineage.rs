@@ -972,7 +972,6 @@ SELECT id, amount FROM a;";
 // ------------------------------------------------------------------ values through variables and loops
 
 #[test]
-#[ignore = "known gap: EXECUTE IMMEDIATE ... USING is not inlined (bound parameters are not substituted)"]
 fn execute_immediate_with_using_parameters() {
     let text = "DECLARE since INT64 DEFAULT 10;
 CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
@@ -980,6 +979,41 @@ EXECUTE IMMEDIATE \"INSERT INTO `proj.s.t` (id, amount) SELECT id, amount FROM a
 DROP TABLE a;";
     let p = pipeline(script(text));
     assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn execute_immediate_with_named_using_parameters_as_values() {
+    let text =
+        "DECLARE q STRING DEFAULT 'INSERT INTO `proj.s.t` (id, amount) VALUES (@id, @amount)';
+DECLARE grand NUMERIC;
+SET grand = (SELECT SUM(total) FROM `proj.raw.src`);
+EXECUTE IMMEDIATE q USING 1 AS id, grand AS amount;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn execute_immediate_with_using_values_that_do_not_fit_is_a_gap() {
+    // two parameters, one value: the statement is not read, and the table's writer is a gap
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+EXECUTE IMMEDIATE \"INSERT INTO `proj.s.t` (id, amount) SELECT id, amount FROM a WHERE id > ? AND id < ?\" USING 10;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    let trace = p.trace_column_with(&ColumnRef::new("proj.s.t", "amount"), &options());
+    assert!(!trace.complete(), "{:?}", trace.sources);
+    let writers = p.table_writers("proj.s.t").expect("an untraced writer");
+    assert!(
+        writers
+            .untraced
+            .iter()
+            .any(|u| u.reason == WriterGap::DynamicSql),
+        "{:?}",
+        writers.untraced
+    );
+    assert!(p
+        .diagnostics
+        .iter()
+        .all(|d| !d.message.contains("SELECT id, amount")));
 }
 
 #[test]

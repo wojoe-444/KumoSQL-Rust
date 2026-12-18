@@ -1021,6 +1021,11 @@ impl Pipeline {
                     // a view whose definition is not loaded: its columns come from tables not seen
                     reason = Some("opaque_view".to_string());
                 }
+                if reason.is_none() && model.is_none() && self.writers_untraced(&item.table) {
+                    // loaded jobs write the table, but no writer of it could be traced: its
+                    // values come from statements not read, so it is no source
+                    reason = Some("job_writer_untraced".to_string());
+                }
                 match reason {
                     Some(reason) => {
                         let mut stop = TraceHop::unknown(item.clone(), reason.clone());

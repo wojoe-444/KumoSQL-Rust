@@ -1379,6 +1379,11 @@ pub struct DynamicSql {
     pub from_variables: bool,
     /// The statement has `USING` or `INTO`: the text is not the whole of what it does.
     pub binds: bool,
+    /// For a statement with `USING` and no `INTO`: the text with each parameter replaced by the
+    /// value bound to it, in parentheses (`?` by the positional values in order, `@name` by the
+    /// value given `AS name`), which is the statement it runs. `None` when a parameter has no
+    /// value, a positional value has no parameter, or the statement has no `USING`.
+    pub bound_sql: Option<String>,
 }
 
 /// A stored procedure with a SQL body.
@@ -2603,6 +2608,78 @@ fn split_arguments(text: &str) -> Vec<String> {
         args.push(text[start..].trim().to_string());
     }
     args
+}
+
+/// `sql` with each query parameter replaced by the `USING` value bound to it, in parentheses:
+/// `?` by the positional values in order, `@name` by the value given `AS name` (or by a bare
+/// variable of that name). `None` when a parameter has no value, the positional values and `?`
+/// do not pair up one to one, or both kinds of parameter are used. Strings, comments and
+/// `@@system` variables are left as they are.
+pub fn bind_parameters(sql: &str, using: &[String]) -> Option<String> {
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    let named_re =
+        NAMED.get_or_init(|| Regex::new(r"(?is)^(.*?)\s+AS\s+`?(\w+)`?\s*$").expect("valid regex"));
+    let mut positional: Vec<String> = Vec::new();
+    let mut named: IndexMap<String, String> = IndexMap::new();
+    for argument in using.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        match named_re.captures(argument) {
+            Some(c) => {
+                named.insert(c[2].to_lowercase(), c[1].trim().to_string());
+            }
+            None => positional.push(argument.to_string()),
+        }
+    }
+    let toks = lex(sql);
+    // (start, end, value)
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
+    let mut next = 0usize;
+    let mut kinds = (false, false);
+    for (i, t) in toks.iter().enumerate() {
+        if t.kind != TokKind::Punct {
+            continue;
+        }
+        if t.text == "?" {
+            kinds.0 = true;
+            let value = positional.get(next)?;
+            next += 1;
+            spans.push((t.start, t.end, value.clone()));
+        } else if t.text == "@" {
+            let after_at = i > 0 && toks[i - 1].text == "@" && toks[i - 1].end == t.start;
+            let Some(word) = toks
+                .get(i + 1)
+                .filter(|w| w.start == t.end && matches!(w.kind, TokKind::Word | TokKind::Quoted))
+            else {
+                continue;
+            };
+            if after_at {
+                continue; // `@@system_variable`
+            }
+            kinds.1 = true;
+            let name = word.text.trim_matches('`').to_lowercase();
+            let value = match named.get(&name) {
+                Some(value) => value.clone(),
+                None => positional
+                    .iter()
+                    .find(|p| p.trim_matches('`').eq_ignore_ascii_case(&name))?
+                    .clone(),
+            };
+            spans.push((t.start, word.end, value));
+        }
+    }
+    if kinds.0 && (kinds.1 || next != positional.len() || !named.is_empty()) {
+        return None;
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut at = 0;
+    for (start, end, value) in spans {
+        out.push_str(&sql[at..start]);
+        out.push('(');
+        out.push_str(&value);
+        out.push(')');
+        at = end;
+    }
+    out.push_str(&sql[at..]);
+    Some(out)
 }
 
 // ------------------------------------------------------------------------ the run
@@ -4775,6 +4852,10 @@ impl Run {
                 sql: inner.clone(),
                 from_variables,
                 binds: !clauses.is_empty(),
+                bound_sql: match (clauses.get("USING"), clauses.contains_key("INTO")) {
+                    (Some(using), false) => bind_parameters(&inner, &split_arguments(using)),
+                    _ => None,
+                },
             });
         }
         // USING binds values to the text's @name and ? parameters

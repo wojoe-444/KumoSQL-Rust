@@ -1578,8 +1578,13 @@ struct Leaf {
     /// Why a `CALL` was not inlined.
     call_gap: Option<String>,
     /// The one statement an `EXECUTE IMMEDIATE` runs, when its text is known before the script
-    /// runs (see [`kumosql_sql::scripts::DynamicSql`]) and it binds nothing.
+    /// runs (see [`kumosql_sql::scripts::DynamicSql`]): its text, or with `USING` the text with
+    /// the bound values in place of their parameters (no `INTO`).
     dynamic: Option<String>,
+    /// Real tables an `EXECUTE IMMEDIATE` whose text is known writes values into, as spelled
+    /// (parts), when that text is not read as the statement it runs (its `USING` values do not
+    /// fit its parameters, it binds `INTO`, or it runs several statements): writers not traced.
+    dynamic_unread: Vec<Vec<String>>,
     /// For `ALTER TABLE old RENAME TO new` (kind `rename`): the old table, as spelled (parts).
     /// The new table is in `writes` (read as a copy of the old one), the old one in `touches`.
     renamed_from: Option<Vec<String>>,
@@ -1595,6 +1600,8 @@ struct CallBody {
     gaps: Vec<String>,
     /// The body's `DELETE` and `MERGE` statements (see [`scope_statements`]).
     scopes: Vec<ScopeStatement>,
+    /// Tables the body writes through `EXECUTE IMMEDIATE` text that is not read (qualified).
+    dynamic_unread: Vec<Vec<String>>,
 }
 
 /// What a script is read with: the procedures its `CALL`s may stand for, the procedures being
@@ -1746,6 +1753,7 @@ fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTree
         steps,
         gaps,
         scopes,
+        dynamic_unread,
         ..
     } = read_steps(&body, &inner);
     let mut writes: Vec<Vec<String>> = Vec::new();
@@ -1782,6 +1790,7 @@ fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTree
         steps,
         gaps,
         scopes,
+        dynamic_unread,
     }));
 }
 
@@ -1910,13 +1919,33 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
             leaf.kind = "procedure".into();
             continue;
         }
-        // an EXECUTE IMMEDIATE whose text is known is read as the statement it runs
-        leaf.dynamic = whole
+        // an EXECUTE IMMEDIATE whose text is known is read as the statement it runs, with the
+        // values its USING binds written in place of their parameters
+        let known = whole
             .dynamic_sql
             .iter()
-            .find(|d| d.start < leaf.end && leaf.start < d.end)
-            .filter(|d| !d.binds && split_script(&d.sql).len() == 1)
-            .map(|d| d.sql.clone());
+            .find(|d| d.start < leaf.end && leaf.start < d.end);
+        leaf.dynamic = known
+            .and_then(|d| {
+                if d.binds {
+                    d.bound_sql.clone()
+                } else {
+                    Some(d.sql.clone())
+                }
+            })
+            .filter(|sql| split_script(sql).len() == 1);
+        if let (Some(d), None) = (known, &leaf.dynamic) {
+            // the text names the tables it writes, but what it writes into them is not read
+            for write in &analyse_script(&d.sql).writes {
+                let parts = parts_of(&write.table);
+                if (VALUE_WRITES.contains(&write.kind.as_str()) || write.kind == "opaque")
+                    && !is_temp_table(&write.table, &temps)
+                    && !leaf.dynamic_unread.contains(&parts)
+                {
+                    leaf.dynamic_unread.push(parts);
+                }
+            }
+        }
         let alone = analyse_script(leaf.dynamic.as_deref().unwrap_or(&leaf.text));
         let first = alone.statements.first();
         leaf.kind = first
@@ -2190,6 +2219,9 @@ struct Read {
     gaps: Vec<String>,
     /// Its `DELETE` and `MERGE` statements, read for row scope.
     scopes: Vec<ScopeStatement>,
+    /// Tables it writes values into through `EXECUTE IMMEDIATE` text that is not read
+    /// (qualified; see `Leaf::dynamic_unread`), its inlined `CALL`s' included.
+    dynamic_unread: Vec<Vec<String>>,
 }
 
 /// The steps of a script: one per table it writes (the statements that fill one table in a row,
@@ -2573,12 +2605,29 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
         });
     }
     let scopes = scope_statements(script, &parsed, &states, &scoped);
+    let mut dynamic_unread: Vec<Vec<String>> = Vec::new();
+    for leaf in parsed.leaves.iter().filter(|l| !l.in_procedure) {
+        let own = leaf
+            .dynamic_unread
+            .iter()
+            .map(|t| qualified(t, &script.project, &script.dataset));
+        let called = leaf
+            .call
+            .iter()
+            .flat_map(|c| c.dynamic_unread.iter().cloned());
+        for table in own.chain(called) {
+            if !dynamic_unread.iter().any(|t| same_table(t, &table)) {
+                dynamic_unread.push(table);
+            }
+        }
+    }
     Read {
         parsed,
         steps,
         problems,
         gaps,
         scopes,
+        dynamic_unread,
     }
 }
 
@@ -4770,6 +4819,7 @@ pub fn with_jobs_and_procedures(
                 problems,
                 gaps,
                 scopes,
+                dynamic_unread,
                 ..
             } = read_steps(
                 script,
@@ -4784,7 +4834,7 @@ pub fn with_jobs_and_procedures(
             let scopes = qualified_scopes(script, &scopes);
             let gap = if !gaps.is_empty() {
                 WriterGap::CallNotInlined
-            } else if runs_dynamic_sql(&script.text) {
+            } else if !dynamic_unread.is_empty() || runs_dynamic_sql(&script.text) {
                 WriterGap::DynamicSql
             } else if !problems.is_empty() {
                 WriterGap::SqlUnread
@@ -4811,6 +4861,7 @@ pub fn with_jobs_and_procedures(
                 steps: found,
                 scopes,
                 gap,
+                dynamic_unread,
             });
         }
         for script in &set.unread {
@@ -4820,6 +4871,7 @@ pub fn with_jobs_and_procedures(
                 steps: Vec::new(),
                 scopes: Vec::new(),
                 gap: WriterGap::NoQueryText,
+                dynamic_unread: Vec::new(),
             });
         }
     }
@@ -4868,9 +4920,12 @@ pub fn with_jobs_and_procedures(
             ),
         ));
     }
-    let nothing = read
-        .iter()
-        .all(|r| r.steps.is_empty() && r.scopes.is_empty() && r.script.observed_writes.is_empty());
+    let nothing = read.iter().all(|r| {
+        r.steps.is_empty()
+            && r.scopes.is_empty()
+            && r.script.observed_writes.is_empty()
+            && r.dynamic_unread.is_empty()
+    });
     if nothing && diagnostics.is_empty() {
         return pipeline.clone();
     }
@@ -4927,6 +4982,15 @@ pub fn with_jobs_and_procedures(
                     .or_default()
                     .scopes
                     .push((index, scope.clone()));
+            }
+        }
+        // a table an EXECUTE IMMEDIATE writes through text that is not read: an untraced writer
+        for parts in &script.dynamic_unread {
+            if let Some(key) = place(parts, None) {
+                let entry = entries.entry(key).or_default();
+                if !entry.dynamic.contains(&index) {
+                    entry.dynamic.push(index);
+                }
             }
         }
         // a table the history says the job wrote that no statement read here writes
@@ -5052,6 +5116,23 @@ pub fn with_jobs_and_procedures(
         });
         let mut untraced: Vec<UntracedWriter> = Vec::new();
         let mut seen: HashSet<usize> = HashSet::new();
+        for index in &entry.dynamic {
+            if !seen.insert(*index) {
+                continue;
+            }
+            let r = &read[*index];
+            untraced.push(UntracedWriter {
+                job_id: r.script.job_id.clone(),
+                step: None,
+                statement_kind: Some("execute_immediate".into()),
+                runs: r.script.runs,
+                first_run: r.script.first_run.clone(),
+                last_run: r.script.last_run.clone(),
+                last_end_time: r.script.last_end_time.clone(),
+                reason: WriterGap::DynamicSql,
+                detail: "the job wrote this table through EXECUTE IMMEDIATE of SQL text that is known but was not read as the statement it runs (its USING values do not fit its parameters, it binds INTO, or it runs several statements)".into(),
+            });
+        }
         for index in &entry.observed {
             if !seen.insert(*index) {
                 continue;
@@ -5228,6 +5309,8 @@ pub fn with_jobs_and_procedures(
 /// One loaded script as [`with_jobs_and_procedures`] reads it.
 struct ReadScript<'s> {
     script: &'s JobScript,
+    /// Tables it writes through `EXECUTE IMMEDIATE` text that is not read (qualified).
+    dynamic_unread: Vec<Vec<String>>,
     /// Where the script ran among the loaded scripts.
     place: Place,
     steps: Vec<JobStep>,
@@ -5322,6 +5405,8 @@ struct WriterEntry {
     scopes: Vec<(usize, crate::writers::RowScope)>,
     /// Scripts the job history says wrote the table, though no statement read here does.
     observed: Vec<usize>,
+    /// Scripts that write the table through `EXECUTE IMMEDIATE` text that is not read.
+    dynamic: Vec<usize>,
 }
 
 impl WriterEntry {
@@ -5329,6 +5414,7 @@ impl WriterEntry {
         self.steps.extend(other.steps);
         self.scopes.extend(other.scopes);
         self.observed.extend(other.observed);
+        self.dynamic.extend(other.dynamic);
     }
 }
 
