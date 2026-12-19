@@ -37,6 +37,7 @@ pub struct MetricsArgs {
 }
 
 #[derive(Subcommand, Debug)]
+#[allow(clippy::large_enum_variant)]
 enum MetricsSub {
     /// The ranked consistency report of the metric clusters.
     ///
