@@ -44,6 +44,7 @@ fn prove(left: &str, right: &str, schema: Option<&str>, admit: &str) -> Value {
         contracts: None,
         schema: None,
         admission: AssumptionPolicy::parse(admit, None).unwrap(),
+        as_of: None,
         record: None,
     };
     parse(run_with_schema_text(&request, false, schema))
@@ -265,6 +266,7 @@ fn a_malformed_column_source_is_a_typed_error() {
             contracts: None,
             schema: None,
             admission: Default::default(),
+            as_of: None,
             record: None,
         },
         false,

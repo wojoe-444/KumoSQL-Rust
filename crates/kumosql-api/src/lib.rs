@@ -1460,6 +1460,9 @@ pub enum Request {
         /// Write a replayable proof record here (it holds both queries). Nothing is written when
         /// `None`.
         record: Option<PathBuf>,
+        /// `--as-of`: pin every table read of the assumption checks `FOR SYSTEM_TIME AS OF` one
+        /// timestamp (`auto`, `@as_of` or a timestamp), as `reconcile-sql` does.
+        as_of: Option<String>,
     },
     /// Re-check a proof record offline.
     Replay {
@@ -2113,6 +2116,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             record,
             admission,
+            as_of,
             ..
         } => Output::document(
             proofs::prove_recording_with_schema(
@@ -2123,6 +2127,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 schema,
                 record.as_deref(),
                 admission,
+                as_of.as_deref(),
             ),
             pretty,
         ),
