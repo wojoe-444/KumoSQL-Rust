@@ -121,6 +121,17 @@ def prove(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def semantic_parity(
+    legacy_sql: str,
+    replacement_sql: str | None = None,
+    columns: list[str] | None = None,
+    star: _Path | None = None,
+    workbook: _Path | None = None,
+    contracts: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    same_tie_breaking: bool = False,
+) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
 def query_containment(

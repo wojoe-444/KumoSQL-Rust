@@ -1,0 +1,377 @@
+//! API wrapper for `kumosql semantic-parity`: loads star specs, workbook column masks,
+//! schemas, and contracts locally, then delegates analysis to `kumosql_analysis::semantic_parity`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+
+use kumosql_analysis::semantic_parity::{
+    check_semantic_parity, ParityReport, ParityRequest, ParityStatus, ParityTarget, StarDimension,
+};
+use kumosql_assets::bi_workbook::refs::split_ref;
+use kumosql_assets::bi_workbook::{open_workbook, FieldView, WorkbookView};
+use kumosql_contracts::ProverBridge;
+use kumosql_facts::{AdmissionContext, SelectionPolicy};
+use kumosql_pipeline::SchemaFile;
+use kumosql_prover::{ProverSchema, TableSchema};
+use serde::Deserialize;
+
+use crate::{
+    display_name, proofs::load_contracts, require_file, CliError, Command, Envelope, ErrorKind,
+};
+
+/// Upper bound on star specification and JSON workbook files (8 MiB).
+pub const MAX_STAR_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StarSpec {
+    fact_name: String,
+    fact_sql: String,
+    #[serde(default)]
+    dimensions: Vec<StarDimension>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum JsonWorkbookColumns {
+    List(Vec<String>),
+    Object { columns: Vec<String> },
+}
+
+fn read_bounded_utf8(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
+    require_file(path, role)?;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
+        .map_err(|_| {
+            CliError::new(
+                ErrorKind::NotReadable,
+                format!("cannot read the {role} {} as UTF-8", display_name(path)),
+            )
+        })?;
+    if text.len() as u64 > limit {
+        return Err(CliError::new(
+            ErrorKind::BadInput,
+            format!("the {role} {} exceeds {limit} bytes", display_name(path)),
+        ));
+    }
+    Ok(text)
+}
+
+fn load_star(path: &Path) -> Result<ParityTarget, CliError> {
+    let text = read_bounded_utf8(path, "star specification file", MAX_STAR_BYTES)?;
+    let spec: StarSpec = serde_json::from_str(&text).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!(
+                "the star specification {} is not valid JSON with fact_name, fact_sql and dimensions",
+                display_name(path)
+            ),
+        )
+    })?;
+    if spec.fact_name.trim().is_empty() || spec.fact_sql.trim().is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadInput,
+            "the star specification requires nonempty fact_name and fact_sql",
+        ));
+    }
+    Ok(ParityTarget::Star {
+        fact_name: spec.fact_name,
+        fact_sql: spec.fact_sql,
+        dimensions: spec.dimensions,
+    })
+}
+
+/// Strip Tableau field brackets and derivation qualifiers (for example `[none:sales_region:nk]` -> `sales_region`).
+fn normalize_workbook_field(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let part = if let Some(parts) = split_ref(trimmed) {
+        parts.into_iter().last()?
+    } else {
+        trimmed.trim_matches(['[', ']']).to_string()
+    };
+    if part.starts_with("Calculation_")
+        || part.starts_with("Multiple Values")
+        || part == ":Measure Names"
+    {
+        return None;
+    }
+    // Tableau shelf/filter names often wrap the base field as `prefix:field_name:suffix`.
+    let segments: Vec<&str> = part.split(':').collect();
+    let base = if segments.len() == 3 && !segments[1].is_empty() {
+        segments[1]
+    } else {
+        part.as_str()
+    };
+    let clean = base.trim().to_lowercase();
+    (!clean.is_empty()).then_some(clean)
+}
+
+fn collect_tableau_columns(view: &WorkbookView) -> Vec<String> {
+    // Index datasource fields by `(datasource_key, internal_name)` and `(datasource_key, caption)`.
+    let mut by_ds_name: BTreeMap<(String, String), &FieldView> = BTreeMap::new();
+    let mut ds_fields: Vec<&FieldView> = Vec::new();
+    for ds in &view.datasources {
+        for field in &ds.fields {
+            ds_fields.push(field);
+            by_ds_name.insert((ds.caption.clone(), field.name.clone()), field);
+            by_ds_name.insert((ds.name.clone(), field.name.clone()), field);
+        }
+    }
+
+    let mut cols = BTreeSet::new();
+    let push_field_ref = |cols: &mut BTreeSet<String>, ds: &str, name: &str, caption: &str| {
+        if let Some(field) = by_ds_name.get(&(ds.to_string(), name.to_string())) {
+            if field.formula.is_some() {
+                // Calculated fields are expanded via `through_calculations`.
+                return;
+            }
+            if let Some(remote) = &field.remote {
+                if let Some(norm) = normalize_workbook_field(remote) {
+                    cols.insert(norm);
+                    return;
+                }
+            }
+        }
+        if let Some(norm) = normalize_workbook_field(name) {
+            cols.insert(norm);
+        } else if let Some(norm) = normalize_workbook_field(caption) {
+            cols.insert(norm);
+        }
+    };
+
+    for sheet in &view.worksheets {
+        for f in &sheet.fields {
+            push_field_ref(&mut cols, &f.datasource, &f.name, &f.caption);
+        }
+        for f in &sheet.through_calculations {
+            push_field_ref(&mut cols, &f.datasource, &f.name, &f.caption);
+        }
+        for filt in &sheet.filters {
+            push_field_ref(&mut cols, &filt.datasource, &filt.field, &filt.caption);
+        }
+    }
+    for ds in &view.datasources {
+        for filt in &ds.filters {
+            push_field_ref(&mut cols, &filt.datasource, &filt.field, &filt.caption);
+        }
+    }
+
+    // If no worksheets are present, fall back to non-calculated datasource columns.
+    if cols.is_empty() && view.worksheets.is_empty() {
+        for field in ds_fields {
+            if field.formula.is_some() {
+                continue;
+            }
+            let raw = field.remote.as_deref().unwrap_or(&field.name);
+            if let Some(norm) = normalize_workbook_field(raw) {
+                cols.insert(norm);
+            }
+        }
+    }
+
+    cols.into_iter().collect()
+}
+
+/// Extract referenced column names from a local BI workbook (`.twb`, `.twbx`) or a JSON
+/// column list (`["col_a", "col_b"]` or `{"columns": [...]}`).
+pub fn extract_workbook_columns(path: &Path) -> Result<Vec<String>, String> {
+    if !path.is_file() {
+        return Err(format!(
+            "the workbook file {} does not exist",
+            display_name(path)
+        ));
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match ext.as_str() {
+        "twb" | "twbx" => {
+            let book = open_workbook(path).map_err(|_| {
+                format!(
+                    "the workbook {} could not be read as a Tableau workbook",
+                    display_name(path)
+                )
+            })?;
+            Ok(collect_tableau_columns(&book.view()))
+        }
+        "json" => {
+            let text =
+                read_bounded_utf8(path, "workbook file", MAX_STAR_BYTES).map_err(|e| e.message)?;
+            let parsed: JsonWorkbookColumns = serde_json::from_str(&text).map_err(|_| {
+                format!(
+                    "the workbook {} is not valid JSON column list",
+                    display_name(path)
+                )
+            })?;
+            let list = match parsed {
+                JsonWorkbookColumns::List(v) => v,
+                JsonWorkbookColumns::Object { columns } => columns,
+            };
+            let cols: BTreeSet<String> = list
+                .into_iter()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            Ok(cols.into_iter().collect())
+        }
+        _ => Err(format!(
+            "unsupported workbook extension for {} (expected .twb, .twbx, or .json)",
+            display_name(path)
+        )),
+    }
+}
+
+fn build_prover_schema(
+    schema: Option<&SchemaFile>,
+    contracts: Option<&Path>,
+) -> Result<(Option<ProverSchema>, Vec<String>), CliError> {
+    let mut tables = ProverSchema::new();
+    if let Some(catalog) = schema {
+        for (name, fields) in &catalog.tables {
+            let types = fields.iter().filter_map(|f| {
+                let t = f.field_type.as_ref()?;
+                let t = if f.is_repeated() {
+                    format!("ARRAY<{t}>")
+                } else {
+                    t.clone()
+                };
+                Some((&f.name, t))
+            });
+            tables.add_table(
+                name,
+                TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
+            );
+        }
+    }
+    let mut contract_notes = Vec::new();
+    if let Some(contracts_path) = contracts {
+        let set = load_contracts(contracts_path)?;
+        let bridge = ProverBridge::from_contracts(
+            &set,
+            SelectionPolicy::contractual(),
+            &AdmissionContext::new(),
+        );
+        let applied = bridge.apply(&mut tables);
+        let notes = bridge.notes(&applied);
+        contract_notes = notes.assumptions;
+    }
+    Ok(((!tables.is_empty()).then_some(tables), contract_notes))
+}
+
+/// Check semantic information parity between a legacy SQL query and either a replacement query or
+/// a star specification file.
+#[allow(clippy::too_many_arguments)]
+pub fn semantic_parity(
+    legacy_sql: &str,
+    replacement_sql: Option<&str>,
+    columns: Option<&[String]>,
+    star: Option<&Path>,
+    workbook: Option<&Path>,
+    contracts: Option<&Path>,
+    schema: Option<&Path>,
+    same_tie_breaking: bool,
+) -> Result<Envelope<ParityReport>, CliError> {
+    let loaded = crate::load_schema(schema)?;
+    semantic_parity_with_schema(
+        legacy_sql,
+        replacement_sql,
+        columns,
+        star,
+        workbook,
+        contracts,
+        loaded.as_ref(),
+        same_tie_breaking,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn semantic_parity_with_schema(
+    legacy_sql: &str,
+    replacement_sql: Option<&str>,
+    columns: Option<&[String]>,
+    star: Option<&Path>,
+    workbook: Option<&Path>,
+    contracts: Option<&Path>,
+    schema: Option<&SchemaFile>,
+    same_tie_breaking: bool,
+) -> Result<Envelope<ParityReport>, CliError> {
+    let target = match (replacement_sql, star) {
+        (Some(sql), None) => ParityTarget::Single {
+            name: "replacement".into(),
+            sql: sql.to_string(),
+        },
+        (None, Some(path)) => load_star(path)?,
+        (Some(_), Some(_)) => {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "give either replacement SQL or --star, not both",
+            ));
+        }
+        (None, None) => {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "give either replacement SQL or --star",
+            ));
+        }
+    };
+
+    let column_mask = match (columns, workbook) {
+        (Some(_), Some(_)) => {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "give either --columns or --workbook, not both",
+            ));
+        }
+        (Some(cols), None) => {
+            let cleaned: Vec<String> = cols
+                .iter()
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if cleaned.is_empty() {
+                return Err(CliError::new(
+                    ErrorKind::BadArguments,
+                    "column mask must name at least one column",
+                ));
+            }
+            Some(cleaned)
+        }
+        (None, Some(path)) => {
+            let extracted = extract_workbook_columns(path)
+                .map_err(|msg| CliError::new(ErrorKind::BadInput, msg))?;
+            if extracted.is_empty() {
+                return Err(CliError::new(
+                    ErrorKind::BadInput,
+                    format!("no referenced columns were found in {}", display_name(path)),
+                ));
+            }
+            Some(extracted)
+        }
+        (None, None) => None,
+    };
+
+    let (prover_schema, contract_assumptions) = build_prover_schema(schema, contracts)?;
+    let mut report = check_semantic_parity(&ParityRequest {
+        legacy_sql: legacy_sql.to_string(),
+        target,
+        column_mask,
+        schema: prover_schema,
+        same_tie_breaking,
+    });
+    for note in contract_assumptions {
+        if !report.assumptions.contains(&note) {
+            report.assumptions.push(note);
+        }
+        if report.status == ParityStatus::Equivalent {
+            report.status = ParityStatus::ParityWithAssumptions;
+        }
+    }
+    Ok(Envelope::new(Command::SemanticParity, report))
+}
