@@ -33,6 +33,9 @@ pub mod malloy_input;
 use kumosql_analysis::malloy_serving::{
     check_serving_path_with_sql, ServingOptions, ServingReport,
 };
+use kumosql_analysis::untangle::{
+    diff_untangle, score_pipeline, UntangleConfig, UntangleDiff, UntangleReport, UsageTable,
+};
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
 use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
@@ -52,6 +55,11 @@ pub use business::{
     BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS, MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
 };
 mod containment_input;
+mod cube_plan;
+pub use cube_plan::{
+    cube_plan, cube_plan_json, parse_cube_plan_request, plan_cube_request, read_cube_plan_json,
+    CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES,
+};
 mod lineage;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
@@ -83,6 +91,7 @@ pub enum Command {
     Malloy,
     MalloyResolve,
     Transforms,
+    Untangle,
     Serve,
     Containment,
     ToSqlx,
@@ -100,16 +109,18 @@ pub enum Command {
     Facts,
     Checks,
     BusinessChecks,
+    CubePlan,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 22] = [
+    pub const ALL: [Command; 24] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
         Command::Transforms,
+        Command::Untangle,
         Command::Serve,
         Command::Containment,
         Command::ToSqlx,
@@ -127,6 +138,7 @@ impl Command {
         Command::Facts,
         Command::Checks,
         Command::BusinessChecks,
+        Command::CubePlan,
         Command::Error,
     ];
 
@@ -137,6 +149,7 @@ impl Command {
             Command::Malloy => "malloy",
             Command::MalloyResolve => "malloy-resolve",
             Command::Transforms => "transforms",
+            Command::Untangle => "untangle",
             Command::Serve => "serve",
             Command::Containment => "containment",
             Command::ToSqlx => "to-sqlx",
@@ -154,6 +167,7 @@ impl Command {
             Command::Facts => "facts",
             Command::Checks => "checks",
             Command::BusinessChecks => "business-checks",
+            Command::CubePlan => "cube-plan",
             Command::Error => "error",
         }
     }
@@ -170,6 +184,7 @@ impl Command {
             Command::Malloy => "kumosql/malloy/v1",
             Command::MalloyResolve => "kumosql/malloy-resolve/v1",
             Command::Transforms => "kumosql/transforms/v1",
+            Command::Untangle => "kumosql/untangle/v1",
             Command::Serve => "kumosql/serve/v1",
             Command::Containment => "kumosql/containment/v1",
             Command::ToSqlx => "kumosql/to-sqlx/v1",
@@ -187,6 +202,7 @@ impl Command {
             Command::Facts => "kumosql/facts/v1",
             Command::Checks => "kumosql/checks/v1",
             Command::BusinessChecks => "kumosql/business-checks/v1",
+            Command::CubePlan => "kumosql/cube-plan/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -198,6 +214,7 @@ impl Command {
             Command::Malloy => include_str!("../schemas/v1/malloy.schema.json"),
             Command::MalloyResolve => include_str!("../schemas/v1/malloy-resolve.schema.json"),
             Command::Transforms => include_str!("../schemas/v1/transforms.schema.json"),
+            Command::Untangle => include_str!("../schemas/v1/untangle.schema.json"),
             Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
             Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
             Command::ToSqlx => include_str!("../schemas/v1/to-sqlx.schema.json"),
@@ -217,6 +234,7 @@ impl Command {
             Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
             Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::BusinessChecks => include_str!("../schemas/v1/business-checks.schema.json"),
+            Command::CubePlan => include_str!("../schemas/v1/cube-plan.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -292,6 +310,20 @@ pub struct TransformsOutput {
     /// Files, folders and configs of the project that could not be read (as `kumosql actions`
     /// lists them in `unknown`).
     pub unread: Vec<ActionUnknown>,
+}
+
+/// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
+/// any unreadable files in each project folder.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UntangleOutput {
+    #[serde(flatten)]
+    pub report: UntangleReport,
+    pub compare_report: Option<UntangleReport>,
+    pub diff: Option<UntangleDiff>,
+    /// Files, folders and configs of `project_dir` that could not be read.
+    pub unread: Vec<ActionUnknown>,
+    /// Files, folders and configs of `--compare` that could not be read; empty without `--compare`.
+    pub compare_unread: Vec<ActionUnknown>,
 }
 
 /// `kumosql serve`: the serving report, and what the `--project` loader could not read.
@@ -495,7 +527,7 @@ pub fn read_schema_text(reader: impl std::io::Read) -> Result<String, CliError> 
     Ok(text)
 }
 
-/// Load one optional schema from a path or inline DDL, nested JSON or snapshot text.
+/// Load one optional schema from a path or inline DDL, JSON, YAML or column snapshot text.
 pub fn load_schema_input(
     path: Option<&Path>,
     text: Option<&str>,
@@ -514,7 +546,7 @@ pub fn load_schema_input(
         Ok(schema) if !schema.is_empty() => Ok(Some(schema)),
         _ => Err(CliError::new(
             ErrorKind::BadSchemaFile,
-            "expected a nonempty schema as CREATE TABLE DDL, nested JSON or a column snapshot",
+            "expected a nonempty schema as CREATE TABLE DDL, JSON/YAML table metadata, or a column snapshot",
         )),
     }
 }
@@ -631,6 +663,83 @@ fn transforms_with_schema(
             tables: report.tables,
             unknown: report.unknown,
             unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+/// `kumosql untangle <project-dir> [--compare <head-dir>] [--usage <file>]`: score pipeline
+/// complexity, duplication, pure reshape wrappers and DAG tangle, optionally comparing against a
+/// head snapshot and rolling up flat usage CSV/JSON.
+pub fn untangle(
+    project_dir: &Path,
+    compare_dir: Option<&Path>,
+    usage: Option<&Path>,
+    generated_tags: &[String],
+    generated_paths: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<UntangleOutput>, CliError> {
+    untangle_with_schema(
+        project_dir,
+        compare_dir,
+        usage,
+        generated_tags,
+        generated_paths,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+fn untangle_with_schema(
+    project_dir: &Path,
+    compare_dir: Option<&Path>,
+    usage: Option<&Path>,
+    generated_tags: &[String],
+    generated_paths: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<UntangleOutput>, CliError> {
+    let loaded_usage = match usage {
+        Some(path) => {
+            require_file(path, "usage file")?;
+            Some(UsageTable::load(path).map_err(|e| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    format!(
+                        "the usage file {} could not be read: {e}",
+                        display_name(path)
+                    ),
+                )
+            })?)
+        }
+        None => None,
+    };
+    let mut config = UntangleConfig::default();
+    config.generated_tags.extend(generated_tags.iter().cloned());
+    config
+        .generated_paths
+        .extend(generated_paths.iter().cloned());
+
+    let pipeline = load_project(project_dir, schema)?;
+    let report = score_pipeline(&pipeline, &config, loaded_usage.as_ref());
+    let unread = read_gaps(&pipeline);
+
+    let (compare_report, diff, compare_unread) = match compare_dir {
+        Some(head_dir) => {
+            let head_pipeline = load_project(head_dir, schema)?;
+            let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
+            let delta = diff_untangle(&report, &head_report);
+            let head_unread = read_gaps(&head_pipeline);
+            (Some(head_report), Some(delta), head_unread)
+        }
+        None => (None, None, Vec::new()),
+    };
+
+    Ok(Envelope::new(
+        Command::Untangle,
+        UntangleOutput {
+            report,
+            compare_report,
+            diff,
+            unread,
+            compare_unread,
         },
     ))
 }
@@ -858,6 +967,14 @@ pub enum Request {
         table: Option<String>,
         schema: Option<PathBuf>,
     },
+    Untangle {
+        project_dir: PathBuf,
+        compare_dir: Option<PathBuf>,
+        usage: Option<PathBuf>,
+        generated_tags: Vec<String>,
+        generated_paths: Vec<String>,
+        schema: Option<PathBuf>,
+    },
     Serve {
         run_file: PathBuf,
         target: String,
@@ -959,6 +1076,14 @@ pub enum Request {
     BusinessChecksJson {
         json: String,
     },
+    /// Plan shared intermediate cubes for a v1 cube-plan request file.
+    CubePlan {
+        request: PathBuf,
+    },
+    /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
+    CubePlanJson {
+        json: String,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1044,6 +1169,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Malloy { schema, .. }
         | Request::MalloyResolve { schema, .. }
         | Request::Transforms { schema, .. }
+        | Request::Untangle { schema, .. }
         | Request::Serve { schema, .. }
         | Request::Containment { schema, .. }
         | Request::ContainmentJson { schema, .. }
@@ -1072,6 +1198,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Assets { .. }
         | Request::BusinessChecks { .. }
         | Request::BusinessChecksJson { .. }
+        | Request::CubePlan { .. }
+        | Request::CubePlanJson { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
             if text.is_some() =>
@@ -1093,6 +1221,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Assets { .. }
         | Request::BusinessChecks { .. }
         | Request::BusinessChecksJson { .. }
+        | Request::CubePlan { .. }
+        | Request::CubePlanJson { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
         | Request::Schema { .. } => None,
@@ -1145,6 +1275,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             project_dir, table, ..
         } => Output::document(
             transforms_with_schema(project_dir, table.as_deref(), schema),
+            pretty,
+        ),
+        Request::Untangle {
+            project_dir,
+            compare_dir,
+            usage,
+            generated_tags,
+            generated_paths,
+            ..
+        } => Output::document(
+            untangle_with_schema(
+                project_dir,
+                compare_dir.as_deref(),
+                usage.as_deref(),
+                generated_tags,
+                generated_paths,
+                schema,
+            ),
             pretty,
         ),
         Request::Serve {
@@ -1247,6 +1395,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::BusinessChecksJson { json } => {
             Output::document(business_checks_json(json), pretty)
         }
+        Request::CubePlan { request } => Output::document(cube_plan(request), pretty),
+        Request::CubePlanJson { json } => Output::document(cube_plan_json(json), pretty),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

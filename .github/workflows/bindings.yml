@@ -1,0 +1,150 @@
+name: Bindings and consumers
+
+# The Arrow exchange, the native C clients, the Web SDK and the packaged Rust consumer, in one
+# workflow. On pull requests a scope job compares the merge commit with its base and runs only the
+# jobs whose paths changed; pushes to main and manual runs run every job. None of these is a
+# required check. The Python bindings keep their own workflow (wheels.yml) because its check is
+# required.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bindings-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      arrow: ${{ steps.scope.outputs.arrow }}
+      c: ${{ steps.scope.outputs.c }}
+      web: ${{ steps.scope.outputs.web }}
+      consumer: ${{ steps.scope.outputs.consumer }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: scope
+        shell: bash
+        run: |
+          # Run a job when its paths changed, and every job outside pull requests or on diff errors.
+          changed() {
+            [[ "$GITHUB_EVENT_NAME" != pull_request ]] && return 0
+            ! git diff --quiet HEAD^1 HEAD -- .github/workflows/bindings.yml "$@"
+          }
+          scope() { if changed "${@:2}"; then echo "$1=true"; else echo "$1=false"; fi >> "$GITHUB_OUTPUT"; }
+          scope arrow bindings/arrow crates/kumosql-eval crates/kumosql/Cargo.toml
+          scope c bindings/c crates/kumosql-protocol crates/kumosql-api
+          scope web bindings/web crates/kumosql-protocol crates/kumosql-sql
+          scope consumer crates examples/kumo-query Cargo.toml Cargo.lock scripts/test-packaged-rust.py
+          cat "$GITHUB_OUTPUT"
+
+  arrow:
+    name: arrow exchange
+    needs: scope
+    if: needs.scope.outputs.arrow == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --manifest-path bindings/arrow/Cargo.toml
+      - run: cargo run --locked --manifest-path bindings/arrow/Cargo.toml --example orders
+      - run: cargo clippy --locked --manifest-path bindings/arrow/Cargo.toml --all-targets -- -D warnings
+      - run: |
+          cargo tree -p kumosql --locked -e normal > tree.txt
+          if grep -E 'arrow(-[a-z]+)? v' tree.txt; then exit 1; fi
+
+  c:
+    name: native C clients
+    needs: scope
+    if: needs.scope.outputs.c == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    defaults:
+      run:
+        working-directory: bindings/c
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/c -> target
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo build --locked
+      - name: Validate ownership and client results
+        run: |
+          export LD_LIBRARY_PATH="$PWD/target/debug"
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/ownership.c -fsanitize=address -Ltarget/debug -lkumosql_c -o target/ownership
+          ASAN_OPTIONS=detect_leaks=1 ./target/ownership
+      - name: Build an external consumer from the C SDK archive
+        run: |
+          sdk="$(mktemp -d)"
+          mkdir -p "$sdk/include" "$sdk/lib"
+          cp include/kumosql.h "$sdk/include/"
+          cp target/debug/libkumosql_c.so "$sdk/lib/"
+          tar -C "$sdk" -czf target/kumosql-c.tar.gz include lib
+          client="$(mktemp -d)"
+          tar -C "$client" -xzf target/kumosql-c.tar.gz
+          cp examples/request.c "$client/"
+          hosts="$PWD/tests/hosts.py"
+          cd "$client"
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude request.c -Llib -lkumosql_c -o request
+          LD_LIBRARY_PATH="$PWD/lib" python3 -B "$hosts" "$PWD/lib/libkumosql_c.so" "$PWD/request"
+
+  web:
+    name: web SDK
+    needs: scope
+    if: needs.scope.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: bindings/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: bindings/web -> target
+      - run: cargo fmt --check
+      - run: cargo clippy --target wasm32-unknown-unknown --locked -- -D warnings
+      - run: npm run build
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund --package-lock=false playwright-core@1.56.1 typescript@5.9.3
+      - run: CHROME_PATH="$(command -v google-chrome)" npm test
+
+  consumer:
+    name: packaged Rust consumer
+    needs: scope
+    if: needs.scope.outputs.consumer == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fetch --locked
+      - run: python3 scripts/test-packaged-rust.py

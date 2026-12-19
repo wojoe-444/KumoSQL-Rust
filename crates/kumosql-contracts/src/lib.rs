@@ -1,6 +1,6 @@
 //! Standalone warehouse contracts and the bridge from admitted facts to the equivalence prover.
 //!
-//! * [`manifest`]: a versioned, framework-neutral JSON manifest (`kumosql/contracts/v1`) and a
+//! * [`manifest`]: a versioned, framework-neutral JSON or YAML manifest (`kumosql/contracts/v1`) and a
 //!   Rust builder path ([`Contract`], [`ContractSet`]) that load into the shared fact model of
 //!   `kumosql-facts` with origin, enforcement, expiry and observations. What a manifest says about
 //!   its own enforcement and passing checks stays a **claim** until the calling program
@@ -19,6 +19,7 @@
 pub mod attribution;
 pub mod authorization;
 pub mod bridge;
+pub mod join_shortcut;
 pub mod manifest;
 pub mod withdrawal;
 
@@ -29,6 +30,9 @@ pub use authorization::{
 pub use bridge::{
     AppliedFact, ApplyReport, CarriedFact, CarryReason, ContractNotes, ConvertedFact, ExcludedFact,
     ProverBridge, ProverFact, Support, UnresolvedFact,
+};
+pub use join_shortcut::{
+    prove_equivalent_with_bridge, AppliedShortcut, ShortcutProofResult, SkippedShortcut,
 };
 pub use manifest::{
     Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,

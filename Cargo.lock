@@ -1181,8 +1181,10 @@ version = "0.4.0"
 dependencies = [
  "kumosql-facts",
  "kumosql-prover",
+ "kumosql-sql",
  "serde",
  "serde_json",
+ "serde_yaml",
  "thiserror 2.0.21",
 ]
 

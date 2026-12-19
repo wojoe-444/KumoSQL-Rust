@@ -1,0 +1,108 @@
+# Cube planning
+
+`kumosql cube-plan` (and `kumosql.cube_plan` in Python, `kumosql_analysis::cube_plan` in Rust) plans shared intermediate cubes for a set of aggregate outputs over fact and dimension tables. Computed one by one, every output scans the fact table and repeats the same joins. The planner proposes intermediates at a finer common grain, proves which outputs can be rolled up from which cube, and picks the set with the lowest total cost under a simple cost model you can override.
+
+Everything runs locally and offline. Nothing is run against a warehouse: the document carries SQL sketches and says `"executed": false`. Refusal reasons and errors name tables, columns, measures, cube ids and field positions, never filter values. The SQL sketches do contain the request's filter literals.
+
+## Request
+
+```json
+{
+  "request": "kumosql/cube-plan-request/v1",
+  "tables": [
+    {"name": "sales", "rows": 1000000, "distinct": {"store_id": 500, "channel": 3}},
+    {"name": "stores", "rows": 500, "key": ["store_id"], "distinct": {"region": 5, "subregion": 25}}
+  ],
+  "outputs": [
+    {
+      "id": "net_sales_by_subregion",
+      "fact": "sales",
+      "joins": [{"dim": "stores", "on": [{"fact": "store_id", "dim": "store_id"}]}],
+      "group_by": ["stores.region", "stores.subregion"],
+      "measures": [{"name": "net_sales", "agg": "sum", "column": "sales.amount"}]
+    },
+    {
+      "id": "net_sales_by_region",
+      "fact": "sales",
+      "joins": [{"dim": "stores", "on": [{"fact": "store_id", "dim": "store_id"}]}],
+      "group_by": ["stores.region"],
+      "measures": [{"name": "net_sales", "agg": "sum", "column": "sales.amount"}]
+    }
+  ]
+}
+```
+
+A complete example is [`examples/cube-plan-request.json`](examples/cube-plan-request.json); the request schema is [`requests/cube-plan.schema.json`](../crates/kumosql-api/schemas/v1/requests/cube-plan.schema.json).
+
+- **`outputs`**, **`pinned`**, **`existing`**: cube specs. Each has an `id` (and optionally the `table` it is materialized as, default the id), one `fact` table, `joins` to dimensions, `group_by` columns, row `filters`, `measures` and an optional `rows` estimate. Columns are `TABLE.COLUMN`, the table being the fact table or a joined dimension.
+- **Joins**: `{"dim", "on": [{"fact", "dim"}], "kind": "inner" | "left", "every_row_matches"}`. `every_row_matches` declares that every fact row finds a dimension row.
+- **Filters**: `{"column", "op", "value", "selectivity"}` with `op` one of `=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not_in` (an array value), `is_null`, `is_not_null` (no value). Filters are compared literally: two filters are the same when column, operator and value are.
+- **Measures**: `{"name", "agg", "column", "filters"}` with `agg` one of `sum`, `count` (no column for `COUNT(*)`), `min`, `max`, `avg`, `count_distinct`. Measure `filters` act like `AGG(...) FILTER (WHERE ...)`.
+- **`pinned`** cubes are built whatever they cost; the rest of the plan is chosen around them and may read them. **`existing`** cubes are already materialized: free to read, never rebuilt.
+- **`tables`**: `rows`, `key` (columns unique together) and `distinct` counts per column, all optional.
+- **`cost`**: overrides of the cost model below.
+
+## Roll-up rules
+
+A target (an output, a pinned cube or a shared cube) is computed from a source cube when all of these hold; otherwise the plan lists the first rule that failed in `refusals`.
+
+1. Both read the same fact table.
+2. Every row filter of the source is also a row filter of the target. The target's other row filters must read columns in the source's grain (or of a dimension joined back).
+3. Every join of the source appears unchanged in the target, or keeps every fact row exactly once: a `left` join, or an `inner` join with `every_row_matches`, on the dimension's declared `key`.
+4. Every join of the target appears unchanged in the source, or the source keeps the fact-side join columns in its grain so the dimension can be joined back (a *late join*).
+5. Every group-by column of the target is in the source's grain or comes from a late join. With `NET_SALES` by `(region, subregion)` materialized, `NET_SALES` by `region` is `SUM(net_sales) ... GROUP BY region` over it.
+6. Every measure decomposes:
+   - `SUM`, `COUNT`, `MIN`, `MAX` from the same aggregate of the same column (`COUNT(*)` from `COUNT(*)`), re-aggregated (`COUNT` by `SUM`).
+   - `AVG` from a `SUM` and a `COUNT` of the same column: `SUM(s) / NULLIF(SUM(c), 0)`. `COUNT(*)` does not serve, since it counts `NULL`s.
+   - `COUNT DISTINCT` only when the counted column is in the source's grain (or joined back).
+   - A source measure whose measure filters are a subset of the target's is narrowed with `CASE WHEN`, which needs the remaining filter columns in the source's grain.
+   - `MIN` and `MAX` of a grain column read it directly.
+   - At exactly the same grain and row filters, a measure with the same definition (an `AVG`, a `COUNT DISTINCT`) is copied.
+
+Floating-point `SUM` and `AVG` re-aggregated in a different order can differ in the last digits.
+
+## Candidates and search
+
+Shared candidates are proposed per fact table: one cube serving every output (with dimensions joined inside, and a *narrow* variant keyed by the fact-side join columns with dimensions joined back later), one per group of outputs with the same row filters, one per pair of outputs (up to 24 per fact table), and every step of an agglomerative merge that joins the two clusters with the smallest merged cube. A merged cube keeps the row filters all its members share, groups by the union of what its members need (group-by columns, columns of the filters they do not share, counted distinct columns) and holds the union of decomposed measures (`AVG` as `SUM` and `COUNT`).
+
+Candidates no two cubes can be computed from are dropped. With at most 14 left, every subset is evaluated (`"search": "exhaustive"`); otherwise a deterministic greedy add, drop and swap search runs over the 64 with the most potential savings (`"search": "greedy"`). Given the chosen set, each cube's cheapest source is exact: cubes are built largest first, each from the base tables, an existing cube or a cube built before it. Outputs can be rolled up from other outputs. Shared cubes nothing reads are dropped.
+
+## Cost model
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `scan_row` | 1 | Cost of reading one row |
+| `join_row` | 1 | Cost per input row and per dimension row of one join |
+| `write_row` | 1 | Cost of writing one row of a pinned or shared cube |
+| `materialize_fixed` | 0 | Fixed cost of each pinned or shared cube |
+| `default_rows` | 1000000 | Rows of a table that declares none |
+| `default_distinct` | 100 | Distinct values of a column that declares none |
+| `default_selectivity` | 1 | Fraction of rows a filter keeps when it declares none |
+
+Building from a table or cube of `R` rows costs `scan_row * R`, plus `join_row * (R + D)` per join of a dimension with `D` rows. Pinned and shared cubes add `write_row * rows + materialize_fixed`. Outputs are written in every plan, so their write is not counted. A cube's rows are its `rows` when given; otherwise the fact rows times its filters' selectivities, capped by the product of its grain columns' distinct counts. Dimension columns determined by a joined key (in the grain) count once.
+
+`naive_cost` computes every output from its base tables. `planned_cost` includes pinned cubes, reported apart as `pinned_cost`; `savings` is the difference.
+
+## Output
+
+`kumosql/cube-plan/v1` ([schema](../crates/kumosql-api/schemas/v1/cube-plan.schema.json)):
+
+- `intermediates`: pinned and chosen shared cubes in build order, each with its spec (`group_by`, `joins`, `filters`, `measures`), `estimated_rows`, `source` (`base` or a cube id), `late_joins`, `cost`, build `sql` and what it `serves`.
+- `outputs`: in request order, each with `source`, `late_joins`, `cost`, `naive_cost`, `sql` and what it `serves`.
+- `existing`: each existing cube and what reads it.
+- `refusals`: for each output and pinned cube, every cube of the plan on the same fact table it could not be computed from, with the reason.
+
+Grain columns are named `<table>__<column>` in every cube and sketch; measures keep their names. Shared cubes are named `shared_1`, `shared_2`, ... and their measures after the aggregate and column (`sum_sales__amount`, with `_f1` for a measure filter set).
+
+## Rust
+
+```rust
+use kumosql_analysis::cube_plan::{check_rollup, plan_cubes, CubePlanRequest};
+
+let request: CubePlanRequest = serde_json::from_str(&text)?;
+let plan = plan_cubes(&request)?;
+// Or one proof: Ok(RollupProof { late_joins, sql }) or Err(reason).
+let proof = check_rollup(&request.outputs[1], &request.outputs[0], &request.tables);
+```
+
+`kumosql_api::cube_plan_json` returns the same document as the CLI.

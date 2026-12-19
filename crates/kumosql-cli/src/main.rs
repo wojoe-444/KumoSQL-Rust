@@ -53,12 +53,12 @@ struct Cli {
 /// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
-    /// Table schema file or - for stdin. Accepts CREATE TABLE DDL,
-    /// {"table": {"fields": [...]}} with nested records, or
-    /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array or JSON lines). Used by `malloy resolve`
-    /// (record paths), `transforms`, `change-report`, `mcp call` and `facts` (declared
-    /// tables), `serve` and `prove` (column types). Elsewhere it is read and checked but changes
-    /// nothing.
+    /// Table schema file or - for stdin. Accepts CREATE TABLE DDL, nested or wrapped JSON/YAML
+    /// ({"table": {"fields": [...]}} / {"tables": ...} / BigQuery tableReference metadata), or
+    /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array, JSON lines, or {"rows"|"columns": [...]}).
+    /// Used by `malloy resolve` (record paths), `transforms`, `change-report`, `mcp call` and
+    /// `facts` (declared tables), `serve` and `prove` (column types). Elsewhere it is read and
+    /// checked but changes nothing.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -93,6 +93,26 @@ enum Cmd {
         /// Only this table (its key, its name, or a unique trailing part).
         #[arg(long, value_name = "NAME")]
         table: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
+    Untangle {
+        /// The Dataform project folder (base snapshot when --compare is used).
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Head Dataform project folder to compare against PROJECT_DIR.
+        #[arg(long, value_name = "DIR")]
+        compare: Option<PathBuf>,
+        /// Usage CSV or JSON file for upstream rollup and orphan/report-chain scoring.
+        #[arg(long, value_name = "FILE")]
+        usage: Option<PathBuf>,
+        /// Treat models with this tag as generated (repeatable).
+        #[arg(long = "generated-tag", value_name = "TAG")]
+        generated_tags: Vec<String>,
+        /// Treat models under this path prefix as generated (repeatable).
+        #[arg(long = "generated-path", value_name = "PREFIX")]
+        generated_paths: Vec<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -167,7 +187,7 @@ enum Cmd {
     Prove {
         #[command(flatten)]
         pair: Pair,
-        /// Contract manifest or saved facts report to assume under the contractual policy.
+        /// Contract manifest (JSON or YAML) or saved facts report to assume under the contractual policy.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
         /// Local table schema with column names and types.
@@ -210,7 +230,7 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Generate violation SQL and Dataform assertion text from a manifest or facts report.
+    /// Generate violation SQL and Dataform assertion text from a JSON or YAML manifest or facts report.
     Checks {
         #[arg(value_name = "CONTRACTS")]
         contracts: PathBuf,
@@ -234,6 +254,16 @@ enum Cmd {
     /// Generate join match, disjoint key, period overlap and invoice reconciliation checks from
     /// one kumosql/business-checks-request/v1 file. Nothing is run.
     BusinessChecks {
+        /// The request JSON file, or - for stdin (up to 1 MiB).
+        #[arg(value_name = "REQUEST", default_value = "-")]
+        request: PathBuf,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
+    /// Plan shared intermediate cubes for aggregate outputs over fact and dimension tables from
+    /// one kumosql/cube-plan-request/v1 file: roll-up proofs, SQL sketches and costs. Nothing is
+    /// run.
+    CubePlan {
         /// The request JSON file, or - for stdin (up to 1 MiB).
         #[arg(value_name = "REQUEST", default_value = "-")]
         request: PathBuf,
@@ -334,6 +364,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
         | Cmd::Transforms { common, .. }
+        | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
@@ -376,6 +407,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::QueryContainment { .. }
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
+        | Cmd::CubePlan { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -473,6 +505,24 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             Request::Transforms {
                 project_dir,
                 table,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Untangle {
+            project_dir,
+            compare,
+            usage,
+            generated_tags,
+            generated_paths,
+            common,
+        } => (
+            Request::Untangle {
+                project_dir,
+                compare_dir: compare,
+                usage,
+                generated_tags,
+                generated_paths,
                 schema: common.schema,
             },
             common.pretty,
@@ -672,6 +722,16 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 }
             } else {
                 Request::BusinessChecks { request }
+            };
+            (request, output.pretty)
+        }
+        Cmd::CubePlan { request, output } => {
+            let request = if request.as_os_str() == "-" {
+                Request::CubePlanJson {
+                    json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
+                }
+            } else {
+                Request::CubePlan { request }
             };
             (request, output.pretty)
         }
