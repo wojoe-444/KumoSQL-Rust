@@ -1,0 +1,13 @@
+config {
+  type: "table",
+  schema: "core",
+  columns: {
+    signup_count: "Number of customers who signed up, by country"
+  }
+}
+
+SELECT
+  signup_country,
+  COUNT(*) AS signup_count
+FROM ${ref("customers")}
+GROUP BY signup_country

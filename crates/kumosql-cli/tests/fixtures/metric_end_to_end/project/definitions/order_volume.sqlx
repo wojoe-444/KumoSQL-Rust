@@ -1,0 +1,13 @@
+config {
+  type: "table",
+  schema: "core",
+  columns: {
+    order_count: "Number of orders placed, by region"
+  }
+}
+
+SELECT
+  region,
+  COUNT(*) AS order_count
+FROM ${ref("orders")}
+GROUP BY region

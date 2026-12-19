@@ -1,0 +1,12 @@
+config {
+  type: "table",
+  schema: "core",
+  assertions: {
+    uniqueKey: ["customer_id"]
+  }
+}
+
+SELECT
+  customer_id,
+  is_test
+FROM ${ref("customers")}
