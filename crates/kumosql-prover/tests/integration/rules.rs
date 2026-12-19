@@ -122,6 +122,65 @@ fn predicates_over_a_subquery_without_rows() {
 }
 
 #[test]
+fn an_order_by_aggregate_keeps_the_grand_total() {
+    // An aggregate in ORDER BY (or QUALIFY, or a named window) makes the select a grand total,
+    // like one in its select list: `SELECT 1 AS x FROM u ORDER BY COUNT(*)` returns one row
+    // whatever `u` holds, so neither the ORDER BY nor that row may go.
+    for (left, right) in [
+        (
+            "SELECT COUNT(*) AS c FROM (SELECT 1 AS x FROM u ORDER BY COUNT(*))",
+            "SELECT COUNT(*) AS c FROM u",
+        ),
+        (
+            "SELECT x FROM (SELECT 1 AS x FROM u ORDER BY COUNTIF(k > 0))",
+            "SELECT 1 AS x FROM u",
+        ),
+        // at the root, where the bag comparison drops an ORDER BY too
+        (
+            "SELECT 1 AS x FROM u ORDER BY COUNT(*)",
+            "SELECT 1 AS x FROM u",
+        ),
+        (
+            "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE FALSE ORDER BY COUNT(*))",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        (
+            "SELECT a FROM t WHERE a IN (SELECT 1 FROM u WHERE FALSE ORDER BY COUNT(*))",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        // in QUALIFY or a named window an aggregate makes the grand total as well
+        (
+            "SELECT a FROM t WHERE EXISTS \
+             (SELECT 1 FROM u WHERE FALSE QUALIFY MAX(COUNT(*)) OVER () >= 0)",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        (
+            "SELECT a FROM t WHERE a IN \
+             (SELECT 1 FROM u WHERE FALSE QUALIFY MAX(COUNT(*)) OVER () >= 0)",
+            "SELECT a FROM t WHERE FALSE",
+        ),
+        // the canonicalizer refuses named windows today; select_empty would not read this as
+        // empty if it got here
+        (
+            "SELECT a FROM t WHERE a NOT IN (SELECT RANK() OVER w FROM u WHERE FALSE \
+             WINDOW w AS (ORDER BY COUNT(*)))",
+            "SELECT a FROM t",
+        ),
+    ] {
+        assert!(!proves(left, right), "{left}");
+    }
+    // an ORDER BY that does not aggregate still goes
+    assert!(proves(
+        "SELECT COUNT(*) AS c FROM (SELECT k AS x FROM u ORDER BY k)",
+        "SELECT COUNT(*) AS c FROM u"
+    ));
+    assert!(proves(
+        "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE FALSE ORDER BY k)",
+        "SELECT a FROM t WHERE FALSE"
+    ));
+}
+
+#[test]
 fn aggregates_over_no_rows_return_one_row() {
     assert!(proves(
         "SELECT COUNT(*), SUM(k) FROM u WHERE FALSE",
@@ -407,6 +466,51 @@ fn a_parenthesised_left_set_operand_is_flat() {
     assert!(!proves(
         "SELECT k FROM u EXCEPT DISTINCT (SELECT k FROM w EXCEPT DISTINCT SELECT v FROM u)",
         "SELECT k FROM u EXCEPT DISTINCT SELECT k FROM w EXCEPT DISTINCT SELECT v FROM u"
+    ));
+}
+
+#[test]
+fn an_intersect_is_not_regrouped_across_branch_types() {
+    // `t.a` is INT64 and `t.f` FLOAT64. A nested INTERSECT compares in its own supertype: INT64
+    // 2^53 + 1 and 2^53 differ there, so the left query returns no row, while the right one
+    // compares both as the FLOAT64 2^53 and returns it.
+    for quantifier in ["DISTINCT", "ALL"] {
+        let left = format!(
+            "SELECT f AS x FROM t INTERSECT {quantifier} \
+             (SELECT a AS x FROM t INTERSECT {quantifier} SELECT k AS x FROM u)"
+        );
+        let right = format!(
+            "(SELECT f AS x FROM t INTERSECT {quantifier} SELECT a AS x FROM t) \
+             INTERSECT {quantifier} SELECT k AS x FROM u"
+        );
+        let reordered = format!(
+            "SELECT a AS x FROM t INTERSECT {quantifier} SELECT k AS x FROM u \
+             INTERSECT {quantifier} SELECT f AS x FROM t"
+        );
+        assert!(!proves(&left, &right), "{left}");
+        assert!(!proves(&right, &reordered), "{right}");
+    }
+    let closed = "SELECT 9007199254740992.0 AS x INTERSECT DISTINCT \
+                  (SELECT 9007199254740993 AS x INTERSECT DISTINCT SELECT 9007199254740992 AS x)";
+    assert!(!proves(
+        closed,
+        "(SELECT 9007199254740992.0 AS x INTERSECT DISTINCT SELECT 9007199254740993 AS x) \
+         INTERSECT DISTINCT SELECT 9007199254740992 AS x"
+    ));
+    // the same grouping with its operands swapped
+    assert!(proves(
+        closed,
+        "SELECT 9007199254740993 AS x INTERSECT DISTINCT SELECT 9007199254740992 AS x \
+         INTERSECT DISTINCT SELECT 9007199254740992.0 AS x"
+    ));
+    // the two operands of one INTERSECT still commute, and UNION still regroups
+    assert!(proves(
+        "SELECT f AS x FROM t INTERSECT DISTINCT (SELECT a AS x FROM t INTERSECT DISTINCT SELECT k AS x FROM u)",
+        "(SELECT k AS x FROM u INTERSECT DISTINCT SELECT a AS x FROM t) INTERSECT DISTINCT SELECT f AS x FROM t"
+    ));
+    assert!(proves(
+        "SELECT f AS x FROM t UNION DISTINCT (SELECT a AS x FROM t UNION ALL SELECT k AS x FROM u)",
+        "SELECT k AS x FROM u UNION DISTINCT SELECT a AS x FROM t UNION DISTINCT SELECT f AS x FROM t"
     ));
 }
 
