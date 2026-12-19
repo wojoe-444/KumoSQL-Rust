@@ -528,6 +528,8 @@ fn reduce(
             max_seconds,
             timeout_seconds,
             work_budget: None,
+            max_attempts: None,
+            resume: None,
             proof_cache: None,
             include_generated,
             keep_args: kumosql_api::ReduceKeepArgs {

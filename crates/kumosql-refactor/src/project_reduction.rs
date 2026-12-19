@@ -39,6 +39,7 @@ use serde_json::{json, Map, Value};
 
 mod assertions;
 pub mod keep_set;
+pub mod resume;
 
 pub use assertions::AssertionMode;
 
@@ -160,6 +161,11 @@ pub struct ProjectReduction {
     pub generated: Vec<Value>,
     /// The keep-set, refusals and grouped deletions (see [`keep_set`]); `Null` until planned.
     pub keep_report: Value,
+    /// [`ReduceOptions::max_attempts`], when one was given.
+    pub max_attempts: Option<u64>,
+    /// With [`ReduceOptions::resume`]: `{resumed, complete}` (whether an earlier state was
+    /// continued, and whether the search ended on its own rather than at a limit).
+    pub resume: Option<Value>,
 }
 
 impl ProjectReduction {
@@ -263,8 +269,13 @@ impl ProjectReduction {
                     "proved" => "proven_with_assumptions",
                     _ => "unknown",
                 };
-                out.push(json!({"model": model, "role": role, "label": label,
-                                "reason": proof["reason"].as_str().unwrap_or(""), "assumptions": assumptions}));
+                let mut check = json!({"model": model, "role": role, "label": label,
+                                "reason": proof["reason"].as_str().unwrap_or(""), "assumptions": assumptions});
+                if let Some(method) = proof.get("proof") {
+                    check["proof"] = method.clone();
+                    check["chain"] = proof["chain"].clone();
+                }
+                out.push(check);
             }
         }
         out
@@ -329,6 +340,12 @@ impl ProjectReduction {
         }
         if self.timed_out {
             out["timed_out"] = json!(true);
+        }
+        if let Some(limit) = self.max_attempts {
+            out["attempt_budget"] = json!(limit);
+        }
+        if let Some(resume) = &self.resume {
+            out["resume"] = resume.clone();
         }
         if let Some(budget) = self.work_budget {
             out["work_budget"] = json!(budget);
@@ -1549,6 +1566,16 @@ pub struct ReduceOptions {
     /// `max_seconds` the search does not reach, equal inputs give equal output: the same moves,
     /// the same patch. The final proof of the patch is not budgeted. `None` is no limit.
     pub work_budget: Option<u64>,
+    /// A deterministic limit on the rewrite search counted in prover checks (candidate moves
+    /// checked), over the whole search including any run it resumes (see
+    /// [`crate::table_minimizer::MinimizeOptions::max_attempts`]). Unlike `work_budget` it
+    /// makes resuming exact: a run stopped at `n` checks and resumed with a limit of `m` gives the
+    /// patch of one run with a limit of `m`.
+    pub max_attempts: Option<u64>,
+    /// A state file (see [`resume`]): when it exists the search continues from it, and the state
+    /// the search ends in is written back to it. **A local side effect**: it creates or replaces
+    /// this one file, and the file holds the SQL the search had reached. `None` writes nothing.
+    pub resume: Option<std::path::PathBuf>,
     /// Remember proofs across runs (see [`kumosql_prover::ProofCache`]).
     pub proof_cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
     /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
@@ -1590,6 +1617,8 @@ impl Default for ReduceOptions {
             source_columns: Map::new(),
             max_seconds: 300.0,
             work_budget: None,
+            max_attempts: None,
+            resume: None,
             proof_cache: None,
             timeout: None,
             progress: None,
@@ -1730,6 +1759,11 @@ fn run_reduction(
     }
     let mut notes = Vec::new();
     let mut minimized: Option<TableMinimization> = None;
+    let saved = match &options.resume {
+        Some(path) if options.rewrite => resume::load(path)?,
+        _ => None,
+    };
+    let resumed = saved.is_some();
     if options.rewrite {
         let minimize = MinimizeOptions {
             sources: plan.sources.clone(),
@@ -1741,6 +1775,8 @@ fn run_reduction(
             timeout: options.timeout,
             max_seconds: Some((options.max_seconds - started.elapsed().as_secs_f64()).max(1.0)),
             work_budget: options.work_budget,
+            max_attempts: options.max_attempts,
+            resume: saved,
             proof_cache: options.proof_cache.clone(),
             progress: options.progress.clone(),
             admission: plan.admission,
@@ -1750,6 +1786,9 @@ fn run_reduction(
             Ok(m) => minimized = Some(m),
             Err(error) => notes.push(format!("queries were not rewritten: {error}")),
         }
+    }
+    if let (Some(path), Some(m)) = (&options.resume, &minimized) {
+        resume::save(path, &m.search)?;
     }
     let (mut result, final_sql, added) = build_with_state(
         project,
@@ -1818,6 +1857,12 @@ fn run_reduction(
         ));
     }
     result.work_budget = options.work_budget;
+    result.max_attempts = options.max_attempts;
+    result.resume = options
+        .resume
+        .as_ref()
+        .zip(minimized.as_ref())
+        .map(|(_, m)| json!({"resumed": resumed, "complete": m.search.complete()}));
     result.work_units = minimized.as_ref().map_or(0, |m| m.work_units);
     result.proof_cache = options
         .proof_cache
