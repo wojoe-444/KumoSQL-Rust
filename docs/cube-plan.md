@@ -83,6 +83,8 @@ Building from a table or cube of `R` rows costs `scan_row * R`, plus `join_row *
 
 `naive_cost` computes every output from its base tables. `planned_cost` includes pinned cubes, reported apart as `pinned_cost`; `savings` is the difference.
 
+**Rows and bytes from statistics.** With `--stats` (a `bq show --format=json`, `INFORMATION_SCHEMA` or key-profile export), a table that declares no `rows` takes its row count from the export and a column with no declared `distinct` takes its `APPROX_COUNT_DISTINCT` profile; a declared figure is never overwritten, and `stats_applied` lists what was filled in. The abstract costs above are unchanged. The same flags add `cost_estimate`: bytes, slot time and money of the plan against the naive plan, each with its source or the input it lacks, with literal date filters on a fact table pruned against partition-level statistics. See [cost estimates](cost-estimates.md).
+
 ## Output
 
 `kumosql/cube-plan/v1` ([schema](../crates/kumosql-api/schemas/v1/cube-plan.schema.json)):
@@ -90,6 +92,7 @@ Building from a table or cube of `R` rows costs `scan_row * R`, plus `join_row *
 - `intermediates`: pinned and chosen shared cubes in build order, each with its spec (`group_by`, `joins`, `filters`, `measures`), `estimated_rows`, `source` (`base` or a cube id), `late_joins`, `cost`, build `sql` and what it `serves`.
 - `outputs`: in request order, each with `source`, `late_joins`, `cost`, `naive_cost`, `sql` and what it `serves`.
 - `existing`: each existing cube and what reads it.
+- `stats_applied` and `cost_estimate`: present only with cost inputs (see above).
 - `refusals`: for each output and pinned cube, every cube of the plan on the same fact table it could not be computed from, with the reason.
 
 Grain columns are named `<table>__<column>` in every cube and sketch; measures keep their names. Shared cubes are named `shared_1`, `shared_2`, ... and their measures after the aggregate and column (`sum_sales__amount`, with `_f1` for a measure filter set).
