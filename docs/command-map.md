@@ -83,9 +83,12 @@ schema` name is the first column.
 | `reduce` | `kumosql reduce` | `kumosql_api::reduce` | `kumosql_refactor::project_reduction` | `kumosql/reduce/v1` |
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
+| `metric-candidates` | `kumosql metric-candidates` | `kumosql_api::metric_candidates` | `kumosql_analysis::metrics` | `kumosql/metric-candidates/v1` |
+| `metric-proof` | `kumosql metric-proof` | `kumosql_api::metric_proof` | `kumosql_refactor::metric_proof` | `kumosql/metric-proof/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
+| `assertions` | `kumosql assertions` | `kumosql_api::assertions` | `kumosql_analysis::assertion_audit` | `kumosql/assertions/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
@@ -106,6 +109,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `malloy-text` | Malloy source text passed inline or on stdin |
 | `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry `column_source` (`declared`, `snapshot`, `inferred_from_usage`) |
 | `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
+| `documented-keys` | Markdown files with YAML front matter, or YAML files, holding a keys mapping of table names to key columns, or a folder of them |
 | `proof-record` | A kumosql/proof-record/v1 file written by prove --record |
 | `request-json` | One versioned kumosql/<command>-request/v1 JSON document |
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
@@ -133,6 +137,7 @@ means adding a command or writing down why not.
 
 | Module | Command | Exception |
 | --- | --- | --- |
+| `kumosql_analysis::assertion_audit` | `assertions` | |
 | `kumosql_analysis::assertion_facts` | `facts` | |
 | `kumosql_analysis::audit_columns` | | Library-only: proposes load-timestamp columns from comparison results a caller produced; no local input format is defined. |
 | `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
@@ -151,7 +156,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::known_differences` | `semantic-parity`, `reconcile-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
-| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff` | |
+| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff`, `metric-candidates` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
 | `kumosql_analysis::reconcile_rules` | | Support module: named known-difference predicates for a reconciliation (the predicate checker `known_differences` entries reuse); not a flag of `reconcile-sql`, whose file is `--known-differences`. |
@@ -176,6 +181,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
 | `kumosql_pipeline::column_docs` | `column-docs` | |
 | `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
+| `kumosql_pipeline::conventions` | `shared-models` | |
 | `kumosql_pipeline::coverage` | `coverage` | |
 | `kumosql_pipeline::cycles` | `pipeline-graph` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
@@ -237,6 +243,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::incremental_fit` | `advisor` | |
 | `kumosql_refactor::live_insights` | | Application view over a loaded project and its job history; the analyses under it have commands (`change-report`, `repeated-work`, `advisor`). |
 | `kumosql_refactor::materialization` | `advisor` | |
+| `kumosql_refactor::metric_proof` | `metric-proof` | |
 | `kumosql_refactor::minimizer_identity` | `minimize` | |
 | `kumosql_refactor::observed_usage` | | Support module: usage facts for application views. |
 | `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |
@@ -251,6 +258,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::savings` | | Ledger of accepted changes kept by an application. |
 | `kumosql_refactor::scope_queries` | | Application state: scope conditions. |
 | `kumosql_refactor::scopes` | | Application state: saved scopes. |
+| `kumosql_refactor::shared_model_advice` | `shared-models` | |
 | `kumosql_refactor::shared_models` | `shared-models` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
 | `kumosql_refactor::table_minimizer` | `minimize` | |

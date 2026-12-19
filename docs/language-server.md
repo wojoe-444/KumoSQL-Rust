@@ -2,7 +2,7 @@
 
 The language server is an optional feature of the CLI and is not in the default
 install. With Rust 1.90 or newer, install it from crates.io with
-`cargo install kumosql-cli --version '=0.4.1' --locked --features lsp`, or build
+`cargo install kumosql-cli --version '=0.4.2' --locked --features lsp`, or build
 it from a checkout as below. The smoke test uses Python 3.10+
 and the actual executable. On Windows append `.exe` to the executable path.
 

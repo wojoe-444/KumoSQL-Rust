@@ -477,13 +477,13 @@ impl Statistics {
         let bytes = self
             .to_gzip()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        std::fs::write(path, bytes)
+        kumosql_core::fs_paths::write(path, bytes)
     }
 
     /// Read statistics saved by [`Statistics::save`], by the Python implementation or by an
     /// earlier Rust version.
     pub fn load(path: &std::path::Path) -> Result<Statistics, String> {
-        Statistics::from_bytes(&std::fs::read(path).map_err(|e| e.to_string())?)
+        Statistics::from_bytes(&kumosql_core::fs_paths::read(path).map_err(|e| e.to_string())?)
     }
 }
 

@@ -1,0 +1,56 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- A synthetic workbook written by hand for KumoSQL's tests; it copies no real workbook. -->
+<workbook original-version='18.1' source-build='2023.4.0 (20234.23.1108.1453)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <datasources>
+    <datasource caption='Orders' inline='true' name='federated.orders2' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='bigquery' name='bigquery.conn1'>
+            <connection CATALOG='proj' EXECCATALOG='proj' class='bigquery' connection-dialect='google-sql' project='proj' schema='raw' />
+          </named-connection>
+        </named-connections>
+        <relation connection='bigquery.conn1' name='orders' table='[proj.raw].[orders]' type='table' />
+        <cols>
+          <map key='[customer_id]' value='[orders].[customer_id]' />
+          <map key='[gross_amount]' value='[orders].[gross_amount]' />
+          <map key='[order_date]' value='[orders].[order_date]' />
+          <map key='[order_id]' value='[orders].[order_id]' />
+          <map key='[refund_amount]' value='[orders].[refund_amount]' />
+          <map key='[status]' value='[orders].[status]' />
+        </cols>
+      </connection>
+      <aliases enabled='yes' />
+      <column datatype='string' name='[customer_id]' role='dimension' type='nominal' />
+      <column datatype='real' name='[gross_amount]' role='measure' type='quantitative' />
+      <column datatype='date' name='[order_date]' role='dimension' type='ordinal' />
+      <column datatype='string' name='[order_id]' role='dimension' type='nominal' />
+      <column datatype='real' name='[refund_amount]' role='measure' type='quantitative' />
+      <column datatype='string' name='[status]' role='dimension' type='nominal' />
+      <column caption='Active Customers' datatype='real' name='[Calc_Active]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='COUNTD([customer_id])' />
+      </column>
+
+    </datasource>
+  </datasources>
+  <worksheets>
+    <worksheet name='Customers'>
+      <table>
+        <view>
+          <datasources>
+            <datasource caption='Orders' name='federated.orders2' />
+          </datasources>
+          <datasource-dependencies datasource='federated.orders2'>
+            <column caption='X' datatype='real' name='[Calc_Active]' role='measure' type='quantitative'>
+              <calculation class='tableau' formula='1' />
+            </column>
+            <column-instance column='[Calc_Active]' derivation='User' name='[usr:Calc_Active:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+        </view>
+        <panes><pane><view><breakdown value='auto' /></view><mark class='Bar' /></pane></panes>
+        <rows>[federated.orders2].[usr:Calc_Active:qk]</rows>
+        <cols></cols>
+      </table>
+    </worksheet>
+  </worksheets>
+</workbook>

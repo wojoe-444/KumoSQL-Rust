@@ -1,0 +1,1089 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/metric-candidates.schema.json",
+  "title": "kumosql metric-candidates",
+  "description": "Clusters of output columns that are probably trying to be the same metric, found from names, descriptions, metric definitions and readers. A candidate is not a claim of equal values or equal definitions. Each pair lists the contribution and the evidence of every signal. Pass-through copies are not compared; they are listed with their origin.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "settings", "clusters", "weak_pairs", "excluded_passthroughs", "stats", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/metric-candidates/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "settings": {
+      "description": "What the run used after flags, the config file's metrics section and the defaults were combined.",
+      "type": "object",
+      "required": ["candidate_threshold", "split_threshold", "abbreviations", "selection", "compare_within_model"],
+      "additionalProperties": false,
+      "properties": {
+        "candidate_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "split_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "abbreviations": { "description": "Added to the built-in list.", "type": "object", "additionalProperties": { "type": "string" } },
+        "selection": {
+          "type": "object",
+          "required": ["models", "tags", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "models": { "$ref": "#/$defs/strings" },
+            "tags": { "$ref": "#/$defs/strings" },
+            "folders": { "$ref": "#/$defs/strings" }
+          }
+        },
+        "compare_within_model": { "type": "boolean" }
+      }
+    },
+    "clusters": {
+      "description": "Meaning-backed clusters first, then name-only ones; each group by score, best first, then id.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/cluster" }
+    },
+    "weak_pairs": {
+      "description": "Candidate pairs in no cluster: they only hang together through weak links.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/pair" }
+    },
+    "excluded_passthroughs": { "type": "array", "items": { "$ref": "#/$defs/excluded" } },
+    "assets": {
+      "description": "The workbook files read from --assets, sorted by path. Absent without --assets.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/bi_asset"
+      }
+    },
+    "bi_fields": {
+      "description": "Every calculated field read from the workbooks, with its metric definition; sorted by id.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/bi_field"
+      }
+    },
+    "unparsed": {
+      "description": "Calculated fields that could not be read completely, each with the reason. Never dropped: they are also in bi_fields.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unparsed_field"
+      }
+    },
+    "differences": {
+      "description": "The differences of every cluster pair that has a workbook field in it.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/bi_pair_diff"
+      }
+    },
+    "stats": { "$ref": "#/$defs/stats" },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unit": { "type": "number", "minimum": 0, "maximum": 1 },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "label": { "enum": ["meaning_backed", "name_only"] },
+    "metric_id": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "model", "column"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "column" },
+            "model": { "type": "string" },
+            "column": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "asset", "container", "field"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "external" },
+            "asset": { "type": "string" },
+            "container": { "type": "string" },
+            "field": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "cluster": {
+      "type": "object",
+      "required": ["id", "members", "pairs", "label", "score", "oversized"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^mc-[0-9a-f]{12}$" },
+        "members": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/metric_id" } },
+        "pairs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/pair" } },
+        "label": { "$ref": "#/$defs/label" },
+        "score": { "type": "number", "minimum": 0 },
+        "oversized": { "type": "boolean" }
+      }
+    },
+    "pair": {
+      "type": "object",
+      "required": ["a", "b", "score", "label", "signals"],
+      "additionalProperties": false,
+      "properties": {
+        "a": { "$ref": "#/$defs/metric_id" },
+        "b": { "$ref": "#/$defs/metric_id" },
+        "score": { "type": "number", "minimum": 0 },
+        "label": { "$ref": "#/$defs/label" },
+        "signals": {
+          "type": "object",
+          "required": ["name", "description", "meaning", "consumers"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "$ref": "#/$defs/name_signal" },
+            "description": { "$ref": "#/$defs/description_signal" },
+            "meaning": { "$ref": "#/$defs/meaning_signal" },
+            "consumers": { "$ref": "#/$defs/consumer_signal" }
+          }
+        }
+      }
+    },
+    "name_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["words_a", "words_b", "matched", "shared_unit_family", "kind_conflict"],
+          "additionalProperties": false,
+          "properties": {
+            "words_a": { "$ref": "#/$defs/strings" },
+            "words_b": { "$ref": "#/$defs/strings" },
+            "matched": { "$ref": "#/$defs/strings" },
+            "shared_unit_family": { "type": "boolean" },
+            "kind_conflict": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "description_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["available", "matched"],
+          "additionalProperties": false,
+          "properties": {
+            "available": { "type": "boolean" },
+            "matched": { "$ref": "#/$defs/strings" }
+          }
+        }
+      }
+    },
+    "meaning_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["shared_source_columns", "shared_source_tables", "aggregate_family_a", "aggregate_family_b", "same_aggregate_family", "shared_numerator_sources", "shared_denominator_sources"],
+          "additionalProperties": false,
+          "properties": {
+            "shared_source_columns": { "$ref": "#/$defs/strings" },
+            "shared_source_tables": { "$ref": "#/$defs/strings" },
+            "aggregate_family_a": { "type": ["string", "null"] },
+            "aggregate_family_b": { "type": ["string", "null"] },
+            "same_aggregate_family": { "type": "boolean" },
+            "shared_numerator_sources": { "$ref": "#/$defs/strings" },
+            "shared_denominator_sources": { "$ref": "#/$defs/strings" }
+          }
+        }
+      }
+    },
+    "consumer_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["shared", "consumers_a", "consumers_b"],
+          "additionalProperties": false,
+          "properties": {
+            "shared": { "$ref": "#/$defs/strings" },
+            "consumers_a": { "type": "integer", "minimum": 0 },
+            "consumers_b": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "excluded": {
+      "type": "object",
+      "required": ["id", "origin", "origin_compared"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/metric_id" },
+        "origin": { "$ref": "#/$defs/metric_id" },
+        "origin_compared": { "type": "boolean" }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "required": ["inputs", "not_metrics", "compared_metrics", "compared_pairs", "blocks", "oversized_blocks", "candidate_pairs"],
+      "additionalProperties": false,
+      "properties": {
+        "inputs": { "type": "integer", "minimum": 0 },
+        "not_metrics": { "type": "integer", "minimum": 0 },
+        "compared_metrics": { "type": "integer", "minimum": 0 },
+        "compared_pairs": { "type": "integer", "minimum": 0 },
+        "blocks": { "type": "integer", "minimum": 0 },
+        "oversized_blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "size"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "type": "string" },
+              "size": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "candidate_pairs": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "location": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "file",
+        "line"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "column_ref": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "model",
+        "column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        }
+      }
+    },
+    "aggregate": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "function",
+        "distinct"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "function": {
+          "oneOf": [
+            {
+              "enum": [
+                "sum",
+                "count",
+                "avg",
+                "min",
+                "max",
+                "any_value",
+                "approx_count_distinct",
+                "approx_quantiles"
+              ]
+            },
+            {
+              "type": "object",
+              "required": [
+                "other"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "other": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        },
+        "distinct": {
+          "type": "boolean"
+        }
+      }
+    },
+    "measure": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "expression",
+        "sources",
+        "location"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "expression": {
+          "type": "string"
+        },
+        "sources": {
+          "$ref": "#/$defs/strings"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        }
+      }
+    },
+    "predicate": {
+      "type": "object",
+      "required": [
+        "predicate",
+        "origin",
+        "origin_model",
+        "location"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "predicate": {
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "where",
+            "join_on",
+            "inner_join",
+            "qualify",
+            "having",
+            "aggregate",
+            "data_source_filter"
+          ]
+        },
+        "origin_model": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        }
+      }
+    },
+    "conditional": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/predicate"
+        }
+      ]
+    },
+    "predicates": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/predicate"
+      }
+    },
+    "ratio": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "numerator",
+        "denominator",
+        "zero_denominator"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "numerator": {
+          "$ref": "#/$defs/definition"
+        },
+        "denominator": {
+          "$ref": "#/$defs/definition"
+        },
+        "zero_denominator": {
+          "enum": [
+            "error",
+            "null",
+            "zero",
+            "ieee_special",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "scale": {
+      "type": "object",
+      "required": [
+        "multiplier",
+        "offset",
+        "rounding"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "multiplier": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(/[0-9]+)?$"
+        },
+        "offset": {
+          "type": "string",
+          "pattern": "^-?[0-9]+(/[0-9]+)?$"
+        },
+        "rounding": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "function",
+            "digits"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "function": {
+              "enum": [
+                "round",
+                "trunc",
+                "ceil",
+                "floor"
+              ]
+            },
+            "digits": {
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "grain": {
+      "oneOf": [
+        {
+          "const": "table"
+        },
+        {
+          "type": "object",
+          "required": [
+            "keys"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "keys": {
+              "$ref": "#/$defs/strings"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "unknown"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "unknown": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "fanout_risk": {
+      "type": "object",
+      "required": [
+        "join",
+        "keys",
+        "origin_model",
+        "reason",
+        "location"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "join": {
+          "type": "string"
+        },
+        "keys": {
+          "$ref": "#/$defs/strings"
+        },
+        "origin_model": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        }
+      }
+    },
+    "null_handling": {
+      "type": "object",
+      "required": [
+        "measure_default",
+        "result_default",
+        "no_match_result",
+        "empty_input_result"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "measure_default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "result_default": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "no_match_result": {
+          "enum": [
+            "zero",
+            "null"
+          ]
+        },
+        "empty_input_result": {
+          "enum": [
+            "zero",
+            "null",
+            null
+          ]
+        }
+      }
+    },
+    "unresolved": {
+      "type": "object",
+      "required": [
+        "part",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "definition": {
+      "type": "object",
+      "required": [
+        "model",
+        "column",
+        "location",
+        "aggregate",
+        "measure",
+        "conditional",
+        "ratio",
+        "scale",
+        "row_scope",
+        "time_window",
+        "grain",
+        "fanout_risk",
+        "null_handling",
+        "passthrough_of",
+        "unresolved"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        },
+        "aggregate": {
+          "$ref": "#/$defs/aggregate"
+        },
+        "measure": {
+          "$ref": "#/$defs/measure"
+        },
+        "conditional": {
+          "$ref": "#/$defs/conditional"
+        },
+        "ratio": {
+          "$ref": "#/$defs/ratio"
+        },
+        "scale": {
+          "$ref": "#/$defs/scale"
+        },
+        "row_scope": {
+          "$ref": "#/$defs/predicates"
+        },
+        "time_window": {
+          "$ref": "#/$defs/predicates"
+        },
+        "grain": {
+          "$ref": "#/$defs/grain"
+        },
+        "fanout_risk": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fanout_risk"
+          }
+        },
+        "null_handling": {
+          "$ref": "#/$defs/null_handling"
+        },
+        "passthrough_of": {
+          "$ref": "#/$defs/column_ref"
+        },
+        "unresolved": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/unresolved"
+          }
+        }
+      }
+    },
+    "diff_column_ref": {
+      "type": "object",
+      "required": [
+        "model",
+        "column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        }
+      }
+    },
+    "side": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "fragment",
+        "location",
+        "origin_model",
+        "clause"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fragment": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        },
+        "origin_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clause": {
+          "oneOf": [
+            {
+              "enum": [
+                "where",
+                "join_on",
+                "inner_join",
+                "qualify",
+                "having",
+                "aggregate",
+                "data_source_filter"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "difference": {
+      "type": "object",
+      "required": [
+        "kind",
+        "severity",
+        "left",
+        "right",
+        "explanation",
+        "relation",
+        "nested",
+        "grain_rollup"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "distinct_vs_rows",
+            "aggregate_function",
+            "measure_expression",
+            "row_scope_extra",
+            "row_scope_missing",
+            "row_scope_conflict",
+            "ratio_numerator",
+            "ratio_denominator",
+            "zero_denominator",
+            "scale",
+            "null_handling",
+            "grain",
+            "time_window",
+            "fanout",
+            "unresolved"
+          ]
+        },
+        "severity": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "left": {
+          "$ref": "#/$defs/side"
+        },
+        "right": {
+          "$ref": "#/$defs/side"
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relation": {
+          "oneOf": [
+            {
+              "enum": [
+                "subset",
+                "superset",
+                "overlapping",
+                "disjoint",
+                "unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nested": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/difference"
+          }
+        },
+        "grain_rollup": {
+          "oneOf": [
+            {
+              "enum": [
+                "left_finer",
+                "right_finer",
+                "incomparable"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "bi_asset": {
+      "type": "object",
+      "description": "One workbook file that was read.",
+      "required": [
+        "path",
+        "data_sources",
+        "calculated_fields",
+        "not_metrics"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "data_sources": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "calculated_fields": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_metrics": {
+          "description": "Calculated fields that are row-level values or dimensions; they are not compared.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "problem": {
+          "description": "Why the file could not be read.",
+          "type": "string"
+        }
+      }
+    },
+    "bi_field": {
+      "type": "object",
+      "description": "A calculated field of a workbook, read as a metric definition.",
+      "required": [
+        "id",
+        "name",
+        "data_source",
+        "formula",
+        "sheets",
+        "dashboards",
+        "parsed",
+        "consumers",
+        "definition"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "name": {
+          "description": "The caption.",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "data_source": {
+          "type": "string"
+        },
+        "formula": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "sheets": {
+          "$ref": "#/$defs/strings"
+        },
+        "dashboards": {
+          "$ref": "#/$defs/strings"
+        },
+        "parsed": {
+          "description": "False: the formula was not read completely; see unparsed.",
+          "type": "boolean"
+        },
+        "consumers": {
+          "$ref": "#/$defs/strings"
+        },
+        "definition": {
+          "$ref": "#/$defs/definition"
+        }
+      }
+    },
+    "unparsed_field": {
+      "type": "object",
+      "description": "A calculated field that could not be read completely.",
+      "required": [
+        "asset",
+        "data_source",
+        "field",
+        "name",
+        "formula",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "data_source": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "formula": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "bi_field_location": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "asset",
+        "data_source",
+        "field",
+        "caption",
+        "sheets",
+        "dashboards",
+        "line"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "data_source": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "caption": {
+          "type": "string"
+        },
+        "sheets": {
+          "$ref": "#/$defs/strings"
+        },
+        "dashboards": {
+          "$ref": "#/$defs/strings"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "bi_pair_diff": {
+      "type": "object",
+      "description": "How two members of a cluster differ, for every pair with a BI field in it (the comparison of metric-diff).",
+      "required": [
+        "cluster",
+        "a",
+        "b",
+        "a_location",
+        "b_location",
+        "diff"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "type": "string",
+          "pattern": "^mc-[0-9a-f]{12}$"
+        },
+        "a": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "b": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "a_location": {
+          "$ref": "#/$defs/bi_field_location"
+        },
+        "b_location": {
+          "$ref": "#/$defs/bi_field_location"
+        },
+        "diff": {
+          "type": "object",
+          "required": [
+            "left",
+            "right",
+            "differences",
+            "equal_definitions"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "left": {
+              "$ref": "#/$defs/diff_column_ref"
+            },
+            "right": {
+              "$ref": "#/$defs/diff_column_ref"
+            },
+            "differences": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/difference"
+              }
+            },
+            "equal_definitions": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
+    }
+  }
+}

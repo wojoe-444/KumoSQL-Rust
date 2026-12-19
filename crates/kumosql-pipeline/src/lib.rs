@@ -52,12 +52,14 @@
 //! Everything is offline and read-only, except [`sqlx_config::apply_plan`], which writes the
 //! files a plan names, and [`view_definitions::attach`], which asks BigQuery only when told to.
 
+pub use kumosql_core::fs_paths;
 pub mod actions;
 pub(crate) mod analysis;
 mod assertion_scope;
 pub mod boundary;
 pub mod column_docs;
 pub mod compiled_input;
+pub mod conventions;
 pub mod coverage;
 pub mod cycles;
 pub mod definition_conflicts;

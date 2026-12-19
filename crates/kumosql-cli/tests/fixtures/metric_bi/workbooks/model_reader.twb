@@ -1,0 +1,45 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- A synthetic workbook written by hand for KumoSQL's tests; it copies no real workbook. -->
+<workbook original-version='18.1' source-build='2023.4.0 (20234.23.1108.1453)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <datasources>
+    <datasource caption='Order Facts' inline='true' name='federated.facts1' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='bigquery' name='bigquery.conn1'>
+            <connection CATALOG='proj' EXECCATALOG='proj' class='bigquery' connection-dialect='google-sql' project='proj' schema='core' />
+          </named-connection>
+        </named-connections>
+        <relation connection='bigquery.conn1' name='order_facts' table='[proj.core].[order_facts]' type='table' />
+        <cols>
+          <map key='[net_amount]' value='[order_facts].[net_amount]' />
+          <map key='[order_id]' value='[order_facts].[order_id]' />
+        </cols>
+      </connection>
+      <aliases enabled='yes' />
+      <column datatype='real' name='[net_amount]' role='measure' type='quantitative' />
+      <column datatype='integer' name='[order_id]' role='dimension' type='ordinal' />
+      <column caption='Net Total' datatype='real' name='[Calc_NetTotal]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='SUM([net_amount])' />
+      </column>
+    </datasource>
+    <datasource caption='Refund Stats' inline='true' name='federated.stats1' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='bigquery' name='bigquery.conn2'>
+            <connection CATALOG='proj' EXECCATALOG='proj' class='bigquery' connection-dialect='google-sql' project='proj' schema='core' />
+          </named-connection>
+        </named-connections>
+        <relation connection='bigquery.conn2' name='refund_stats' table='[proj.core].[refund_stats]' type='table' />
+        <cols>
+          <map key='[refund_rate]' value='[refund_stats].[refund_rate]' />
+        </cols>
+      </connection>
+      <aliases enabled='yes' />
+      <column datatype='real' name='[refund_rate]' role='measure' type='quantitative' />
+      <column caption='Average Refund Rate' datatype='real' name='[Calc_AvgRate]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='AVG([refund_rate])' />
+      </column>
+    </datasource>
+  </datasources>
+</workbook>

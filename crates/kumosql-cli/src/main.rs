@@ -271,6 +271,12 @@ enum Cmd {
         /// asked. Check it with `kumosql replay`.
         #[arg(long, value_name = "FILE")]
         record: Option<PathBuf>,
+        /// Read every table of the generated assumption checks FOR SYSTEM_TIME AS OF one
+        /// timestamp: a timestamp (2026-01-31 or 2026-01-31 10:00:00 UTC), auto
+        /// (CURRENT_TIMESTAMP(), one value per statement) or @as_of (a query parameter you bind).
+        /// The same option as reconcile-sql: run the checks at the snapshot you reconcile at.
+        #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+        as_of: Option<String>,
     },
     /// Re-check a proof record written by `prove --record`, offline.
     Replay {
@@ -323,6 +329,24 @@ enum Cmd {
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Report which declared Dataform assertions became facts (each one that did not, with a
+    /// reason code), whether documented table keys have a matching uniqueKey and nonNull, and how
+    /// the checks KumoSQL would generate compare with the declared ones. Reads local files only.
+    Assertions {
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Markdown files with YAML front matter, or YAML files, holding a `keys` mapping of table
+        /// names to key columns, or a folder of them. Repeatable. Default: `documented_keys` of
+        /// kumosql.yaml.
+        #[arg(long = "documented-keys", value_name = "PATH")]
+        documented_keys: Vec<PathBuf>,
+        /// A contract manifest (JSON or YAML) or saved facts report whose enabled unique,
+        /// not-null and row-predicate facts are expected as assertions too.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -634,7 +658,7 @@ fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
     if !value.contains('\n') && !value.contains('\0') {
         let path = std::path::Path::new(&value);
         if path.is_file() {
-            return std::fs::read_to_string(path).map_err(|_| {
+            return kumosql_api::fs_paths::read_to_string(path).map_err(|_| {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -658,6 +682,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
+        | Cmd::Assertions { common, .. }
         | Cmd::Replay { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
@@ -998,6 +1023,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             record,
+            as_of,
             admission,
         } => {
             let admission = admission.policy()?;
@@ -1011,6 +1037,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     same_tie_breaking: pair.same_tie_breaking,
                     record,
                     admission,
+                    as_of,
                 },
                 pair.output.pretty,
             )
@@ -1060,13 +1087,33 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             )
         }
         Cmd::Local(local) => local.request(),
-        Cmd::ParityAnalysis(cmd) => cmd.request()?,
+        Cmd::ParityAnalysis(cmd) => {
+            let (mut request, pretty) = cmd.request()?;
+            if let Request::MetricCandidates { config: loaded, .. } = &mut request {
+                *loaded = config.cloned();
+            }
+            (request, pretty)
+        }
         Cmd::Facts {
             project_dir,
             common,
         } => (
             Request::Facts {
                 project_dir,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Assertions {
+            project_dir,
+            documented_keys,
+            contracts,
+            common,
+        } => (
+            Request::Assertions {
+                project_dir,
+                documented_keys,
+                contracts,
                 schema: common.schema,
             },
             common.pretty,

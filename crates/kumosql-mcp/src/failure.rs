@@ -103,13 +103,15 @@ pub fn log_file(data_dir: Option<&Path>, root: Option<&Path>) -> Option<PathBuf>
 
 fn append(path: &Path, lines: &[String]) {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = kumosql_core::fs_paths::create_dir_all(parent);
     }
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        let _ = std::fs::rename(path, path.with_extension("log.1"));
+    if kumosql_core::fs_paths::metadata(path).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        let _ = kumosql_core::fs_paths::rename(path, path.with_extension("log.1"));
     }
     // the log is a convenience: a failed write never fails an answer
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
+    if let Ok(mut file) =
+        kumosql_core::fs_paths::open_with(OpenOptions::new().create(true).append(true), path)
+    {
         for line in lines {
             let _ = writeln!(file, "{line}");
         }
@@ -192,7 +194,7 @@ mod tests {
             body.get("where").and_then(J::as_str),
             Some("kumosql-mcp/src/x.rs:1")
         );
-        let text = std::fs::read_to_string(&log).unwrap();
+        let text = kumosql_core::fs_paths::read_to_string(&log).unwrap();
         assert!(text.contains(
             "ERROR [KS-INTERNAL] mcp: trace_column failed (panic at kumosql-mcp/src/x.rs:1)"
         ));

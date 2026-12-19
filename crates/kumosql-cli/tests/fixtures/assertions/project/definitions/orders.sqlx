@@ -1,0 +1,9 @@
+config {
+  type: "table",
+  assertions: {
+    uniqueKey: ["order_id"],
+    nonNull: ["order_id"],
+    rowConditions: ["total >= 0", "LOWER(status) = status", "subtotal + tax = total"],
+  },
+}
+SELECT 1 AS order_id, 10 AS subtotal, 2 AS tax, 12 AS total, 'open' AS status

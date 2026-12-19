@@ -570,7 +570,7 @@ pub fn cube_plan_with_contracts(
     policy: Option<ContractPolicy>,
 ) -> Result<Envelope<CubePlan>, CliError> {
     require_file(request, "request file")?;
-    let file = std::fs::File::open(request).map_err(|_| {
+    let file = kumosql_pipeline::fs_paths::open_file(request).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the request file {} cannot be read", display_name(request)),

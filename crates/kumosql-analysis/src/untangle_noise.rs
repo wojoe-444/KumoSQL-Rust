@@ -16,7 +16,6 @@
 //! and callers at the edge of the program use it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -156,7 +155,8 @@ fn norm(name: &str) -> String {
 impl SuppressionFile {
     /// Read a YAML or JSON suppression file, at most [`MAX_SUPPRESSION_BYTES`] long.
     pub fn load(path: &Path) -> Result<Self, SuppressionError> {
-        let file = File::open(path).map_err(|_| SuppressionError::Unreadable)?;
+        let file =
+            kumosql_core::fs_paths::open_file(path).map_err(|_| SuppressionError::Unreadable)?;
         let mut bytes = Vec::new();
         file.take(MAX_SUPPRESSION_BYTES as u64 + 1)
             .read_to_end(&mut bytes)

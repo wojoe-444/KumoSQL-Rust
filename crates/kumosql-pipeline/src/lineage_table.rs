@@ -1789,7 +1789,9 @@ fn read_csv_rows<T: for<'de> Deserialize<'de>>(
 }
 
 fn create_file(path: &Path) -> Result<std::io::BufWriter<std::fs::File>> {
-    Ok(std::io::BufWriter::new(std::fs::File::create(path)?))
+    Ok(std::io::BufWriter::new(
+        kumosql_core::fs_paths::create_file(path)?,
+    ))
 }
 
 impl LineageTable {

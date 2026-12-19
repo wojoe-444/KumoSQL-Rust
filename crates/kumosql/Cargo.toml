@@ -94,6 +94,10 @@ name = "check_mining_roundtrip"
 required-features = ["local"]
 
 [[test]]
+name = "computed_row_conditions"
+required-features = ["local"]
+
+[[test]]
 name = "join_removal_walkthrough"
 required-features = ["local"]
 

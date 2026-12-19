@@ -72,10 +72,10 @@ pub(crate) fn facts_with_schema(
     ))
 }
 
-fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
+pub(crate) fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
     require_file(path, role)?;
     let mut text = String::new();
-    std::fs::File::open(path)
+    kumosql_pipeline::fs_paths::open_file(path)
         .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
         .map_err(|_| {
             CliError::new(
@@ -270,6 +270,7 @@ pub(crate) fn prove_with_contracts_and_schema(
         schema,
         None,
         policy,
+        None,
     )
 }
 
@@ -278,6 +279,7 @@ pub(crate) fn prove_with_contracts_and_schema(
 /// nothing is written without a path. The report always carries the record's evidence (version,
 /// commit, rules, facts, assumptions, fingerprints) without the queries. Admission is decided
 /// under `policy`, as in [`prove_with_policy`].
+#[allow(clippy::too_many_arguments)]
 pub fn prove_recording(
     left: &str,
     right: &str,
@@ -286,6 +288,7 @@ pub fn prove_recording(
     schema: Option<&Path>,
     record: Option<&Path>,
     policy: &AssumptionPolicy,
+    as_of: Option<&str>,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let schema = load_schema(schema)?;
     prove_recording_with_schema(
@@ -296,9 +299,11 @@ pub fn prove_recording(
         schema.as_ref(),
         record,
         policy,
+        as_of,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prove_recording_with_schema(
     left: &str,
     right: &str,
@@ -307,7 +312,12 @@ pub(crate) fn prove_recording_with_schema(
     schema: Option<&SchemaFile>,
     record: Option<&Path>,
     policy: &AssumptionPolicy,
+    as_of: Option<&str>,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    let pin = as_of
+        .map(kumosql_prover::SnapshotPin::parse)
+        .transpose()
+        .map_err(|e| CliError::new(ErrorKind::BadArguments, e.to_string()))?;
     if let Some(path) = record {
         check_record_target(path)?;
     }
@@ -315,7 +325,15 @@ pub(crate) fn prove_recording_with_schema(
         .map(load_contracts)
         .transpose()?
         .unwrap_or_default();
-    let (envelope, evidence) = prove_core(left, right, same_tie_breaking, &set, schema, policy)?;
+    let (envelope, evidence) = prove_core(
+        left,
+        right,
+        same_tie_breaking,
+        &set,
+        schema,
+        policy,
+        pin.as_ref(),
+    )?;
     if let Some(path) = record {
         let inputs = RecordInputs {
             left_sql: left.to_owned(),
@@ -377,6 +395,52 @@ fn fact_source(origin: Origin) -> FactSource {
     }
 }
 
+// The unique, NOT NULL and inclusion facts behind each contract note, by the note's text. A note
+// reads `contract fact <description> is assumed, not established (...)`.
+fn contract_fact_checks(
+    bridge: &ProverBridge,
+    notes: &[String],
+) -> Vec<kumosql_prover::ContractFactCheck> {
+    use kumosql_contracts::ProverFact;
+    use kumosql_prover::CheckTarget;
+    let mut out = Vec::new();
+    for c in bridge.converted() {
+        let target = match &c.target {
+            ProverFact::UniqueKey { table, columns } => CheckTarget::Unique {
+                table: table.clone(),
+                columns: columns.clone(),
+            },
+            ProverFact::NotNull { table, column } => CheckTarget::NotNull {
+                table: table.clone(),
+                column: column.clone(),
+            },
+            ProverFact::ForeignKey {
+                table,
+                columns,
+                parent,
+                parent_columns,
+            } => CheckTarget::ForeignKey {
+                table: table.clone(),
+                columns: columns.clone(),
+                parent: parent.clone(),
+                parent_columns: parent_columns.clone(),
+            },
+            _ => continue,
+        };
+        let prefix = format!(
+            "contract fact {} is assumed, not established",
+            c.description
+        );
+        for note in notes.iter().filter(|n| n.starts_with(&prefix)) {
+            out.push(kumosql_prover::ContractFactCheck {
+                text: note.clone(),
+                target: target.clone(),
+            });
+        }
+    }
+    out
+}
+
 /// The proof itself, from declarations already loaded: the report and the record of its evidence.
 fn prove_core(
     left: &str,
@@ -385,6 +449,7 @@ fn prove_core(
     set: &ContractSet,
     schema: Option<&SchemaFile>,
     policy: &AssumptionPolicy,
+    pin: Option<&kumosql_prover::SnapshotPin>,
 ) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
@@ -499,17 +564,31 @@ fn prove_core(
     }
     let classified = report.assumptions();
     let mut assumption_details = crate::sql::assumption_details(&classified, &listed);
+    // A contract fact is assumed under its description: the typed parts of the facts the bridge
+    // converted give each note a subject and a check.
+    let contract_facts = contract_fact_checks(&bridge, &bridged.notes.assumptions);
     for note in &bridged.notes.assumptions {
+        let subject = contract_facts
+            .iter()
+            .find(|c| c.text == *note)
+            .map(|c| c.target.subject());
         let item = kumosql_prover::Assumption::declared(
             kumosql_prover::AssumptionCategory::Data,
             "contract_declaration",
-            None,
+            subject,
             note,
         );
         if !assumption_details.contains(&item) {
             assumption_details.push(item);
         }
     }
+
+    let assumption_sql = kumosql_prover::assumption_checks(
+        &assumption_details,
+        options.schema.as_ref(),
+        pin,
+        &contract_facts,
+    );
 
     let envelope = Envelope::new(
         Command::Prove,
@@ -532,6 +611,7 @@ fn prove_core(
             method: result.proof_method,
             assumptions: listed,
             assumption_details,
+            assumption_sql,
             error_preservation: Some(report.error_preservation.clone()),
             record: Some(evidence.clone()),
         },
@@ -549,7 +629,7 @@ const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 // it goes in must exist: the command creates one file and nothing else.
 fn check_record_target(path: &Path) -> Result<(), CliError> {
     let bad = |message: &str| CliError::new(ErrorKind::BadArguments, message.to_string());
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
+    if let Ok(meta) = kumosql_pipeline::fs_paths::symlink_metadata(path) {
         if !meta.is_file() {
             return Err(bad(
                 "the --record path exists and is not a regular file; nothing was written",
@@ -595,7 +675,7 @@ pub(crate) fn extended_target(path: &Path) -> std::path::PathBuf {
 
 fn write_record(path: &Path, record: &ProofRecord) -> Result<(), CliError> {
     let target = extended_target(path);
-    std::fs::write(&target, record.to_json_pretty()).map_err(|_| {
+    kumosql_pipeline::fs_paths::write(&target, record.to_json_pretty()).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!(
@@ -700,6 +780,7 @@ pub(crate) fn replay_with_schema(
         &set,
         current_schema.as_ref(),
         &AssumptionPolicy::default(),
+        None,
     )?;
 
     let declared: std::collections::BTreeSet<String> = set
@@ -932,11 +1013,11 @@ mod tests {
 
         // `prove_with_contracts` uses the same bridge and preserves prove.schema.json fields.
         let dir = std::env::temp_dir().join(format!("kumosql_ca_roundtrip_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        kumosql_pipeline::fs_paths::create_dir_all(&dir).unwrap();
         let path = dir.join("contracts.json");
-        std::fs::write(&path, &json).unwrap();
+        kumosql_pipeline::fs_paths::write(&path, &json).unwrap();
         let env = prove_with_contracts(left, right, false, Some(&path), None).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = kumosql_pipeline::fs_paths::remove_dir_all(&dir);
 
         let body = serde_json::to_value(&env).unwrap();
         assert_eq!(body["status"], "proven");

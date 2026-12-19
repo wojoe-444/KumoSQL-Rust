@@ -46,6 +46,8 @@ Use `kumosql::refactor::project_reduction::reduce_project` with `ReduceOptions` 
 
 A file whose header marks it as generated from a spec (see [generated files](config.md#generated-files)) is left as written by `reduce_project` and refused by `consolidate_tables`: the next generation run would overwrite the edit. Set `ReduceOptions::include_generated` or `ConsolidateOptions::include_generated` (CLI `--include-generated`, Python `include_generated=True`) to allow it. `ReduceOptions::generated_marker` overrides the default marker. The reduction lists each generated file in `ProjectReduction::generated` and names its spec in the `removed` and `fixed` entries.
 
+Set `ReduceOptions::keep_policy` (`project_reduction::keep_set::KeepPolicy`) to protect and preview. `usage` lists the tables usage exports name (`UsageRef { table, source }`), `protect_schemas` and `protect_names` hold globs, `allow_delete` names actions that may go anyway, `keep_file` carries a saved `KeepSet`, and `preview` plans without proving. Put `"auto"` in the keep list to also keep every action that only assertions read, or nothing reads. Every root (a usage-export table, a protected match, an `auto` pick) stays in the project as written: it is never deleted, rewritten away or folded. `ProjectReduction::to_json` adds `keep_set` (`{explicit, auto_roots: {no_readers, usage_exports, protected}}`, readable back with `KeepSet::from_json`), `keep_refusals`, `deletion_groups` (every deletion and fold by reason, with its evidence) and `preview`. See [the CLI guide](cli.md#reduce-the-keep-set-and-the-preview).
+
 Set `ReduceOptions::compiled_graph` to a parsed `dataform compile --json` value to take dependencies and declarations from the compiled graph. The edits still apply to the original `.sqlx` text, so `${...}` expressions and `js` blocks keep their bytes. `ProjectReduction::resolution` counts actions taken from the graph and from raw SQLX.
 
 ### Congruence
@@ -91,3 +93,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Each SQLX pair supplies a unique file stem and the original source text. Patch paths are virtual `definitions/<name>.sqlx` paths. A SQLX config can override the target name used by `ref()` and the list of outputs to keep. Use the same minimum node count for discovery and extraction. Without a default dataset, a generated name such as `paid_shared` avoids colliding with the local `paid` CTE. Inspect the patch's `files`, `checks`, and `diagnostics` before using the edits.
 
 To compare complexity, `project_reduction::project_score_sql` accepts SQL strings and `project_score_sqlx` accepts named SQLX pairs. The SQLX score counts rendered queries and excludes declarations. Only an explicit call to `ProjectReduction::apply` writes changes to disk.
+
+### Long paths on Windows
+
+Project folders nested below long directory names can pass Windows' 260-character limit. Reading a project and `ProjectReduction::apply` (read, write, delete, folder creation), shared-model extraction, `--write` and `--out` file options, and the caches use the extended-length path form (`\\?\`) on Windows; other platforms are unaffected. `kumosql_core::fs_paths` holds the wrappers (`read_to_string`, `write`, `create_dir_all`, `remove_file`, `rename`, `read_dir`, ...) and `display_path`, which removes the `\\?\` and `\\?\UNC\` prefixes. Error messages show the path as the caller gave it, never the `\\?\` form. The same files are touched as before; only the spelling of the path handed to the operating system changes. Windows CI covers a project whose deepest file is over 260 characters.
+
+## Shared models: conventions, reuse and materialization
+
+`kumosql shared-models PROJECT_DIR --group-id ID` (and `shared_models::extract_shared_model`) builds a reviewable patch that moves a repeated CTE into a new model. Beyond the proved rewrite, the patch carries four more things. Everything is local and read-only: nothing is written and nothing is contacted.
+
+**Name.** A CTE name that says something (`paid`) is kept. A generic one (`base`, `data`, `src`, `misses`, ...) gets a descriptive name from the table the query reads and its role: `orders_filtered`, `orders_aggregated`, `orders_joined`. The convention file's `name_prefix` is added. A taken name gets the existing `_shared` suffix. `name_proposal` shows the basis, the role and whether a suffix was needed.
+
+**Config.** The new file's `config` block is filled from the consumers and the project, and `inferred_config` lists the evidence for each part:
+
+- `schema`: the schema the convention file requires for the name's prefix, else the schema most consumers write. It is only written when a consumer writes its schema explicitly, or the project writes two-part refs, or the convention file requires one.
+- two-part `ref("schema", "name")`: when any consumer writes one, the patch does too.
+- `tags`: the tags every consumer carries, plus the convention file's `required_tags`.
+- `description`: written when a consumer has one or the convention file requires one, in the style of the consumers' (a closing full stop when most of theirs have one).
+- `assertions.uniqueKey`: only when the grain is derived from the query (for example a `GROUP BY`), never from a declared or assumed key.
+- `assertions.nonNull`: output columns that are plain columns of the one table the query reads and that its `WHERE` rejects NULL for (`IS NOT NULL`, or a comparison with a constant).
+
+With none of this, the config is the bare `config { type: "view" }`.
+
+### Convention file
+
+A small YAML file, named by `--conventions FILE` or the `conventions` key of [`kumosql.yaml`](config.md). Every key is optional and an unknown key is an input error:
+
+```yaml
+name_prefix: int_
+naming_pattern: "^int_[a-z0-9_]+$"   # a regular expression every new name must match
+required_tags: [shared]
+require_description: true
+schemas: { int_: analytics_int }     # name prefix -> the schema such a model lives in
+```
+
+The loaded patch is linted: the convention rules are checked on the new model, and the project's own checks ([`project-checks`](cli.md)) are run before and after; `lint.new_findings` lists those the patch introduces. `lint.passed` is true only when both lists are empty. A name given with `--name` is never changed, so a name that breaks `naming_pattern` is reported, not corrected. The file is read once (up to 256 KiB), never written, and an error names the file but never repeats its text.
+
+### Reuse of an existing model
+
+Before proposing a new model, the existing models are searched for one that already holds the query: first the exact duplicates of the duplicate detector (`matched_by: "fingerprint"`), then models that expose the CTE's columns (`matched_by: "prover"`), up to 8 candidates. Models that read a consumer (a cycle), disabled models, incremental tables, and models with pre/post operations or computed expressions are never candidates. For a candidate the prover must show it returns the CTE's rows, and then every consumer, rewritten to read the existing model, is proved against its original with the default admission policy. Only when every one is `proven` and admitted is `reuse.proposed` true, and `reuse.files` and `reuse.diff` hold the rewrite. An unproven consumer, or a candidate whose rows differ, gives `proposed: false` with the reason, and no files. The extraction patch is still offered. Reuse is searched in project folders and SQLX inputs; plain `(name, sql)` extraction has no files to rewrite and does not search.
+
+### View or table
+
+`materialization` gives `recommended`, the `reasons` and the `evidence` (readers, the work the query does, node count, and the cadences of the readers read from tags such as `daily` and `hourly`, or from `ExtractOptions::schedules` in Rust). A table is recommended when the query does heavy work (aggregation, a join, a window, DISTINCT, a set operation, or at least 40 AST nodes), at least two models read it, and the readers do not refresh at different cadences. Otherwise a view. When `--kind` is not given the patch uses the recommendation; an explicit kind is kept and `matches_choice` shows the disagreement. No table sizes or query costs are read, so `scan_cost` is null; use the advisor for a costed answer.
+
+Parameterized shared models for near-duplicate clusters that differ only in constants are not part of this: `duplicates` lists those clusters, and `shared-models` extracts exact repeats only.

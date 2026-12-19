@@ -50,6 +50,135 @@ Differences the definition keeps apart on purpose: a `SUM` over a filtered scope
 - Row-scope predicates are normalized syntactically (case, quoting, operand order of comparisons, De Morgan, `BETWEEN`, absorption, at most 64 clauses). Two predicates that are equal only by arithmetic or data facts are reported as different, never as equal.
 - A filter on `CURRENT_DATE()` or `CURRENT_TIMESTAMP()` is read as written. Its value is not evaluated.
 
+## Candidate discovery
+
+```
+kumosql metric-candidates <project-dir> [--select GLOB]... [--tag TAG]... [--folder DIR]...
+    [--candidate-threshold SCORE] [--split-threshold SCORE] [--abbreviation WORD=EXPANSION]...
+    [--compare-within-model] [--assume-grain ...] [--schema FILE]
+```
+
+```rust
+use kumosql_analysis::metrics::{metric_candidates, MetricCandidateOptions};
+
+let found = metric_candidates(&pipeline, &MetricCandidateOptions::default());
+for cluster in &found.clusters {
+    println!("{} {:?} {:?}", cluster.id, cluster.label, cluster.members);
+}
+```
+
+A person finds columns that are trying to be the same metric by scanning names and descriptions. `metric-candidates` does that scan and shows its work. It says **probably the same metric** and nothing more: a candidate is not a claim that two columns have equal values or equal definitions. Compare the definitions (`semantic_eq`) for that.
+
+The CLI prints `kumosql/metric-candidates/v1` JSON (schema: `crates/kumosql-api/schemas/v1/metric-candidates.schema.json`, also printed by `kumosql schema metric-candidates`). In Python, `kumosql.metric_candidates(project_dir, ...)`.
+
+### What is compared
+
+Every output column that is aggregated or divided is a metric. Row-level columns (`status`, `order_id`) are not; they are counted in `stats.not_metrics`. `--select` (model key, `schema.name` or name globs with `*` and `?`), `--tag` and `--folder` narrow the models: every kind given must match, any entry of a kind will do. Two columns of the same model are not compared unless `--compare-within-model` is given.
+
+A column that is a plain copy of an upstream column (`passthrough_of`, followed through chains of copies) is the same metric as its origin, not a competing one. Copies are never compared. They are listed in `excluded_passthroughs` with the origin they copy (`origin_compared` says whether the origin was among the compared metrics), and the models that read a copy count as readers of the origin.
+
+### The signals
+
+A pair's score is the sum of four contributions, each its raw score (0 to 1) times a weight. The defaults add to 1.
+
+| Signal | Weight | Raw score | Evidence reported |
+| --- | --- | --- | --- |
+| `name` | 0.50 | Weighted word overlap (below) | the words of each name, the words both have, whether both carry a unit-family word, whether the names say different kinds of number |
+| `description` | 0.15 | Overlap of the content words of the `columns:` descriptions (and docs): shared weight divided by the weight of the shorter description; 0 below two shared words | the words matched; whether both have a description |
+| `meaning` | 0.25 | From the metric definitions (below) | shared source columns and tables, aggregate family of each, shared numerator and denominator sources |
+| `consumers` | 0.10 | Jaccard overlap of the readers | the shared readers and the count of each side |
+
+**Name.** A name is split at `_`, `-`, spaces, case changes and letter/digit changes, lower-cased, and its abbreviations are expanded (`cnt` to `count`, `amt` to `amount`, `pct` to `percent`, `qty` to `quantity`, `num` to `number`, `avg` to `average`, `cust` to `customer`). Each word is stemmed by a small deterministic stemmer without a dictionary: plurals (`ies`, `es` after `s x z ch sh`, a trailing `s`), `ed` and `ing`, and a doubled final consonant are removed, so `refunds`, `refunded` and `refunding` are `refund`. `percent`, `percentage`, `rate` and `ratio` are one unit family. Word order does not matter, so `refund_rate`, `pct_refunded` and `refund_pct` are the same name. The score is the weight of the shared words over the weight of all words. Words that only say what kind of number it is (`count`, `total`, `amount`, `number`, `sum`, `average`, `ratio`, `value`, `quantity`, and period words such as `daily`) weigh 0.2 and every other word 1, so `order_count` and `session_count` do not match on `count`. When both names say a kind of number (a ratio, a count, an amount, an average) and the kinds do not overlap, the score is halved: `refund_rate` and `refund_count` are not one metric.
+
+**Meaning.** From the `MetricDefinition`: the source columns read by the aggregate and its condition, the tables read anywhere in the definition, the aggregate family (`ratio`, `count`, `sum`, `average`, `extreme`, ...), and for two ratios the numerator and denominator sources, each side compared on its own (a side that counts rows is `*`, shared only next to a shared table). The score is `0.75 * overlap + 0.25 * same_family`, where the overlap is the Jaccard overlap of the source columns (the mean of the two sides' overlaps for ratios). With no shared source column, the overlap is 0.4 times the Jaccard overlap of the tables. With no overlap at all the score is 0: the same aggregate family alone is not evidence.
+
+**Consumers.** The models whose queries read the column anywhere (select, filter, join, grouping), other than its own model. Readers of a pass-through copy count for its origin. Other kinds of consumer (dashboards, workbooks) enter through `MetricCandidateInput.consumers`.
+
+### Labels and ranking
+
+A pair is a candidate when its score is at least `pair_threshold` (default 0.40). It is `meaning_backed` when the description, meaning or consumers signal has a raw score of at least 0.15, and `name_only` otherwise. A name-only match is allowed but ranked below every meaning-backed match: clusters and pairs sort by label first, then score (best first), then id. A cluster is `meaning_backed` when any of its pairs is.
+
+### Clusters
+
+1. Connected components of the candidate pairs.
+2. A component of two metrics is a cluster. A component of three or more is split at its weak links: the pairs below `split_threshold` (default 0.50) are removed, and each connected group of two or more that remains is a cluster. A metric left alone is not clustered; the pairs it had are listed in `weak_pairs`, so nothing disappears.
+3. A cluster larger than `max_cluster_size` (25) is split again the same way at the next higher score among its pairs. One that cannot be split is marked `oversized`.
+
+A cluster lists its members (sorted), every candidate pair between them and the mean pair score. Its `id` is `mc-` and the first 12 hex digits of the SHA-256 of the sorted member keys. Names alone reach 0.5 at most, so with the defaults two names that are one name after normalization are a strong pair, and a name that is only close to another needs support from the other signals.
+
+### Scale
+
+Metrics are compared only inside blocks: those that share a name word that is not generic, the same set of name words, or a source table. `stats.compared_pairs` counts the pairs scored and stays far below all pairs. A block of more than `max_block_size` metrics (400) is not compared pairwise; it is listed in `stats.oversized_blocks`, and its members are still compared through any other block they share.
+
+### Settings and the config file
+
+`pair_threshold`, `split_threshold`, the abbreviation list, signal weights, `max_cluster_size`, `max_block_size` and the selection are fields of `MetricCandidateOptions`. Abbreviations are merged over the built-in list; an entry for a built-in word replaces it. The CLI reads three of them from the `metrics` section of [`kumosql.yaml`](config.md):
+
+```yaml
+metrics:
+  abbreviations: { rev: revenue, sess: session }
+  candidate_threshold: 0.45
+  split_threshold: 0.6
+```
+
+A flag beats the file and the file beats the default. `--abbreviation` replaces the file's whole list. Unless it is set, the split threshold follows a raised candidate threshold. The output's `settings` member shows what the run used.
+
+### Metrics that are not warehouse columns
+
+`cluster_metrics(&[MetricCandidateInput], &options)` takes metrics from anywhere. A `MetricId` is a warehouse column (`{"kind": "column", "model", "column"}`) or a field of another asset (`{"kind": "external", "asset", "container", "field"}`), and the input carries its name or caption, description, a `MetricDefinition` (only the known parts need to be filled in) and its consumers. The result does not depend on the order of the inputs.
+
+### Limits
+
+- Names and descriptions are evidence of intent, not of meaning. Two columns that share a name and differ in definition are still candidates; two that are the same metric under unrelated names are found only through their definitions, descriptions and readers.
+- The stemmer does not know irregular forms (`cancelled` and `canceled` are different words).
+- A metric that counts rows (`COUNT(*)`) has no source column; it is matched through its condition, grain and row scope, and through the table.
+- A metric with unresolved parts is still compared on what was read; read its `unresolved` list before trusting a match.
+## BI calculated fields
+
+A Tableau workbook's calculated field can disagree with the warehouse column it shadows ("Refund Rate" dividing by gross value where the model divides by net value), and two workbooks can define one caption two ways. `kumosql metric-candidates --assets <file or folder>` (repeatable) reads the calculated fields of `.twb` and `.twbx` workbooks, writes each as a metric definition, and compares them with the warehouse columns and with each other. In the library, `kumosql_assets::bi_metrics::bi_metrics` does the reading and `kumosql_analysis::metrics::{metric_candidate_inputs, cluster_metrics, diff_metrics}` the comparing. `kumosql_api::metric_candidates` takes `MetricCandidateParams::assets` and joins them.
+
+Everything is read from the files you name. No client is created and nothing is contacted: the workbook is parsed locally, and the temporary models the definitions are derived from exist only in memory (the SQL written for them is checked with `validate_readonly_query` and never run). Symbolic links in a folder are not followed. Notebooks are not read: a Jupyter notebook carries no named metric formulas, only code.
+
+### How a field becomes a definition
+
+The formula is read and written as the BigQuery expression with the same meaning, then derived exactly like a model's `SELECT` item, so the same normal forms apply and `COUNTIF(p)` and `SUM(IIF(p, 1, 0))` are one definition.
+
+| Tableau | Read as |
+| --- | --- |
+| `SUM`, `AVG`, `MIN`, `MAX`, `COUNT` | the same aggregate |
+| `COUNTD(x)` | `Count` with `distinct` |
+| `MEDIAN(x)` (the whole formula) | `Other("MEDIAN")` |
+| `ATTR(x)` | `ANY_VALUE`, with an `unresolved` note: `ATTR` yields `*` when values differ |
+| `IF c THEN x END`, `IIF(c, x, NULL)`, `CASE WHEN c THEN x END` inside an aggregate | `conditional`; no match gives `NULL` |
+| `SUM(IIF(c, 1, 0))`, `SUM(IF c THEN 1 ELSE 0 END)` | a count with `conditional`; no match gives `0` |
+| `a / b` | a ratio whose `zero_denominator` is `null`: Tableau's `/` returns `NULL` for a zero denominator, like `SAFE_DIVIDE`. A model's plain `a / b` is `error`, so the two differ in `zero_denominator`. |
+| `* 100`, `ROUND(x, n)` | `scale` (multiplier, rounding) |
+| `ZN(x)`, `IFNULL(x, 0)` | `COALESCE(x, 0)`: `measure_default` inside an aggregate, `result_default` around it |
+
+A calculated field a formula references is inlined. A field that is a row-level value (no aggregate, no ratio) is read but is not a metric: it is listed in `bi_fields` and not compared. A dimension that cannot be read and does not look like a metric (a `YEAR([date])`) is counted in the asset's `not_metrics` and nothing else.
+
+### Resolving fields to warehouse columns
+
+A field reference goes through the data source's own mapping (its `<cols>` and metadata) to a column of a relation, and the relation to a table. The column reads as `col:<project>.<dataset>.<table>.<column>`, the meaning text of warehouse definitions, so the two sides compare. Further:
+
+- A data source that reads a table which is a **model** of the project resolves the column through the model: a pass-through column reads as the column it copies; a row-level expression reads as its own meaning.
+- A column that is itself an **aggregate or a ratio** of the model stays a reference, `col:<model key>.<column>`, with an `unresolved` entry (`part: "column"`) that the re-aggregation was not composed. It is never guessed.
+- A column of a **custom SQL** relation is `col:bi_custom_sql.<workbook and data source>.<relation>.<column>`, with an `unresolved` entry: it is not resolved to a warehouse column.
+- A field that reads columns of **more than one relation** of a data source is read with an `unresolved` entry (`part: "fanout"`): row repetition by the data source's join is not evaluated.
+- **Data-source filters** (inclusive member lists on a column) become the `row_scope`, with origin `data_source_filter`. A filter of any other shape (a range, an exclusion, a relative date, a filter on a calculation) is an `unresolved` entry (`part: "row_scope"`). Filters of a sheet are not read: they differ per sheet.
+
+A field is computed at the level of detail of each view that uses it, which the workbook field does not state, so its grain is `unknown` (`viz_level_of_detail`). Against a warehouse column the diff therefore carries one `unresolved` difference for the grain, and `equal_definitions` is never true for a BI field. Every other difference is real: the negative case `SUM(IIF([status] = "refunded", 1, 0))` against `COUNTIF(status = 'refunded')` shows the grain and nothing else.
+
+### What stays unread
+
+A formula the reader does not know is never dropped. It is emitted with an `unresolved` entry (`part: "formula"`) and a reason, and is also listed in the document's `unparsed` member. Reasons are `level_of_detail_expression` (`{FIXED ...}`), `table_calculation: NAME` (`RUNNING_SUM`, `WINDOW_AVG`, `LOOKUP`, ...), `parameter_reference`, `cross_data_source_reference` (a blended field), `unknown_function: NAME`, `reference_to_unknown_field: [name]`, `calculated_field_cycle`, `field_without_data_source_column: [name]`, `syntax_error: ...` and a few more. The columns the formula reads are kept in `measure.sources`, so an unread field still shares source columns with the metrics it resembles.
+
+### Identity, signals and the diff
+
+A field is `{"kind": "external", "asset": <workbook path, project-relative when inside the project>, "container": <data source caption>, "field": <internal name>}`. The caption is its name and the field's description is its description, both signals of candidate discovery. The sheets and dashboards that use the field are its consumers, and a warehouse model column that a workbook's data source reads gains that workbook as a consumer. Two fields of one data source are not compared unless `--compare-within-model` is set.
+
+The document gains four members when `--assets` is given: `assets` (each file read, or why it could not be), `bi_fields` (every calculated field with its definition, caption, formula, line, sheets and dashboards), `unparsed`, and `differences`: the `metric-diff` comparison of every cluster pair that has a workbook field in it, with the asset path, data source, sheet and field on the workbook side. Without `--assets` none of them is present. `--select`, `--tag` and `--folder` narrow the models only.
+
 ## Logic diff
 
 ```
@@ -116,3 +245,34 @@ Only a proof counts as "covered" or "equivalent". `subset` means A's condition i
 - A condition of a model is located by its text; a text that occurs twice in a file, or not at all, has no `location` rather than a wrong one. Aggregate-level parts (aggregate function, scale, null handling, grain) name the line of the column's `SELECT` item.
 - What an aggregate yields for a group with no matching row, and over an empty input, follow from the function and the condition: they are compared only when the functions agree and both or neither side has a condition inside the aggregate, so a difference is not reported twice.
 - A ratio is compared with a ratio part by part; a ratio against a single aggregate is one `aggregate_function` difference (`AVG(x)` is not read as `SUM(x) / COUNT(x)`).
+
+## Prove, counterexample and gap SQL
+
+`kumosql metric-proof <project> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance abs:V|rel:V|V] [--snapshot TIMESTAMP]` (`kumosql_refactor::metric_proof::prove_metric_pair`, schema `kumosql/metric-proof/v1`) asks whether two output columns hold the same metric, and answers with one of three verdicts. Everything runs locally; **no SQL is executed**. The SQL the document carries is for you to read and, if you choose, run in your own project.
+
+| `verdict.status` | Means | Does not mean |
+|---|---|---|
+| `equivalent` | The prover proved that the two metrics return the same rows at the shared grain **under the listed `facts` and `assumptions`**. | That the facts hold in your data (assertions are checked when they run, BigQuery does not enforce keys), or that the definitions are written alike. |
+| `different` | A counterexample is in `counterexample`: source rows within the declared constraints (keys, `NOT NULL`, accepted values) on which both metric queries were evaluated and returned different values. | That the difference is large in your data; use `gap_sql` for that. |
+| `unknown` | The pair is not proven equal and no counterexample was found. `verdict.reason` is a typed reason (a missing rule, a missing declaration, an unsupported construct, a size limit) with the smallest input that would settle it. | **Equal.** Unknown is never reported as equal. |
+
+### What is compared
+
+1. **Grain.** The two models' grain keys are matched by meaning (the source column each key resolves to). `grain.relation` is `same`, `left_rolls_up_to_right` or `right_rolls_up_to_left`, or `not_comparable` with a typed `kind` (`unresolved_definition`, `key_not_in_output`, `incomparable_keys`, `not_additive`). A finer side is rolled up to the coarser keys only when its value is additive: a plain `SUM`, `COUNT`, `MIN` or `MAX` with no `DISTINCT`, offset or rounding. An `AVG`, a `COUNT(DISTINCT ...)`, a ratio or a rounded value is `not_additive` and nothing is compared.
+2. **Proof.** Each model is inlined into a query over its source tables and the pair goes to the prover with the facts the project declares for **source tables** (schema types, `NOT NULL`, unique keys, accepted values from Dataform assertions). `facts` lists the declared premises the proof used, with the `file` of the assertion each comes from; `assumptions` lists every premise the prover states, including its modeling assumptions (for example that runtime errors are not modeled). `facts` that belong to a model rather than a source table are not used.
+3. **Counterexample.** When there is no proof, a bounded search looks for source rows on which the two queries differ. A row set is reported only after both queries were evaluated on exactly those rows and the declared constraints were checked in them. The search draws values from the queries' literals and from the accepted values of declared row conditions; it is not exhaustive, so finding none leaves the verdict `unknown` and says why that settles nothing (`verdict.no_counterexample`).
+4. **Vacuous differences.** A difference of the diff is listed in `vacuous` only when project facts prove it changes nothing: an extra or missing row condition that holds for every row (`status != 'cancelled'` next to an accepted-values assertion of `paid` and `refunded` on a `NOT NULL` column), or a `COALESCE` default on a measure that is `NOT NULL`. Each entry names the facts used. A vacuous difference does not by itself make the verdict `equivalent`; the verdict is the prover's.
+
+### SQL that is generated
+
+All SQL is checked with `validate_readonly_query` before it is returned, and is never executed by KumoSQL.
+
+- **`gap_sql.summary`** sizes the gap over the real model tables: keys compared, keys on one side only, keys that differ, their share, and the largest and total absolute difference. **`gap_sql.top_keys`** lists the `--top` keys (default 10) with both values and the absolute and relative difference. Keys are joined with a `FULL OUTER JOIN`; a `NULL` key equals a `NULL` key. `--tolerance` makes values within the bound count as equal (numeric values only); `--snapshot` reads both tables `FOR SYSTEM_TIME AS OF` one timestamp.
+- **`attribution`** has one entry for each difference that can be turned off alone: a row condition one side lacks (`row_scope_extra`, `row_scope_missing`, `row_scope_conflict`), `distinct_vs_rows`, `null_handling` and `scale`. Its `sql` returns two rows, the unchanged comparison (`baseline`) and the comparison after that single difference is turned off on one side, so the drop in `keys_that_differ` and in the absolute gap is the share of the gap that difference explains. Both sides are rebuilt from their definitions over the one source table they read. A metric that is a ratio, reads more than one table, has parts that could not be read or has a grain or condition that is not over plain source columns gets a typed `blocked` reason instead of SQL.
+
+### Limits
+
+- A model that cannot be inlined (an incremental model, an unresolved template, a nondeterministic function) gets `unknown` with that as the typed reason.
+- The prover has no rule that relates `COUNTIF(p)` to `SUM(IF(p, 1, 0))`, or `COUNT(*)` to `COUNT(DISTINCT id)` under a unique key; such pairs are `unknown`, never `different`, and never `equivalent`.
+- The counterexample search is bounded (`SearchConfig`: trials and rows per table); a `different` is always a verified one, an `unknown` is open.
+- The proof covers the values the two metric queries return at the shared grain. It does not model runtime errors, and it says nothing about the real data beyond the facts it lists.

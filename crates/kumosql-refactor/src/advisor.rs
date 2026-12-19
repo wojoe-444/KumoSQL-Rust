@@ -133,7 +133,7 @@ pub fn parse_sizes(data: &Value) -> BTreeMap<String, TableSize> {
 
 /// [`parse_sizes`] from a file.
 pub fn load_sizes(path: &std::path::Path) -> Result<BTreeMap<String, TableSize>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| e.to_string())?;
     let data: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     Ok(parse_sizes(&data))
 }

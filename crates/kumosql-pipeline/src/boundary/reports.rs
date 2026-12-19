@@ -179,7 +179,7 @@ impl ReportDependencies {
 
     /// Read a JSON document from a local file.
     pub fn read_json(path: &Path) -> Result<Self> {
-        Self::from_json(&std::fs::read_to_string(path)?)
+        Self::from_json(&kumosql_core::fs_paths::read_to_string(path)?)
     }
 
     pub fn declarations(&self) -> &[ReportDependency] {

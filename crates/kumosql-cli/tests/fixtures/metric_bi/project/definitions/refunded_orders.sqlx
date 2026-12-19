@@ -1,0 +1,8 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  COUNTIF(status = 'refunded') AS refunded_orders
+FROM ${ref("orders")}

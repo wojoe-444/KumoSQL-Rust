@@ -23,6 +23,7 @@ __all__ = [
     "COMMANDS",
     "KumoSQLError",
     "__version__",
+    "assertions",
     "BUSINESS_CHECKS_REQUEST",
     "business_checks",
     "CUBE_PLAN_REQUEST",
@@ -92,6 +93,8 @@ __all__ = [
     "advisor",
     "metric_definition",
     "metric_diff",
+    "metric_candidates",
+    "metric_proof",
     "duplicate_drift",
     "transforms",
     "untangle",
@@ -447,6 +450,32 @@ def facts(
     return _document(_native.facts(project_dir, *_schema_args(schema, schema_text)))
 
 
+def assertions(
+    project_dir: StrPath,
+    documented_keys: Sequence[StrPath] = (),
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Report which declared assertions became facts (or why not), whether documented keys have
+    assertions, and how generated checks compare with declared ones (``kumosql assertions``).
+
+    ``documented_keys`` are Markdown (YAML front matter) or YAML files, or folders of them.
+    ``contracts`` is an optional manifest or saved facts report whose facts are expected too.
+    """
+    if isinstance(documented_keys, (str, os.PathLike)):
+        raise TypeError("pass documented_keys as a sequence of paths")
+    return _document(
+        _native.assertions(
+            project_dir,
+            [os.fspath(p) for p in documented_keys],
+            contracts,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
 def checks(
     contracts: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
 ) -> dict[str, Any]:
@@ -536,6 +565,7 @@ def prove(
     schema_text: str | None = None,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
@@ -544,6 +574,11 @@ def prove(
     excluded_contracts. ``admit`` is a comma-separated list of assumption categories that
     ``admission.permitted`` may rest on (universal, execution, data, user) and ``data`` is
     refuse, authorize or require_check_sql; the default admits none.
+
+    ``assumption_sql`` holds a read-only check query per data assumption (and an explanation
+    per execution assumption); nothing is run. ``as_of`` (a timestamp, ``auto`` or ``@as_of``)
+    pins the table reads of those queries ``FOR SYSTEM_TIME AS OF`` one snapshot, as in
+    ``semantic_parity``.
     """
     return _document(
         _native.prove(
@@ -554,6 +589,7 @@ def prove(
             *_schema_args(schema, schema_text),
             admit,
             data,
+            as_of,
         )
     )
 
@@ -1433,6 +1469,7 @@ def shared_models(
     name: str | None = None,
     kind: str | None = None,
     min_nodes: int = 12,
+    conventions: StrPath | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
@@ -1444,6 +1481,7 @@ def shared_models(
             name,
             kind,
             min_nodes,
+            conventions,
             *_schema_args(schema, schema_text),
         )
     )
@@ -1500,15 +1538,36 @@ def reduce(
     schema_text: str | None = None,
     compiled: StrPath | None = None,
     include_generated: bool = False,
+    keep_file: StrPath | None = None,
+    usage: Sequence[StrPath] | None = None,
+    allow_delete: Sequence[str] | None = None,
+    protect_schemas: Sequence[str] | None = None,
+    protect_names: Sequence[str] | None = None,
+    preview: bool = False,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
     ``compiled`` is a ``dataform compile --json`` file; patches still edit the original ``.sqlx``.
     A file whose header marks it as generated is left as written unless ``include_generated``
     is true.
+
+    ``keep`` may contain ``"auto"``: it keeps every action that only assertions read (or nothing
+    reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
+    ``kumosql assets`` report) and every action matching ``protect_schemas`` or ``protect_names``
+    globs stays, unless ``allow_delete`` names it. ``keep_file`` reuses the ``keep_set`` of an
+    earlier result. With ``preview`` nothing is proved or patched: the result lists every planned
+    deletion and fold, grouped by reason, with its evidence.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    for name, value in (
+        ("usage", usage),
+        ("allow_delete", allow_delete),
+        ("protect_schemas", protect_schemas),
+        ("protect_names", protect_names),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
     return _document(
         _native.reduce(
             project_dir,
@@ -1523,6 +1582,12 @@ def reduce(
             *_schema_args(schema, schema_text),
             compiled,
             bool(include_generated),
+            keep_file,
+            None if usage is None else list(usage),
+            None if allow_delete is None else list(allow_delete),
+            None if protect_schemas is None else list(protect_schemas),
+            None if protect_names is None else list(protect_names),
+            bool(preview),
         )
     )
 
@@ -1598,6 +1663,94 @@ def metric_diff(
             left,
             right,
             list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_candidates(
+    project_dir: StrPath,
+    *,
+    select: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    folders: Sequence[str] = (),
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: Mapping[str, str] | None = None,
+    compare_within_model: bool = False,
+    assume_grain: Sequence[str] = (),
+    assets: Sequence[StrPath] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Clusters of output columns that are probably the same metric, with each pair's signal breakdown.
+
+    A candidate is not a claim that the values or the definitions are equal. ``abbreviations``
+    maps a word to its expansion and is merged over the built-in list. The config file is not read
+    here: pass thresholds and abbreviations directly.
+
+    ``assets`` lists Tableau workbook files (``.twb``, ``.twbx``) or folders of them whose calculated
+    fields are compared with the warehouse columns; they are read from files, offline. The
+    document then also holds ``assets``, ``bi_fields``, ``unparsed`` and ``differences``.
+    """
+    for name, value in (
+        ("select", select),
+        ("tags", tags),
+        ("folders", folders),
+        ("assume_grain", assume_grain),
+        ("assets", assets),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
+    specs = [f"{word}={expansion}" for word, expansion in (abbreviations or {}).items()]
+    return _document(
+        _native.metric_candidates(
+            project_dir,
+            list(select),
+            list(tags),
+            list(folders),
+            candidate_threshold,
+            split_threshold,
+            specs,
+            compare_within_model,
+            list(assume_grain),
+            [str(path) for path in assets],
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_proof(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    assume_grain: Sequence[str] = (),
+    top: int | None = None,
+    tolerance: str | None = None,
+    snapshot: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Whether two output columns (``"model.column"``) hold the same metric.
+
+    ``verdict["status"]`` is ``"equivalent"`` (proven under the listed facts and assumptions),
+    ``"different"`` (a verified counterexample is in ``counterexample``) or ``"unknown"`` (not
+    proven and no counterexample found: this is not "equal"). ``gap_sql`` and the attribution
+    queries are read-only SQL for you to run; KumoSQL never runs them. ``tolerance`` is
+    ``abs:V``, ``rel:V`` or a number; ``snapshot`` pins both tables to one RFC 3339 timestamp.
+    """
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_proof(
+            project_dir,
+            left,
+            right,
+            list(assume_grain),
+            top,
+            tolerance,
+            snapshot,
             *_schema_args(schema, schema_text),
         )
     )

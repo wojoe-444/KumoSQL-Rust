@@ -268,7 +268,7 @@ impl ToolArguments {
             Self::Empty => return Ok(Value::Object(Default::default())),
             Self::File(path) => {
                 require_file(path, "arguments file")?;
-                let bytes = std::fs::read(path).map_err(|_| {
+                let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
                     CliError::new(ErrorKind::NotReadable, "cannot read the arguments file")
                 })?;
                 serde_json::from_slice(&bytes)

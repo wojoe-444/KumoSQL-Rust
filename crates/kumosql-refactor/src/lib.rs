@@ -48,11 +48,13 @@ pub mod tags;
 
 pub mod consolidate;
 pub mod duplicate_drift;
+pub mod metric_proof;
 pub mod minimizer_identity;
 pub mod pipeline_equivalence;
 pub mod project_reduction;
 pub mod reduction_app;
 pub mod refactor;
+pub mod shared_model_advice;
 pub mod shared_models;
 pub mod table_minimizer;
 
