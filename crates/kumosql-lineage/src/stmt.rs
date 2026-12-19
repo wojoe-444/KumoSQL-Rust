@@ -1507,6 +1507,14 @@ impl Interp {
             if maybe_deleted {
                 g2.rows.i.extend(delete_conds);
             }
+            // with a DELETE clause, the match decides which rows remain, even where a key
+            // fact makes the match certain (the fact came from comparing the same values)
+            if m.clauses
+                .iter()
+                .any(|c| matches!(c.action, MergeAction::Delete))
+            {
+                g2.rows.i.extend(decided.iter().cloned());
+            }
             // a column some clause sets keeps its value, decided by the match, where none does
             let all_set: BTreeSet<String> = m
                 .clauses
