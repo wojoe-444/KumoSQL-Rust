@@ -267,6 +267,9 @@ enum Cmd {
         /// The request JSON file, or - for stdin (up to 1 MiB).
         #[arg(value_name = "REQUEST", default_value = "-")]
         request: PathBuf,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// Check whether a replacement query or star specification preserves the semantic information
     /// of a legacy SQL query (optionally masked to consumed columns).
     SemanticParity {
@@ -794,6 +797,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 Request::CubePlan { request }
             };
             (request, output.pretty)
+        }
         Cmd::SemanticParity {
             legacy_sql,
             replacement_sql,

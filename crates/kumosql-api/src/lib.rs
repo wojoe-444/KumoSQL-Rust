@@ -1090,6 +1090,7 @@ pub enum Request {
     /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
     CubePlanJson {
         json: String,
+    },
     /// Check semantic information parity between legacy SQL and a replacement SQL or star spec.
     SemanticParity {
         legacy_sql: String,
