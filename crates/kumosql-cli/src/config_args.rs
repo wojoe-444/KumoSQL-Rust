@@ -64,6 +64,10 @@ const SCHEMA_COMMANDS: [&str; 5] = ["actions", "transforms", "untangle", "facts"
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
 const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql"];
 
+/// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
+/// `cost_rates` key fills in.
+const COST_COMMANDS: [&str; 3] = ["untangle", "change-report", "cube-plan"];
+
 /// The argument of each project command that takes the compiled graph (`change-report` takes the
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
@@ -120,6 +124,19 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
             if let Some(file) = &settings.known_differences {
                 let value = config.resolve_path(file).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
+            }
+        }
+        if top && COST_COMMANDS.contains(&name.as_str()) {
+            if let Some(rates) = &settings.cost_rates {
+                let rate = match id.as_str() {
+                    "slot_ms_per_gb" => rates.slot_ms_per_gb,
+                    "usd_per_tb" => rates.usd_per_tb,
+                    "usd_per_slot_hour" => rates.usd_per_slot_hour,
+                    _ => None,
+                };
+                if let Some(rate) = rate {
+                    return arg.default_value(leak(rate.to_string()));
+                }
             }
         }
         if top && name == "untangle" && id == "suppressions" {

@@ -150,9 +150,31 @@ fn transforms(
     )
 }
 
+/// The cost inputs of `change_report`, `untangle` and `cube_plan` (see `docs/cost-estimates.md`).
+pub(crate) fn cost_options(
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
+) -> Result<kumosql_api::CostOptions, Output> {
+    let rate = |v: Option<f64>| {
+        v.map(kumosql_api::FloatArg::from_f64)
+            .transpose()
+            .map_err(|e| Output::error(&e, false))
+    };
+    Ok(kumosql_api::CostOptions {
+        stats: stats.unwrap_or_default(),
+        dry_run_bytes,
+        slot_ms_per_gb: rate(slot_ms_per_gb)?,
+        usd_per_tb: rate(usd_per_tb)?,
+        usd_per_slot_hour: rate(usd_per_slot_hour)?,
+    })
+}
+
 /// `kumosql untangle`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None, repo=None, group_by=None, top=None, min_nodes=None, kinds=None, suppressions=None, today=None, tag_groups=None, score_weights=None))]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None, repo=None, group_by=None, top=None, min_nodes=None, kinds=None, suppressions=None, today=None, tag_groups=None, score_weights=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
 #[allow(clippy::too_many_arguments)]
 fn untangle(
     py: Python<'_>,
@@ -174,7 +196,22 @@ fn untangle(
     today: Option<String>,
     tag_groups: Option<BTreeMap<String, Vec<String>>>,
     score_weights: Option<BTreeMap<String, f64>>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
 ) -> (i32, String) {
+    let cost = match cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
     let mut groupings = Vec::new();
     for name in group_by.unwrap_or_default() {
         match name.parse::<GroupBy>() {
@@ -194,6 +231,7 @@ fn untangle(
         kinds: kinds.unwrap_or_default(),
         suppressions,
         today,
+        cost,
     };
     run(
         py,
@@ -434,15 +472,31 @@ fn parse_contract_policy(
 
 /// `kumosql cube-plan <request>`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (request, contracts=None, policy=None))]
+#[pyo3(signature = (request, contracts=None, policy=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
+#[allow(clippy::too_many_arguments)]
 fn cube_plan(
     py: Python<'_>,
     request: PathBuf,
     contracts: Option<PathBuf>,
     policy: Option<String>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
 ) -> (i32, String) {
     let policy = match parse_contract_policy(policy) {
         Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    let cost = match cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
         Err(output) => return (output.exit_code, output.stdout),
     };
     run(
@@ -451,6 +505,7 @@ fn cube_plan(
             request,
             contracts,
             policy,
+            cost,
         },
         None,
     )
@@ -458,15 +513,31 @@ fn cube_plan(
 
 /// `kumosql cube-plan -` with the request as JSON text: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (json, contracts=None, policy=None))]
+#[pyo3(signature = (json, contracts=None, policy=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
+#[allow(clippy::too_many_arguments)]
 fn cube_plan_json(
     py: Python<'_>,
     json: String,
     contracts: Option<PathBuf>,
     policy: Option<String>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
 ) -> (i32, String) {
     let policy = match parse_contract_policy(policy) {
         Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    let cost = match cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
         Err(output) => return (output.exit_code, output.stdout),
     };
     run(
@@ -475,6 +546,7 @@ fn cube_plan_json(
             json,
             contracts,
             policy,
+            cost,
         },
         None,
     )

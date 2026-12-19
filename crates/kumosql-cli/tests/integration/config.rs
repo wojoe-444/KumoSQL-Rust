@@ -472,3 +472,62 @@ fn known_differences_key_fills_the_flag_of_semantic_parity_and_reconcile_sql() {
     assert!(!run.stdout.contains("PRIVATE_VALUE_3"), "{}", run.stdout);
     assert!(!run.stderr.contains("PRIVATE_VALUE_3"), "{}", run.stderr);
 }
+
+#[test]
+fn cost_rates_key_fills_the_rate_flags_and_a_flag_wins() {
+    let repo = Repo::new("cost");
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\ncost_rates: { slot_ms_per_gb: 1000, usd_per_tb: 6.25 }\n",
+    );
+    repo.write(
+        "stats.json",
+        r#"{"tableReference":{"projectId":"p","datasetId":"raw","tableId":"orders"},"numBytes":"1073741824","numRows":"10"}"#,
+    );
+    let doc = valid(
+        &repo.run(".", &["untangle", "--stats", "stats.json"]),
+        "untangle",
+    );
+    let costs = doc["model_costs"].as_array().unwrap();
+    let sales = costs
+        .iter()
+        .find(|c| c["model"].as_str().unwrap().ends_with("sales"))
+        .unwrap();
+    assert_eq!(sales["bytes"]["value"], 1073741824u64);
+    assert_eq!(sales["bytes"]["source"], "stats");
+    assert_eq!(sales["slot_ms"]["value"], 1000);
+    assert!(sales["money"]["value"].as_f64().unwrap() > 0.0);
+    let flagged = valid(
+        &repo.run(
+            ".",
+            &[
+                "untangle",
+                "--stats",
+                "stats.json",
+                "--slot-ms-per-gb",
+                "2000",
+            ],
+        ),
+        "untangle",
+    );
+    let sales = flagged["model_costs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["model"].as_str().unwrap().ends_with("sales"))
+        .unwrap();
+    assert_eq!(sales["slot_ms"]["value"], 2000);
+    // without any cost input the output has no cost members
+    let bare = valid(
+        &repo.run(".", &["--no-config", "untangle", "proj"]),
+        "untangle",
+    );
+    assert!(bare.get("model_costs").is_none());
+    // `kumosql config` shows the key and its origin
+    let shown = valid(&repo.run(".", &["config", "--explain"]), "config");
+    assert_eq!(shown["settings"]["cost_rates"]["usd_per_tb"], 6.25);
+    assert_eq!(shown["origins"]["cost_rates"], "file");
+    // a rate that is not a finite number is refused
+    let run = repo.run(".", &["untangle", "--usd-per-tb", "nan"]);
+    assert_eq!(run.code, 2, "{}", run.stdout);
+}

@@ -50,6 +50,7 @@
 
 pub mod assertion_facts;
 pub mod audit_columns;
+pub mod cost;
 pub mod crosswalk;
 pub mod cube_plan;
 pub mod data_profile;

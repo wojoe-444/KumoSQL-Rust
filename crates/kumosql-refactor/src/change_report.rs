@@ -12,6 +12,9 @@
 //!   and in-memory files. When any part changed, a proof about the query text is never reported
 //!   as verification: the label is `unproven` and the reason names the parts, never their SQL;
 //! * `cost`: caller-supplied figures only (`unavailable` when none are given);
+//! * `cost_estimate` (only with cost inputs): the bytes, slot time and money of the model's query
+//!   before and after, each with its source or the input that is missing
+//!   ([`kumosql_analysis::cost`]);
 //! * `consumers`: transitive readers from the query graph, `complete: false` whenever the graph has
 //!   gaps;
 //! * `overlaps` (advisory): existing tables that already provide the same attributes.
@@ -473,6 +476,9 @@ pub struct ReportOptions<'a> {
     pub owned: Option<(Owned, Owned)>,
     /// Attach the advisory "already done elsewhere" section (default on).
     pub skip_overlaps: bool,
+    /// Estimate each changed model's bytes, slot time and money before and after (`cost_estimate`)
+    /// from statistics, dry-run bytes and rates; absent: no `cost_estimate` member.
+    pub cost_inputs: Option<&'a kumosql_analysis::cost::CostContext>,
     /// Add `except_when` to unproven query rewrites (runs a search per model).
     pub explain_differences: bool,
 }
@@ -484,6 +490,13 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
     let mut changes: Vec<Value> = Vec::new();
     let mut consumers: BTreeMap<&str, Consumers> = BTreeMap::new();
     let mut compare: Vec<(usize, String)> = Vec::new();
+    // each side reads partition columns from its own models
+    let cost_contexts = options.cost_inputs.map(|ctx| {
+        (
+            ctx.clone().with_partition_hints(base),
+            ctx.clone().with_partition_hints(head),
+        )
+    });
     let keys: BTreeSet<&String> = base.models.keys().chain(head.models.keys()).collect();
     for key in keys {
         let old = base.models.get(key);
@@ -611,6 +624,20 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let mut change = json!({
             "model": name, "kind": kind, "verification": verification, "cost": cost, "consumers": readers,
         });
+        if let Some((before_ctx, after_ctx)) = &cost_contexts {
+            let estimate =
+                |ctx: &kumosql_analysis::cost::CostContext, model: Option<&Model>, gone: &str| {
+                    let value = match model {
+                        Some(model) => ctx.estimate_model(model),
+                        None => kumosql_analysis::cost::CostEstimate::unavailable(gone),
+                    };
+                    serde_json::to_value(value).unwrap_or(Value::Null)
+                };
+            change["cost_estimate"] = json!({
+                "before": estimate(before_ctx, old, "a base snapshot that holds the model: it is new in head"),
+                "after": estimate(after_ctx, new, "a head snapshot that holds the model: it was removed"),
+            });
+        }
         if !delta.is_empty() {
             change["contract"] = Value::Object(delta);
         }

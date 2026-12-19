@@ -15,6 +15,7 @@ protected: { schemas: ["reporting_*", "*_published"], names: ["fct_*"] }
 score_weights: { complexity: 1, duplication: 1, depth: 1 }
 suppressions: docs/untangle_suppressions.yaml
 known_differences: docs/known_differences.yaml
+cost_rates: { slot_ms_per_gb: 1500, usd_per_tb: 6.25, usd_per_slot_hour: 0.04 }
 ```
 
 Every key is optional. An empty file is valid.
@@ -52,6 +53,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `score_weights` | map of axis to number | `untangle`: a multiplier per score axis, `complexity`, `duplication`, `depth`, `wrappers`, `filter_drift` or `orphans` (default 1 for an axis not listed). The weighted axis totals add up to `total_score`; an unknown axis name, a negative or a non-finite weight is an input error. |
 | `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
 | `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
+| `cost_rates` | `{slot_ms_per_gb, usd_per_tb, usd_per_slot_hour}`, each a number not below 0 | `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` of `change-report`, `untangle` and `cube-plan`; a flag wins rate by rate. With a rate set, those commands add cost fields even without `--stats`: each names the statistics it is missing (see [cost estimates](cost-estimates.md)). `kumosql config` prints the key only when the file sets it. |
 
 Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
 them yet. Other commands read their inputs from arguments only.
