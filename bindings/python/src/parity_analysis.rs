@@ -620,7 +620,7 @@ fn metric_diff(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), assets=Vec::new(), schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn metric_candidates(
     py: Python<'_>,
@@ -633,6 +633,7 @@ fn metric_candidates(
     abbreviations: Vec<String>,
     compare_within_model: bool,
     assume_grain: Vec<String>,
+    assets: Vec<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
 ) -> (i32, String) {
@@ -656,6 +657,7 @@ fn metric_candidates(
             abbreviations,
             compare_within_model,
             assume_grain,
+            assets,
             config: None,
             schema,
         },

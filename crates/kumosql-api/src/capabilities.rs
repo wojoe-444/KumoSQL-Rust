@@ -483,7 +483,7 @@ fn entry(command: Command) -> Option<Entry> {
             "metric-candidates",
             "metric_candidates",
             "kumosql_analysis::metrics",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "table-schema", "tableau-workbook"],
         ),
         Command::DuplicateDrift => e(
             "duplicate-drift",

@@ -1,0 +1,8 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  COUNT(DISTINCT customer_id) AS active_customers
+FROM ${ref("orders")}

@@ -85,7 +85,7 @@
         "origin_model": { "type": ["string", "null"] },
         "clause": {
           "oneOf": [
-            { "enum": ["where", "join_on", "inner_join", "qualify", "having", "aggregate"] },
+            { "enum": ["where", "join_on", "inner_join", "qualify", "having", "aggregate", "data_source_filter"] },
             { "type": "null" }
           ]
         }

@@ -108,7 +108,7 @@
       "additionalProperties": false,
       "properties": {
         "predicate": { "type": "string" },
-        "origin": { "enum": ["where", "join_on", "inner_join", "qualify", "having", "aggregate"] },
+        "origin": { "enum": ["where", "join_on", "inner_join", "qualify", "having", "aggregate", "data_source_filter"] },
         "origin_model": { "type": "string" },
         "location": { "$ref": "#/$defs/location" }
       }
