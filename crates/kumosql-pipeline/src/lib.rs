@@ -59,6 +59,7 @@ pub mod boundary;
 pub mod column_docs;
 pub mod compiled_input;
 pub mod coverage;
+pub mod cycles;
 pub mod definition_conflicts;
 pub mod docs_keys;
 pub mod error;

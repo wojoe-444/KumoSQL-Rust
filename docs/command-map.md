@@ -84,6 +84,7 @@ schema` name is the first column.
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
+| `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
@@ -117,6 +118,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `malloy-run-file` | A .malloy file holding run: statements |
 | `json-input` | Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots) |
 | `git-revision` | A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder |
+| `known-differences` | A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner) |
 
 ## Library modules and their commands
 
@@ -143,12 +145,13 @@ means adding a command or writing down why not.
 | `kumosql_analysis::join_sql` | `key-check-sql` | |
 | `kumosql_analysis::joinorder` | `join-order` | |
 | `kumosql_analysis::key_check` | `key-check-sql` | |
+| `kumosql_analysis::known_differences` | `semantic-parity`, `reconcile-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
 | `kumosql_analysis::metrics` | `metric-definition`, `metric-diff` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
-| `kumosql_analysis::reconcile_rules` | | Known-difference predicates for reconciliation; not a flag of `reconcile-sql` yet. |
+| `kumosql_analysis::reconcile_rules` | | Support module: named known-difference predicates for a reconciliation (the predicate checker `known_differences` entries reuse); not a flag of `reconcile-sql`, whose file is `--known-differences`. |
 | `kumosql_analysis::repeated_work` | `repeated-work` | |
 | `kumosql_analysis::rollups` | `rollups` | |
 | `kumosql_analysis::semantic_parity` | `semantic-parity` | |
@@ -170,6 +173,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::column_docs` | `column-docs` | |
 | `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
 | `kumosql_pipeline::coverage` | `coverage` | |
+| `kumosql_pipeline::cycles` | `pipeline-graph` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
 | `kumosql_pipeline::error` | | Support module: error types. |
@@ -225,6 +229,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
 | `kumosql_refactor::costs` | `advisor` | |
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |
+| `kumosql_refactor::duplicate_drift` | `duplicate-drift` | |
 | `kumosql_refactor::incremental_fit` | `advisor` | |
 | `kumosql_refactor::live_insights` | | Application view over a loaded project and its job history; the analyses under it have commands (`change-report`, `repeated-work`, `advisor`). |
 | `kumosql_refactor::materialization` | `advisor` | |

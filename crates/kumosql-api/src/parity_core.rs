@@ -1490,6 +1490,9 @@ pub struct PipelineGraphOutput {
     pub roots: Vec<String>,
     pub leaves: Vec<String>,
     pub cycles: Vec<Vec<String>>,
+    /// Each cycle with its edges, their origins and a class; absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_details: Option<kumosql_pipeline::cycles::CycleReport>,
     pub datasets: BTreeMap<String, Vec<String>>,
     pub unread: Vec<ActionUnknown>,
 }
@@ -1543,6 +1546,7 @@ pub(crate) fn pipeline_graph_with_schema(
             roots: roots.into_iter().collect(),
             leaves: leaves.into_iter().collect(),
             cycles: graph.cycles,
+            cycle_details: Some(pipeline.cycle_report()).filter(|r| !r.is_empty()),
             datasets: graph.datasets,
             unread: read_gaps(&pipeline),
         },
