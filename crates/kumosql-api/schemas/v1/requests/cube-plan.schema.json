@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/cube-plan.schema.json",
+  "title": "kumosql cube-plan request",
+  "description": "The input of `kumosql cube-plan`: output cubes over fact and dimension tables, optional pinned and existing cubes, table statistics and cost overrides. Unknown fields are rejected. Column references are TABLE.COLUMN, the table being the cube's fact table or one of its joined dimensions.",
+  "type": "object",
+  "required": ["request", "outputs"],
+  "additionalProperties": false,
+  "properties": {
+    "request": {"const": "kumosql/cube-plan-request/v1"},
+    "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}},
+    "outputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/cube"}},
+    "pinned": {"type": "array", "items": {"$ref": "#/$defs/cube"}},
+    "existing": {"type": "array", "items": {"$ref": "#/$defs/cube"}},
+    "cost": {"$ref": "#/$defs/cost"}
+  },
+  "$defs": {
+    "count": {"type": "number", "minimum": 0},
+    "table": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "rows": {"$ref": "#/$defs/count"},
+        "key": {"type": "array", "items": {"type": "string"}},
+        "distinct": {"type": "object", "additionalProperties": {"type": "number", "minimum": 1}}
+      }
+    },
+    "cube": {
+      "type": "object",
+      "required": ["id", "fact", "measures"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "table": {"type": "string"},
+        "fact": {"type": "string", "minLength": 1},
+        "joins": {"type": "array", "items": {"$ref": "#/$defs/join"}},
+        "group_by": {"type": "array", "items": {"type": "string"}},
+        "filters": {"type": "array", "items": {"$ref": "#/$defs/filter"}},
+        "measures": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/measure"}},
+        "rows": {"$ref": "#/$defs/count"}
+      }
+    },
+    "join": {
+      "type": "object",
+      "required": ["dim", "on"],
+      "additionalProperties": false,
+      "properties": {
+        "dim": {"type": "string", "minLength": 1},
+        "on": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["fact", "dim"],
+            "additionalProperties": false,
+            "properties": {"fact": {"type": "string"}, "dim": {"type": "string"}}
+          }
+        },
+        "kind": {"enum": ["inner", "left"]},
+        "every_row_matches": {"type": "boolean"}
+      }
+    },
+    "filter": {
+      "type": "object",
+      "required": ["column", "op"],
+      "additionalProperties": false,
+      "properties": {
+        "column": {"type": "string"},
+        "op": {"enum": ["=", "!=", "<", "<=", ">", ">=", "in", "not_in", "is_null", "is_not_null"]},
+        "value": {},
+        "selectivity": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+      }
+    },
+    "measure": {
+      "type": "object",
+      "required": ["name", "agg"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "agg": {"enum": ["sum", "count", "min", "max", "avg", "count_distinct", "SUM", "COUNT", "MIN", "MAX", "AVG", "COUNT_DISTINCT"]},
+        "column": {"type": "string"},
+        "filters": {"type": "array", "items": {"$ref": "#/$defs/filter"}}
+      }
+    },
+    "cost": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "scan_row": {"$ref": "#/$defs/count"},
+        "join_row": {"$ref": "#/$defs/count"},
+        "write_row": {"$ref": "#/$defs/count"},
+        "materialize_fixed": {"$ref": "#/$defs/count"},
+        "default_rows": {"$ref": "#/$defs/count"},
+        "default_distinct": {"type": "number", "minimum": 1},
+        "default_selectivity": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+      }
+    }
+  }
+}

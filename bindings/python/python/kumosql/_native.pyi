@@ -12,6 +12,8 @@ VERSION: str
 MAX_CONTAINMENT_BYTES: int
 MAX_BUSINESS_CHECKS_BYTES: int
 BUSINESS_CHECKS_REQUEST: str
+MAX_CUBE_PLAN_BYTES: int
+CUBE_PLAN_REQUEST: str
 MAX_SCHEMA_BYTES: int
 MAX_REQUEST_BYTES: int
 
@@ -100,6 +102,8 @@ def checks(
 ) -> tuple[int, str]: ...
 def business_checks(request: _Path) -> tuple[int, str]: ...
 def business_checks_json(json: str) -> tuple[int, str]: ...
+def cube_plan(request: _Path) -> tuple[int, str]: ...
+def cube_plan_json(json: str) -> tuple[int, str]: ...
 def prove(
     left: str,
     right: str,

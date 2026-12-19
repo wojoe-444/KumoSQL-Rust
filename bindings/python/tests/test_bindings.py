@@ -666,6 +666,7 @@ def test_json_schema_returns_dicts() -> None:
         "facts",
         "checks",
         "business-checks",
+        "cube-plan",
         "error",
     )
     for command in kumosql.COMMANDS:
