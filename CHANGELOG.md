@@ -4,7 +4,7 @@
 
 ### New
 
-- **Shared intermediate cubes.** `kumosql_analysis::cube_plan` and `kumosql cube-plan` take output cubes over a fact table and its dimensions and propose shared intermediates at a finer common grain. Each roll-up is proven or refused with a reason, and the plan reports SQL sketches and planned against naive cost. See [cube planning](docs/cube-plan.md).
+- **Shared intermediate cubes.** `kumosql_analysis::cube_plan` and `kumosql cube-plan` take output cubes over a fact table and its dimensions and propose shared intermediates at a finer common grain. Each roll-up is proven or refused with a reason, and the plan reports SQL sketches and planned against naive cost. Admitted column-agreement facts let a roll-up skip a dimension join. See [cube planning](docs/cube-plan.md).
 - **Untangling metric.** `kumosql_analysis::untangle` and `kumosql untangle` score a pipeline on complexity, duplication, wrapper models and DAG tangle, so a refactor can show that it reduced maintenance surface. `UsageTable` reads local CSV or JSON usage exports, and `rollup_usage` attributes downstream usage upstream without double counting across diamonds.
 - **Column-agreement facts.** `ColumnAgreementFact`, checks and contract manifests state that paired columns agree wherever two tables' join keys match. KumoSQL generates violation SQL for them, mines candidates, and passes them to the prover to remove join shortcuts.
 - **YAML contract manifests.** `ContractSet::from_yaml` reads the same manifest as JSON. Offline schema snapshots accept more `SchemaFile` shapes, including BigQuery table schemas.

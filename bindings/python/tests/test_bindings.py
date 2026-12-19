@@ -152,6 +152,37 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["business-checks", BUSINESS, "--offline"],
     ),
     (
+        "cube-plan-contracts",
+        lambda: kumosql.cube_plan(
+            PROOFS / "cube-plan-request.json",
+            contracts=PROOFS / "cube-plan-contracts.yaml",
+        ),
+        [
+            "cube-plan",
+            PROOFS / "cube-plan-request.json",
+            "--contracts",
+            PROOFS / "cube-plan-contracts.yaml",
+            "--offline",
+        ],
+    ),
+    (
+        "cube-plan-exploratory",
+        lambda: kumosql.cube_plan(
+            PROOFS / "cube-plan-request.json",
+            contracts=PROOFS / "cube-plan-contracts.yaml",
+            policy="exploratory",
+        ),
+        [
+            "cube-plan",
+            PROOFS / "cube-plan-request.json",
+            "--contracts",
+            PROOFS / "cube-plan-contracts.yaml",
+            "--policy",
+            "exploratory",
+            "--offline",
+        ],
+    ),
+    (
         "prove-fd",
         lambda: kumosql.prove(GROUPED, REPRESENTATIVE, contracts=FD, schema=PROOFS / "schema.json"),
         ["prove", GROUPED, REPRESENTATIVE, "--contracts", FD, "--schema", PROOFS / "schema.json"],
@@ -953,3 +984,14 @@ def test_fix_missing_evidence_and_errors() -> None:
     assert "o.amount" in kumosql.fix_sql(sql, ["rf02"], schema=SCHEMAS)["sql"]
     with pytest.raises(kumosql.KumoSQLError, match="unknown SQLFluff rule"):
         kumosql.fix_sql(sql, ["private_marker"])
+
+
+def test_cube_plan_invalid_policy_is_private() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.cube_plan(
+            PROOFS / "cube-plan-request.json",
+            contracts=PROOFS / "cube-plan-contracts.yaml",
+            policy="private_marker",
+        )
+    assert exc.value.kind == "bad_arguments"
+    assert "private_marker" not in exc.value.message
