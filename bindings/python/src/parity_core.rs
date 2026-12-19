@@ -261,6 +261,7 @@ fn impact(
             column,
             kind,
             schema,
+            usage: Vec::new(),
         }),
         schema_text,
     )

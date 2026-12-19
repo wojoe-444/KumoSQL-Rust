@@ -34,6 +34,7 @@ def change_report(
     slot_ms_per_gb: float | None = None,
     usd_per_tb: float | None = None,
     usd_per_slot_hour: float | None = None,
+    usage: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
@@ -497,6 +498,7 @@ def infer_schema(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def usage(files: list[_Path]) -> tuple[int, str]: ...
 def repeated_work(
     project_dir: _Path,
     min_nodes: int = 12,

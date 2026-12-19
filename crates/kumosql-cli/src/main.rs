@@ -469,6 +469,18 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Read usage exports of the readers outside the project (BI workbooks, scheduled jobs,
+    /// warehouse readers) and print them as one kumosql/usage/v1 document.
+    Usage {
+        /// Usage exports: a kumosql/usage/v1 document, rows of consumer, consumer_type, table,
+        /// columns, last_seen and frequency (CSV, JSON or JSON lines), an INFORMATION_SCHEMA.JOBS
+        /// export, a `kumosql assets` report, a flat table usage file, or a Tableau workbook
+        /// (.twb, .twbx) or notebook (.ipynb).
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// List this build's commands, their output schemas, input formats and optional features.
     Capabilities {
         #[command(flatten)]
@@ -833,6 +845,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::CubePlan { .. }
         | Cmd::Config { .. }
         | Cmd::Capabilities { .. }
+        | Cmd::Usage { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -1328,6 +1341,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             },
             common.pretty,
         ),
+        Cmd::Usage { files, output } => (Request::Usage { files }, output.pretty),
         Cmd::Capabilities { output } => (
             Request::Capabilities {
                 features: compiled_features(),
