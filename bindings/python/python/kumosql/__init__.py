@@ -94,6 +94,7 @@ __all__ = [
     "metric_definition",
     "metric_diff",
     "metric_candidates",
+    "metric_proof",
     "duplicate_drift",
     "transforms",
     "untangle",
@@ -1636,6 +1637,42 @@ def metric_candidates(
             specs,
             compare_within_model,
             list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_proof(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    assume_grain: Sequence[str] = (),
+    top: int | None = None,
+    tolerance: str | None = None,
+    snapshot: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Whether two output columns (``"model.column"``) hold the same metric.
+
+    ``verdict["status"]`` is ``"equivalent"`` (proven under the listed facts and assumptions),
+    ``"different"`` (a verified counterexample is in ``counterexample``) or ``"unknown"`` (not
+    proven and no counterexample found: this is not "equal"). ``gap_sql`` and the attribution
+    queries are read-only SQL for you to run; KumoSQL never runs them. ``tolerance`` is
+    ``abs:V``, ``rel:V`` or a number; ``snapshot`` pins both tables to one RFC 3339 timestamp.
+    """
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_proof(
+            project_dir,
+            left,
+            right,
+            list(assume_grain),
+            top,
+            tolerance,
+            snapshot,
             *_schema_args(schema, schema_text),
         )
     )

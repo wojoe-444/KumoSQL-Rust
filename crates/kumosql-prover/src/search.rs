@@ -1054,7 +1054,18 @@ pub fn search(
     cfg: &SearchConfig,
     cmp: Comparison,
 ) -> Option<Found> {
-    let lits = Literals::of(&[left, right]);
+    let mut lits = Literals::of(&[left, right]);
+    // A declared row condition (`status IN ('paid', 'refunded')`) names the values the data may
+    // hold; without them a search could never draw a value only the condition mentions. This
+    // widens what is tried; every database found is still checked against the conditions.
+    for spec in specs {
+        for condition in &spec.row_conditions {
+            let scope = condition.scope.as_deref().unwrap_or_default();
+            for text in [scope, condition.predicate.as_str()] {
+                lits.strings.extend(quoted_strings(text));
+            }
+        }
+    }
     let domains = Domains::new(&lits);
     let mut rng = StdRng::seed_from_u64(cfg.seed);
     // The generator enforces NOT NULL, unique keys and foreign keys by construction; every
@@ -1241,8 +1252,42 @@ pub fn satisfies(db: &Database, specs: &[TableSpec]) -> bool {
     true
 }
 
+/// The single-quoted string literals of a SQL text (`''` is a quote inside one).
+fn quoted_strings(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\'' {
+            continue;
+        }
+        let mut value = String::new();
+        while let Some(c) = chars.next() {
+            if c == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    chars.next();
+                    value.push('\'');
+                    continue;
+                }
+                break;
+            }
+            value.push(c);
+        }
+        out.push(value);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn quoted_strings_reads_sql_literals() {
+        assert_eq!(
+            super::quoted_strings("status IN ('paid', 'it''s') AND x = 1"),
+            vec!["paid".to_string(), "it's".to_string()]
+        );
+        assert!(super::quoted_strings("x > 1").is_empty());
+    }
+
     use super::*;
     use kumosql_sql::parse_query;
 
