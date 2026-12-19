@@ -704,6 +704,7 @@ def change_report(
     slot_ms_per_gb: float | None = None,
     usd_per_tb: float | None = None,
     usd_per_slot_hour: float | None = None,
+    usage: Sequence[StrPath] = (),
 ) -> dict[str, Any]:
     """Compare two Dataform project states, optionally using the same schema for both.
 
@@ -720,6 +721,8 @@ def change_report(
     the repository, which is also the project folder inside every revision (default: the folder
     side, else the current folder). The document records ``snapshots`` (the commit of each side).
     ``base_compiled`` and ``head_compiled`` are ``dataform compile --json`` files of each side.
+    ``usage`` names usage exports of readers outside the project (see :func:`usage`): each change
+    then lists the consumers it reaches as ``external_consumers``.
     """
     return _document(
         _native.change_report(
@@ -730,6 +733,7 @@ def change_report(
             head_compiled,
             repo,
             *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
+            list(usage),
         )
     )
 
@@ -1959,6 +1963,12 @@ def job_lineage_compare(
         )
     )
 
+
+
+def usage(files: Sequence[StrPath]) -> dict[str, Any]:
+    """Read usage exports of the readers outside the project (BI workbooks, scheduled jobs,
+    warehouse readers) and return them as one ``kumosql/usage/v1`` document."""
+    return _document(_native.usage([os.fspath(f) for f in files]))
 
 
 def repeated_work(

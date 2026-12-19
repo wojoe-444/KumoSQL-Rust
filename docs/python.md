@@ -87,12 +87,13 @@ for result in paths["results"]:
 | `to_sqlx(path=None, *, sql=None)` | `kumosql to-sqlx [<sql-file>]` (pass either a path or input text; returns files and warnings without writing files) |
 | `scan_tableau(path)` | `kumosql assets tableau <path>` |
 | `scan_notebook(path)` | `kumosql assets notebook <path>` |
-| `change_report(base, head, schema=None, *, repo=None)` | `kumosql change-report <base> <head> [--repo DIR]` |
+| `change_report(base, head, schema=None, *, repo=None, usage=())` | `kumosql change-report <base> <head> [--repo DIR] [--usage FILE]...` |
 
 The project functions `actions`, `transforms`, `untangle`, `change_report` and `reduce` take optional `compiled=` (or `base_compiled=`, `head_compiled=`, `compare_compiled=`) paths to a `dataform compile --json` file, like the CLI `--compiled` flag. Their results carry a `resolution` count of actions read from the graph versus raw SQLX.
 
 | `mcp_tools()` | `kumosql mcp tools` |
 | `capabilities()` | `kumosql capabilities` |
+| `usage(files)` | `kumosql usage` |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` |
 | `infer_schema(project_dir, schema=None)` | `kumosql infer-schema` |
 | `metric_definition(project_dir, ...)` | `kumosql metric-definition` |

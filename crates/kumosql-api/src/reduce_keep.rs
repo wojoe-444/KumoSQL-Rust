@@ -34,11 +34,21 @@ pub struct ReduceKeepArgs {
     pub preview: bool,
 }
 
+fn refs_of(tables: impl IntoIterator<Item = String>, source: &str) -> Vec<UsageRef> {
+    tables
+        .into_iter()
+        .map(|table| UsageRef {
+            table,
+            source: source.to_string(),
+        })
+        .collect()
+}
+
 fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
 }
 
-fn read_text(path: &Path, role: &str) -> Result<String, CliError> {
+pub(crate) fn read_text(path: &Path, role: &str) -> Result<String, CliError> {
     require_file(path, role)?;
     let unreadable = || {
         CliError::new(
@@ -65,10 +75,22 @@ fn read_text(path: &Path, role: &str) -> Result<String, CliError> {
 }
 
 /// The tables one export names. A `kumosql assets` report names the tables its workbooks and
-/// notebooks read or write; anything else is parsed as a flat usage table.
+/// notebooks read or write; a consumer export (`kumosql/usage/v1`, job history, a workbook or
+/// notebook file) names every table a consumer reads; anything else is parsed as a flat usage
+/// table.
 fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
-    let text = read_text(path, "usage file")?;
     let source = display_name(path);
+    let direct = matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("twb" | "twbx" | "ipynb")
+    );
+    if direct {
+        return Ok(refs_of(crate::load_usage_file(path)?.tables(), &source));
+    }
+    let text = read_text(path, "usage file")?;
     if let Ok(Value::Object(report)) = serde_json::from_str::<Value>(&text) {
         if report.get("schema").and_then(Value::as_str) == Some(ASSETS_SCHEMA) {
             return Ok(report
@@ -83,6 +105,11 @@ fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
                 })
                 .collect());
         }
+    }
+    if let Some(consumers) = kumosql_refactor::consumer_usage::parse(&text)
+        .map_err(|e| bad_input(format!("the usage file {source} could not be read: {e}")))?
+    {
+        return Ok(refs_of(consumers.tables(), &source));
     }
     let table = UsageTable::parse(&text)
         .map_err(|e| bad_input(format!("the usage file {source} could not be read: {e}")))?;
@@ -157,6 +184,23 @@ mod tests {
         let tables: Vec<&str> = policy.usage.iter().map(|u| u.table.as_str()).collect();
         assert_eq!(tables, ["reporting.dash_feed", "shop.orders"]);
         assert_eq!(policy.usage[0].source, "views.csv");
+    }
+
+    #[test]
+    fn a_consumer_export_keeps_every_table_a_consumer_reads() {
+        let path = temp(
+            "consumers.csv",
+            "consumer,consumer_type,table,columns\nSales board,bi_workbook,reporting.dash_feed,amount\nnightly,scheduled_job,shop.orders,\n",
+        );
+        let policy = ReduceKeepArgs {
+            usage: vec![path],
+            ..ReduceKeepArgs::default()
+        }
+        .policy()
+        .unwrap();
+        let tables: Vec<&str> = policy.usage.iter().map(|u| u.table.as_str()).collect();
+        assert_eq!(tables, ["reporting.dash_feed", "shop.orders"]);
+        assert_eq!(policy.usage[0].source, "consumers.csv");
     }
 
     #[test]

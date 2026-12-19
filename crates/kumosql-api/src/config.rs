@@ -104,7 +104,7 @@ pub struct ProjectConfig {
     /// The table schema snapshot (`--schema`).
     #[serde(default)]
     pub schema: Option<String>,
-    /// Usage exports (`untangle --usage`).
+    /// Usage exports (`--usage` of `untangle`, `reduce`, `change-report` and `impact`).
     #[serde(default)]
     pub usage: Vec<String>,
     /// The comment that marks a generated file.

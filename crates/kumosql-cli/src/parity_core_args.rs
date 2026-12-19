@@ -169,6 +169,11 @@ pub enum ParityCore {
         /// Change kind (default: drop-column when --column is given, else drop-table).
         #[arg(long, value_enum)]
         kind: Option<ImpactKind>,
+        /// Usage exports of readers outside the project (a kumosql/usage/v1 document, rows of
+        /// consumer, table and columns, job history, an assets report, a workbook or notebook);
+        /// repeatable. The consumers the change reaches are listed as external_consumers.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -486,6 +491,7 @@ impl ParityCore {
                 table,
                 column,
                 kind,
+                usage,
                 common,
             } => (
                 ParityCoreRequest::Impact {
@@ -494,6 +500,7 @@ impl ParityCore {
                     column,
                     kind,
                     schema: common.schema,
+                    usage,
                 },
                 common.pretty,
             ),

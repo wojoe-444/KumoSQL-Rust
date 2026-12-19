@@ -107,6 +107,7 @@ fn change_report(base: &Path, head: &Path, repo: Option<&Path>) -> (i32, Value) 
             base_compiled: None,
             head_compiled: None,
             schema: None,
+            usage: Vec::new(),
             cost: Default::default(),
         },
         false,
