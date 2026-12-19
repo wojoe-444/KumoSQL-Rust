@@ -178,7 +178,30 @@
       ],
       "replay": [],
       "certificate": [],
-      "implementation": [],
+      "implementation": [
+        {
+          "kernel": "crates/kumosql-prover/src/gate_kernel.rs",
+          "entry": [
+            "GateKernel.query_gate",
+            "GateKernel.hard",
+            "GateKernel.classify"
+          ],
+          "theorems": [
+            "kernel/GateKernelProofs.query_clear",
+            "kernel/GateKernelProofs.clear_of_nil",
+            "kernel/GateKernelProofs.query_same_ties",
+            "kernel/GateKernelProofs.volatile_blocked",
+            "kernel/GateKernelProofs.approximate_blocked",
+            "kernel/GateKernelProofs.safe_volatile"
+          ],
+          "production": [
+            {
+              "file": "crates/kumosql-prover/src/smt.rs",
+              "contains": "crate::gate_lower::rendered(&crate::gate_kernel::query_gate(same_tie_breaking, &facts)),"
+            }
+          ]
+        }
+      ],
       "translated": [
         "prover/volatile:base_name",
         "prover/volatile:classify",
@@ -248,7 +271,27 @@
         "dynamic_disclosure"
       ],
       "certificate": [],
-      "implementation": [],
+      "implementation": [
+        {
+          "kernel": "crates/kumosql-prover/src/gate_kernel.rs",
+          "entry": [
+            "GateKernel.query_gate",
+            "GateKernel.classify"
+          ],
+          "theorems": [
+            "kernel/GateKernelProofs.query_routine",
+            "kernel/GateKernelProofs.query_same_ties",
+            "kernel/GateKernelProofs.per_statement_disclosed",
+            "kernel/GateKernelProofs.ordered_tied"
+          ],
+          "production": [
+            {
+              "file": "crates/kumosql-prover/src/smt.rs",
+              "contains": "crate::gate_lower::rendered(&crate::gate_kernel::query_gate(same_tie_breaking, &facts)),"
+            }
+          ]
+        }
+      ],
       "translated": [
         "prover/volatile:order_decides",
         "prover/volatile:count_inner_limits::<Limits as Visitor>::visit_query",
@@ -2494,7 +2537,29 @@
       ],
       "replay": [],
       "certificate": [],
-      "implementation": []
+      "implementation": [
+        {
+          "kernel": "crates/kumosql-prover/src/gate_kernel.rs",
+          "entry": [
+            "GateKernel.gate",
+            "GateKernel.view_read",
+            "GateKernel.default_use"
+          ],
+          "theorems": [
+            "kernel/GateKernelProofs.gate_admits",
+            "kernel/GateKernelProofs.gate_assumes",
+            "kernel/GateKernelProofs.view_body",
+            "kernel/GateKernelProofs.view_unrecorded",
+            "kernel/GateKernelProofs.default_undeclared"
+          ],
+          "production": [
+            {
+              "file": "crates/kumosql-prover/src/statement_premises.rs",
+              "contains": "crate::gate_lower::rendered(&crate::gate_kernel::gate(same_tie_breaking, &summary));"
+            }
+          ]
+        }
+      ]
     },
     {
       "id": "proof.search",
