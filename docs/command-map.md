@@ -110,6 +110,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `compiled-graph-json` | The JSON printed by dataform compile --json |
 | `job-history` | A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them |
 | `usage-table` | A table usage file (CSV or JSON) |
+| `suppressions-file` | A file of finding suppressions (YAML or JSON), each by fingerprint, model pair or glob with a reason and an optional expiry date |
 | `tableau-workbook` | A Tableau .twb or .twbx workbook, or a JSON column list |
 | `notebook` | A Jupyter notebook, or a folder of them |
 | `malloy-run-file` | A .malloy file holding run: statements |
@@ -154,6 +155,8 @@ means adding a command or writing down why not.
 | `kumosql_analysis::source_grain` | `table-profile` | |
 | `kumosql_analysis::table_roles` | `table-profile` | |
 | `kumosql_analysis::untangle` | `untangle` | |
+| `kumosql_analysis::untangle_groups` | `untangle` | |
+| `kumosql_analysis::untangle_noise` | `untangle` | |
 | `kumosql_analysis::value_containment` | `containment` | |
 | `kumosql_analysis::view_candidates` | `view-candidates` | |
 | `kumosql_checks::asof` | | Library-only: as-of check SQL is not one of the `business-checks` request kinds yet. |
