@@ -396,12 +396,15 @@ enum Cmd {
     /// Check whether a replacement query or star specification preserves the semantic information
     /// of a legacy SQL query (optionally masked to consumed columns).
     SemanticParity {
-        /// Legacy SQL query text, local SQL file path, or - for stdin.
-        #[arg(value_name = "LEGACY_SQL")]
-        legacy_sql: String,
-        /// Replacement SQL query text, local SQL file path, or - for stdin (omit with --star).
+        /// Legacy SQL query text, local SQL file path, or - for stdin (omit with --model).
+        #[arg(value_name = "LEGACY_SQL", required_unless_present = "model")]
+        legacy_sql: Option<String>,
+        /// Replacement SQL query text, local SQL file path, or - for stdin (omit with --star or
+        /// --model).
         #[arg(value_name = "REPLACEMENT_SQL")]
         replacement_sql: Option<String>,
+        #[command(flatten)]
+        models: Box<ParityModelArgs>,
         /// Comma-separated downstream consumed legacy output columns.
         #[arg(long, value_delimiter = ',')]
         columns: Option<Vec<String>>,
@@ -599,6 +602,86 @@ struct ReconcileArgs {
     new_model: Option<String>,
 }
 
+/// `semantic-parity`: take the two sides from models of a project.
+#[derive(Args, Debug)]
+struct ParityModelArgs {
+    /// The new model, by name (its key, or a unique trailing part such as `schema.name`).
+    /// `ref()` is resolved from the project graph; the resolved SQL and file of both sides are
+    /// in the output as `left` and `right`. Give no SQL arguments.
+    #[arg(long, value_name = "NAME", conflicts_with_all = ["star"])]
+    model: Option<String>,
+    /// The model --model replaces, in the same project (or, with --base, in the base state when it
+    /// was renamed). Without it --base and/or --head name the two states of --model.
+    #[arg(long, value_name = "NAME", requires = "model")]
+    replaces: Option<String>,
+    /// The project folder --model is read from (default: the config's project_dir, else the
+    /// current folder).
+    #[arg(long, value_name = "DIR", requires = "model")]
+    project: Option<PathBuf>,
+    /// Read the old model from this project state: a folder or a git revision (`origin/main`,
+    /// `HEAD~2`, a tag, a commit id; `git:<name>` forces a revision). Only committed files are
+    /// read, with `git` as a read-only subprocess; nothing is fetched or written.
+    #[arg(long, value_name = "DIR_OR_REV", requires = "model")]
+    base: Option<PathBuf>,
+    /// Read the new model from this project state (default: the project folder).
+    #[arg(long, value_name = "DIR_OR_REV", requires = "model")]
+    head: Option<PathBuf>,
+    /// A folder inside the git repository that revisions are read from (default: the folder
+    /// side, else the current folder).
+    #[arg(long, value_name = "DIR", requires = "model")]
+    repo: Option<PathBuf>,
+    #[command(flatten)]
+    compiled: CompiledArg,
+    /// Fold these models of the old side into its query as WITH tables so both sides read the
+    /// same tables (comma-separated or repeated; `all` is every model only the old side reads).
+    /// Only plain tables and views are folded; an incremental table, a model with pre or post
+    /// operations or one with a nondeterministic query is refused.
+    #[arg(long, value_name = "NAMES", value_delimiter = ',', requires = "model")]
+    inline_left: Vec<String>,
+    /// As --inline-left, for the new side.
+    #[arg(long, value_name = "NAMES", value_delimiter = ',', requires = "model")]
+    inline_right: Vec<String>,
+}
+
+impl ParityModelArgs {
+    fn selection(
+        self,
+        config: Option<&LoadedConfig>,
+        has_sql: bool,
+    ) -> Result<Option<kumosql_api::ModelSelection>, CliError> {
+        let Some(model) = self.model else {
+            return Ok(None);
+        };
+        if has_sql {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--model takes the two sides from the project: give no SQL arguments",
+            ));
+        }
+        let project = self.project.or_else(|| {
+            let config = config?;
+            let dir = config.settings.project_dir.as_ref()?;
+            Some(config.resolve_path(dir))
+        });
+        let compiled = self.compiled.compiled.or_else(|| {
+            let config = config?;
+            let file = config.settings.compiled.as_ref()?;
+            Some(config.resolve_path(file))
+        });
+        Ok(Some(kumosql_api::ModelSelection {
+            model,
+            replaces: self.replaces,
+            project,
+            base: self.base,
+            head: self.head,
+            repo: self.repo,
+            compiled,
+            inline_left: self.inline_left,
+            inline_right: self.inline_right,
+        }))
+    }
+}
+
 impl ReconcileArgs {
     fn flags(self) -> kumosql_api::ReconcileFlags {
         kumosql_api::ReconcileFlags {
@@ -716,7 +799,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         } => (
             schema,
             output.pretty,
-            legacy_sql == "-" || replacement_sql.as_deref() == Some("-"),
+            legacy_sql.as_deref() == Some("-") || replacement_sql.as_deref() == Some("-"),
         ),
         Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
         Cmd::Local(local) => match local.common_mut() {
@@ -1161,6 +1244,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
         Cmd::SemanticParity {
             legacy_sql,
             replacement_sql,
+            models,
             columns,
             star,
             workbook,
@@ -1174,13 +1258,18 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             output,
         } => {
             let admission = admission.policy()?;
-            if legacy_sql == "-" && replacement_sql.as_deref() == Some("-") {
+            if legacy_sql.as_deref() == Some("-") && replacement_sql.as_deref() == Some("-") {
                 return Err(CliError::new(
                     ErrorKind::BadArguments,
                     "only one query can use stdin",
                 ));
             }
-            let legacy_sql = sql_or_file(legacy_sql, "legacy SQL file")?;
+            let models =
+                (*models).selection(config, legacy_sql.is_some() || replacement_sql.is_some())?;
+            let legacy_sql = legacy_sql
+                .map(|s| sql_or_file(s, "legacy SQL file"))
+                .transpose()?
+                .unwrap_or_default();
             let replacement_sql = replacement_sql
                 .map(|s| sql_or_file(s, "replacement SQL file"))
                 .transpose()?;
@@ -1198,6 +1287,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     shared_choice,
                     admission,
                     reconcile: reconcile.flags(),
+                    models,
                 },
                 output.pretty,
             )

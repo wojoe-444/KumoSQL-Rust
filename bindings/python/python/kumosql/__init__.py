@@ -780,7 +780,7 @@ def request_json(request: str) -> dict[str, Any]:
 
 
 def semantic_parity(
-    legacy_sql: str,
+    legacy_sql: str = "",
     replacement_sql: str | None = None,
     *,
     columns: Sequence[str] | None = None,
@@ -800,6 +800,15 @@ def semantic_parity(
     known_differences: StrPath | None = None,
     old_model: str | None = None,
     new_model: str | None = None,
+    model: str | None = None,
+    replaces: str | None = None,
+    project: StrPath | None = None,
+    base: StrPath | None = None,
+    head: StrPath | None = None,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    inline_left: Sequence[str] = (),
+    inline_right: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -818,6 +827,14 @@ def semantic_parity(
     ``docs/known-differences.md``): a pair that differs only inside its entries is
     ``known_difference``, with the entry ids under ``known_differences``; ``old_model`` and
     ``new_model`` name the models the entries' ``models`` are matched against.
+
+    ``model`` takes both sides from models of the project folder ``project`` (default: the
+    current folder) instead of SQL: ``model`` with ``replaces`` compares two models, and
+    ``model`` with ``base`` and/or ``head`` (folders or git revisions, read with ``git``
+    read-only; ``repo`` is a folder in the repository) compares one model across two states.
+    ``compiled`` is a compiled Dataform graph. ``inline_left`` and ``inline_right`` fold
+    intermediate models (or ``"all"``) into a side. The resolved SQL, file and revision of each
+    side are in ``left`` and ``right``; ``old_model`` and ``new_model`` default to the models.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -846,6 +863,15 @@ def semantic_parity(
             known_differences,
             old_model,
             new_model,
+            model,
+            replaces,
+            project,
+            base,
+            head,
+            repo,
+            compiled,
+            list(inline_left),
+            list(inline_right),
         )
     )
 

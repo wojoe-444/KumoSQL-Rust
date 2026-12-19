@@ -17,6 +17,7 @@ use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{Assumption, AssumptionCategory, AssumptionPolicy, ProverSchema, TableSchema};
 use serde::Deserialize;
 
+use crate::parity_models::ModelSelection;
 use crate::{
     display_name, proofs::load_contracts, require_file, CliError, Command, Envelope, ErrorKind,
 };
@@ -413,6 +414,7 @@ pub fn semantic_parity_with_policy(
         shared_choice,
         admission,
         &ReconcileFlags::default(),
+        None,
     )
 }
 
@@ -430,7 +432,28 @@ pub(crate) fn semantic_parity_with_schema(
     shared_choice: bool,
     admission: &AssumptionPolicy,
     reconcile: &ReconcileFlags,
+    models: Option<&ModelSelection>,
 ) -> Result<Envelope<ParityReport>, CliError> {
+    let mut named = reconcile.clone();
+    let mut sides = None;
+    let (mut legacy_sql, mut replacement_sql) = (legacy_sql, replacement_sql);
+    if let Some(selection) = models {
+        if !legacy_sql.trim().is_empty() || replacement_sql.is_some() || star.is_some() {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--model takes the two sides from the project: give no SQL and no --star",
+            ));
+        }
+        let (left, right) = crate::parity_models::resolve(selection, schema)?;
+        named.old_model.get_or_insert_with(|| left.model.clone());
+        named.new_model.get_or_insert_with(|| right.model.clone());
+        sides = Some((left, right));
+    }
+    let reconcile = &named;
+    if let Some((left, right)) = &sides {
+        legacy_sql = &left.sql;
+        replacement_sql = Some(&right.sql);
+    }
     let target = match (replacement_sql, star) {
         (Some(sql), None) => ParityTarget::Single {
             name: "replacement".into(),
@@ -517,6 +540,10 @@ pub(crate) fn semantic_parity_with_schema(
         if report.status == ParityStatus::Equivalent {
             report.status = ParityStatus::ParityWithAssumptions;
         }
+    }
+    if let Some((left, right)) = sides {
+        report.left = Some(left);
+        report.right = Some(right);
     }
     Ok(Envelope::new(Command::SemanticParity, report))
 }

@@ -43,9 +43,53 @@
     "unknown": {"type": "array", "items": {"type": "string"}},
     "congruence": {"$ref": "#/$defs/congruence"},
     "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
-    "known_differences": {"$ref": "#/$defs/known_differences"}
+    "known_differences": {"$ref": "#/$defs/known_differences"},
+    "project": {"$ref": "#/$defs/projectLocation"},
+    "projects": {"description": "Several project folders were read (--base and --head): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": {"$ref": "#/$defs/projectLocation"}},
+    "left": {"$ref": "#/$defs/side"},
+    "right": {"$ref": "#/$defs/side"}
   },
   "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "side": {
+      "type": "object",
+      "description": "One side of a comparison taken from a model of a project (--model): the SQL that was compared and where it came from.",
+      "required": ["model", "sql"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string", "minLength": 1, "description": "The model's key in its project."},
+        "file": {"type": "string", "description": "The project-relative file the model is defined in, forward slashes."},
+        "sql": {"type": "string", "description": "The model's query with ref() resolved to table names and the inlined models folded in as WITH tables."},
+        "revision": {"type": "string", "description": "The git revision the side was read from."},
+        "inlined": {"type": "array", "items": {"type": "string"}, "description": "The intermediate models folded into sql (--inline-left, --inline-right)."}
+      }
+    },
     "known_differences": {
       "type": "object",
       "description": "What a --known-differences file did to this comparison. A comparison that differs only inside entries is known_difference; anything outside them is reported as before.",
