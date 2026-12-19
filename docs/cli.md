@@ -17,7 +17,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 
 | Command | What it reports |
 | --- | --- |
-| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
+| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions; plus the generated files, their specs and action keys |
 | `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
 | `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
@@ -51,6 +51,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
+| `kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN` | A [logic diff](metric-consistency.md#logic-diff) of two output columns: typed differences (aggregate, measure, row scope, ratio parts, scale, NULL handling, grain, time window, fan-out) with severity, file and line on both sides, as JSON or a Markdown table |
 | `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
@@ -81,6 +82,8 @@ These commands need no files, project, or schema. SQLX checks, lineage, and comp
 For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. The saved-profile `containment` command remains separate.
 
 Every assumption of a `prove`, `query-containment` or `semantic-parity` response is also typed in `assumption_details`: `category` (`universal`, `execution`, `data` or `user`), a stable `code`, a `subject` (table, column or function, or null), its `text` and its `status`. `prove` and `semantic-parity` accept `--admit <CATEGORIES>` (comma-separated, default none) and `--data <refuse|authorize|require_check_sql>` (default `refuse`) to set which assumptions `admission.permitted` (`admission_permitted` in `semantic-parity`) may rest on, for example `--admit universal,execution --data require_check_sql`. The output names the rules that admitted or refused in `admission_rules`. `require_check_sql` refuses data assumptions until you have run their check SQL; rerun with `--admit data` after it passes. When both queries evaluate the same potentially failing expressions over the same rows, the runtime-error assumption is dropped and `error_preservation` says so; when a division or cast moved, it stays and says why. See [assumption categories](equivalence-contract.md#assumption-categories-and-the-admission-policy).
+
+`semantic-parity` writes `reconciliation_sql` (read-only, never run). Three optional flags change it: `--as-of <TIMESTAMP|auto|@as_of>` adds `FOR SYSTEM_TIME AS OF` to every base-table read, all sharing one value (`auto` is `CURRENT_TIMESTAMP()`, one value per statement; `@as_of` is a query parameter you bind; a timestamp is `2026-01-31` or `2026-01-31 10:00:00 UTC`); `--key <COLUMNS>` joins the two sides on that business key and reports match, value-differs, missing-left, missing-right, duplicate-key and NULL-key counts, per-column difference counts and a sample of differing keys; `--float-tolerance <abs:V|rel:V|V>` (needs `--key`) compares FLOAT64 and NUMERIC columns within an absolute `ABS(a-b) <= V` or relative `ABS(a-b) <= V * GREATEST(ABS(a), ABS(b))` tolerance, using column types from `--schema` where they are declared (a column of unknown type is compared exactly, and the SQL header comment says which). Without these flags the SQL is unchanged. `reconcile-sql` already has `--key` and float tolerances; it takes `--as-of` as well, which pins both sides the same way. See [reconciliation SQL](equivalence-contract.md#reconciliation-sql).
 
 The `prove` and `query-containment` responses include `proof_outcome` and `admission`. Check `admission.permitted` before acting on evidence and inspect `admission.reasons` for the decision codes. A proof can succeed under premises the default policy refuses. Containment compares columns by position and never permits substituting one query for the other. The `rewrite` response also includes `admission`. An unchanged input needs no proof. See [proof admission](equivalence-contract.md#admission-in-rust).
 
@@ -222,6 +225,18 @@ kumosql actions my_dataform_project
 ```json
 {"schema":"kumosql/actions/v1","kumosql_version":"0.4.1","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
+
+#### Generated files
+
+A file whose header carries the generated-file marker (default `-- Generated from {spec}. Do not edit.`, set with `generated_marker` in [`kumosql.yaml`](config.md#generated-files)) is listed in an optional `generated_files` array, ordered by file. The array is absent when no file is marked.
+
+```json
+"generated_files":[{"file":"definitions/fct_sales.sqlx","spec":"specs/sales.yaml","action":"proj.core.fct_sales","reasons":[]},{"file":"definitions/dim_shop.sqlx","spec":null,"action":null,"reasons":["name_collision"],"conflicts_with":"definitions/shops/dim_shop.sqlx"}]
+```
+
+`spec` is the path the marker names, relative to the project root with forward slashes. It is recorded, never opened. `action` is the key of the action the file defines. `reasons` says why the file is not a live, configured action, as one or more of `no_config_block`, `disabled_action`, `name_collision`, `spec_outside_project`, `spec_not_named`, `unreadable_file`, `outside_definitions`, `in_nested_project` and `defines_no_action`. A file with no `action` always has at least one reason. A spec outside the project (absolute, or climbing out with `..`) gives `spec_outside_project`, `spec: null`, and the path is not echoed.
+
+`reduce` leaves a generated file as written: it is never rewritten, deleted or folded away, and everything it reads stays. `consolidate` refuses a generated target or member. Both name the spec. Pass `--include-generated` to allow the edit. The `reduce` document gets a `generated` array with each generated file and whether the patch edits it (`edited`), and its `removed` and `fixed` entries for a generated file carry `generated_from` with the spec.
 
 ### Malloy from text or stdin
 

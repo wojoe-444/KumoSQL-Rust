@@ -91,6 +91,7 @@ __all__ = [
     "reduce",
     "advisor",
     "metric_definition",
+    "metric_diff",
     "transforms",
     "untangle",
 ]
@@ -727,6 +728,9 @@ def semantic_parity(
     shared_choice: bool = False,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
+    key: Sequence[str] = (),
+    float_tolerance: str | None = None,
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -734,6 +738,12 @@ def semantic_parity(
     ``congruence`` proves an edit by its changed subtrees plus an identical context;
     ``shared_choice`` also states that the engine makes the same arbitrary choice for identical
     inputs, so an unchanged tie-dependent clause does not block the proof.
+
+    ``as_of`` (``"auto"``, ``"@as_of"`` or a timestamp) reads every base table of
+    ``reconciliation_sql`` ``FOR SYSTEM_TIME AS OF`` one value; ``key`` joins the two sides on a
+    business key; ``float_tolerance`` (``"abs:1e-6"``, ``"rel:1e-6"`` or a bare absolute number,
+    needs ``key``) applies to FLOAT64 and NUMERIC columns only. Without them the SQL is
+    unchanged.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -756,6 +766,9 @@ def semantic_parity(
             shared_choice,
             admit,
             data,
+            as_of,
+            list(key),
+            float_tolerance,
         )
     )
 
@@ -1121,6 +1134,7 @@ def reconcile_sql(
     tolerance: str | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs)."""
     if isinstance(keys, str) or isinstance(ignore, str):
@@ -1138,6 +1152,7 @@ def reconcile_sql(
             float_relative,
             tolerance,
             *_schema_args(schema, schema_text),
+            as_of,
         )
     )
 
@@ -1272,6 +1287,7 @@ def consolidate(
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    include_generated: bool = False,
 ) -> dict[str, Any]:
     """Dry-run consolidation proposal folding ``tables`` into ``target`` (never writes files)."""
     if isinstance(tables, str):
@@ -1284,6 +1300,7 @@ def consolidate(
             bool(stable_selection),
             timeout_seconds,
             *_schema_args(schema, schema_text),
+            bool(include_generated),
         )
     )
 
@@ -1361,10 +1378,13 @@ def reduce(
     schema: Schema | None = None,
     schema_text: str | None = None,
     compiled: StrPath | None = None,
+    include_generated: bool = False,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
     ``compiled`` is a ``dataform compile --json`` file; patches still edit the original ``.sqlx``.
+    A file whose header marks it as generated is left as written unless ``include_generated``
+    is true.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -1381,6 +1401,7 @@ def reduce(
             timeout_seconds,
             *_schema_args(schema, schema_text),
             compiled,
+            bool(include_generated),
         )
     )
 
@@ -1429,6 +1450,32 @@ def metric_definition(
             project_dir,
             model,
             column,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_diff(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """How two output columns (``"model.column"``) differ as metrics: typed differences with severity, fragments and locations on both sides.
+
+    ``equal_definitions`` is definitional equality, not a proof that the values are equal.
+    """
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_diff(
+            project_dir,
+            left,
+            right,
             list(assume_grain),
             *_schema_args(schema, schema_text),
         )

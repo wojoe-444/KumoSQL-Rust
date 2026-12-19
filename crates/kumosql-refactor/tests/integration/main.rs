@@ -4,6 +4,7 @@ mod costs_and_advisor;
 mod crosswalk_equivalence;
 mod deterministic_reduction;
 mod flexible_inputs;
+mod generated_files;
 mod incremental_fit;
 mod inline_advisors;
 mod inline_object_rules;

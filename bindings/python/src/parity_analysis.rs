@@ -181,7 +181,7 @@ fn view_candidates(
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None))]
+#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None, as_of=None))]
 #[allow(clippy::too_many_arguments)]
 fn reconcile_sql(
     py: Python<'_>,
@@ -197,6 +197,7 @@ fn reconcile_sql(
     tolerance: Option<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    as_of: Option<String>,
 ) -> (i32, String) {
     let float_tolerance = match float_arg(float_tolerance) {
         Ok(v) => v,
@@ -220,6 +221,7 @@ fn reconcile_sql(
             float_relative,
             tolerance,
             schema,
+            as_of,
         },
         schema_text,
     )
@@ -370,7 +372,7 @@ fn ci_check(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false))]
 #[allow(clippy::too_many_arguments)]
 fn consolidate(
     py: Python<'_>,
@@ -381,6 +383,7 @@ fn consolidate(
     timeout_seconds: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    include_generated: bool,
 ) -> (i32, String) {
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
@@ -393,6 +396,7 @@ fn consolidate(
             tables,
             target,
             stable_selection,
+            include_generated,
             timeout_seconds,
             schema,
         },
@@ -469,7 +473,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -485,6 +489,7 @@ fn reduce(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     compiled: Option<PathBuf>,
+    include_generated: bool,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -509,6 +514,7 @@ fn reduce(
             timeout_seconds,
             work_budget: None,
             proof_cache: None,
+            include_generated,
             schema,
         },
         schema_text,
@@ -582,6 +588,31 @@ fn metric_definition(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), schema=None, schema_text=None))]
+fn metric_diff(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    left: String,
+    right: String,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricDiff {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            markdown: false,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -605,5 +636,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reduce, m)?)?;
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
     Ok(())
 }

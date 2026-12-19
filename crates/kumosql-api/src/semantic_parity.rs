@@ -23,6 +23,62 @@ use crate::{
 /// Upper bound on star specification and JSON workbook files (8 MiB).
 pub const MAX_STAR_BYTES: u64 = 8 * 1024 * 1024;
 
+/// The reconciliation-SQL flags of `semantic-parity`, as the text of each flag. The default asks
+/// for nothing and leaves `reconciliation_sql` as it was.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReconcileFlags {
+    /// `--as-of`: `auto`, `@as_of` or a timestamp.
+    pub as_of: Option<String>,
+    /// `--key`: the business key columns.
+    pub key: Vec<String>,
+    /// `--float-tolerance`: `abs:V`, `rel:V` or a bare number (absolute).
+    pub float_tolerance: Option<String>,
+}
+
+impl ReconcileFlags {
+    pub fn is_empty(&self) -> bool {
+        self.as_of.is_none() && self.key.is_empty() && self.float_tolerance.is_none()
+    }
+
+    /// The generator options, with column types taken from `schema` where they agree.
+    pub fn options(
+        &self,
+        schema: Option<&ProverSchema>,
+    ) -> Result<Option<kumosql_prover::ReconcileOptions>, CliError> {
+        if self.is_empty() {
+            return Ok(None);
+        }
+        let bad = |e: kumosql_prover::ReconcileSqlError| {
+            CliError::new(ErrorKind::BadArguments, e.to_string())
+        };
+        if self.float_tolerance.is_some() && self.key.is_empty() {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--float-tolerance needs --key",
+            ));
+        }
+        let mut options = kumosql_prover::ReconcileOptions {
+            key: self
+                .key
+                .iter()
+                .map(|k| k.trim().to_string())
+                .filter(|k| !k.is_empty())
+                .collect(),
+            ..Default::default()
+        };
+        if let Some(text) = &self.as_of {
+            options.snapshot = Some(kumosql_prover::SnapshotPin::parse(text).map_err(bad)?);
+        }
+        if let Some(text) = &self.float_tolerance {
+            options.tolerance = Some(kumosql_prover::NumericTolerance::parse(text).map_err(bad)?);
+        }
+        if let Some(schema) = schema {
+            options.column_types = kumosql_prover::reconcile::column_types_from_schema(schema);
+        }
+        Ok(Some(options))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StarSpec {
@@ -324,6 +380,7 @@ pub fn semantic_parity_with_policy(
         congruence,
         shared_choice,
         admission,
+        &ReconcileFlags::default(),
     )
 }
 
@@ -340,6 +397,7 @@ pub(crate) fn semantic_parity_with_schema(
     congruence: bool,
     shared_choice: bool,
     admission: &AssumptionPolicy,
+    reconcile: &ReconcileFlags,
 ) -> Result<Envelope<ParityReport>, CliError> {
     let target = match (replacement_sql, star) {
         (Some(sql), None) => ParityTarget::Single {
@@ -397,6 +455,7 @@ pub(crate) fn semantic_parity_with_schema(
     };
 
     let (prover_schema, contract_assumptions) = build_prover_schema(schema, contracts)?;
+    let reconcile = reconcile.options(prover_schema.as_ref())?;
     let mut report = check_semantic_parity(&ParityRequest {
         legacy_sql: legacy_sql.to_string(),
         target,
@@ -406,6 +465,7 @@ pub(crate) fn semantic_parity_with_schema(
         congruence,
         shared_choice,
         admission: *admission,
+        reconcile,
     });
     for note in contract_assumptions {
         if !report.assumptions.contains(&note) {

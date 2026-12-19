@@ -63,6 +63,7 @@ pub mod definition_conflicts;
 pub mod docs_keys;
 pub mod error;
 pub mod fact_propagation;
+pub mod generated_files;
 pub mod git_repo;
 pub mod git_snapshot;
 pub mod graph;

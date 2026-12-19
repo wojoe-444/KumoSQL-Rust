@@ -836,7 +836,12 @@ impl<'c> Tracer<'c> {
                 Some(Corresponding::ByName(on)) => {
                     self.combine_by_name(result, branch, op, on, mode)
                 }
-                Some(Corresponding::Corresponding { by, .. }) => {
+                Some(Corresponding::Corresponding { strict, by }) => {
+                    // a plain CORRESPONDING keeps the columns every branch has (INNER)
+                    let mode = match (strict, mode) {
+                        (false, None) => Some(SetOpMode::Inner),
+                        (_, mode) => mode,
+                    };
                     self.combine_by_name(result, branch, op, by, mode)
                 }
                 None => self.combine_positional(result, branch, op),
@@ -3244,6 +3249,67 @@ mod tests {
         );
         assert_eq!(refs(col(&t, "x")), ["a.x", "b.x"]);
         let t = trace("SELECT x FROM a EXCEPT DISTINCT SELECT x FROM b", &cat);
+        assert_eq!(refs(col(&t, "x")), ["a.x"]);
+        assert!(t.conditions.contains(&ColumnRef::new("b", "x")));
+    }
+
+    #[test]
+    fn set_operations_by_name_trace_each_column_by_its_name() {
+        let cat = catalog(&[
+            ("a", &["x", "y"]),
+            ("b", &["y", "x", "z"]),
+            ("c", &["z", "w"]),
+        ]);
+        let names =
+            |t: &TracedQuery| -> Vec<String> { t.columns.iter().map(|c| c.name.clone()).collect() };
+        // swapped positions: a position-based trace would pair a.x with b.y
+        let t = trace(
+            "SELECT x, y FROM a UNION ALL BY NAME SELECT y, x FROM b",
+            &cat,
+        );
+        assert_eq!(names(&t), ["x", "y"]);
+        assert_eq!(refs(col(&t, "x")), ["a.x", "b.x"]);
+        assert_eq!(refs(col(&t, "y")), ["a.y", "b.y"]);
+        // FULL adds the columns the right operand has, from that operand alone
+        let t = trace(
+            "SELECT x FROM a FULL OUTER UNION ALL BY NAME SELECT z, x FROM b",
+            &cat,
+        );
+        assert_eq!(names(&t), ["x", "z"]);
+        assert_eq!(refs(col(&t, "x")), ["a.x", "b.x"]);
+        assert_eq!(refs(col(&t, "z")), ["b.z"]);
+        // a chain: the columns of every branch, each from the branches that have it
+        let t = trace(
+            "SELECT x, y FROM a FULL OUTER UNION ALL BY NAME SELECT z, x FROM b \
+             FULL OUTER UNION ALL BY NAME SELECT w, z FROM c",
+            &cat,
+        );
+        assert_eq!(names(&t), ["x", "y", "z", "w"]);
+        assert_eq!(refs(col(&t, "x")), ["a.x", "b.x"]);
+        assert_eq!(refs(col(&t, "y")), ["a.y"]);
+        assert_eq!(refs(col(&t, "z")), ["b.z", "c.z"]);
+        assert_eq!(refs(col(&t, "w")), ["c.w"]);
+        // INNER and a plain CORRESPONDING keep the columns every branch has; LEFT the left's
+        for sql in [
+            "SELECT x, y FROM a INNER UNION ALL BY NAME SELECT y, z FROM b",
+            "SELECT x, y FROM a UNION ALL CORRESPONDING SELECT y, z FROM b",
+        ] {
+            let t = trace(sql, &cat);
+            assert_eq!(names(&t), ["y"], "{sql}");
+            assert_eq!(refs(col(&t, "y")), ["a.y", "b.y"], "{sql}");
+        }
+        let t = trace(
+            "SELECT x, y FROM a LEFT UNION ALL BY NAME SELECT y, z FROM b",
+            &cat,
+        );
+        assert_eq!(names(&t), ["x", "y"]);
+        assert_eq!(refs(col(&t, "x")), ["a.x"]);
+        assert_eq!(refs(col(&t, "y")), ["a.y", "b.y"]);
+        // an EXCEPT reads the right operand's matching column as a condition, not a source
+        let t = trace(
+            "SELECT x, y FROM a EXCEPT DISTINCT BY NAME SELECT y, x FROM b",
+            &cat,
+        );
         assert_eq!(refs(col(&t, "x")), ["a.x"]);
         assert!(t.conditions.contains(&ColumnRef::new("b", "x")));
     }

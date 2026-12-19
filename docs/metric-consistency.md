@@ -49,3 +49,70 @@ Differences the definition keeps apart on purpose: a `SUM` over a filtered scope
 - `RIGHT` and `FULL` joins, window functions in measures, and expressions that cannot be normalized are listed in `unresolved` with a reason, not guessed.
 - Row-scope predicates are normalized syntactically (case, quoting, operand order of comparisons, De Morgan, `BETWEEN`, absorption, at most 64 clauses). Two predicates that are equal only by arithmetic or data facts are reported as different, never as equal.
 - A filter on `CURRENT_DATE()` or `CURRENT_TIMESTAMP()` is read as written. Its value is not evaluated.
+
+## Logic diff
+
+```
+kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN [--format json|markdown] [--assume-grain ...] [--schema FILE]
+```
+
+```rust
+use kumosql_analysis::metrics::{diff_metrics, metric_definition, render_markdown, MetricDefinitionOptions};
+
+let options = MetricDefinitionOptions::default();
+let a = metric_definition(&pipeline, "revenue_a", "revenue", &options);
+let b = metric_definition(&pipeline, "revenue_b", "revenue", &options);
+let diff = diff_metrics(&a, &b);          // or diff_metrics_with(&a, &b, &MetricDiffOptions { .. })
+println!("{}", render_markdown(&diff));
+```
+
+Two definitions that are not equal still need explaining: which part differs, in the terms an analyst uses when reviewing two metrics side by side. `diff_metrics` compares two definitions part by part and lists typed differences, each with a severity, the fragment on both sides (with file and line), and one sentence. The CLI prints the `kumosql/metric-diff/v1` JSON document (schema: `crates/kumosql-api/schemas/v1/metric-diff.schema.json`, also printed by `kumosql schema metric-diff`) or, with `--format markdown`, a table for pull requests and reports. In Python, `kumosql.metric_diff(project_dir, left=..., right=...)` returns the JSON document.
+
+```
+| Kind | Severity | A | B | Explanation |
+| --- | --- | --- | --- | --- |
+| aggregate_function | high | `SUM(orders.amount)` (definitions/revenue_a.sqlx:8) in `revenue_a` | `AVG(orders.amount)` (definitions/revenue_b.sqlx:8) in `revenue_b` | A aggregates with `SUM`; B aggregates with `AVG`. |
+| row_scope_missing | high | - | `orders.status != 'cancelled'` (definitions/revenue_b.sqlx:10) in `revenue_b` | B excludes rows unless `orders.status != 'cancelled'` (WHERE of `revenue_b`); A does not. |
+| row_scope_conflict (subset) | high | `orders.status IN ('a', 'b')` (definitions/rate_a.sqlx:9) in `rate_a` | `orders.status != 'c'` (definitions/rate_b.sqlx:8) in `rate_b` | A keeps only rows where `orders.status IN ('a', 'b')` (WHERE of `rate_a`) but B has `orders.status != 'c'` (WHERE of `rate_b`); every row A keeps, B keeps too (A is stricter). |
+```
+
+### What the diff says
+
+`equal_definitions` is **definitional** equality: no difference, and nothing unresolved on either side. It is not a proof that the two columns hold equal values. The data, the contents of upstream tables, and anything outside the definition are not compared. A definition with an unresolved part is never equal to anything, and an unresolved part is a difference of its own (`unresolved`, with its reason), never skipped.
+
+The diff is minimal. A condition both sides require is not reported, and neither are forms of equal meaning: `COUNTIF(p)`, `SUM(IF(p, 1, 0))` and `COUNT(CASE WHEN p THEN 1 END)` are one definition already. Differences are listed in a fixed order: by kind (the order of the table below), then by fragment, so the JSON is byte-identical between runs, and swapping A and B swaps `row_scope_extra` with `row_scope_missing` and `subset` with `superset` and changes nothing else.
+
+| Kind | Severity | What it reports |
+| --- | --- | --- |
+| `distinct_vs_rows` | high | `COUNT(DISTINCT order_id)` against `COUNT(*)` or `COUNT(order_id)`: the same function, one side aggregating distinct values. |
+| `aggregate_function` | high (medium when one side is `ANY_VALUE` or an approximate function) | `SUM` against `AVG`, `MAX` against `ANY_VALUE`; also a ratio against a single aggregate, or an aggregate against a row-level value. |
+| `measure_expression` | high | A different measured column or arithmetic. `*` (rows) against a column is this too, unless the sides differ in `DISTINCT`. Two expressions are the same only when their text is the same or the prover shows them equal in every row. |
+| `row_scope_extra` / `row_scope_missing` | high | A condition on side A only / side B only: a `WHERE`, join, `HAVING` or `QUALIFY` condition, or the condition inside the aggregate (`COUNTIF(p)` against `COUNT(*)`). |
+| `row_scope_conflict` | high | Two different conditions on the same source columns, with `relation`: `subset`, `superset`, `disjoint`, `overlapping` or `unknown`. |
+| `ratio_numerator` / `ratio_denominator` | the highest severity inside | The numerators or denominators differ; `nested` holds the differences inside that part (they are compared like two definitions). A side that reads the rows of the whole ratio does not repeat the ratio's own row scope, grain or fan-out. |
+| `zero_denominator` | medium | A zero denominator yields an error on one side and `NULL`, `0` or an IEEE value on the other. |
+| `scale` | high; low for rounding alone | A different multiplier (`100 * a / b` against a fraction), offset or rounding. |
+| `null_handling` | medium; low for `SUM(COALESCE(x, 0))` against `SUM(x)` | `COALESCE` inside the aggregate on one side only (it changes `AVG` and `COUNT(x)`), `COALESCE` around it, what a group with no matching row yields (`0` or `NULL`), and what a scalar aggregate over no rows yields. |
+| `grain` | high when the key sets are incomparable, medium when one rolls up to the other | Different `GROUP BY` keys. `grain_rollup` is `left_finer`, `right_finer` or `incomparable`, by inclusion of the key sets (functional dependencies are not used); a scalar aggregate rolls up from any grouping. |
+| `time_window` | high | Date or timestamp conditions that differ: two fixed windows, a rolling window against a calendar month, a clock against a constant. `relation` as for row-scope conflicts. |
+| `fanout` | medium | A join that can repeat rows on one side only (or for different reasons). A stated risk, not a measured one. |
+| `unresolved` | medium | A part that could not be read on either side, with its reason. |
+
+Severity is a convention per kind, not a measurement of how far two values are apart.
+
+### How conditions are compared
+
+Conditions are compared by what they mean, with the prover's implication (`kumosql_prover::logic::implies`), never by text and never by the clause they were written in: the same condition in a `WHERE` and in an inner join's `ON` is one condition, and so are `x > 5` and `5 < x`, `x IN (1, 2)` and `x = 1 OR x = 2`, or a conjunction in another order. The clause and the model that wrote a condition are reported as context (`clause`, `origin_model`).
+
+1. The row scope and the time window of a side are its conjuncts. A conjunct of A is *covered* when B's whole scope (all its conjuncts together) is proven to imply it, and the same the other way round. A covered conjunct is never reported.
+2. An uncovered conjunct is paired with a conjunct of the other side that reads some of the same source columns and is uncovered too, or is *implied only* (covered, with no equivalent on its own side: `status != 'c'` next to `status IN ('a', 'b')`). Pairs are chosen greedily, both-uncovered first, in an order that does not depend on which side is A. A pair is a `row_scope_conflict` (a `time_window` difference when either is a date or timestamp condition) and its `relation` comes from the implication in both directions and from disjointness.
+3. An uncovered conjunct with no partner is `row_scope_extra` (A) or `row_scope_missing` (B), or a one-sided `time_window`.
+
+Only a proof counts as "covered" or "equivalent". `subset` means A's condition is proven to imply B's and the converse is not proven (so A is stricter or equal); `disjoint` means no row satisfies both; `overlapping` means neither implication was proven and the prover found a candidate row satisfying both (a candidate, not a proof); anything the prover cannot decide, or that cannot be read as a condition, is `unknown` and is reported as a difference, never as equal. The prover declines to refute comparisons of strings, so two different string conditions are typically `unknown` unless one implies the other (`status IN ('a', 'b')` and `status != 'c'` are decided, for lowercase words). `MetricDiffOptions` states what the prover may assume about source columns (`not_null`, `integer`, `exact`, as `col:proj.dataset.table.column` or without the prefix); the default assumes nothing.
+
+### Limits
+
+- The comparison is of definitions. Arithmetic is compared as written unless the prover can show two expressions equal (`a + b` and `b + a` are reported as different measures).
+- A condition of a model is located by its text; a text that occurs twice in a file, or not at all, has no `location` rather than a wrong one. Aggregate-level parts (aggregate function, scale, null handling, grain) name the line of the column's `SELECT` item.
+- What an aggregate yields for a group with no matching row, and over an empty input, follow from the function and the condition: they are compared only when the functions agree and both or neither side has a condition inside the aggregate, so a difference is not reported twice.
+- A ratio is compared with a ratio part by part; a ratio against a single aggregate is one `aggregate_function` difference (`AVG(x)` is not read as `SUM(x) / COUNT(x)`).

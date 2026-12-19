@@ -382,6 +382,8 @@ enum Cmd {
         #[command(flatten)]
         admission: AdmissionArgs,
         #[command(flatten)]
+        reconcile: ReconcileArgs,
+        #[command(flatten)]
         output: SqlOutput,
     },
     /// Derive the columns of undeclared source tables from how a Dataform project reads them,
@@ -516,6 +518,35 @@ struct AdmissionArgs {
     /// --admit data).
     #[arg(long, value_name = "RULE")]
     data: Option<String>,
+}
+
+/// Options for `reconciliation_sql`: one snapshot, a business key, a numeric tolerance. Without
+/// them the SQL is unchanged.
+#[derive(Args, Debug, Default)]
+struct ReconcileArgs {
+    /// Read every base table of reconciliation_sql FOR SYSTEM_TIME AS OF one timestamp: a
+    /// timestamp (2026-01-31 or 2026-01-31 10:00:00 UTC), auto (CURRENT_TIMESTAMP(), one value
+    /// per statement) or @as_of (a query parameter you bind).
+    #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+    as_of: Option<String>,
+    /// Business key column(s), comma-separated: reconciliation_sql then joins the two sides on
+    /// the key and reports missing, duplicate, NULL-key and per-column differences.
+    #[arg(long = "key", value_delimiter = ',', value_name = "COLUMNS")]
+    reconcile_key: Vec<String>,
+    /// Tolerance for FLOAT64 and NUMERIC columns (needs --key): abs:VALUE, rel:VALUE or a bare
+    /// absolute VALUE, e.g. rel:1e-6. Columns of unknown type are compared exactly.
+    #[arg(long, value_name = "abs:V|rel:V")]
+    float_tolerance: Option<String>,
+}
+
+impl ReconcileArgs {
+    fn flags(self) -> kumosql_api::ReconcileFlags {
+        kumosql_api::ReconcileFlags {
+            as_of: self.as_of,
+            key: self.reconcile_key,
+            float_tolerance: self.float_tolerance,
+        }
+    }
 }
 
 impl AdmissionArgs {
@@ -1028,6 +1059,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             congruence,
             shared_choice,
             admission,
+            reconcile,
             output,
         } => {
             let admission = admission.policy()?;
@@ -1054,6 +1086,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     congruence,
                     shared_choice,
                     admission,
+                    reconcile: reconcile.flags(),
                 },
                 output.pretty,
             )
@@ -1138,10 +1171,32 @@ fn emit(output: &Output) -> ExitCode {
     ExitCode::from(u8::try_from(output.exit_code).unwrap_or(1))
 }
 
+/// The stack of the thread that parses the arguments. Building the parser for every command
+/// needs more than the 1 MiB main-thread stack Windows gives a process; the request itself runs
+/// on its own, larger stack in the library.
+const CLI_STACK_BYTES: usize = 32 * 1024 * 1024;
+
 fn main() -> ExitCode {
     // A panic message could quote what was being read; the library turns a panic into an
     // `internal` error document instead.
     std::panic::set_hook(Box::new(|_| {}));
+    match std::thread::Builder::new()
+        .name("kumosql".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(cli_main)
+    {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::from(1)),
+        Err(_) => {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "kumosql: could not start the command thread"
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cli_main() -> ExitCode {
     // kumosql.yaml first: its values become the defaults of the arguments.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let (explicit, no_config) = config_args::scan_flags(&args);
@@ -1286,6 +1341,9 @@ fn main() -> ExitCode {
                     .as_ref()
                     .map(|c| c.settings.ignore.clone())
                     .unwrap_or_default(),
+                generated_marker: config
+                    .as_ref()
+                    .and_then(|c| c.settings.generated_marker.clone()),
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             emit(&match &config {

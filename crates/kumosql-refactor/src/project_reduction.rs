@@ -27,7 +27,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use kumosql_pipeline::{load_from_files, ModelKind, Pipeline};
+use kumosql_pipeline::{ModelKind, Pipeline};
 use kumosql_sql::ast::*;
 use kumosql_sql::split_sqlx_sections;
 use kumosql_sql::sqlx::SqlxSectionKind;
@@ -139,6 +139,9 @@ pub struct ProjectReduction {
     pub proof_cache: Option<kumosql_prover::CacheStats>,
     /// How many actions were resolved from a compiled graph and how many from raw files.
     pub resolution: kumosql_pipeline::InputResolution,
+    /// Every generated file of the project (see [`kumosql_pipeline::generated_files`]) and whether
+    /// the patch edits it: `{file, spec, action, reasons, edited}`.
+    pub generated: Vec<Value>,
 }
 
 impl ProjectReduction {
@@ -284,6 +287,9 @@ impl ProjectReduction {
             },
             "evidence": "proof: every kept output of the patched project is re-proved equal to the original",
         });
+        if !self.generated.is_empty() {
+            out["generated"] = json!(self.generated);
+        }
         if self.timed_out {
             out["timed_out"] = json!(true);
         }
@@ -522,7 +528,7 @@ fn load_project(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
 ) -> Result<Project, ReductionError> {
-    load_project_with_graph(files, pipeline, None)
+    load_project_with_graph(files, pipeline, None, None)
 }
 
 /// [`load_project`], giving a pipeline loaded here the dependencies and declarations of a compiled
@@ -532,12 +538,19 @@ fn load_project_with_graph(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
     graph: Option<&Value>,
+    generated_marker: Option<&str>,
 ) -> Result<Project, ReductionError> {
     let pipeline = match pipeline {
         Some(p) => p,
         None => {
-            let mut loaded =
-                load_from_files(&files, None).map_err(|e| ReductionError(e.to_string()))?;
+            let mut loaded = kumosql_pipeline::loader::load_from_files_with(
+                &files,
+                &kumosql_pipeline::LoadOptions {
+                    generated_marker: generated_marker.map(str::to_string),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| ReductionError(e.to_string()))?;
             if let Some(graph) = graph {
                 kumosql_pipeline::compiled_input::adopt_structure(
                     &mut loaded,
@@ -709,7 +722,36 @@ fn value_tokens(sql: &str) -> bool {
     }
 }
 
-fn fixed_reason(project: &Project, key: &str) -> String {
+/// The models a reduction must leave as written because a header marks their file as generated
+/// (none with `include_generated`), each with the reason it is left alone.
+fn generated_to_leave(project: &Project, options: &ReduceOptions) -> BTreeMap<String, String> {
+    if options.include_generated {
+        return BTreeMap::new();
+    }
+    project
+        .pipeline
+        .generated_files
+        .iter()
+        .filter_map(|g| {
+            let key = g.action.as_ref()?;
+            project.pipeline.models.contains_key(key).then(|| {
+                let origin = g
+                    .spec
+                    .as_ref()
+                    .map_or("a spec".to_string(), |spec| format!("spec {spec}"));
+                (
+                    key.clone(),
+                    format!("generated from {origin}: edit the spec, or allow edits with include_generated"),
+                )
+            })
+        })
+        .collect()
+}
+
+fn fixed_reason(project: &Project, leave: &BTreeMap<String, String>, key: &str) -> String {
+    if let Some(reason) = leave.get(key) {
+        return reason.clone();
+    }
     let model = &project.pipeline.models[key];
     match model.kind {
         ModelKind::Incremental => {
@@ -1481,6 +1523,14 @@ pub struct ReduceOptions {
     /// declarations complete what the raw files name; the patch still edits the original `.sqlx`
     /// text, and `ProjectReduction::resolution` counts the actions it covered.
     pub compiled_graph: Option<Value>,
+    /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default a
+    /// file whose header marks it as generated from a spec stays as written: it is never
+    /// rewritten, deleted or folded away, and every table it reads is kept. Findings about it
+    /// name the spec instead.
+    pub include_generated: bool,
+    /// The comment that marks a generated file (`None`: the default marker; an empty string
+    /// turns detection off).
+    pub generated_marker: Option<String>,
 }
 
 impl Default for ReduceOptions {
@@ -1499,6 +1549,8 @@ impl Default for ReduceOptions {
             progress: None,
             admission: Default::default(),
             compiled_graph: None,
+            include_generated: false,
+            generated_marker: None,
         }
     }
 }
@@ -1517,6 +1569,11 @@ struct Plan {
     sources: Map<String, Value>,
     admission: kumosql_prover::admission::AdmissionPolicy,
     cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
+    /// Files left as written because a header marks them as generated (empty with
+    /// `include_generated`).
+    generated_paths: BTreeSet<String>,
+    /// Every generated file of the project, for the report.
+    generated: Vec<kumosql_pipeline::generated_files::GeneratedFile>,
 }
 
 /// The smallest project found that still produces every kept output, as a proved patch. Reads the
@@ -1543,7 +1600,12 @@ pub fn reduce_files(
     options: &ReduceOptions,
 ) -> Result<ProjectReduction, ReductionError> {
     let started = Instant::now();
-    let project = load_project_with_graph(files, None, options.compiled_graph.as_ref())?;
+    let project = load_project_with_graph(
+        files,
+        None,
+        options.compiled_graph.as_ref(),
+        options.generated_marker.as_deref(),
+    )?;
     run_reduction(&project, keep, options, started, false)
 }
 
@@ -1701,10 +1763,24 @@ fn plan(
 ) -> Result<Plan, ReductionError> {
     let models = &project.pipeline.models;
     let kept = resolve_keep(&project.pipeline, keep)?;
-    let (mut needed, operation_why) = needed(project, &kept);
+    let leave = generated_to_leave(project, options);
+    let generated_paths: BTreeSet<String> = if options.include_generated {
+        BTreeSet::new()
+    } else {
+        project
+            .pipeline
+            .generated_files
+            .iter()
+            .map(|g| g.file.clone())
+            .collect()
+    };
+    let generated = project.pipeline.generated_files.clone();
+    // a generated file stays as written, so everything it reads stays too
+    let roots: Vec<String> = kept.iter().chain(leave.keys()).cloned().collect();
+    let (mut needed, operation_why) = needed(project, &roots);
     let mut fixed_why: BTreeMap<String, String> = needed
         .iter()
-        .map(|k| (k.clone(), fixed_reason(project, k)))
+        .map(|k| (k.clone(), fixed_reason(project, &leave, k)))
         .filter(|(_, v)| !v.is_empty())
         .collect();
     let mut dropped_assertions = Vec::new();
@@ -1765,7 +1841,7 @@ fn plan(
         }
     }
     for (key, how) in assertions_kept {
-        let reason = fixed_reason(project, &key);
+        let reason = fixed_reason(project, &leave, &key);
         if !reason.is_empty() {
             fixed_why.insert(key, reason);
         } else if how == "protected" && !protected.contains(&key) {
@@ -1847,6 +1923,8 @@ fn plan(
         sources: sources_of(project, &options.source_columns),
         admission: options.admission,
         cache: options.proof_cache.clone(),
+        generated_paths,
+        generated,
     })
 }
 
@@ -2105,6 +2183,9 @@ fn build_with_state(
         .join(" ")
         .to_lowercase();
     for (key, path) in &project.declarations {
+        if plan.generated_paths.contains(path) {
+            continue;
+        }
         let name = key.rsplit('.').next().unwrap_or(key).to_lowercase();
         let named = Regex::new(&format!(r"(?:^|[^\w]){}(?:[^\w]|$)", regex::escape(&name)))
             .is_ok_and(|r| r.is_match(&surviving));
@@ -2151,8 +2232,28 @@ fn build_with_state(
         .filter(|(k, _)| plan.kept.contains(k))
         .collect();
     removed.sort_by(|a, b| a["model"].as_str().cmp(&b["model"].as_str()));
-    result.removed = removed;
     result.changed.sort();
+    // findings about a generated file name the spec that owns it
+    for entry in removed.iter_mut().chain(fixed.iter_mut()) {
+        let path = entry["path"].as_str().map(str::to_string);
+        let model = entry["model"].as_str().map(str::to_string);
+        let owner = plan.generated.iter().find(|g| {
+            path.as_deref() == Some(g.file.as_str()) || (model.is_some() && model == g.action)
+        });
+        if let (Some(owner), Some(object)) = (owner, entry.as_object_mut()) {
+            object.insert("generated_from".into(), json!(owner.spec));
+        }
+    }
+    result.generated = plan
+        .generated
+        .iter()
+        .map(|g| {
+            let mut entry = serde_json::to_value(g).unwrap_or(Value::Null);
+            entry["edited"] = json!(files.iter().any(|f| f.path == g.file));
+            entry
+        })
+        .collect();
+    result.removed = removed;
     result.fixed = fixed;
     result.dropped_assertions = dropped;
     result.files = files;

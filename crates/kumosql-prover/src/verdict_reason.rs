@@ -406,7 +406,35 @@ pub fn derive(signals: &Signals<'_>, pair: Option<(&Query, &Query)>, scope: &str
         }
         return out;
     }
+    if let Some((l, r)) = pair {
+        if let Some((construct, side)) = crate::canonical::unexpanded_by_name(l)
+            .map(|c| (c, "left"))
+            .or_else(|| crate::canonical::unexpanded_by_name(r).map(|c| (c, "right")))
+        {
+            return by_name_reason(l, r, scope, side, &construct);
+        }
+    }
     missing_rule(pair, scope)
+}
+
+/// The reason of a pair with a by-name set operation that could not be made positional.
+fn by_name_reason(l: &Query, r: &Query, scope: &str, side: &str, construct: &str) -> VerdictReason {
+    let mut out = VerdictReason::new(
+        UnknownReasonCode::UnsupportedSyntax,
+        format!("{scope}: {side} query: {construct}"),
+        Resolution {
+            kind: ResolutionKind::ReviseInput,
+            detail: format!(
+                "{construct} matches columns by name and is compared only once every branch lists named columns (no star, no unnamed expression, no repeated name) that line up as its mode requires: list the columns, or write the set operation with positional columns"
+            ),
+            rule_family: None,
+        },
+    );
+    if let Some(d) = locate_difference(l, r) {
+        out.location = location(scope, d);
+        out.location.scope = format!("{}: {construct}", out.location.scope);
+    }
+    out
 }
 
 /// The reason of a pair the prover has no rule for: the family and the first difference.

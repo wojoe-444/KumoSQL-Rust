@@ -160,6 +160,9 @@ def semantic_parity(
     shared_choice: bool = False,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
+    reconcile_key: list[str] = ...,
+    float_tolerance: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
@@ -327,6 +330,7 @@ def reconcile_sql(
     tolerance: str | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    as_of: str | None = None,
 ) -> tuple[int, str]: ...
 def fingerprint_sql(
     project_dir: _Path | None = None,
@@ -386,6 +390,7 @@ def consolidate(
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def shared_models(
     project_dir: _Path,
@@ -421,6 +426,7 @@ def reduce(
     schema: _Path | None = None,
     schema_text: str | None = None,
     compiled: _Path | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -451,6 +457,14 @@ def metric_definition(
     project_dir: _Path,
     model: str | None = None,
     column: str | None = None,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def metric_diff(
+    project_dir: _Path,
+    left: str,
+    right: str,
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
