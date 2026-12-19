@@ -89,6 +89,7 @@ fn inline_parity_matches_api_and_schema_is_strict() {
             congruence: false,
             shared_choice: false,
             admission: Default::default(),
+            reconcile: Default::default(),
         },
         false,
     );

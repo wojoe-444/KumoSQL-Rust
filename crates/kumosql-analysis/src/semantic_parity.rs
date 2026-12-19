@@ -89,6 +89,9 @@ pub struct ParityRequest {
     pub shared_choice: bool,
     /// Which assumptions the admission decision may rely on. The default admits none.
     pub admission: AssumptionPolicy,
+    /// Snapshot pin, key and numeric tolerance for `reconciliation_sql`
+    /// ([`kumosql_prover::build_reconcile_sql`]). `None` keeps the default text.
+    pub reconcile: Option<kumosql_prover::ReconcileOptions>,
 }
 
 /// Class of BI-expressible derivation transformation used in candidate `V(N)`.
@@ -867,6 +870,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
                 v,
                 &masked_columns,
                 &legacy_group_keys,
+                request.reconcile.as_ref(),
                 &mut ctx.unknown,
             )
         });
@@ -1083,6 +1087,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             &inlined_v_sql,
             &masked_columns,
             &legacy_group_keys,
+            request.reconcile.as_ref(),
             &mut ctx.unknown,
         )
     } else {
@@ -3454,8 +3459,22 @@ fn build_reconciliation_sql(
     inlined_v_sql: &str,
     masked_columns: &[String],
     legacy_group_keys: &[Expr],
+    reconcile: Option<&kumosql_prover::ReconcileOptions>,
     unknown: &mut Vec<String>,
 ) -> Option<String> {
+    if let Some(options) = reconcile.filter(|o| !o.key.is_empty() || o.tolerance.is_some()) {
+        return match kumosql_prover::build_reconcile_sql(
+            projected_legacy_sql,
+            inlined_v_sql,
+            options,
+        ) {
+            Ok(out) => Some(out.sql),
+            Err(e) => {
+                unknown.push(format!("reconciliation SQL options were not applied: {e}"));
+                None
+            }
+        };
+    }
     let sql = if !legacy_group_keys.is_empty() {
         let key_names: Vec<String> = legacy_group_keys
             .iter()
@@ -3498,6 +3517,16 @@ fn build_reconciliation_sql(
     } else {
         bag_reconciliation_sql(projected_legacy_sql, inlined_v_sql)
     };
+    let sql = match reconcile.and_then(|o| o.snapshot.as_ref()) {
+        Some(pin) => match pin.pin_query(&sql) {
+            Ok(pinned) => format!("-- snapshot: {}\n{}", pin.clause(), pinned.sql),
+            Err(e) => {
+                unknown.push(format!("reconciliation SQL options were not applied: {e}"));
+                return None;
+            }
+        },
+        None => sql,
+    };
 
     if kumosql_sql::validate_readonly_query(&sql).is_ok() {
         Some(sql)
@@ -3537,6 +3566,7 @@ mod tests {
             congruence: false,
             shared_choice: false,
             admission: AssumptionPolicy::default(),
+            reconcile: None,
         }
     }
 
@@ -3596,6 +3626,73 @@ mod tests {
             .as_deref()
             .unwrap()
             .contains("CAST(raw_amount AS FLOAT64) AS net_sales"));
+    }
+
+    #[test]
+    fn reconcile_options_change_only_the_reconciliation_sql() {
+        let base = req(
+            "SELECT order_id, CAST(amount AS FLOAT64) AS net_sales FROM orders",
+            single(
+                "orders_mart",
+                "SELECT order_id, amount AS raw_amount FROM orders",
+            ),
+        );
+        let plain = check_semantic_parity(&base);
+        let plain_sql = plain.reconciliation_sql.clone().unwrap();
+        // The default and an options value that asks for nothing are the same text.
+        let mut again = base.clone();
+        again.reconcile = Some(kumosql_prover::ReconcileOptions::default());
+        let same = check_semantic_parity(&again).reconciliation_sql.unwrap();
+        assert_eq!(same, plain_sql);
+
+        let mut pinned = base.clone();
+        pinned.reconcile = Some(kumosql_prover::ReconcileOptions {
+            snapshot: Some(kumosql_prover::SnapshotPin::parse("2026-03-01").unwrap()),
+            key: vec!["order_id".into()],
+            tolerance: Some(kumosql_prover::NumericTolerance::parse("rel:1e-6").unwrap()),
+            column_types: [("net_sales".to_string(), "FLOAT64".to_string())].into(),
+            ..Default::default()
+        });
+        let report = check_semantic_parity(&pinned);
+        assert_all_generated_sql_readonly(&report);
+        let sql = report.reconciliation_sql.unwrap();
+        assert_ne!(sql, plain_sql);
+        assert!(
+            sql.contains("FOR SYSTEM_TIME AS OF TIMESTAMP '2026-03-01'"),
+            "{sql}"
+        );
+        assert!(sql.contains("-- key: `order_id`"), "{sql}");
+        assert!(sql.contains("t = 1e-6, relative"), "{sql}");
+        // Everything but the SQL is untouched.
+        assert_eq!(report.status, plain.status);
+        assert_eq!(report.derivation_sql, plain.derivation_sql);
+
+        // Only a snapshot: the usual counts stay, with every read pinned.
+        let mut snap = base.clone();
+        snap.reconcile = Some(kumosql_prover::ReconcileOptions {
+            snapshot: Some(kumosql_prover::SnapshotPin::parse("auto").unwrap()),
+            ..Default::default()
+        });
+        let sql = check_semantic_parity(&snap).reconciliation_sql.unwrap();
+        assert!(sql.contains("legacy_only_rows"), "{sql}");
+        assert!(
+            sql.contains("FOR SYSTEM_TIME AS OF CURRENT_TIMESTAMP()"),
+            "{sql}"
+        );
+
+        // A key that is not an output column is reported, not guessed.
+        let mut bad = base;
+        bad.reconcile = Some(kumosql_prover::ReconcileOptions {
+            key: vec!["nope".into()],
+            ..Default::default()
+        });
+        let report = check_semantic_parity(&bad);
+        assert!(report.reconciliation_sql.is_none());
+        assert!(
+            report.unknown.iter().any(|u| u.contains("not applied")),
+            "{:?}",
+            report.unknown
+        );
     }
 
     #[test]
@@ -3931,6 +4028,7 @@ mod tests {
             congruence: false,
             shared_choice: false,
             admission: AssumptionPolicy::default(),
+            reconcile: None,
         };
         let report = check_semantic_parity(&r);
         assert_all_generated_sql_readonly(&report);

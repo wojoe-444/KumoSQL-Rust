@@ -780,3 +780,42 @@ fn finish(sql: &str) -> Result<(), ReconcileSqlError> {
     }
     kumosql_sql::validate_readonly_query(sql).map_err(|_| ReconcileSqlError::NotReadOnlyOutput)
 }
+
+impl NumericTolerance {
+    /// Read a flag value: `abs:1e-6` (absolute), `rel:1e-6` (relative) or a bare number
+    /// (absolute).
+    pub fn parse(text: &str) -> Result<Self, ReconcileSqlError> {
+        let text = text.trim();
+        let (mode, number) = match text.split_once(':') {
+            Some((m, n)) if m.eq_ignore_ascii_case("abs") => (ToleranceMode::Absolute, n),
+            Some((m, n)) if m.eq_ignore_ascii_case("rel") => (ToleranceMode::Relative, n),
+            Some(_) => return Err(ReconcileSqlError::InvalidTolerance),
+            None => (ToleranceMode::Absolute, text),
+        };
+        let value: f64 = number
+            .trim()
+            .parse()
+            .map_err(|_| ReconcileSqlError::InvalidTolerance)?;
+        Self::new(value, mode)
+    }
+}
+
+/// Column name (lower case) to type for every column of `schema` whose declared type is the same
+/// in every table that has it. A name typed differently in two tables is left out (its type is
+/// then unknown), because an output column of a query does not say which table it came from.
+pub fn column_types_from_schema(schema: &ProverSchema) -> BTreeMap<String, String> {
+    let mut seen: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for table in schema.tables.values() {
+        for (column, ty) in &table.types {
+            let slot = seen
+                .entry(column.to_ascii_lowercase())
+                .or_insert_with(|| Some(ty.clone()));
+            if slot.as_ref().is_some_and(|t| !t.eq_ignore_ascii_case(ty)) {
+                *slot = None;
+            }
+        }
+    }
+    seen.into_iter()
+        .filter_map(|(k, v)| v.map(|v| (k, v)))
+        .collect()
+}

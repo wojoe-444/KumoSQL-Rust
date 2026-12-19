@@ -200,6 +200,11 @@ pub enum ParityAnalysis {
         /// Per-column tolerance spec, e.g. "amount=0.01,rate=0:1e-6".
         #[arg(long)]
         tolerance: Option<String>,
+        /// Read every base table of both sides FOR SYSTEM_TIME AS OF one timestamp: a timestamp,
+        /// auto (CURRENT_TIMESTAMP(), one value per statement) or @as_of (a query parameter you
+        /// bind).
+        #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+        as_of: Option<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -689,6 +694,7 @@ impl ParityAnalysis {
                 float_tolerance,
                 float_relative,
                 tolerance,
+                as_of,
                 common,
             } => {
                 if left == "-" && right == "-" {
@@ -716,6 +722,7 @@ impl ParityAnalysis {
                         float_tolerance: FloatArg::from_f64(float_tolerance)?,
                         float_relative: FloatArg::from_f64(float_relative)?,
                         tolerance,
+                        as_of,
                         schema: common.schema,
                     },
                     common.pretty,

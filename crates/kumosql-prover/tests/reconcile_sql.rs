@@ -493,3 +493,32 @@ fn oversized_output_is_refused_with_a_clear_error() {
         ReconcileSqlError::TooLong(_) | ReconcileSqlError::NotReadOnly(_)
     ));
 }
+
+#[test]
+fn tolerance_flag_syntax() {
+    let t = NumericTolerance::parse("rel:1e-6").unwrap();
+    assert_eq!((t.value, t.mode), (1e-6, ToleranceMode::Relative));
+    let t = NumericTolerance::parse("abs:0.5").unwrap();
+    assert_eq!((t.value, t.mode), (0.5, ToleranceMode::Absolute));
+    assert_eq!(
+        NumericTolerance::parse("0.25").unwrap().mode,
+        ToleranceMode::Absolute
+    );
+    for bad in ["", "rel:", "pct:1", "rel:-1", "rel:nan", "x"] {
+        assert!(NumericTolerance::parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn schema_types_skip_names_typed_differently() {
+    let mut schema = ProverSchema::default();
+    for (table, amount) in [("shop.a", "FLOAT64"), ("shop.b", "INT64")] {
+        let mut t = TableSchema::default();
+        t.types.insert("amount".into(), amount.into());
+        t.types.insert("Rate".into(), "NUMERIC".into());
+        schema.tables.insert(table.into(), t);
+    }
+    let types = kumosql_prover::reconcile::column_types_from_schema(&schema);
+    assert_eq!(types.get("rate").map(String::as_str), Some("NUMERIC"));
+    assert!(!types.contains_key("amount"));
+}

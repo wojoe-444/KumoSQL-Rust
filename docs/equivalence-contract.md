@@ -587,3 +587,17 @@ Keyed comparison rules:
   Columns present on one side only are listed in the header and not compared. A `SELECT *` side
   needs `columns`.
 * A tolerance without a key is refused.
+
+### Where the options are exposed
+
+* `semantic-parity` (`--as-of`, `--key`, `--float-tolerance`): when `--key` or `--float-tolerance`
+  is given, `reconciliation_sql` comes from `build_reconcile_sql` over the projected legacy query
+  and the inlined candidate, with column types taken from `--schema` (a column name whose
+  declared type differs between tables is treated as unknown). With only `--as-of`, the existing
+  reconciliation SQL, with its row counts, is kept and its reads are pinned. Options that cannot
+  be applied (a key that is not an output column, a bad timestamp) add an `unknown` entry and
+  leave `reconciliation_sql` empty rather than falling back silently.
+* `reconcile-sql` already has a key, per-column tolerances and its own NaN handling, built from
+  the schema and with known-difference rules, so it was not rebuilt on this module. It takes
+  `--as-of`, which uses the same `SnapshotPin`. `--float-tolerance` there keeps its existing
+  numeric meaning.

@@ -92,11 +92,8 @@ pub mod lift_subqueries;
 pub mod logic;
 #[allow(dead_code)] // Shadow lowering has no production consumers yet.
 mod plan;
-<<<<<<< HEAD
 pub mod reconcile;
-=======
 pub mod record;
->>>>>>> origin/main
 pub mod row_conditions;
 pub mod schema;
 pub mod search;
