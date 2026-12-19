@@ -158,6 +158,13 @@ does not). Otherwise the pair is `Unknown`. A view's queries are
 proven without the declared facts, because later reads can see data where
 those facts fail. Identical statements that the prover does not read must
 pass the nondeterminism gate. A `CALL` relies on the routine assumption.
+A view runs its body each time a statement reads it. The gate judges a view
+body the schema records (`TableSchema::with_view_query`, JSON
+`"kind": {"view": "SELECT ..."}`) as a query the statement runs, and a
+relation recorded as a table (`with_base_table`, `"kind": "table"`) needs
+nothing. Any other relation the statement reads records `VIEWS_PREMISE`. The
+table a DML statement writes is a table. `CREATE TABLE ... AS` and
+`INSERT ... SELECT` pairs judge the views both queries read the same way.
 When the SQLX source holds a masked expression that is not a resolved table
 reference, an identical statement also records the masked-expression
 compilation premise, as an identical dynamic query does.
@@ -210,6 +217,7 @@ Evidence mode and scope are two separate labels. Record both.
 | `rows that tie on an ordering are broken the same way in both queries ...` (`SAME_TIE_BREAKING_ASSUMPTION`, then the site), and key bases in tie analysis | Tie order is shared, or a key decides the order. | A proved unique key under the ordering's own equality, or a total order. The option is not a discharge. |
 | `CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries ...` | One shared clock. | A context that guarantees a single evaluation time, or a bound value. |
 | `user-defined functions are deterministic` (`ROUTINE_ASSUMPTION`) | Routines are pure. | Inline or pin the routine definition and prove it. |
+| `the relations a statement reads are tables, or views whose bodies are deterministic ...` (`VIEWS_PREMISE`) | A statement reads no view whose body is nondeterministic. Recorded by statement proofs when the schema does not say whether a relation is a table or a view. | Record each relation's kind and view body in the schema. |
 | `+, - and * are exact ...`, operand, order and fixed-point texts (`exact.rs`) | No rounding, no overflow, undeclared operands exact. Opt-in through `SmtOptions` only. | Declared exact types plus a proof of no overflow in every intermediate. Never by the option. |
 | `... has exactly its declared columns (declared)`, `... holds ... values (declared type)` | Column lists and operand types come from the supplied schema. A join proof records the key and probe types separately after checking comparison compatibility. | Match each premise against the bound schema. |
 | `(declared ...)` fact texts, `declared keys and NOT NULL columns hold in the data ...` | Declared facts hold in the data. | Admission by an authorizing policy (see the modes). |

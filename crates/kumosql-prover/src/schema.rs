@@ -183,6 +183,23 @@ pub struct TableSchema {
     /// disclosed premise that the default is deterministic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub defaults: Option<IndexMap<String, String>>,
+    /// Whether the entry names a stored table or a view, when recorded. `None` when it is not
+    /// recorded: an identical statement that reads the relation then rests on a disclosed premise
+    /// that it is a table, or a view whose body is deterministic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RelationKind>,
+}
+
+/// What a schema entry names: a stored table, or a logical view whose body runs each time a
+/// statement reads it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationKind {
+    /// A stored table (JSON `"table"`).
+    Table,
+    /// A logical view and the SQL text of its body, as in `INFORMATION_SCHEMA.VIEWS`
+    /// `view_definition` (JSON `{"view": "SELECT ..."}`).
+    View(String),
 }
 
 impl TableSchema {
@@ -297,6 +314,18 @@ impl TableSchema {
         for (c, e) in defaults {
             known.insert(c.as_ref().to_lowercase(), e.as_ref().to_string());
         }
+        self
+    }
+
+    /// Record that the entry names a stored table.
+    pub fn with_base_table(mut self) -> Self {
+        self.kind = Some(RelationKind::Table);
+        self
+    }
+
+    /// Record that the entry names a logical view with this body (a query's SQL text).
+    pub fn with_view_query(mut self, sql: impl Into<String>) -> Self {
+        self.kind = Some(RelationKind::View(sql.into()));
         self
     }
 
@@ -564,6 +593,9 @@ impl ProverSchema {
                         .get_or_insert_with(IndexMap::new)
                         .extend(defaults);
                 }
+                if table.kind.is_some() {
+                    existing.kind = table.kind;
+                }
             }
             None => {
                 self.tables.insert(key, table);
@@ -794,6 +826,7 @@ impl ProverSchema {
                         .map(|(c, e)| (c.to_lowercase(), e))
                         .collect()
                 }),
+                kind: table.kind,
             };
             schema.add_table(&name, table);
         }
