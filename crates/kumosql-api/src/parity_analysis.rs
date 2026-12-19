@@ -1,0 +1,2361 @@
+//! Offline CLI and Python adapters for `kumosql-analysis` and `kumosql-refactor`.
+//!
+//! Every operation runs locally with no network access, no subprocess execution, and no file
+//! writes. Mutating refactors (`consolidate`, `shared-models`, `minimize`, `reduce`) are strictly
+//! dry-run and return proposals or diffs in JSON (`"applied": false`). Generated warehouse SQL
+//! (`reconcile-sql`, `fingerprint-sql`, `key-check-sql`) is validated read-only and never run
+//! (`"executed": false`).
+//!
+//! Errors name files by basename or fields by schema name and never echo literal SQL or input
+//! values.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Duration;
+
+use kumosql_analysis::data_profile::{Executor, Node, ProfileError};
+use kumosql_analysis::duplicates::{duplicate_selects, near_duplicate_selects};
+use kumosql_analysis::fingerprint::{
+    compare_tables_sql, diff_rows_sql, plan_output_comparison, table_fingerprint_sql, Location,
+    Locator, PlanOptions,
+};
+use kumosql_analysis::incremental::{
+    check_incremental, infer_sources, scan_pipeline, summarise as summarise_incremental,
+    SearchOptions, CHANGE_KINDS, CONTRACTS,
+};
+use kumosql_analysis::join_sql;
+use kumosql_analysis::joinorder::{
+    greedy as joinorder_greedy, optimize as joinorder_optimize, parse_join_query, try_to_sql,
+    Estimator, FactorEstimator, Plan as JoinPlan, Statistics,
+};
+use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
+use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
+use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
+use kumosql_analysis::reconcile::{
+    plan_reconcile_inputs, Column as ReconcileColumn, InputSpec, ReconcileExecutor,
+    ReconcileOptions,
+};
+use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions, RollupTarget};
+use kumosql_analysis::source_grain::{self, GrainClaim};
+use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGrains};
+use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
+use kumosql_analysis::view_candidates::{mine as mine_views, select as select_views};
+use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
+use kumosql_pipeline::{docs_keys, malloy as malloy_keys, Pipeline, SchemaField, SchemaFile};
+use kumosql_prover::admission::AdmissionPolicy;
+use kumosql_refactor::advisor::{advise, load_sizes, AdviseOptions as MaterializationOptions};
+use kumosql_refactor::change_report::{build_change_report, ReportOptions};
+use kumosql_refactor::ci_check;
+use kumosql_refactor::consolidate::{consolidate_tables, ConsolidateOptions};
+use kumosql_refactor::costs::load_jobs;
+use kumosql_refactor::incremental_fit::{
+    advise_pipeline as advise_incremental_fit, report_json as incremental_fit_report_json,
+    AdviseOptions as IncrementalFitOptions,
+};
+use kumosql_refactor::pipeline_equivalence::prover_schema;
+use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
+use kumosql_refactor::shared_models::{
+    extract_shared_model, read_project_files, repeated_ctes, ExtractOptions, RepeatedCte,
+};
+use kumosql_refactor::table_minimizer::{minimize_tables, MinimizeOptions};
+pub use kumosql_sql::validate_readonly_query;
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+use crate::{
+    display_name, load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind,
+};
+
+/// Maximum UTF-8 bytes accepted for inline JSON/SQL/stats payloads on these commands.
+pub const MAX_PARITY_INPUT_BYTES: usize = 16 * 1024 * 1024;
+
+/// A finite `f64` wrapped as normalized IEEE-754 bits so [`crate::Request`] keeps `Eq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FloatArg(u64);
+
+impl FloatArg {
+    pub fn from_f64(value: f64) -> Result<Self, CliError> {
+        if !value.is_finite() {
+            return Err(bad_args("numeric option must be finite"));
+        }
+        let normalized = if value == 0.0 { 0.0 } else { value };
+        Ok(Self(normalized.to_bits()))
+    }
+
+    pub fn get(self) -> f64 {
+        f64::from_bits(self.0)
+    }
+}
+
+fn bad_args(message: impl Into<String>) -> CliError {
+    CliError::new(ErrorKind::BadArguments, message)
+}
+
+fn bad_input(message: impl Into<String>) -> CliError {
+    CliError::new(ErrorKind::BadInput, message)
+}
+
+fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
+    require_file(path, role)?;
+    let meta = std::fs::metadata(path).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the {role} {} could not be read", display_name(path)),
+        )
+    })?;
+    if meta.len() > MAX_PARITY_INPUT_BYTES as u64 {
+        return Err(bad_input(format!(
+            "the {role} {} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit",
+            display_name(path)
+        )));
+    }
+    let bytes = std::fs::read(path).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the {role} {} could not be read", display_name(path)),
+        )
+    })?;
+    String::from_utf8(bytes).map_err(|_| {
+        bad_input(format!(
+            "the {role} {} is not UTF-8 text",
+            display_name(path)
+        ))
+    })
+}
+
+fn check_bounded_text(text: &str, role: &str) -> Result<(), CliError> {
+    if text.len() > MAX_PARITY_INPUT_BYTES {
+        return Err(bad_input(format!(
+            "{role} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit"
+        )));
+    }
+    Ok(())
+}
+
+/// Read bounded UTF-8 JSON/SQL text from a reader (used by CLI stdin).
+pub fn read_parity_text(reader: impl std::io::Read, role: &str) -> Result<String, CliError> {
+    use std::io::Read;
+    let mut text = String::new();
+    reader
+        .take(MAX_PARITY_INPUT_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| bad_input(format!("expected UTF-8 text for {role}")))?;
+    check_bounded_text(&text, role)?;
+    Ok(text)
+}
+
+fn parse_timeout(seconds: Option<FloatArg>, flag: &str) -> Result<Option<Duration>, CliError> {
+    let Some(secs) = seconds else {
+        return Ok(None);
+    };
+    let val = secs.get();
+    if !val.is_finite() || val <= 0.0 || val > 3600.0 {
+        return Err(bad_args(format!(
+            "{flag} must be a positive number up to 3600"
+        )));
+    }
+    Ok(Some(Duration::from_secs_f64(val)))
+}
+
+fn parse_assume_grain(specs: &[String], pipeline: &Pipeline) -> Result<Vec<GrainClaim>, CliError> {
+    let mut claims = Vec::new();
+    for spec in specs {
+        let Some((table, cols_text)) = spec.split_once('=') else {
+            return Err(bad_args("--assume-grain expects TABLE=col1,col2"));
+        };
+        let table = table.trim();
+        let cols: Vec<String> = cols_text
+            .split(',')
+            .map(|c| c.trim().trim_matches('`').to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        if table.is_empty() || cols.is_empty() {
+            return Err(bad_args("--assume-grain expects TABLE=col1,col2"));
+        }
+        claims.push(source_grain::assumed(pipeline, table, cols));
+    }
+    Ok(claims)
+}
+
+fn parse_role_overrides(specs: &[String]) -> Result<BTreeMap<String, String>, CliError> {
+    let mut declared = BTreeMap::new();
+    for spec in specs {
+        let Some((table, role)) = spec.split_once('=') else {
+            return Err(bad_args("--role expects TABLE=dimension|fact|bridge"));
+        };
+        let table = table.trim();
+        let role = role.trim().to_ascii_lowercase();
+        if table.is_empty() || !matches!(role.as_str(), "dimension" | "fact" | "bridge") {
+            return Err(bad_args("--role expects TABLE=dimension|fact|bridge"));
+        }
+        declared.insert(table.to_string(), role);
+    }
+    Ok(declared)
+}
+
+fn parse_grain_mappings(specs: &[String]) -> Result<Vec<GrainMapping>, CliError> {
+    let mut out = Vec::new();
+    for spec in specs {
+        let Some((child, parent)) = spec.split_once('=') else {
+            return Err(bad_args("--mapping expects CHILD=PARENT"));
+        };
+        let child = child.trim();
+        let parent = parent.trim();
+        if child.is_empty() || parent.is_empty() {
+            return Err(bad_args("--mapping expects CHILD=PARENT"));
+        }
+        out.push(GrainMapping::new(child, parent));
+    }
+    Ok(out)
+}
+
+fn collect_project_grains(
+    project_dir: &Path,
+    pipeline: &Pipeline,
+    assumed: &[String],
+) -> Result<(BTreeMap<String, GrainClaim>, DeclaredGrains), CliError> {
+    let docs = docs_keys::read_folder(project_dir);
+    let malloy = malloy_keys::read_folder(project_dir);
+    let mut claims = source_grain::collect(pipeline, &|s| pipeline.resolve(s), &docs, &malloy);
+    claims.extend(parse_assume_grain(assumed, pipeline)?);
+    let best = source_grain::best(&claims);
+    let declared = source_grain::declared_grains(&claims);
+    Ok((best, declared))
+}
+
+fn schema_column_names(schema: Option<&SchemaFile>) -> BTreeMap<String, Vec<String>> {
+    let Some(schema) = schema else {
+        return BTreeMap::new();
+    };
+    schema
+        .tables
+        .iter()
+        .map(|(table, fields)| {
+            (
+                table.clone(),
+                fields.iter().map(|f| f.name.clone()).collect(),
+            )
+        })
+        .collect()
+}
+
+fn schema_to_sources_map(schema: Option<&SchemaFile>) -> Map<String, Value> {
+    let Some(schema) = schema else {
+        return Map::new();
+    };
+    schema
+        .tables
+        .iter()
+        .map(|(table, fields)| {
+            let cols: Map<String, Value> = fields
+                .iter()
+                .map(|f| {
+                    (
+                        f.name.clone(),
+                        Value::String(f.field_type.clone().unwrap_or_default()),
+                    )
+                })
+                .collect();
+            (table.clone(), Value::Object(cols))
+        })
+        .collect()
+}
+
+fn schema_field_to_node(field: &SchemaField) -> Node {
+    let children = if field.fields.is_empty() {
+        None
+    } else {
+        Some(field.fields.iter().map(schema_field_to_node).collect())
+    };
+    Node {
+        name: field.name.clone(),
+        r#type: field.field_type.clone().unwrap_or_default(),
+        repeated: field.is_repeated(),
+        children,
+    }
+}
+
+fn schema_field_to_column(field: &SchemaField) -> ReconcileColumn {
+    ReconcileColumn {
+        name: field.name.clone(),
+        r#type: field.field_type.clone().unwrap_or_default(),
+        repeated: field.is_repeated(),
+        fields: field.fields.iter().map(schema_field_to_column).collect(),
+    }
+}
+
+fn classify_input_spec(spec: &str) -> Result<InputSpec<'_>, CliError> {
+    let text = spec.trim();
+    if text.is_empty() {
+        return Err(bad_args("expected a table name or SELECT/WITH query"));
+    }
+    let prefix = text
+        .char_indices()
+        .nth(kumosql_sql::validation::MAX_READONLY_QUERY_CHARS)
+        .map_or(text, |(end, _)| &text[..end]);
+    let tokens = kumosql_sql::scripts::lex(prefix);
+    let leading_comment = tokens.first().is_some_and(|t| t.start > 0);
+    let is_query = tokens
+        .iter()
+        .find(|t| t.text != "(")
+        .is_some_and(|t| matches!(t.up().as_str(), "SELECT" | "WITH"));
+    if leading_comment || is_query {
+        validate_readonly_query(text).map_err(|_| {
+            bad_input("query input must be a single read-only SELECT or WITH query")
+        })?;
+        Ok(InputSpec::Query(text))
+    } else {
+        Ok(InputSpec::Table(text))
+    }
+}
+
+fn ensure_readonly_output(sql: &str, role: &str) -> Result<(), CliError> {
+    validate_readonly_query(sql).map_err(|_| {
+        bad_input(format!(
+            "generated {role} did not pass read-only validation"
+        ))
+    })
+}
+
+/// Offline [`ReconcileExecutor`] backed purely by a [`SchemaFile`]. Never executes SQL.
+struct SchemaExecutor<'a> {
+    schema: &'a SchemaFile,
+}
+
+impl<'a> SchemaExecutor<'a> {
+    fn new(schema: &'a SchemaFile) -> Self {
+        Self { schema }
+    }
+
+    fn resolve_table_columns(&self, name: &str) -> Result<Vec<ReconcileColumn>, ProfileError> {
+        let fields = self
+            .schema
+            .fields(name)
+            .ok_or_else(|| ProfileError::Invalid("table not found in schema".into()))?;
+        Ok(fields.iter().map(schema_field_to_column).collect())
+    }
+
+    fn query_columns(&self, sql: &str) -> Result<Vec<ReconcileColumn>, ProfileError> {
+        let pipeline = Pipeline::from_sql_with_schema(sql, Some(self.schema));
+        let key = if pipeline.models.contains_key("query") {
+            "query".to_string()
+        } else if let Some(last) = pipeline
+            .topological_order()
+            .iter()
+            .rev()
+            .find(|k| pipeline.models.contains_key(*k))
+        {
+            last.clone()
+        } else {
+            return Err(ProfileError::Invalid(
+                "could not derive output columns for query".into(),
+            ));
+        };
+        let names = pipeline.output_columns(&key);
+        if names.is_empty() || names.iter().any(|c| c.is_empty() || c == "*") {
+            return Err(ProfileError::Invalid(
+                "could not determine explicit output columns for query".into(),
+            ));
+        }
+        let mut type_hints: BTreeMap<String, ReconcileColumn> = BTreeMap::new();
+        if let Ok(parsed) = kumosql_sql::parse_query(sql) {
+            for dep in parsed.referenced_tables() {
+                if let Some(fields) = self.schema.fields(&dep.dotted()) {
+                    for f in fields {
+                        type_hints
+                            .entry(f.name.to_ascii_lowercase())
+                            .or_insert_with(|| schema_field_to_column(f));
+                    }
+                }
+            }
+        }
+        let mut cols = Vec::with_capacity(names.len());
+        for name in names {
+            if let Some(hint) = type_hints.get(&name.to_ascii_lowercase()) {
+                let mut col = hint.clone();
+                col.name = name;
+                cols.push(col);
+            } else {
+                cols.push(ReconcileColumn::new(&name, ""));
+            }
+        }
+        Ok(cols)
+    }
+}
+
+impl Executor for SchemaExecutor<'_> {
+    fn dialect(&self) -> &str {
+        "bigquery"
+    }
+
+    fn table_sql(&self, table: &str) -> Result<String, ProfileError> {
+        let resolved = self
+            .schema
+            .resolve(table)
+            .ok_or_else(|| ProfileError::Invalid("table not found in schema".into()))?;
+        Ok(format!("`{resolved}`"))
+    }
+
+    fn fields(&self, table: &str) -> Result<Vec<Node>, ProfileError> {
+        let fields = self
+            .schema
+            .fields(table)
+            .ok_or_else(|| ProfileError::Invalid("table not found in schema".into()))?;
+        Ok(fields.iter().map(schema_field_to_node).collect())
+    }
+
+    fn run(&mut self, _sql: &str) -> Result<Vec<BTreeMap<String, Value>>, ProfileError> {
+        Err(ProfileError::Invalid(
+            "offline schema executor does not run queries".into(),
+        ))
+    }
+}
+
+impl ReconcileExecutor for SchemaExecutor<'_> {
+    fn as_executor(&self) -> &dyn Executor {
+        self
+    }
+
+    fn columns(
+        &mut self,
+        source: &str,
+    ) -> Result<Vec<ReconcileColumn>, kumosql_analysis::reconcile::ReconcileError> {
+        let trimmed = source.trim();
+        let inner = trimmed
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .map(str::trim);
+        if let Some(sql) = inner {
+            self.query_columns(sql)
+                .map_err(|e| kumosql_analysis::reconcile::ReconcileError::Invalid(e.to_string()))
+        } else {
+            let table = trimmed.trim_matches('`');
+            self.resolve_table_columns(table)
+                .map_err(|e| kumosql_analysis::reconcile::ReconcileError::Invalid(e.to_string()))
+        }
+    }
+}
+
+fn check_project_sql(sql: &str) -> Result<(), CliError> {
+    if sql.trim().is_empty() {
+        return Err(bad_input("SQL input must not be empty"));
+    }
+    check_bounded_text(sql, "SQL input")?;
+    let trimmed = sql.trim();
+    if kumosql_sql::parse_script(trimmed).is_err() {
+        let masked = kumosql_sql::mask_sqlx(trimmed)
+            .map_err(|_| bad_input("SQL input could not be parsed"))?;
+        if kumosql_sql::parse_script(&masked.masked).is_err() {
+            return Err(bad_input("SQL input could not be parsed"));
+        }
+    }
+    Ok(())
+}
+
+// ================================================================================ 1. table-profile
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TableProfileOutput {
+    pub profiles: BTreeMap<String, Value>,
+    pub roles: BTreeMap<String, Value>,
+    pub source_grains: BTreeMap<String, GrainClaim>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Profile every model of a Dataform project or a single SQL query, with roles and source grains.
+pub fn table_profile(
+    project_dir: Option<&Path>,
+    sql: Option<&str>,
+    assume_grain: &[String],
+    role_declared: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<TableProfileOutput>, CliError> {
+    table_profile_with_schema(
+        project_dir,
+        sql,
+        assume_grain,
+        role_declared,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn table_profile_with_schema(
+    project_dir: Option<&Path>,
+    sql: Option<&str>,
+    assume_grain: &[String],
+    role_declared: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<TableProfileOutput>, CliError> {
+    let role_opts = RoleOptions {
+        declared: parse_role_overrides(role_declared)?,
+        ..RoleOptions::default()
+    };
+    match (project_dir, sql) {
+        (Some(dir), None) => {
+            let pipeline = load_project(dir, schema)?;
+            let (source_grains, declared) = collect_project_grains(dir, &pipeline, assume_grain)?;
+            let profiles = profile_pipeline(&pipeline, &declared)
+                .into_iter()
+                .map(|(k, p)| (k, p.to_json()))
+                .collect();
+            let roles = infer_roles(&pipeline, &role_opts)
+                .into_iter()
+                .map(|(k, r)| (k, r.to_json()))
+                .collect();
+            Ok(Envelope::new(
+                Command::TableProfile,
+                TableProfileOutput {
+                    profiles,
+                    roles,
+                    source_grains,
+                    unread: read_gaps(&pipeline),
+                },
+            ))
+        }
+        (None, Some(sql_text)) => {
+            check_project_sql(sql_text)?;
+            let pipeline = Pipeline::from_sql_with_schema(sql_text, schema);
+            let claims = parse_assume_grain(assume_grain, &pipeline)?;
+            let source_grains = source_grain::best(&claims);
+            let declared = source_grain::declared_grains(&claims);
+            let profile = profile_sql(sql_text, schema, Some(&declared));
+            let mut profiles = BTreeMap::new();
+            profiles.insert(profile.table.clone(), profile.to_json());
+            let roles = infer_roles(&pipeline, &role_opts)
+                .into_iter()
+                .map(|(k, r)| (k, r.to_json()))
+                .collect();
+            Ok(Envelope::new(
+                Command::TableProfile,
+                TableProfileOutput {
+                    profiles,
+                    roles,
+                    source_grains,
+                    unread: Vec::new(),
+                },
+            ))
+        }
+        _ => Err(bad_args("give exactly one of project_dir and sql")),
+    }
+}
+
+// ================================================================================ 2. duplicates
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DuplicatesOutput {
+    pub exact: Vec<Value>,
+    pub near: Vec<Value>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Find exact canonical duplicates and near-duplicate clusters across a Dataform project.
+pub fn duplicates(
+    project_dir: &Path,
+    min_nodes: usize,
+    threshold: f64,
+    schema: Option<&Path>,
+) -> Result<Envelope<DuplicatesOutput>, CliError> {
+    duplicates_with_schema(
+        project_dir,
+        min_nodes,
+        FloatArg::from_f64(threshold)?,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn duplicates_with_schema(
+    project_dir: &Path,
+    min_nodes: usize,
+    threshold: FloatArg,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<DuplicatesOutput>, CliError> {
+    let t = threshold.get();
+    if min_nodes < 1 {
+        return Err(bad_args("--min-nodes must be at least 1"));
+    }
+    if !(0.0..=1.0).contains(&t) {
+        return Err(bad_args("--threshold must be between 0 and 1"));
+    }
+    let pipeline = load_project(project_dir, schema)?;
+    let exact = duplicate_selects(&pipeline, min_nodes)
+        .into_iter()
+        .map(|g| g.to_json())
+        .collect();
+    let near = near_duplicate_selects(&pipeline, min_nodes, t)
+        .into_iter()
+        .map(|c| c.to_json())
+        .collect();
+    Ok(Envelope::new(
+        Command::Duplicates,
+        DuplicatesOutput {
+            exact,
+            near,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 3. overlap
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OverlapOutput {
+    pub summary: String,
+    pub target: Value,
+    pub matches: Vec<Value>,
+    pub compared: usize,
+    pub skipped: BTreeMap<String, usize>,
+    pub candidates_in_scope: usize,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Check overlap between a model or SQL query and models in a Dataform project.
+pub fn overlap(
+    project_dir: &Path,
+    model: Option<&str>,
+    sql: Option<&str>,
+    assume_grain: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<OverlapOutput>, CliError> {
+    overlap_with_schema(
+        project_dir,
+        model,
+        sql,
+        assume_grain,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn overlap_with_schema(
+    project_dir: &Path,
+    model: Option<&str>,
+    sql: Option<&str>,
+    assume_grain: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<OverlapOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let target = match (model, sql) {
+        (Some(m), None) if !m.trim().is_empty() => OverlapTarget::Model(m.trim()),
+        (None, Some(s)) => {
+            check_project_sql(s)?;
+            OverlapTarget::Sql(s)
+        }
+        _ => return Err(bad_args("give exactly one of --model and --sql")),
+    };
+    let result = find_overlaps(
+        &pipeline,
+        target,
+        &OverlapOptions {
+            declared_grain: Some(&declared),
+            ..OverlapOptions::default()
+        },
+    )
+    .map_err(|_| bad_args("the target model is not in this project"))?;
+    let mut json = result.to_json();
+    let summary = json["summary"].as_str().unwrap_or_default().to_string();
+    let target = json["target"].take();
+    let matches = json["matches"].as_array().cloned().unwrap_or_default();
+    Ok(Envelope::new(
+        Command::Overlap,
+        OverlapOutput {
+            summary,
+            target,
+            matches,
+            compared: result.compared,
+            skipped: result.skipped,
+            candidates_in_scope: result.candidates_in_scope,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 4. rollups
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RollupsOutput {
+    pub summary: String,
+    pub target: Value,
+    pub rollups: Vec<Value>,
+    pub compared: usize,
+    pub skipped: BTreeMap<String, usize>,
+    pub candidates_in_scope: usize,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Find finer-grain source tables and derivability for a target model or SQL query.
+pub fn rollups(
+    project_dir: &Path,
+    model: Option<&str>,
+    sql: Option<&str>,
+    mappings: &[String],
+    assume_grain: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<RollupsOutput>, CliError> {
+    rollups_with_schema(
+        project_dir,
+        model,
+        sql,
+        mappings,
+        assume_grain,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn rollups_with_schema(
+    project_dir: &Path,
+    model: Option<&str>,
+    sql: Option<&str>,
+    mappings: &[String],
+    assume_grain: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<RollupsOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let parsed_mappings = parse_grain_mappings(mappings)?;
+    let target = match (model, sql) {
+        (Some(m), None) if !m.trim().is_empty() => RollupTarget::Model(m.trim()),
+        (None, Some(s)) => {
+            check_project_sql(s)?;
+            RollupTarget::Sql(s)
+        }
+        _ => return Err(bad_args("give exactly one of --model and --sql")),
+    };
+    let result = find_rollups(
+        &pipeline,
+        target,
+        &RollupOptions {
+            declared_grain: Some(&declared),
+            mappings: parsed_mappings,
+            ..RollupOptions::default()
+        },
+    )
+    .map_err(|_| bad_args("the target model is not in this project"))?;
+    let mut json = result.to_json();
+    let summary = json["summary"].as_str().unwrap_or_default().to_string();
+    let target = json["target"].take();
+    let rollups = json["rollups"].as_array().cloned().unwrap_or_default();
+    Ok(Envelope::new(
+        Command::Rollups,
+        RollupsOutput {
+            summary,
+            target,
+            rollups,
+            compared: result.compared,
+            skipped: result.skipped,
+            candidates_in_scope: result.candidates_in_scope,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 5. model-reuse
+
+/// Attempt an unconditionally proven rewrite of a query over an existing model.
+pub fn model_reuse(
+    query: &str,
+    model: &str,
+    model_name: &str,
+    identity: bool,
+    unique_keys: &BTreeMap<String, Vec<Vec<String>>>,
+    not_null: &BTreeMap<String, Vec<String>>,
+    schema: Option<&Path>,
+) -> Result<Envelope<kumosql_analysis::model_reuse::ModelReuse>, CliError> {
+    model_reuse_with_schema(
+        query,
+        model,
+        model_name,
+        identity,
+        unique_keys,
+        not_null,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn model_reuse_with_schema(
+    query: &str,
+    model: &str,
+    model_name: &str,
+    identity: bool,
+    unique_keys: &BTreeMap<String, Vec<Vec<String>>>,
+    not_null: &BTreeMap<String, Vec<String>>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<kumosql_analysis::model_reuse::ModelReuse>, CliError> {
+    check_bounded_text(query, "query SQL")?;
+    check_bounded_text(model, "model SQL")?;
+    if query.trim().is_empty() || model.trim().is_empty() {
+        return Err(bad_args("give non-empty query and model SQL"));
+    }
+    if model_name.trim().is_empty() {
+        return Err(bad_args("--model-name must not be empty"));
+    }
+    if kumosql_sql::parse_query(query.trim()).is_err()
+        || kumosql_sql::parse_query(model.trim()).is_err()
+    {
+        return Err(bad_input("query and model SQL must be valid queries"));
+    }
+    let options = ReuseOptions {
+        schema: schema_column_names(schema),
+        not_null: not_null.clone(),
+        unique_keys: unique_keys.clone(),
+        model_name: model_name.trim().to_string(),
+        identity,
+        admission: AdmissionPolicy::default(),
+    };
+    let result = rewrite_over_model(query, model, &options);
+    Ok(Envelope::new(Command::ModelReuse, result))
+}
+
+// ================================================================================ 6. view-candidates
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewCandidateEntry {
+    pub shape: kumosql_analysis::view_candidates::Shape,
+    pub columns: Vec<BTreeSet<String>>,
+    pub queries: BTreeSet<String>,
+    pub size: usize,
+    pub sql: String,
+}
+
+impl From<kumosql_analysis::view_candidates::Candidate> for ViewCandidateEntry {
+    fn from(c: kumosql_analysis::view_candidates::Candidate) -> Self {
+        let size = c.size();
+        let sql = c.sql();
+        ViewCandidateEntry {
+            shape: c.shape,
+            columns: c.columns,
+            queries: c.queries,
+            size,
+            sql,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ViewCandidatesOutput {
+    pub candidates: Vec<ViewCandidateEntry>,
+    pub selected: Vec<ViewCandidateEntry>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+fn parse_workload_json(text: &str) -> Result<BTreeMap<String, String>, CliError> {
+    check_bounded_text(text, "workload")?;
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value: Value = serde_json::from_str(trimmed).map_err(|e| {
+        bad_input(format!(
+            "workload must be a JSON object or array (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    })?;
+    let mut queries = BTreeMap::new();
+    match value {
+        Value::Object(map) => {
+            for (name, val) in map {
+                let sql = val
+                    .as_str()
+                    .ok_or_else(|| bad_input("workload object values must be SQL strings"))?;
+                queries.insert(name, sql.to_string());
+            }
+        }
+        Value::Array(items) => {
+            for (idx, item) in items.into_iter().enumerate() {
+                match item {
+                    Value::String(sql) => {
+                        queries.insert(format!("q{:04}", idx + 1), sql);
+                    }
+                    Value::Object(mut obj) => {
+                        let sql = obj
+                            .remove("sql")
+                            .and_then(|v| match v {
+                                Value::String(s) => Some(s),
+                                _ => None,
+                            })
+                            .ok_or_else(|| {
+                                bad_input(format!(
+                                    "workload[{idx}] object must contain a string 'sql' field"
+                                ))
+                            })?;
+                        let name = obj
+                            .remove("name")
+                            .and_then(|v| match v {
+                                Value::String(s) if !s.trim().is_empty() => Some(s),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| format!("q{:04}", idx + 1));
+                        queries.insert(name, sql);
+                    }
+                    _ => {
+                        return Err(bad_input(format!(
+                            "workload[{idx}] must be a SQL string or {{name, sql}} object"
+                        )));
+                    }
+                }
+            }
+        }
+        _ => {
+            return Err(bad_input(
+                "workload must be a JSON object mapping name to SQL, or an array of SQL strings",
+            ));
+        }
+    }
+    Ok(queries)
+}
+
+/// Mine shared join shapes across a Dataform project or a JSON SQL workload.
+pub fn view_candidates(
+    project_dir: Option<&Path>,
+    workload: Option<&Path>,
+    workload_json: Option<&str>,
+    min_support: usize,
+    max_tables: usize,
+    budget: Option<usize>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ViewCandidatesOutput>, CliError> {
+    view_candidates_with_schema(
+        project_dir,
+        workload,
+        workload_json,
+        min_support,
+        max_tables,
+        budget,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn view_candidates_with_schema(
+    project_dir: Option<&Path>,
+    workload: Option<&Path>,
+    workload_json: Option<&str>,
+    min_support: usize,
+    max_tables: usize,
+    budget: Option<usize>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ViewCandidatesOutput>, CliError> {
+    if min_support < 1 {
+        return Err(bad_args("--min-support must be at least 1"));
+    }
+    if !(2..=kumosql_analysis::view_candidates::MAX_TABLES).contains(&max_tables) {
+        return Err(bad_args(format!(
+            "--max-tables must be between 2 and {}",
+            kumosql_analysis::view_candidates::MAX_TABLES
+        )));
+    }
+    let col_schema = schema_column_names(schema);
+    let (queries, unread) = match (project_dir, workload, workload_json) {
+        (Some(dir), None, None) => {
+            let pipeline = load_project(dir, schema)?;
+            let mut map = BTreeMap::new();
+            for (key, model) in &pipeline.models {
+                if !model.sql.trim().is_empty() {
+                    map.insert(key.clone(), model.sql.clone());
+                }
+            }
+            (map, read_gaps(&pipeline))
+        }
+        (None, Some(path), None) => {
+            let text = read_utf8_file(path, "workload file")?;
+            (parse_workload_json(&text)?, Vec::new())
+        }
+        (None, None, Some(text)) => (parse_workload_json(text)?, Vec::new()),
+        _ => return Err(bad_args("give exactly one of project_dir and --workload")),
+    };
+    let found = mine_views(&queries, &col_schema, min_support, max_tables);
+    let chosen = budget.map(|b| select_views(&found, b)).unwrap_or_default();
+    Ok(Envelope::new(
+        Command::ViewCandidates,
+        ViewCandidatesOutput {
+            candidates: found.into_iter().map(ViewCandidateEntry::from).collect(),
+            selected: chosen.into_iter().map(ViewCandidateEntry::from).collect(),
+            unread,
+        },
+    ))
+}
+
+// ================================================================================ 7. reconcile-sql
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReconcileSqlOutput {
+    pub executed: bool,
+    pub left: kumosql_analysis::reconcile::Input,
+    pub right: kumosql_analysis::reconcile::Input,
+    pub dialect: String,
+    pub keys: Vec<(String, String)>,
+    pub compared: Vec<(ReconcileColumn, ReconcileColumn)>,
+    pub left_only: Vec<String>,
+    pub right_only: Vec<String>,
+    pub ignored: Vec<String>,
+    pub skipped: Vec<BTreeMap<String, String>>,
+    pub notes: Vec<String>,
+    pub include_samples: bool,
+    pub sample_limit: usize,
+    pub standalone: bool,
+    pub sql: String,
+    pub differs: Vec<String>,
+    pub comparisons: Vec<Value>,
+    pub float_tolerance: (f64, f64),
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reconcile_sql(
+    left: &str,
+    right: &str,
+    keys: &[String],
+    ignore: &[String],
+    include_samples: bool,
+    sample_limit: usize,
+    standalone: bool,
+    float_tolerance: f64,
+    float_relative: f64,
+    tolerance: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
+    reconcile_sql_with_schema(
+        left,
+        right,
+        keys,
+        ignore,
+        include_samples,
+        sample_limit,
+        standalone,
+        FloatArg::from_f64(float_tolerance)?,
+        FloatArg::from_f64(float_relative)?,
+        tolerance,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reconcile_sql_with_schema(
+    left: &str,
+    right: &str,
+    keys: &[String],
+    ignore: &[String],
+    include_samples: bool,
+    sample_limit: usize,
+    standalone: bool,
+    float_tolerance: FloatArg,
+    float_relative: FloatArg,
+    tolerance: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
+    let schema = schema.ok_or_else(|| {
+        bad_args("--schema is required for offline reconcile-sql column resolution")
+    })?;
+    if keys.is_empty() {
+        return Err(bad_args("give at least one --key column"));
+    }
+    let left_spec = classify_input_spec(left)?;
+    let right_spec = classify_input_spec(right)?;
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    let options = ReconcileOptions {
+        ignore: ignore.to_vec(),
+        include_samples,
+        sample_limit,
+        standalone,
+        float_tolerance: float_tolerance.get(),
+        float_relative: float_relative.get(),
+        tolerance: tolerance.map(str::to_string),
+        ..ReconcileOptions::default()
+    };
+    let mut executor = SchemaExecutor::new(schema);
+    let plan = plan_reconcile_inputs(left_spec, right_spec, &key_refs, &mut executor, &options)
+        .map_err(|_| bad_input("could not build reconcile SQL for the given sides and schema"))?;
+    ensure_readonly_output(&plan.sql, "reconcile query")?;
+    Ok(Envelope::new(
+        Command::ReconcileSql,
+        ReconcileSqlOutput {
+            executed: false,
+            left: plan.left,
+            right: plan.right,
+            dialect: plan.dialect,
+            keys: plan.keys,
+            compared: plan.compared,
+            left_only: plan.left_only,
+            right_only: plan.right_only,
+            ignored: plan.ignored,
+            skipped: plan.skipped,
+            notes: plan.notes,
+            include_samples: plan.include_samples,
+            sample_limit: plan.sample_limit,
+            standalone: plan.standalone,
+            sql: plan.sql,
+            differs: plan.differs,
+            comparisons: plan.comparisons,
+            float_tolerance: plan.float_tolerance,
+        },
+    ))
+}
+
+// ================================================================================ 8. fingerprint-sql
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FingerprintTableSql {
+    pub model: String,
+    pub before_table: String,
+    pub after_table: String,
+    pub columns: Option<Vec<String>>,
+    pub only_before: Vec<String>,
+    pub only_after: Vec<String>,
+    pub ignored: Vec<String>,
+    pub before_sql: String,
+    pub after_sql: String,
+    pub compare_sql: String,
+    pub diff_sql: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FingerprintDiagnostic {
+    pub model: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FingerprintSqlOutput {
+    pub executed: bool,
+    pub tables: Vec<FingerprintTableSql>,
+    pub diagnostics: Vec<FingerprintDiagnostic>,
+    pub unmatched: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn fingerprint_sql(
+    project_dir: Option<&Path>,
+    before: Option<&str>,
+    after: Option<&str>,
+    before_dataset: Option<&str>,
+    after_dataset: Option<&str>,
+    columns: &[String],
+    label: Option<&str>,
+    where_clause: Option<&str>,
+    normalize: &BTreeMap<String, String>,
+    keys: &[String],
+    limit: Option<usize>,
+    schema: Option<&Path>,
+) -> Result<Envelope<FingerprintSqlOutput>, CliError> {
+    fingerprint_sql_with_schema(
+        project_dir,
+        before,
+        after,
+        before_dataset,
+        after_dataset,
+        columns,
+        label,
+        where_clause,
+        normalize,
+        keys,
+        limit,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn fingerprint_sql_with_schema(
+    project_dir: Option<&Path>,
+    before: Option<&str>,
+    after: Option<&str>,
+    before_dataset: Option<&str>,
+    after_dataset: Option<&str>,
+    columns: &[String],
+    label: Option<&str>,
+    where_clause: Option<&str>,
+    normalize: &BTreeMap<String, String>,
+    keys: &[String],
+    limit: Option<usize>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<FingerprintSqlOutput>, CliError> {
+    if let Some(dir) = project_dir {
+        if before.is_some() || after.is_some() {
+            return Err(bad_args("give either --project or --before/--after"));
+        }
+        let b_ds = before_dataset
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad_args("--project mode requires --before-dataset"))?;
+        let a_ds = after_dataset
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad_args("--project mode requires --after-dataset"))?;
+        let pipeline = load_project(dir, schema)?;
+        let options = PlanOptions {
+            before_location: Some(Locator::At(Location {
+                dataset: Some(b_ds.to_string()),
+                ..Location::default()
+            })),
+            after_location: Some(Locator::At(Location {
+                dataset: Some(a_ds.to_string()),
+                ..Location::default()
+            })),
+            normalize: normalize.clone(),
+            ..PlanOptions::default()
+        };
+        let plan = plan_output_comparison(&pipeline, None, options).map_err(|_| {
+            bad_input("before and after locations could not produce a valid comparison plan")
+        })?;
+        let mut tables = Vec::new();
+        for t in plan.tables {
+            let cols = t.columns.as_deref();
+            let before_sql =
+                table_fingerprint_sql(&t.before_table, cols, Some(&t.model), None, &plan.normalize);
+            let after_sql =
+                table_fingerprint_sql(&t.after_table, cols, Some(&t.model), None, &plan.normalize);
+            let compare_sql = compare_tables_sql(
+                &t.before_table,
+                &t.after_table,
+                cols,
+                Some(&t.model),
+                None,
+                &plan.normalize,
+            );
+            ensure_readonly_output(&before_sql, "fingerprint query")?;
+            ensure_readonly_output(&after_sql, "fingerprint query")?;
+            ensure_readonly_output(&compare_sql, "fingerprint compare query")?;
+            tables.push(FingerprintTableSql {
+                model: t.model,
+                before_table: t.before_table,
+                after_table: t.after_table,
+                columns: t.columns,
+                only_before: t.only_before,
+                only_after: t.only_after,
+                ignored: t.ignored,
+                before_sql,
+                after_sql,
+                compare_sql,
+                diff_sql: None,
+            });
+        }
+        let diagnostics = plan
+            .diagnostics
+            .into_iter()
+            .map(|d| FingerprintDiagnostic {
+                model: d.model,
+                code: d.code,
+            })
+            .collect();
+        let unmatched = plan.unmatched.into_iter().map(|u| u.model).collect();
+        return Ok(Envelope::new(
+            Command::FingerprintSql,
+            FingerprintSqlOutput {
+                executed: false,
+                tables,
+                diagnostics,
+                unmatched,
+            },
+        ));
+    }
+
+    let before_table = before
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad_args("give --before and --after, or --project"))?;
+    let after_table = after
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| bad_args("give --before and --after, or --project"))?;
+    if before_table == after_table {
+        return Err(bad_args("--before and --after must name different tables"));
+    }
+    let resolved_cols: Option<Vec<String>> = if !columns.is_empty() {
+        Some(columns.to_vec())
+    } else if let Some(sf) = schema {
+        match (sf.fields(before_table), sf.fields(after_table)) {
+            (Some(bf), Some(af)) => {
+                let aset: BTreeSet<String> = af.iter().map(|f| f.name.to_lowercase()).collect();
+                let shared: Vec<String> = bf
+                    .iter()
+                    .filter(|f| aset.contains(&f.name.to_lowercase()))
+                    .map(|f| f.name.clone())
+                    .collect();
+                (!shared.is_empty()).then_some(shared)
+            }
+            (Some(bf), None) => Some(bf.iter().map(|f| f.name.clone()).collect()),
+            (None, Some(af)) => Some(af.iter().map(|f| f.name.clone()).collect()),
+            (None, None) => None,
+        }
+    } else {
+        None
+    };
+    let model = label.unwrap_or(after_table).to_string();
+    let cols = resolved_cols.as_deref();
+    let before_sql =
+        table_fingerprint_sql(before_table, cols, Some(&model), where_clause, normalize);
+    let after_sql = table_fingerprint_sql(after_table, cols, Some(&model), where_clause, normalize);
+    let compare_sql = compare_tables_sql(
+        before_table,
+        after_table,
+        cols,
+        Some(&model),
+        where_clause,
+        normalize,
+    );
+    ensure_readonly_output(&before_sql, "fingerprint query")?;
+    ensure_readonly_output(&after_sql, "fingerprint query")?;
+    ensure_readonly_output(&compare_sql, "fingerprint compare query")?;
+    let diff_sql = if !keys.is_empty() || limit.is_some() {
+        let lim = limit.unwrap_or(20);
+        let sql = diff_rows_sql(
+            before_table,
+            after_table,
+            cols,
+            keys,
+            where_clause,
+            normalize,
+            lim,
+        )
+        .map_err(|_| bad_args("could not build diff SQL (check --limit and --columns)"))?;
+        ensure_readonly_output(&sql, "diff query")?;
+        Some(sql)
+    } else {
+        None
+    };
+    Ok(Envelope::new(
+        Command::FingerprintSql,
+        FingerprintSqlOutput {
+            executed: false,
+            tables: vec![FingerprintTableSql {
+                model,
+                before_table: before_table.to_string(),
+                after_table: after_table.to_string(),
+                columns: resolved_cols,
+                only_before: Vec::new(),
+                only_after: Vec::new(),
+                ignored: Vec::new(),
+                before_sql,
+                after_sql,
+                compare_sql,
+                diff_sql,
+            }],
+            diagnostics: Vec::new(),
+            unmatched: Vec::new(),
+        },
+    ))
+}
+
+// ================================================================================ 9. key-check-sql
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KeyCheckSqlOutput {
+    pub executed: bool,
+    pub table: kumosql_analysis::reconcile::Input,
+    pub dialect: String,
+    pub keys: Vec<String>,
+    pub other: Option<kumosql_analysis::reconcile::Input>,
+    pub on: Vec<(String, String)>,
+    pub include_samples: bool,
+    pub top: usize,
+    pub notes: Vec<String>,
+    pub sql: String,
+    pub join_sql: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn key_check_sql(
+    table: &str,
+    keys: &[String],
+    join: Option<&str>,
+    on: &[String],
+    split: Option<&str>,
+    include_samples: bool,
+    top: usize,
+    schema: Option<&Path>,
+) -> Result<Envelope<KeyCheckSqlOutput>, CliError> {
+    key_check_sql_with_schema(
+        table,
+        keys,
+        join,
+        on,
+        split,
+        include_samples,
+        top,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn key_check_sql_with_schema(
+    table: &str,
+    keys: &[String],
+    join: Option<&str>,
+    on: &[String],
+    split: Option<&str>,
+    include_samples: bool,
+    top: usize,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<KeyCheckSqlOutput>, CliError> {
+    let schema = schema.ok_or_else(|| {
+        bad_args("--schema is required for offline key-check-sql column resolution")
+    })?;
+    if keys.is_empty() {
+        return Err(bad_args("give at least one --key column"));
+    }
+    let table_spec = classify_input_spec(table)?;
+    let join_spec = match join {
+        Some(j) => Some(classify_input_spec(j)?),
+        None => None,
+    };
+    let parsed_split = match split {
+        Some(raw) => {
+            if join_spec.is_none() {
+                return Err(bad_args("--split requires --join"));
+            }
+            let (side, col) = raw
+                .split_once(':')
+                .ok_or_else(|| bad_args("--split expects left:COL or right:COL"))?;
+            let side = side.trim().to_ascii_lowercase();
+            let col = col.trim();
+            if !matches!(side.as_str(), "left" | "right") || col.is_empty() {
+                return Err(bad_args("--split expects left:COL or right:COL"));
+            }
+            Some((side, col.to_string()))
+        }
+        None => None,
+    };
+    let mut executor = SchemaExecutor::new(schema);
+    let options = KeyCheckOptions {
+        join: join_spec,
+        on: on.to_vec(),
+        include_samples,
+        top,
+    };
+    let plan = plan_key_check_inputs(table_spec, keys, &mut executor, &options)
+        .map_err(|_| bad_input("could not build key-check SQL for the given inputs and schema"))?;
+    ensure_readonly_output(&plan.sql, "key-check query")?;
+    let standalone_join_sql = match (&plan.other, &parsed_split) {
+        (Some(other), Some(_)) => {
+            let sql = join_sql::build_sql(
+                &format!("{} AS kumo_src", plan.table.source),
+                &format!("{} AS kumo_src", other.source),
+                &plan.on,
+                &plan.dialect,
+                parsed_split.as_ref(),
+                plan.top,
+            )
+            .map_err(|_| bad_input("could not build join profile SQL"))?;
+            ensure_readonly_output(&sql, "join profile query")?;
+            Some(sql)
+        }
+        _ => None,
+    };
+    Ok(Envelope::new(
+        Command::KeyCheckSql,
+        KeyCheckSqlOutput {
+            executed: false,
+            table: plan.table,
+            dialect: plan.dialect,
+            keys: plan.keys,
+            other: plan.other,
+            on: plan.on,
+            include_samples: plan.include_samples,
+            top: plan.top,
+            notes: plan.notes,
+            sql: plan.sql,
+            join_sql: standalone_join_sql,
+        },
+    ))
+}
+
+// ================================================================================ 10. join-order
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JoinPlanNode {
+    pub aliases: Vec<String>,
+    pub card: f64,
+    pub cost: f64,
+    pub left: Option<Box<JoinPlanNode>>,
+    pub right: Option<Box<JoinPlanNode>>,
+}
+
+impl From<&JoinPlan> for JoinPlanNode {
+    fn from(p: &JoinPlan) -> Self {
+        JoinPlanNode {
+            aliases: p.aliases.iter().cloned().collect(),
+            card: p.card,
+            cost: p.cost,
+            left: p.left.as_deref().map(|l| Box::new(JoinPlanNode::from(l))),
+            right: p.right.as_deref().map(|r| Box::new(JoinPlanNode::from(r))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JoinOrderOutput {
+    pub model: String,
+    pub algorithm: String,
+    pub tables: Vec<String>,
+    pub estimated_card: f64,
+    pub estimated_cost: f64,
+    pub plan_text: String,
+    pub plan: JoinPlanNode,
+    pub optimized_sql: Option<String>,
+}
+
+/// Plan join order offline from a query and a JSON or gzip-JSON statistics cache.
+pub fn join_order(
+    sql: &str,
+    stats: Option<&Path>,
+    stats_json: Option<&str>,
+    model: &str,
+    greedy: bool,
+) -> Result<Envelope<JoinOrderOutput>, CliError> {
+    check_bounded_text(sql, "SQL input")?;
+    let model = model.trim().to_ascii_lowercase();
+    if !matches!(model.as_str(), "cout" | "hash") {
+        return Err(bad_args("--model must be 'cout' or 'hash'"));
+    }
+    let loaded_stats = match (stats, stats_json) {
+        (Some(path), None) => {
+            require_file(path, "stats file")?;
+            let meta = std::fs::metadata(path).map_err(|_| {
+                CliError::new(
+                    ErrorKind::NotReadable,
+                    format!("the stats file {} could not be read", display_name(path)),
+                )
+            })?;
+            if meta.len() > MAX_PARITY_INPUT_BYTES as u64 {
+                return Err(bad_input(format!(
+                    "the stats file {} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit",
+                    display_name(path)
+                )));
+            }
+            Statistics::load(path).map_err(|_| {
+                bad_input(format!(
+                    "the stats file {} is not valid join-order statistics",
+                    display_name(path)
+                ))
+            })?
+        }
+        (None, Some(text)) => {
+            check_bounded_text(text, "stats JSON")?;
+            Statistics::from_json(text)
+                .map_err(|_| bad_input("stats JSON is not valid join-order statistics"))?
+        }
+        _ => {
+            return Err(bad_args(
+                "give exactly one of --stats and inline stats JSON",
+            ))
+        }
+    };
+    let query = parse_join_query(sql)
+        .map_err(|_| bad_input("query is not a supported reorderable inner-join query"))?;
+    let mut estimator = FactorEstimator::new(&loaded_stats);
+    let mut card = |subset: &BTreeSet<String>| estimator.estimate(&query, subset);
+    let plan = if greedy {
+        joinorder_greedy(&query, &mut card, &model)
+    } else {
+        joinorder_optimize(&query, &mut card, &model)
+    }
+    .map_err(|_| bad_input("could not build a connected join plan for this query"))?;
+    let algorithm = if greedy || query.aliases().len() > 14 {
+        "greedy"
+    } else {
+        "dpccp"
+    };
+    let optimized_sql = try_to_sql(&query, &plan).ok();
+    Ok(Envelope::new(
+        Command::JoinOrder,
+        JoinOrderOutput {
+            model,
+            algorithm: algorithm.to_string(),
+            tables: query.aliases(),
+            estimated_card: plan.card,
+            estimated_cost: plan.cost,
+            plan_text: plan.to_string(),
+            plan: JoinPlanNode::from(&plan),
+            optimized_sql,
+        },
+    ))
+}
+
+// ================================================================================ 11. incremental
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IncrementalOutput {
+    pub models: Vec<kumosql_analysis::incremental::ScanRow>,
+    pub summary: BTreeMap<String, BTreeMap<String, usize>>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Analyze incremental models in a Dataform project or a single SQLX model offline.
+#[allow(clippy::too_many_arguments)]
+pub fn incremental(
+    project_dir: Option<&Path>,
+    sqlx: Option<&str>,
+    seeds: u64,
+    batches: usize,
+    seed: u64,
+    change_kinds: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<IncrementalOutput>, CliError> {
+    incremental_with_schema(
+        project_dir,
+        sqlx,
+        seeds,
+        batches,
+        seed,
+        change_kinds,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn incremental_with_schema(
+    project_dir: Option<&Path>,
+    sqlx: Option<&str>,
+    seeds: u64,
+    batches: usize,
+    seed: u64,
+    change_kinds: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<IncrementalOutput>, CliError> {
+    for kind in change_kinds {
+        if !CHANGE_KINDS.contains(&kind.as_str()) {
+            return Err(bad_args("unknown --change-kind value"));
+        }
+    }
+    let search = SearchOptions {
+        seeds,
+        batches,
+        seed,
+        tables: None,
+        time_limit: Some(Duration::from_secs(30)),
+    };
+    match (project_dir, sqlx) {
+        (Some(dir), None) => {
+            if !change_kinds.is_empty() {
+                return Err(bad_args(
+                    "--change-kind is only supported with single-model SQLX input",
+                ));
+            }
+            let pipeline = load_project(dir, schema)?;
+            let models = scan_pipeline(&pipeline, &search);
+            let summary = summarise_incremental(&models);
+            Ok(Envelope::new(
+                Command::Incremental,
+                IncrementalOutput {
+                    models,
+                    summary,
+                    unread: read_gaps(&pipeline),
+                },
+            ))
+        }
+        (None, Some(text)) => {
+            check_project_sql(text)?;
+            let model = kumosql_analysis::incremental::parse_incremental_sqlx(text, "model")
+                .map_err(|_| bad_input("could not parse incremental SQLX model"))?;
+            let overrides: BTreeMap<String, Vec<(String, String)>> = schema
+                .map(|sf| {
+                    sf.tables
+                        .iter()
+                        .map(|(t, fields)| {
+                            (
+                                t.clone(),
+                                fields
+                                    .iter()
+                                    .map(|f| {
+                                        (
+                                            f.name.clone(),
+                                            f.field_type.clone().unwrap_or_else(|| "STRING".into()),
+                                        )
+                                    })
+                                    .collect(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let sources = infer_sources(&model, &overrides);
+            let verdicts = if change_kinds.is_empty() {
+                CONTRACTS
+                    .iter()
+                    .map(|(name, kinds)| {
+                        (
+                            (*name).to_string(),
+                            check_incremental(&model, &sources, kinds, &search),
+                        )
+                    })
+                    .collect()
+            } else {
+                let kinds: Vec<&str> = change_kinds.iter().map(String::as_str).collect();
+                BTreeMap::from([(
+                    "custom".to_string(),
+                    check_incremental(&model, &sources, &kinds, &search),
+                )])
+            };
+            let models = vec![kumosql_analysis::incremental::ScanRow {
+                model: model.target,
+                verdicts,
+            }];
+            let summary = summarise_incremental(&models);
+            Ok(Envelope::new(
+                Command::Incremental,
+                IncrementalOutput {
+                    models,
+                    summary,
+                    unread: Vec::new(),
+                },
+            ))
+        }
+        _ => Err(bad_args("give exactly one of project_dir and --sqlx")),
+    }
+}
+
+// ================================================================================ 12. ci-check
+
+#[derive(Debug, Serialize)]
+pub struct CiCheckOutput {
+    pub check_name: &'static str,
+    pub conclusion: &'static str,
+    pub summary: String,
+    pub comment: String,
+    pub changes: Vec<crate::ModelChange>,
+    pub diagnostics: Vec<crate::SnapshotDiagnostic>,
+}
+
+/// Produce a conservative CI check conclusion comparing two local Dataform snapshots.
+pub fn ci_check_report(
+    base: &Path,
+    head: &Path,
+    fail_on_unproven: bool,
+    schema: Option<&Path>,
+) -> Result<Envelope<CiCheckOutput>, CliError> {
+    ci_check_with_schema(base, head, fail_on_unproven, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn ci_check_with_schema(
+    base: &Path,
+    head: &Path,
+    fail_on_unproven: bool,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<CiCheckOutput>, CliError> {
+    let options = ReportOptions {
+        base_root: Some(base),
+        head_root: Some(head),
+        generated_at: Some(String::new()),
+        skip_overlaps: true,
+        ..Default::default()
+    };
+    let base_pipeline = load_project(base, schema)?;
+    let head_pipeline = load_project(head, schema)?;
+    let mut raw = build_change_report(&base_pipeline, &head_pipeline, &options);
+    let changes: Vec<crate::ModelChange> = serde_json::from_value(raw["changes"].take())
+        .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
+    let mut diagnostics = Vec::new();
+    for (snapshot, pipeline) in [("base", &base_pipeline), ("head", &head_pipeline)] {
+        for diagnostic in pipeline.all_diagnostics() {
+            diagnostics.push(crate::SnapshotDiagnostic {
+                snapshot: snapshot.to_owned(),
+                asset: diagnostic.model,
+                code: diagnostic.code,
+            });
+        }
+    }
+    // Project to redacted structured data before rendering the CI comment so raw parser
+    // messages, proof text, and host paths never appear in the output.
+    let sanitized_diags: Vec<Value> = diagnostics
+        .iter()
+        .map(|d| json!({"asset": d.asset, "message": d.code}))
+        .collect();
+    let sanitized_report = json!({
+        "changes": changes,
+        "diagnostics": sanitized_diags,
+    });
+    let check = ci_check::build_check(Some(&sanitized_report), fail_on_unproven);
+    let conclusion = ci_check::conclude(Some(&sanitized_report), fail_on_unproven);
+    let summary = check["summary"].as_str().unwrap_or_default().to_string();
+    let comment = ci_check::render_comment(Some(&sanitized_report), fail_on_unproven);
+    Ok(Envelope::new(
+        Command::CiCheck,
+        CiCheckOutput {
+            check_name: ci_check::CHECK_NAME,
+            conclusion,
+            summary,
+            comment,
+            changes,
+            diagnostics,
+        },
+    ))
+}
+
+// ================================================================================ 13. consolidate
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConsolidateOutput {
+    pub applied: bool,
+    pub status: String,
+    pub reason: String,
+    pub target: String,
+    pub folded: Vec<String>,
+    pub sql: String,
+    pub original_sql: String,
+    pub assumptions: Vec<String>,
+    pub notes: Vec<String>,
+    pub admission: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Dry-run consolidation proposal folding `tables` into `target`. Never writes files.
+pub fn consolidate(
+    project_dir: &Path,
+    tables: &[String],
+    target: &str,
+    stable_selection: bool,
+    timeout_seconds: Option<f64>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ConsolidateOutput>, CliError> {
+    let timeout = timeout_seconds.map(FloatArg::from_f64).transpose()?;
+    consolidate_with_schema(
+        project_dir,
+        tables,
+        target,
+        stable_selection,
+        timeout,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn consolidate_with_schema(
+    project_dir: &Path,
+    tables: &[String],
+    target: &str,
+    stable_selection: bool,
+    timeout_seconds: Option<FloatArg>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ConsolidateOutput>, CliError> {
+    if tables.is_empty() {
+        return Err(bad_args("give at least one --table to fold"));
+    }
+    if target.trim().is_empty() {
+        return Err(bad_args("--target must not be empty"));
+    }
+    let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
+    let pipeline = load_project(project_dir, schema)?;
+    let options = ConsolidateOptions {
+        schema: Some(prover_schema(&pipeline)),
+        stable_selection,
+        timeout,
+        admission: AdmissionPolicy::default(),
+    };
+    let result = consolidate_tables(&pipeline, tables, target, &options)
+        .map_err(|_| bad_input("could not build a consolidation proposal for these models"))?;
+    let admission = serde_json::to_value(&result.admission)
+        .map_err(|_| CliError::internal("could not serialize admission decision"))?;
+    Ok(Envelope::new(
+        Command::Consolidate,
+        ConsolidateOutput {
+            applied: false,
+            status: result.status,
+            reason: result.reason,
+            target: result.target,
+            folded: result.folded,
+            sql: result.sql,
+            original_sql: result.original_sql,
+            assumptions: result.assumptions,
+            notes: result.notes,
+            admission,
+            timed_out: result.timed_out.then_some(true),
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 14. shared-models
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SharedModelsOutput {
+    pub applied: bool,
+    pub files_available: bool,
+    pub groups: Vec<Value>,
+    pub patch: Option<Value>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Dry-run repeated-CTE detection and shared-model extraction proposals. Never writes files.
+pub fn shared_models(
+    project_dir: &Path,
+    group_id: Option<&str>,
+    name: Option<&str>,
+    kind: Option<&str>,
+    min_nodes: usize,
+    schema: Option<&Path>,
+) -> Result<Envelope<SharedModelsOutput>, CliError> {
+    shared_models_with_schema(
+        project_dir,
+        group_id,
+        name,
+        kind,
+        min_nodes,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn shared_models_with_schema(
+    project_dir: &Path,
+    group_id: Option<&str>,
+    name: Option<&str>,
+    kind: Option<&str>,
+    min_nodes: usize,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<SharedModelsOutput>, CliError> {
+    if min_nodes < 1 {
+        return Err(bad_args("--min-nodes must be at least 1"));
+    }
+    if let Some(k) = kind {
+        if !matches!(k, "view" | "table") {
+            return Err(bad_args("--kind must be 'view' or 'table'"));
+        }
+    }
+    let pipeline = load_project(project_dir, schema)?;
+    let files = read_project_files(project_dir);
+    let mut groups = repeated_ctes(&pipeline, &files, min_nodes);
+    groups.sort_by(|a, b| {
+        (!a.extractable())
+            .cmp(&!b.extractable())
+            .then(b.sites.len().cmp(&a.sites.len()))
+            .then(b.node_count.cmp(&a.node_count))
+            .then(a.id.cmp(&b.id))
+    });
+    let patch = match group_id {
+        Some(id) => {
+            let options = ExtractOptions {
+                name: name.map(str::to_string),
+                kind: kind.map(str::to_string),
+                pipeline: Some(&pipeline),
+                prove: None,
+                min_nodes: Some(min_nodes),
+                admission: AdmissionPolicy::default(),
+            };
+            let extracted = extract_shared_model(&files, id, &options)
+                .map_err(|_| bad_input("could not build a shared-model patch for that group"))?;
+            Some(extracted.to_json())
+        }
+        None => None,
+    };
+    Ok(Envelope::new(
+        Command::SharedModels,
+        SharedModelsOutput {
+            applied: false,
+            files_available: !files.is_empty(),
+            groups: groups.iter().map(RepeatedCte::to_json).collect(),
+            patch,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 15. minimize
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MinimizeOutput {
+    pub applied: bool,
+    pub tables: BTreeMap<String, String>,
+    pub protected: Vec<String>,
+    pub proofs: BTreeMap<String, Value>,
+    pub score: f64,
+    pub original_score: f64,
+    pub moves: Vec<String>,
+    pub removed: Vec<String>,
+    pub changed: Vec<String>,
+    pub added: Vec<String>,
+    pub tried: usize,
+    pub rejected: usize,
+    pub rejected_moves: Vec<Value>,
+    pub stopped: String,
+    pub seconds: f64,
+    pub complexity_unscored_tables: usize,
+    pub evidence: String,
+}
+
+fn parse_tables_map(text: &str) -> Result<BTreeMap<String, String>, CliError> {
+    check_bounded_text(text, "tables JSON")?;
+    let trimmed = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let value: Value = serde_json::from_str(trimmed).map_err(|e| {
+        bad_input(format!(
+            "tables input must be a JSON object mapping name to SQL (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    })?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| bad_input("tables input must be a JSON object mapping name to SQL"))?;
+    if obj.is_empty() {
+        return Err(bad_input("tables object must not be empty"));
+    }
+    let mut map = BTreeMap::new();
+    for (name, val) in obj {
+        let sql = val
+            .as_str()
+            .ok_or_else(|| bad_input("tables object values must be SQL strings"))?;
+        map.insert(name.clone(), sql.to_string());
+    }
+    Ok(map)
+}
+
+/// Dry-run table minimization over a `{name: sql}` JSON map. Never writes files.
+#[allow(clippy::too_many_arguments)]
+pub fn minimize(
+    tables: Option<&Path>,
+    tables_json: Option<&str>,
+    protect: &[String],
+    factor: bool,
+    lower_score_only: bool,
+    max_seconds: Option<f64>,
+    max_steps: Option<usize>,
+    timeout_seconds: Option<f64>,
+    schema: Option<&Path>,
+) -> Result<Envelope<MinimizeOutput>, CliError> {
+    minimize_with_schema(
+        tables,
+        tables_json,
+        protect,
+        factor,
+        lower_score_only,
+        max_seconds.map(FloatArg::from_f64).transpose()?,
+        max_steps,
+        timeout_seconds.map(FloatArg::from_f64).transpose()?,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn minimize_with_schema(
+    tables: Option<&Path>,
+    tables_json: Option<&str>,
+    protect: &[String],
+    factor: bool,
+    lower_score_only: bool,
+    max_seconds: Option<FloatArg>,
+    max_steps: Option<usize>,
+    timeout_seconds: Option<FloatArg>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MinimizeOutput>, CliError> {
+    if protect.is_empty() {
+        return Err(bad_args("give at least one --protect table"));
+    }
+    let map = match (tables, tables_json) {
+        (Some(path), None) => parse_tables_map(&read_utf8_file(path, "tables file")?)?,
+        (None, Some(text)) => parse_tables_map(text)?,
+        _ => return Err(bad_args("give exactly one of tables file and JSON text")),
+    };
+    let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
+    let max_secs = match max_seconds {
+        Some(v) => {
+            let secs = v.get();
+            if !secs.is_finite() || secs <= 0.0 || secs > 3600.0 {
+                return Err(bad_args(
+                    "--max-seconds must be a positive number up to 3600",
+                ));
+            }
+            Some(secs)
+        }
+        None => None,
+    };
+    let options = MinimizeOptions {
+        sources: schema_to_sources_map(schema),
+        max_seconds: max_secs,
+        max_steps,
+        factor,
+        lower_score_only,
+        timeout,
+        admission: AdmissionPolicy::default(),
+        ..MinimizeOptions::default()
+    };
+    let table_pairs: Vec<(String, String)> = map.into_iter().collect();
+    let result = minimize_tables(&table_pairs, protect, &options)
+        .map_err(|_| bad_input("could not minimize the supplied tables"))?;
+    let json = result.to_json();
+    let proofs = json["proofs"]
+        .as_object()
+        .map(|m| m.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    Ok(Envelope::new(
+        Command::Minimize,
+        MinimizeOutput {
+            applied: false,
+            tables: result.tables,
+            protected: result.protected,
+            proofs,
+            score: result.score,
+            original_score: result.original_score,
+            moves: result.moves,
+            removed: result.removed,
+            changed: result.changed,
+            added: result.added,
+            tried: result.tried,
+            rejected: result.rejected,
+            rejected_moves: result.rejected_moves,
+            stopped: result.stopped,
+            seconds: json["seconds"].as_f64().unwrap_or(result.seconds),
+            complexity_unscored_tables: result.unscored,
+            evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
+        },
+    ))
+}
+
+// ================================================================================ 16. reduce
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReduceOutput {
+    pub applied: bool,
+    pub keep: Vec<String>,
+    pub verified: bool,
+    pub verdict: String,
+    pub checks: Vec<Value>,
+    pub assumptions: Vec<String>,
+    pub diagnostics: Vec<String>,
+    pub score: Value,
+    pub actions: Value,
+    pub removed: Vec<Value>,
+    pub changed: Vec<String>,
+    pub added: Vec<Value>,
+    pub fixed: Vec<Value>,
+    pub dropped_assertions: Vec<Value>,
+    pub moves: Vec<String>,
+    pub rejected_moves: Vec<Value>,
+    pub tried: usize,
+    pub rejected: usize,
+    pub files: Vec<Value>,
+    pub changed_files: Vec<String>,
+    pub diff: String,
+    pub stopped: String,
+    pub seconds: f64,
+    pub notes: Vec<String>,
+    pub evidence: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
+}
+
+/// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
+#[allow(clippy::too_many_arguments)]
+pub fn reduce(
+    project_dir: &Path,
+    keep: &[String],
+    keep_assertions: bool,
+    strict: bool,
+    no_rewrite: bool,
+    no_factor: bool,
+    new_table_type: &str,
+    max_seconds: Option<f64>,
+    timeout_seconds: Option<f64>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ReduceOutput>, CliError> {
+    reduce_with_schema(
+        project_dir,
+        keep,
+        keep_assertions,
+        strict,
+        no_rewrite,
+        no_factor,
+        new_table_type,
+        max_seconds.map(FloatArg::from_f64).transpose()?,
+        timeout_seconds.map(FloatArg::from_f64).transpose()?,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reduce_with_schema(
+    project_dir: &Path,
+    keep: &[String],
+    keep_assertions: bool,
+    strict: bool,
+    no_rewrite: bool,
+    no_factor: bool,
+    new_table_type: &str,
+    max_seconds: Option<FloatArg>,
+    timeout_seconds: Option<FloatArg>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ReduceOutput>, CliError> {
+    if !project_dir.is_dir() {
+        crate::require_dir(project_dir, "project folder")?;
+    }
+    if keep.is_empty() {
+        return Err(bad_args("give at least one --keep output"));
+    }
+    if !matches!(new_table_type, "view" | "table") {
+        return Err(bad_args("--new-table-type must be 'view' or 'table'"));
+    }
+    let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
+    let max_secs = match max_seconds {
+        Some(v) => {
+            let secs = v.get();
+            if !secs.is_finite() || secs <= 0.0 || secs > 3600.0 {
+                return Err(bad_args(
+                    "--max-seconds must be a positive number up to 3600",
+                ));
+            }
+            secs
+        }
+        None => 300.0,
+    };
+    let options = ReduceOptions {
+        keep_assertions,
+        strict,
+        rewrite: !no_rewrite,
+        factor: !no_factor,
+        new_table_type: new_table_type.to_string(),
+        source_columns: schema_to_sources_map(schema),
+        max_seconds: max_secs,
+        timeout,
+        progress: None,
+        admission: AdmissionPolicy::default(),
+    };
+    // Dry-run only: never invoke `reduction.apply(...)`.
+    let reduction = reduce_project(project_dir, keep, &options)
+        .map_err(|_| bad_input("could not build a reduction proposal for this project"))?;
+    let mut json = reduction.to_json();
+    let timed_out = json.get("timed_out").and_then(Value::as_bool);
+    Ok(Envelope::new(
+        Command::Reduce,
+        ReduceOutput {
+            applied: false,
+            keep: reduction.keep,
+            verified: reduction.verified,
+            verdict: json["verdict"].as_str().unwrap_or("unknown").to_string(),
+            checks: json["checks"].as_array().cloned().unwrap_or_default(),
+            assumptions: serde_json::from_value(json["assumptions"].take()).unwrap_or_default(),
+            diagnostics: serde_json::from_value(json["diagnostics"].take()).unwrap_or_default(),
+            score: json["score"].take(),
+            actions: json["actions"].take(),
+            removed: json["removed"].as_array().cloned().unwrap_or_default(),
+            changed: reduction.changed,
+            added: json["added"].as_array().cloned().unwrap_or_default(),
+            fixed: json["fixed"].as_array().cloned().unwrap_or_default(),
+            dropped_assertions: json["dropped_assertions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            moves: reduction.moves,
+            rejected_moves: json["rejected_moves"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            tried: reduction.tried,
+            rejected: reduction.rejected,
+            files: json["files"].as_array().cloned().unwrap_or_default(),
+            changed_files: serde_json::from_value(json["changed_files"].take()).unwrap_or_default(),
+            diff: json["diff"].as_str().unwrap_or_default().to_string(),
+            stopped: reduction.stopped,
+            seconds: json["seconds"].as_f64().unwrap_or(reduction.seconds),
+            notes: reduction.notes,
+            evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
+            timed_out,
+        },
+    ))
+}
+
+// ================================================================================ 17. advisor
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AdvisorOutput {
+    pub materialization: Value,
+    pub incremental_fit: Value,
+    pub jobs_loaded: usize,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Offline materialization, incremental-fit, and cost advice over a Dataform project.
+#[allow(clippy::too_many_arguments)]
+pub fn advisor(
+    project_dir: &Path,
+    jobs: Option<&Path>,
+    sizes: Option<&Path>,
+    refresh_per_day: Option<f64>,
+    days: Option<f64>,
+    budget_bytes: Option<f64>,
+    limit: Option<usize>,
+    schema: Option<&Path>,
+) -> Result<Envelope<AdvisorOutput>, CliError> {
+    advisor_with_schema(
+        project_dir,
+        jobs,
+        sizes,
+        refresh_per_day.map(FloatArg::from_f64).transpose()?,
+        days.map(FloatArg::from_f64).transpose()?,
+        budget_bytes.map(FloatArg::from_f64).transpose()?,
+        limit,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn advisor_with_schema(
+    project_dir: &Path,
+    jobs: Option<&Path>,
+    sizes: Option<&Path>,
+    refresh_per_day: Option<FloatArg>,
+    days: Option<FloatArg>,
+    budget_bytes: Option<FloatArg>,
+    limit: Option<usize>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<AdvisorOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let loaded_jobs = match jobs {
+        Some(path) => {
+            require_file(path, "jobs file")?;
+            load_jobs(path).map_err(|_| {
+                bad_input(format!(
+                    "the jobs file {} could not be read as job history records",
+                    display_name(path)
+                ))
+            })?
+        }
+        None => Vec::new(),
+    };
+    let loaded_sizes = match sizes {
+        Some(path) => {
+            require_file(path, "sizes file")?;
+            load_sizes(path).map_err(|_| {
+                bad_input(format!(
+                    "the sizes file {} could not be read as table sizes",
+                    display_name(path)
+                ))
+            })?
+        }
+        None => BTreeMap::new(),
+    };
+    let table_bytes: Option<BTreeMap<String, f64>> = (!loaded_sizes.is_empty()).then(|| {
+        loaded_sizes
+            .iter()
+            .filter_map(|(name, sz)| sz.bytes.map(|b| (name.clone(), b)))
+            .collect()
+    });
+    let mat_options = MaterializationOptions {
+        sizes: loaded_sizes,
+        refresh_per_day: refresh_per_day.map(FloatArg::get),
+        days: days.map(FloatArg::get),
+        budget_bytes: budget_bytes.map(FloatArg::get),
+        ..MaterializationOptions::default()
+    };
+    let mat_advice = advise(&pipeline, &loaded_jobs, &mat_options);
+    let fit_schema = schema.map(|sf| {
+        sf.tables
+            .iter()
+            .map(|(table, fields)| {
+                (
+                    table.clone(),
+                    fields
+                        .iter()
+                        .map(|f| (f.name.clone(), f.field_type.clone().unwrap_or_default()))
+                        .collect(),
+                )
+            })
+            .collect()
+    });
+    let fit_options = IncrementalFitOptions {
+        source_schema: fit_schema,
+        table_bytes,
+        limit,
+        ..IncrementalFitOptions::default()
+    };
+    let fit_advice = advise_incremental_fit(&pipeline, &fit_options);
+    Ok(Envelope::new(
+        Command::Advisor,
+        AdvisorOutput {
+            materialization: mat_advice.to_json(),
+            incremental_fit: incremental_fit_report_json(&fit_advice),
+            jobs_loaded: loaded_jobs.len(),
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}

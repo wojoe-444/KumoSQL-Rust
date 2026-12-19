@@ -1,0 +1,4 @@
+{
+  "q1": "SELECT o.id, c.region FROM orders AS o JOIN customers AS c ON o.customer_id = c.id WHERE o.status = 'paid'",
+  "q2": "SELECT o.amount, c.region FROM orders AS o JOIN customers AS c ON o.customer_id = c.id WHERE o.amount > 10"
+}

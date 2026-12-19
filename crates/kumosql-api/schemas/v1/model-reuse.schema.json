@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/model-reuse.schema.json",
+  "title": "kumosql model-reuse",
+  "description": "Outcome of attempting an unconditionally proven rewrite of a query over an existing model.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "status", "reason", "sql", "strategy", "assumptions", "model_columns", "candidates_tried", "inlined_sql", "query_sql"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/model-reuse/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "status": { "enum": ["rewritten", "proven_not_admitted", "no_rewrite", "unsupported", "error"] },
+    "reason": { "type": "string" },
+    "sql": { "type": ["string", "null"] },
+    "strategy": { "type": ["string", "null"] },
+    "assumptions": { "type": "array", "items": { "type": "string" } },
+    "model_columns": { "type": "array", "items": { "type": "string" } },
+    "candidates_tried": { "type": "integer", "minimum": 0 },
+    "inlined_sql": { "type": ["string", "null"] },
+    "query_sql": { "type": ["string", "null"] },
+    "outcome": { "enum": ["unconditional", "scoped", "conditional", "witnessed_difference", "unresolved"] },
+    "admission": { "$ref": "#/$defs/admission" }
+  },
+  "$defs": {
+    "admission_reason": {
+      "type": "object",
+      "required": ["code", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "required": ["permitted", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "permitted": { "type": "boolean" },
+        "reasons": { "type": "array", "items": { "$ref": "#/$defs/admission_reason" } }
+      }
+    }
+  }
+}

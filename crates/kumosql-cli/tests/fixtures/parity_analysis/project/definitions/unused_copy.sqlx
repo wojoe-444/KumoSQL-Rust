@@ -1,0 +1,7 @@
+config {
+  type: "view",
+  schema: "staging"
+}
+SELECT id, customer_id, amount
+FROM ${ref("orders")}
+WHERE amount > 0
