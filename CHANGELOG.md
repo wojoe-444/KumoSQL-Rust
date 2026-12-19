@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.1
+
+### New
+
+- **Shared intermediate cubes.** `kumosql_analysis::cube_plan` and `kumosql cube-plan` take output cubes over a fact table and its dimensions and propose shared intermediates at a finer common grain. Each roll-up is proven or refused with a reason, and the plan reports SQL sketches and planned against naive cost. See [cube planning](docs/cube-plan.md).
+- **Untangling metric.** `kumosql_analysis::untangle` and `kumosql untangle` score a pipeline on complexity, duplication, wrapper models and DAG tangle, so a refactor can show that it reduced maintenance surface. `UsageTable` reads local CSV or JSON usage exports, and `rollup_usage` attributes downstream usage upstream without double counting across diamonds.
+- **Column-agreement facts.** `ColumnAgreementFact`, checks and contract manifests state that paired columns agree wherever two tables' join keys match. KumoSQL generates violation SQL for them, mines candidates, and passes them to the prover to remove join shortcuts.
+- **YAML contract manifests.** `ContractSet::from_yaml` reads the same manifest as JSON. Offline schema snapshots accept more `SchemaFile` shapes, including BigQuery table schemas.
+- **Script lineage interpreter.** The new `kumosql-lineage` crate interprets whole BigQuery scripts (DDL, DML, `MERGE`, procedural control flow, `CALL`, `EXECUTE IMMEDIATE`) over versioned table state and claims every source column that can reach each written column. `kumosql_eval::oracle` checks those claims by running generated scripts on tagged data.
+
+### Behavior changes
+
+- Dropping `DISTINCT` over a declared unique key, and the functional-dependency rewrites that group by a determinant, now depend on the key column's type. `FLOAT64`, `INTERVAL` and non-binary collations keep `DISTINCT`. A column without a declared type is proven only under a disclosed exact-value premise that admission never applies automatically. See [DISTINCT over a declared key](docs/rewrite-rules.md#distinct-over-a-declared-key).
+- `prove_statements` proves `CREATE TABLE ... AS`, `CREATE VIEW ... AS` and `INSERT ... SELECT` pairs only when the written columns are shown to agree. Pairs that need type inference are `Unknown` without the `kumosql-prover` feature `types`. See [proofs without `types`](docs/feature-profiles.md#proofs-without-types).
+
 ## 0.4.0
 
 ### Column lineage from job history
