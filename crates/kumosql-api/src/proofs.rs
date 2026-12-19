@@ -391,7 +391,8 @@ fn prove_core(
         }
     }
     let excluded_contracts = exclusions(set, &bridge, &bridged.applied, &consumed_carried);
-    let result = bridged.result;
+    // a report compares two sources: identical text is the same query (by reflexivity)
+    let result = kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r);
     let assessment = kumosql_prover::assess(&l, &r, &result, &options);
     let admission = kumosql_prover::decide(&assessment, &Default::default());
 
@@ -434,6 +435,7 @@ fn prove_core(
             proof_outcome: assessment.outcome,
             admission: admission.summary(),
             semantics: None,
+            unknown_reason: result.unknown_reason.clone(),
             reason: reason(&result).into(),
             details: Some(ProofDetails {
                 limitations: limitations(&result),

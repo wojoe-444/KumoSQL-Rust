@@ -1182,7 +1182,11 @@ fn impacted_models_dashboards_and_cost() {
             .unwrap()["cost"]
             .clone()
     };
-    assert_eq!(cost_of(&base), json!({"basis": "unavailable"}));
+    let unavailable = cost_of(&base);
+    assert_eq!(unavailable["basis"], json!("unavailable"));
+    assert!(unavailable["missing_input"]
+        .as_str()
+        .is_some_and(|m| !m.is_empty()));
     let supplied = json!({"basis": "estimate", "before": 12.5, "after": 7.5});
     let with_costs = ReportOptions {
         costs: BTreeMap::from([("mart.orders_enriched".to_string(), supplied.clone())]),

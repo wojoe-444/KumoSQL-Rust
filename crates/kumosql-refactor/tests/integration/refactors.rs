@@ -929,3 +929,75 @@ fn reduction_with_an_expired_limit_deletes_only_what_needs_no_proof() {
     assert_eq!(paths, vec![("definitions/unused.sqlx", "delete")]);
     assert_eq!(read_project_files(dir.path()), before);
 }
+
+/// A compiled graph completes what the files name, but a patch still edits the original `.sqlx`
+/// text: `${...}` expressions and `js` blocks come back byte for byte.
+#[test]
+fn project_reduction_with_a_compiled_graph_edits_the_original_sqlx_bytes() {
+    const REPORT: &str = "config {\n  type: \"table\",\n  tags: [\"daily\"]\n}\njs {\n  const floor = 10;\n}\n-- the report\nSELECT id, amount FROM ${ref(\"stage\")} WHERE amount > ${floor}\n";
+    let dir = reduction_project();
+    write(dir.path(), "definitions/report.sqlx", REPORT);
+    let options = reduce_options();
+    let raw = reduce_project(dir.path(), &["report".into()], &options).unwrap();
+    assert!(raw.verified, "{}", raw.to_json());
+
+    let graph = json!({
+        "tables": [
+            {"type": "view", "target": {"database": "p", "schema": "d", "name": "stage"},
+             "fileName": "definitions/stage.sqlx",
+             "query": "SELECT id, amount, status FROM `p.raw.orders` WHERE status = 'paid'",
+             "dependencyTargets": [{"database": "p", "schema": "raw", "name": "orders"}]},
+            {"type": "table", "target": {"database": "p", "schema": "d", "name": "report"},
+             "fileName": "definitions/report.sqlx",
+             "query": "SELECT id, amount FROM `p.d.stage` WHERE amount > 10",
+             "dependencyTargets": [{"database": "p", "schema": "d", "name": "stage"}]},
+            {"type": "table", "target": {"database": "p", "schema": "d", "name": "unused"},
+             "fileName": "definitions/unused.sqlx",
+             "query": "SELECT id FROM `p.raw.orders`",
+             "dependencyTargets": [{"database": "p", "schema": "raw", "name": "orders"}]}
+        ],
+        "declarations": [
+            {"target": {"database": "p", "schema": "raw", "name": "orders"},
+             "fileName": "definitions/orders.sqlx"}
+        ]
+    });
+    let compiled = reduce_project(
+        dir.path(),
+        &["report".into()],
+        &ReduceOptions {
+            compiled_graph: Some(graph),
+            ..options
+        },
+    )
+    .unwrap();
+    assert!(compiled.verified, "{}", compiled.to_json());
+    assert_eq!(compiled.resolution.from_compiled_graph, 4);
+    assert_eq!(compiled.resolution.from_sqlx, 0);
+    assert_eq!(raw.resolution.from_compiled_graph, 0);
+    // the same patch, byte for byte, as without the graph
+    let texts = |r: &kumosql_refactor::project_reduction::ProjectReduction| -> Vec<(String, String, String)> {
+        r.files
+            .iter()
+            .map(|f| (f.path.clone(), f.action.clone(), f.after.clone()))
+            .collect()
+    };
+    assert_eq!(texts(&compiled), texts(&raw));
+    // the report uses expressions that depend on its file: it is kept, never rewritten from
+    // the compiled text, so its original bytes stay on disk
+    assert!(
+        compiled
+            .files
+            .iter()
+            .all(|f| f.path != "definitions/report.sqlx"),
+        "{}",
+        compiled.to_json()
+    );
+    assert!(compiled
+        .to_json()
+        .to_string()
+        .contains("depend on the file"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("definitions/report.sqlx")).unwrap(),
+        REPORT
+    );
+}

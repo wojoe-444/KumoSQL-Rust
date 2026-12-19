@@ -88,9 +88,13 @@ for result in paths["results"]:
 | `scan_tableau(path)` | `kumosql assets tableau <path>` |
 | `scan_notebook(path)` | `kumosql assets notebook <path>` |
 | `change_report(base, head, schema=None)` | `kumosql change-report <base> <head>` |
+
+The project functions `actions`, `transforms`, `untangle`, `change_report` and `reduce` take optional `compiled=` (or `base_compiled=`, `head_compiled=`, `compare_compiled=`) paths to a `dataform compile --json` file, like the CLI `--compiled` flag. Their results carry a `resolution` count of actions read from the graph versus raw SQLX.
+
 | `mcp_tools()` | `kumosql mcp tools` |
 | `capabilities()` | `kumosql capabilities` |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` |
+| `metric_definition(project_dir, ...)` | `kumosql metric-definition` |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` |
 | `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
 | `checks(contracts, schema=None)` | `kumosql checks <contracts>` |

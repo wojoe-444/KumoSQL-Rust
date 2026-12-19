@@ -18,6 +18,51 @@
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
   },
   "$defs": {
+    "unknown_reason": {
+      "type": "object",
+      "description": "Why a pair is neither proven nor refuted: a typed code, where the prover stopped (literals redacted) and the smallest input that would settle it.",
+      "required": ["code", "location", "resolution"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_rule",
+            "masked_template",
+            "missing_schema",
+            "missing_declaration",
+            "nondeterministic",
+            "unsupported_syntax",
+            "parse_error",
+            "statement_mismatch",
+            "timeout",
+            "size_limit",
+            "budget",
+            "invalid_request",
+            "backend_unavailable"
+          ]
+        },
+        "location": {
+          "type": "object",
+          "required": ["scope"],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {"type": "string", "minLength": 1},
+            "left_fragment": {"type": "string"},
+            "right_fragment": {"type": "string"}
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": ["kind", "detail"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"enum": ["declaration", "schema_column", "compiled_graph", "prover_rule", "raise_limit", "revise_input"]},
+            "detail": {"type": "string", "minLength": 1},
+            "rule_family": {"type": "string"}
+          }
+        }
+      }
+    },
     "strings": { "type": "array", "items": { "type": "string" } },
     "check": {
       "type": "object",
@@ -41,7 +86,8 @@
           "additionalProperties": false,
           "properties": {
             "label": { "type": "string", "minLength": 1 },
-            "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } }
+            "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+            "unknown_reason": { "$ref": "#/$defs/unknown_reason" }
           }
         },
         "consumers": {
@@ -53,7 +99,15 @@
             "complete": { "type": "boolean" }
           }
         },
-        "cost": { "const": { "basis": "unavailable" } },
+        "cost": {
+          "type": "object",
+          "required": ["basis", "missing_input"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": { "const": "unavailable" },
+            "missing_input": { "type": "string", "minLength": 1 }
+          }
+        },
         "contract": {
           "type": "object",
           "additionalProperties": false,

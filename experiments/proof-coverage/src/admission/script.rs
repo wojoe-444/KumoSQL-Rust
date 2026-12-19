@@ -397,7 +397,7 @@ pub fn run() -> Result<()> {
         check(text(g) == expected, "statement_pair guard")?;
     }
 
-    let script = guards(&equivalence, "prove_statements")?;
+    let script = guards(&equivalence, "prove_statements_inner")?;
     let [lengths, none, routines, one, _, not_pair, restricted] = script.as_slice() else {
         return Err("unsupported Rust in prove_statements control flow".into());
     };
@@ -409,11 +409,23 @@ pub fn run() -> Result<()> {
         text(restricted) == "pair_opts . is_some ()",
         "prove_statements guard",
     )?;
+    // The public entry point only attaches a typed reason to an unknown result (`settle`, pinned in
+    // identity.rs, never changes a status), so the verdict of `prove_statements_inner` is public.
     pin(
         &equivalence,
         "",
         syn::parse_quote!(
             fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+                let result = prove_statements_inner(left, right, opts);
+                settle(result, left, right, opts.extended_syntax)
+            }
+        ),
+    )?;
+    pin(
+        &equivalence,
+        "",
+        syn::parse_quote!(
+            fn prove_statements_inner(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
                 let (left, right) = match Input::pair(left, right) {
                     Ok(pair) => pair,
                     Err(reason) => return EquivalenceResult::unsupported(reason),
@@ -480,6 +492,10 @@ pub fn run() -> Result<()> {
                     });
                     let mut r = statement_pair(a, b, pair_opts.as_ref().unwrap_or(opts), dynamic);
                     if #not_pair {
+                        let inner = r
+                            .unknown_reason
+                            .clone()
+                            .unwrap_or_else(|| reason_of(&r, None, "query"));
                         if #restricted {
                             r.diagnostics.push(format!(
                                 "declared facts of relations that earlier statements write ({}) were not used",
@@ -497,6 +513,7 @@ pub fn run() -> Result<()> {
                         out.conditions = r.conditions;
                         out.unsupported = r.unsupported;
                         out.timed_out = r.timed_out;
+                        out.unknown_reason = Some(inner.within(&format!("statement {}", i + 1)));
                         assumptions.extend(r.conditional_assumptions);
                         out.conditional_assumptions = crate::util::dedup(assumptions);
                         left.restore_equivalence(&mut out);

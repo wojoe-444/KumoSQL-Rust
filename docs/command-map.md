@@ -81,6 +81,7 @@ schema` name is the first column.
 | `minimize` | `kumosql minimize` | `kumosql_api::minimize` | `kumosql_refactor::table_minimizer` | `kumosql/minimize/v1` |
 | `reduce` | `kumosql reduce` | `kumosql_api::reduce` | `kumosql_refactor::project_reduction` | `kumosql/reduce/v1` |
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
+| `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
@@ -140,6 +141,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::key_check` | `key-check-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
+| `kumosql_analysis::metrics` | `metric-definition` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
 | `kumosql_analysis::reconcile_rules` | | Known-difference predicates for reconciliation; not a flag of `reconcile-sql` yet. |
@@ -159,6 +161,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::actions` | `actions` | |
 | `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
 | `kumosql_pipeline::column_docs` | `column-docs` | |
+| `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
 | `kumosql_pipeline::coverage` | `coverage` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
@@ -167,6 +170,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
 | `kumosql_pipeline::graph` | `pipeline-graph` | |
 | `kumosql_pipeline::impact` | `impact` | |
+| `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
 | `kumosql_pipeline::incremental_execution` | `incremental` | |
 | `kumosql_pipeline::job_sql` | `lineage` | |
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |

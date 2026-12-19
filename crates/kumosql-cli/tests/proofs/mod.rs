@@ -34,9 +34,22 @@ fn grouping_requires_an_admitted_dependency() {
 #[test]
 fn inconclusive_is_a_successful_report() {
     let volatile = include_str!("../fixtures/proofs/volatile.sql");
+    // identical text is the same query
     let run = kumosql(&["prove", volatile, volatile, "--pretty"]);
     ok(&run);
-    assert_eq!(checked(&run, "prove")["status"], "unknown");
+    let same = checked(&run, "prove");
+    assert_eq!(same["status"], "proven", "{same}");
+    assert!(same.get("unknown_reason").is_none());
+    // a respelled volatile query is still a successful report, with a typed reason
+    let respelled = volatile.replacen("SELECT", "SELECT ", 1);
+    let run = kumosql(&["prove", volatile, &respelled, "--pretty"]);
+    ok(&run);
+    let report = checked(&run, "prove");
+    assert_eq!(report["status"], "unknown", "{report}");
+    let reason = &report["unknown_reason"];
+    assert_eq!(reason["code"], "nondeterministic", "{report}");
+    assert!(!reason["location"]["scope"].as_str().unwrap().is_empty());
+    assert!(!reason["resolution"]["detail"].as_str().unwrap().is_empty());
 }
 
 #[test]

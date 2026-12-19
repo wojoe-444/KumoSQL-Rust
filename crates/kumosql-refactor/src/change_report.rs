@@ -27,6 +27,7 @@ use kumosql_pipeline::{
     build_query_graph, AssertionClaimKind, Confidence, ExecutionPathKind, GraphOptions, Model,
     Pipeline,
 };
+use kumosql_prover::{Resolution, ResolutionKind, UnknownReasonCode, VerdictReason};
 use kumosql_rewrite::verify_rewrite;
 use serde_json::{json, Map, Value};
 
@@ -169,10 +170,50 @@ pub fn definition_changes(old: &Model, new: &Model) -> Vec<&'static str> {
     changed
 }
 
+/// `{"basis": "unavailable", "missing_input": ...}`: the cost is unavailable and says which input
+/// would make it available.
+fn unavailable_cost(missing_input: &str) -> Value {
+    json!({"basis": "unavailable", "missing_input": missing_input})
+}
+
+/// Why the effect of a change that leaves the query text alone (or changes it together with the
+/// execution settings or the resolved output) is not verified.
+fn unverified_definition(delta: &Map<String, Value>, definition: &[&str]) -> VerdictReason {
+    let mut parts: Vec<String> = Vec::new();
+    if !delta.is_empty() {
+        parts.push("resolved output".to_string());
+    }
+    parts.extend(definition.iter().map(|d| d.to_string()));
+    VerdictReason::new(
+        UnknownReasonCode::StatementMismatch,
+        format!("changed: {}", parts.join(", ")),
+        Resolution {
+            kind: ResolutionKind::ProverRule,
+            detail: "the proof compares query text only: a change to execution settings or to the resolved output needs its own equivalence rule, or a check on data".into(),
+            rule_family: Some("execution settings and resolved output".into()),
+        },
+    )
+}
+
+/// A model with only one snapshot cannot be compared.
+fn no_comparison(detail: &str) -> VerdictReason {
+    VerdictReason::new(
+        UnknownReasonCode::InvalidRequest,
+        "one snapshot only",
+        Resolution {
+            kind: ResolutionKind::ReviseInput,
+            detail: detail.into(),
+            rule_family: None,
+        },
+    )
+}
+
 /// Validate one caller-supplied cost entry; absent input reads as unavailable.
 pub fn normalize_cost(entry: Option<&Value>) -> Result<Value, String> {
     let Some(entry) = entry.filter(|e| crate::util::truthy(e)) else {
-        return Ok(json!({"basis": "unavailable"}));
+        return Ok(unavailable_cost(
+            "no cost figures were supplied for this model: pass an entry with a basis (measured, estimate or upper_bound) and a before and an after figure",
+        ));
     };
     let basis = entry.get("basis").and_then(Value::as_str);
     let Some(basis) = basis.filter(|b| COST_BASES.contains(b)) else {
@@ -197,7 +238,9 @@ pub fn normalize_cost(entry: Option<&Value>) -> Result<Value, String> {
         }
     }
     if !out.contains_key("before") && !out.contains_key("after") {
-        return Ok(json!({"basis": "unavailable"}));
+        return Ok(unavailable_cost(
+            "the cost entry names a basis but gives neither a before nor an after figure",
+        ));
     }
     Ok(Value::Object(out))
 }
@@ -437,7 +480,8 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let mut delta = Map::new();
         let mut texts: Option<(String, String)> = None;
         let mut definition: Vec<&str> = Vec::new();
-        let verification: Value;
+        let mut verification: Value;
+        let mut unknown: Option<VerdictReason>;
         let readers: Value;
         match (old, new) {
             (Some(old), Some(new)) => {
@@ -449,9 +493,11 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                     continue;
                 }
                 let mut v = if before == after {
+                    unknown = Some(unverified_definition(&delta, &definition));
                     json!({"label": "unproven", "reason": unchanged_text_reason(&delta, &definition, new), "checks": []})
                 } else if old.is_query() && new.is_query() {
                     let result = verify_rewrite(&before, &after, None);
+                    unknown = result.unknown_reason.clone();
                     let mut v = json!({
                         "label": result.status.as_str(), "reason": result.reason,
                         "checks": result.checks.iter().map(|c| c.to_json()).collect::<Vec<_>>(),
@@ -464,6 +510,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                             "proven" | "planner_checked" | "unchanged"
                         )
                     {
+                        unknown = Some(unverified_definition(&delta, &definition));
                         v["label"] = json!("unproven");
                         v["reason"] = json!(format!(
                             "query rewrite {}, but {} changed; the effect is not verified",
@@ -477,6 +524,15 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                     }
                     v
                 } else {
+                    unknown = Some(VerdictReason::new(
+                        UnknownReasonCode::UnsupportedSyntax,
+                        "not a query model",
+                        Resolution {
+                            kind: ResolutionKind::ProverRule,
+                            detail: "only query models are compared; a model of another type needs its own comparison rule".into(),
+                            rule_family: Some("non-query model types".into()),
+                        },
+                    ));
                     json!({"label": "unproven", "reason": "not analyzed: not a query model", "checks": []})
                 };
                 let label = v["label"].as_str().unwrap_or("").to_string();
@@ -485,6 +541,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                     && (label == "proven" || label == "planner_checked")
                 {
                     // the proof compares the texts over one schema; here the schema moved too
+                    unknown = Some(unverified_definition(&delta, &definition));
                     v["label"] = json!("unproven");
                     v["reason"] = json!(format!(
                         "resolved output changed between the snapshots: {}",
@@ -502,6 +559,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
             }
             (None, Some(_)) => {
                 kind = "added";
+                unknown = Some(no_comparison("the model is new: supply the base snapshot that holds it, or review it as new code"));
                 verification = json!({"label": "unproven", "reason": "new model; no baseline to compare", "checks": []});
                 readers = consumers
                     .entry("head")
@@ -510,6 +568,9 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
             }
             _ => {
                 kind = "removed";
+                unknown = Some(no_comparison(
+                    "the model was removed: confirm its readers no longer need it",
+                ));
                 verification = json!({"label": "unproven", "reason": "model removed; its readers may break", "checks": []});
                 readers = consumers
                     .entry("base")
@@ -517,11 +578,21 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                     .of(key);
             }
         }
+        if let Some(reason) = unknown {
+            if matches!(
+                verification["label"].as_str(),
+                Some("unproven" | "planner_checked")
+            ) {
+                verification["unknown_reason"] = json!(reason.within(&format!("model {name}")));
+            }
+        }
         let cost = match normalize_cost(options.costs.get(&name)) {
             Ok(cost) => cost,
             Err(error) => {
                 diagnostics.push(json!({"asset": name, "message": format!("ValueError: {error}")}));
-                json!({"basis": "unavailable"})
+                unavailable_cost(
+                    "the supplied cost entry was rejected: fix it (see the diagnostic)",
+                )
             }
         };
         let mut change = json!({

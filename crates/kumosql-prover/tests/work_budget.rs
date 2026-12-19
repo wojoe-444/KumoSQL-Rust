@@ -27,6 +27,8 @@ fn a_budget_below_the_work_needed_is_not_a_proof() {
     assert_eq!(cut.status, EquivalenceStatus::Unknown);
     assert!(cut.timed_out);
     assert!(deadline::is_timeout_reason(&cut.reason), "{}", cut.reason);
+    // like every unknown result, a cut one says why and what would settle it
+    assert!(cut.unknown_reason.is_some());
     assert!(cut.reason.contains("work budget"), "{}", cut.reason);
     assert!(cut.assumptions.is_empty());
 }

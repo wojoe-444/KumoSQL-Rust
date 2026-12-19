@@ -29,6 +29,9 @@ use kumosql_analysis::joinorder::{
     Estimator, FactorEstimator, Plan as JoinPlan, Statistics,
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
+use kumosql_analysis::metrics::{
+    metric_definitions, model_metric_definitions, MetricDefinition, MetricDefinitionOptions,
+};
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_analysis::reconcile::{
@@ -41,7 +44,9 @@ use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGra
 use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
 use kumosql_analysis::view_candidates::{mine as mine_views, select as select_views};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
-use kumosql_pipeline::{docs_keys, malloy as malloy_keys, Pipeline, SchemaField, SchemaFile};
+use kumosql_pipeline::{
+    docs_keys, malloy as malloy_keys, InputResolution, Pipeline, SchemaField, SchemaFile,
+};
 use kumosql_prover::admission::AdmissionPolicy;
 use kumosql_refactor::advisor::{advise, load_sizes, AdviseOptions as MaterializationOptions};
 use kumosql_refactor::change_report::{build_change_report, ReportOptions};
@@ -2123,6 +2128,9 @@ pub struct ReduceOutput {
     pub evidence: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
     /// The deterministic work budget the search ran under, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_budget: Option<u64>,
@@ -2192,6 +2200,7 @@ pub fn reduce_within(
 ) -> Result<Envelope<ReduceOutput>, CliError> {
     reduce_with_schema(
         project_dir,
+        None,
         keep,
         keep_assertions,
         strict,
@@ -2208,6 +2217,7 @@ pub fn reduce_within(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reduce_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     keep: &[String],
     keep_assertions: bool,
     strict: bool,
@@ -2267,6 +2277,7 @@ pub(crate) fn reduce_with_schema(
         timeout,
         progress: None,
         admission: AdmissionPolicy::default(),
+        compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2311,6 +2322,7 @@ pub(crate) fn reduce_with_schema(
             work_budget: json["work_budget"].as_u64(),
             work_units: json["work_units"].as_u64(),
             proof_cache: json.get_mut("proof_cache").map(Value::take),
+            resolution: reduction.resolution,
         },
     ))
 }
@@ -2429,4 +2441,91 @@ pub(crate) fn advisor_with_schema(
             unread: read_gaps(&pipeline),
         },
     ))
+}
+
+// ================================================================== metric-definition
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricDefinitionOutput {
+    pub definitions: Vec<MetricDefinition>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// The metric definition of one output column, of every column of one model, or of every column
+/// of every model of a Dataform project.
+pub fn metric_definition(
+    project_dir: &Path,
+    model: Option<&str>,
+    column: Option<&str>,
+    assume_grain: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricDefinitionOutput>, CliError> {
+    metric_definition_with_schema(
+        project_dir,
+        model,
+        column,
+        assume_grain,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn metric_definition_with_schema(
+    project_dir: &Path,
+    model: Option<&str>,
+    column: Option<&str>,
+    assume_grain: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricDefinitionOutput>, CliError> {
+    if column.is_some() && model.is_none() {
+        return Err(bad_args("--column needs --model"));
+    }
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let options = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let definitions = match (model, column) {
+        (None, _) => metric_definitions(&pipeline, &options),
+        (Some(model), None) => {
+            if pipeline
+                .resolve(model)
+                .is_none_or(|k| !pipeline.models.contains_key(&k))
+            {
+                return Err(bad_args("the project has no model with that name"));
+            }
+            model_metric_definitions(&pipeline, model, &options)
+        }
+        (Some(model), Some(column)) => {
+            let Some(key) = pipeline
+                .resolve(model)
+                .filter(|k| pipeline.models.contains_key(k))
+            else {
+                return Err(bad_args("the project has no model with that name"));
+            };
+            let Some(written) = pipeline
+                .output_columns(&key)
+                .into_iter()
+                .find(|c| c.eq_ignore_ascii_case(column))
+            else {
+                return Err(bad_args("the model has no output column with that name"));
+            };
+            vec![metric_definition_of(&pipeline, &key, &written, &options)]
+        }
+    };
+    Ok(Envelope::new(
+        Command::MetricDefinition,
+        MetricDefinitionOutput {
+            definitions,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+fn metric_definition_of(
+    pipeline: &Pipeline,
+    key: &str,
+    column: &str,
+    options: &MetricDefinitionOptions,
+) -> MetricDefinition {
+    kumosql_analysis::metrics::metric_definition(pipeline, key, column, options)
 }

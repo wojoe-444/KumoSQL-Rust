@@ -91,6 +91,10 @@ pub struct Pipeline {
     /// [`Self::warehouse_schema`] when a `*` over the table is expanded.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub script_columns: BTreeMap<String, Vec<String>>,
+    /// Keys of the actions (models and declarations) whose definition came from a compiled
+    /// graph rather than raw SQLX or JavaScript (see [`Pipeline::input_resolution`]).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub compiled_keys: BTreeSet<String>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -121,6 +125,7 @@ impl Clone for Pipeline {
             job_writers: self.job_writers.clone(),
             warehouse_schema: self.warehouse_schema.clone(),
             script_columns: self.script_columns.clone(),
+            compiled_keys: self.compiled_keys.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }
@@ -722,6 +727,20 @@ impl Pipeline {
                 entry.entry(col).or_insert(ty);
             }
         }
+    }
+
+    /// How many actions (models and declarations) were resolved from a compiled graph and how
+    /// many from raw SQLX, SQL or JavaScript.
+    pub fn input_resolution(&self) -> InputResolution {
+        let mut resolution = InputResolution::default();
+        for key in self.models.keys().chain(self.sources.keys()) {
+            if self.compiled_keys.contains(key) {
+                resolution.from_compiled_graph += 1;
+            } else {
+                resolution.from_sqlx += 1;
+            }
+        }
+        resolution
     }
 
     /// Forget the analysis (after changing models, sources or schema).

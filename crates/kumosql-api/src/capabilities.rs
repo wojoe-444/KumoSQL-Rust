@@ -121,7 +121,7 @@ fn entry(command: Command) -> Option<Entry> {
             "actions",
             "actions",
             "kumosql_pipeline::actions",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
         Command::Malloy => e(
             "malloy",
@@ -139,13 +139,18 @@ fn entry(command: Command) -> Option<Entry> {
             "transforms",
             "transforms",
             "kumosql_pipeline::transforms",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
         Command::Untangle => e(
             "untangle",
             "untangle",
             "kumosql_analysis::untangle",
-            &["dataform-project", "usage-table", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "usage-table",
+                "table-schema",
+            ],
         ),
         Command::Serve => e(
             "serve",
@@ -203,7 +208,7 @@ fn entry(command: Command) -> Option<Entry> {
             "change-report",
             "change_report",
             "kumosql_refactor::change_report",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
         Command::McpTools => e("mcp tools", "mcp_tools", "kumosql_mcp::tools", &[]),
         Command::McpCall => e(
@@ -423,7 +428,7 @@ fn entry(command: Command) -> Option<Entry> {
             "reduce",
             "reduce",
             "kumosql_refactor::project_reduction",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "compiled-graph-json", "table-schema"],
         ),
         Command::Advisor => e(
             "advisor",
@@ -435,6 +440,12 @@ fn entry(command: Command) -> Option<Entry> {
                 "json-input",
                 "table-schema",
             ],
+        ),
+        Command::MetricDefinition => e(
+            "metric-definition",
+            "metric_definition",
+            "kumosql_analysis::metrics",
+            &["dataform-project", "table-schema"],
         ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::RepeatedWork => e(

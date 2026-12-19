@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/metric-definition.schema.json",
+  "title": "kumosql metric-definition",
+  "description": "The canonical definition of each output column of a Dataform project: aggregate, measure, conditional, ratio, scale, row scope, time window, grain, fan-out risks and null handling, with source locations. Anything that could not be resolved is listed in unresolved.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "definitions", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/metric-definition/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "definitions": { "type": "array", "items": { "$ref": "#/$defs/definition" } },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "location": {
+      "type": ["object", "null"],
+      "required": ["file", "line"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "column_ref": {
+      "type": ["object", "null"],
+      "required": ["model", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "column": { "type": "string" }
+      }
+    },
+    "aggregate": {
+      "type": ["object", "null"],
+      "required": ["function", "distinct"],
+      "additionalProperties": false,
+      "properties": {
+        "function": {
+          "oneOf": [
+            { "enum": ["sum", "count", "avg", "min", "max", "any_value", "approx_count_distinct", "approx_quantiles"] },
+            {
+              "type": "object",
+              "required": ["other"],
+              "additionalProperties": false,
+              "properties": { "other": { "type": "string", "minLength": 1 } }
+            }
+          ]
+        },
+        "distinct": { "type": "boolean" }
+      }
+    },
+    "measure": {
+      "type": ["object", "null"],
+      "required": ["expression", "sources", "location"],
+      "additionalProperties": false,
+      "properties": {
+        "expression": { "type": "string" },
+        "sources": { "$ref": "#/$defs/strings" },
+        "location": { "$ref": "#/$defs/location" }
+      }
+    },
+    "predicate": {
+      "type": "object",
+      "required": ["predicate", "origin", "origin_model", "location"],
+      "additionalProperties": false,
+      "properties": {
+        "predicate": { "type": "string" },
+        "origin": { "enum": ["where", "join_on", "inner_join", "qualify", "having", "aggregate"] },
+        "origin_model": { "type": "string" },
+        "location": { "$ref": "#/$defs/location" }
+      }
+    },
+    "conditional": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/predicate" }]
+    },
+    "predicates": { "type": "array", "items": { "$ref": "#/$defs/predicate" } },
+    "ratio": {
+      "type": ["object", "null"],
+      "required": ["numerator", "denominator", "zero_denominator"],
+      "additionalProperties": false,
+      "properties": {
+        "numerator": { "$ref": "#/$defs/definition" },
+        "denominator": { "$ref": "#/$defs/definition" },
+        "zero_denominator": { "enum": ["error", "null", "zero", "ieee_special", "unknown"] }
+      }
+    },
+    "scale": {
+      "type": "object",
+      "required": ["multiplier", "offset", "rounding"],
+      "additionalProperties": false,
+      "properties": {
+        "multiplier": { "type": "string", "pattern": "^-?[0-9]+(/[0-9]+)?$" },
+        "offset": { "type": "string", "pattern": "^-?[0-9]+(/[0-9]+)?$" },
+        "rounding": {
+          "type": ["object", "null"],
+          "required": ["function", "digits"],
+          "additionalProperties": false,
+          "properties": {
+            "function": { "enum": ["round", "trunc", "ceil", "floor"] },
+            "digits": { "type": "integer" }
+          }
+        }
+      }
+    },
+    "grain": {
+      "oneOf": [
+        { "const": "table" },
+        {
+          "type": "object",
+          "required": ["keys"],
+          "additionalProperties": false,
+          "properties": { "keys": { "$ref": "#/$defs/strings" } }
+        },
+        {
+          "type": "object",
+          "required": ["unknown"],
+          "additionalProperties": false,
+          "properties": { "unknown": { "type": "string" } }
+        }
+      ]
+    },
+    "fanout_risk": {
+      "type": "object",
+      "required": ["join", "keys", "origin_model", "reason", "location"],
+      "additionalProperties": false,
+      "properties": {
+        "join": { "type": "string" },
+        "keys": { "$ref": "#/$defs/strings" },
+        "origin_model": { "type": "string" },
+        "reason": { "type": "string" },
+        "location": { "$ref": "#/$defs/location" }
+      }
+    },
+    "null_handling": {
+      "type": "object",
+      "required": ["measure_default", "result_default", "no_match_result", "empty_input_result"],
+      "additionalProperties": false,
+      "properties": {
+        "measure_default": { "type": ["string", "null"] },
+        "result_default": { "type": ["string", "null"] },
+        "no_match_result": { "enum": ["zero", "null"] },
+        "empty_input_result": { "enum": ["zero", "null", null] }
+      }
+    },
+    "unresolved": {
+      "type": "object",
+      "required": ["part", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "part": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "definition": {
+      "type": "object",
+      "required": [
+        "model", "column", "location", "aggregate", "measure", "conditional", "ratio", "scale",
+        "row_scope", "time_window", "grain", "fanout_risk", "null_handling", "passthrough_of",
+        "unresolved"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "column": { "type": "string" },
+        "location": { "$ref": "#/$defs/location" },
+        "aggregate": { "$ref": "#/$defs/aggregate" },
+        "measure": { "$ref": "#/$defs/measure" },
+        "conditional": { "$ref": "#/$defs/conditional" },
+        "ratio": { "$ref": "#/$defs/ratio" },
+        "scale": { "$ref": "#/$defs/scale" },
+        "row_scope": { "$ref": "#/$defs/predicates" },
+        "time_window": { "$ref": "#/$defs/predicates" },
+        "grain": { "$ref": "#/$defs/grain" },
+        "fanout_risk": { "type": "array", "items": { "$ref": "#/$defs/fanout_risk" } },
+        "null_handling": { "$ref": "#/$defs/null_handling" },
+        "passthrough_of": { "$ref": "#/$defs/column_ref" },
+        "unresolved": { "type": "array", "items": { "$ref": "#/$defs/unresolved" } }
+      }
+    }
+  }
+}

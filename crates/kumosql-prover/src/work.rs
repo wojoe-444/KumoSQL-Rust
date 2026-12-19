@@ -134,6 +134,17 @@ pub fn settle(mut result: EquivalenceResult) -> EquivalenceResult {
     result.conditions.clear();
     result.conditional_assumptions.clear();
     result.timed_out = true;
+    result.unknown_reason = Some(crate::verdict_reason::derive(
+        &crate::verdict_reason::Signals {
+            reason: &result.reason,
+            diagnostics: &result.diagnostics,
+            conditions: &result.conditions,
+            timed_out: true,
+            unsupported: false,
+        },
+        None,
+        "query",
+    ));
     result
 }
 
