@@ -90,6 +90,7 @@ fn inline_parity_matches_api_and_schema_is_strict() {
             shared_choice: false,
             admission: Default::default(),
             reconcile: Default::default(),
+            models: None,
         },
         false,
     );
@@ -335,4 +336,72 @@ fn conflicting_and_missing_args_return_error_without_echoing_sql() {
 
     let both_stdin = cli(&["semantic-parity", "-", "-"], b"SELECT 1");
     assert_eq!(both_stdin.code, Some(2));
+}
+
+#[test]
+fn model_names_take_both_sides_from_the_project_and_match_the_schema() {
+    let dir = TempDir::new("by_name");
+    let write = |rel: &str, text: &str| {
+        let path = dir.path().join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("workflow_settings.yaml", "defaultDataset: shop\n");
+    write(
+        "definitions/stg_orders.sqlx",
+        "config { type: \"view\" }\nselect order_id, amount from shop_raw.orders\n",
+    );
+    write(
+        "definitions/fct_old.sqlx",
+        "config { type: \"table\" }\nselect order_id, amount as net from ${ref(\"stg_orders\")}\n",
+    );
+    write(
+        "definitions/fct_new.sqlx",
+        "config { type: \"table\" }\nselect order_id, amount as net from shop_raw.orders\n",
+    );
+    let project = dir.path().to_string_lossy().into_owned();
+    let out = cli(
+        &[
+            "semantic-parity",
+            "--project",
+            &project,
+            "--model",
+            "fct_new",
+            "--replaces",
+            "fct_old",
+            "--inline-left",
+            "stg_orders",
+        ],
+        b"",
+    );
+    assert_eq!(out.code, Some(0), "{}", out.stderr);
+    let doc: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(doc["left"]["model"], "shop.fct_old");
+    assert_eq!(doc["left"]["file"], "definitions/fct_old.sqlx");
+    assert_eq!(doc["left"]["inlined"], json!(["shop.stg_orders"]));
+    assert_eq!(doc["right"]["model"], "shop.fct_new");
+    assert!(matches!(
+        doc["status"].as_str(),
+        Some("equivalent" | "parity_with_assumptions")
+    ));
+    assert_matches_schema(&doc);
+
+    // SQL arguments and --model are different ways to name the sides
+    let mixed = cli(
+        &[
+            "semantic-parity",
+            "SELECT 1 AS a",
+            "--project",
+            &project,
+            "--model",
+            "fct_new",
+            "--replaces",
+            "fct_old",
+        ],
+        b"",
+    );
+    assert_eq!(mixed.code, Some(2), "{}", mixed.stderr);
+    // neither SQL nor --model
+    let none = cli(&["semantic-parity"], b"");
+    assert_eq!(none.code, Some(2), "{}", none.stderr);
 }

@@ -197,6 +197,32 @@ pub struct ParityReport {
     /// What a known-differences file did to the verdict (present only when one was given).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub known_differences: Option<crate::known_differences::KnownDifferenceReport>,
+    /// The legacy side as it was compared, when it was taken from a model by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<ParitySide>,
+    /// The replacement side as it was compared, when it was taken from a model by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<ParitySide>,
+}
+
+/// One side of a comparison taken from a model of a project: what was compared and where it came
+/// from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParitySide {
+    /// The model's key in its project.
+    pub model: String,
+    /// The project-relative file the model is defined in (forward slashes), when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The SQL that was compared: the model's query with `ref()` resolved to table names, and
+    /// with the `inlined` models folded in as `WITH` tables.
+    pub sql: String,
+    /// The git revision the side was read from, when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// The intermediate models folded into `sql`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inlined: Vec<String>,
 }
 
 /// One subtree a congruence proof compared.
@@ -306,6 +332,8 @@ impl ParityReport {
             unknown: vec![reason],
             congruence: None,
             known_differences: None,
+            left: None,
+            right: None,
         }
     }
 }
@@ -902,6 +930,8 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             unknown: ctx.unknown,
             congruence: None,
             known_differences: None,
+            left: None,
+            right: None,
         };
     }
 
@@ -933,6 +963,8 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             },
             congruence: None,
             known_differences: None,
+            left: None,
+            right: None,
         };
     };
 
@@ -1129,6 +1161,8 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         unknown: ctx.unknown,
         congruence,
         known_differences: None,
+        left: None,
+        right: None,
     }
 }
 
