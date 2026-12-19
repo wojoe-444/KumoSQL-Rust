@@ -148,15 +148,13 @@ pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
-<<<<<<< HEAD
 pub use reconcile::{
     build_reconcile_sql, AsOf, NumericTolerance, PinnedQuery, ReconcileOptions, ReconcileSql,
     ReconcileSqlError, SnapshotPin, ToleranceMode,
-=======
+};
 pub use record::{
     fd_rule_ids, kumosql_commit, rule_id, rule_ids, FactSource, ProofRecord, RecordFact,
     RecordInputs, RecordStatus, KUMOSQL_VERSION, PROOF_RECORD_SCHEMA,
->>>>>>> origin/main
 };
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{
