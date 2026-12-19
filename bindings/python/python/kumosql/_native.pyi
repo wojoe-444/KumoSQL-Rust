@@ -417,3 +417,11 @@ def advisor(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def metric_definition(
+    project_dir: _Path,
+    model: str | None = None,
+    column: str | None = None,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...

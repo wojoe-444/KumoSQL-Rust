@@ -90,6 +90,7 @@ for result in paths["results"]:
 | `mcp_tools()` | `kumosql mcp tools` |
 | `capabilities()` | `kumosql capabilities` |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` |
+| `metric_definition(project_dir, ...)` | `kumosql metric-definition` |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` |
 | `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
 | `checks(contracts, schema=None)` | `kumosql checks <contracts>` |

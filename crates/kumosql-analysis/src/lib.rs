@@ -63,6 +63,7 @@ pub mod join_sql;
 pub mod joinorder;
 pub mod key_check;
 pub mod malloy_serving;
+pub mod metrics;
 pub mod model_reuse;
 pub mod overlap;
 pub mod reconcile;

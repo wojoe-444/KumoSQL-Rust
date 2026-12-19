@@ -33,6 +33,12 @@ use crate::sqlutil::{
     replace_columns, split_and, split_and_opt, Vars,
 };
 
+mod metric_source;
+pub use metric_source::{
+    meaning_text, meaning_tree, normal_meaning, FilterKind, GroupKeys, JoinFact, MetricResolver,
+    Resolved, ScopeFacts, ScopeFilter, SelectRef,
+};
+
 const QUERY_KEY: &str = "__proposed_query__";
 const MAX_DEPTH: usize = 12;
 const MAX_STACK: usize = 160;
@@ -657,6 +663,9 @@ pub(crate) struct Profiler<'a> {
     traces: HashMap<ColumnRef, ColumnTrace>,
     active: HashSet<Guard>,
     stack: usize,
+    /// Read `CURRENT_DATE()` and its kin as ordinary functions instead of refusing the meaning
+    /// (metric definitions keep time windows; table profiles stay deterministic).
+    allow_clock: bool,
 }
 
 impl<'a> Profiler<'a> {
@@ -696,6 +705,7 @@ impl<'a> Profiler<'a> {
             traces: HashMap::new(),
             active: HashSet::new(),
             stack: 0,
+            allow_clock: false,
         }
     }
 
@@ -1185,6 +1195,12 @@ impl<'a> Profiler<'a> {
 
     /// The meaning of an unqualified column in a query with several sources.
     fn locate(&mut self, ctx: &Rc<Ctx<'a>>, name: &str) -> R<String> {
+        let src = self.locate_src(ctx, name)?;
+        self.src_col(&src, name)
+    }
+
+    /// The one source an unqualified column belongs to.
+    fn locate_src(&mut self, ctx: &Rc<Ctx<'a>>, name: &str) -> R<Src<'a>> {
         let mut having = Vec::new();
         let mut unsure = Vec::new();
         for src in &ctx.srcs {
@@ -1195,10 +1211,10 @@ impl<'a> Profiler<'a> {
             }
         }
         if having.len() == 1 && unsure.is_empty() {
-            return self.src_col(&having[0], name);
+            return Ok(having.remove(0));
         }
         if having.is_empty() && unsure.len() == 1 {
-            return self.src_col(&unsure[0], name);
+            return Ok(unsure.remove(0));
         }
         Err("ambiguous_column".into())
     }
@@ -1362,8 +1378,9 @@ impl<'a> Profiler<'a> {
         }
         let mut nondeterministic = false;
         let mut lambda = false;
+        let allow_clock = self.allow_clock;
         sqlutil::walk(expr, &mut |node| match node {
-            Expr::Function(f) if is_nondeterministic(f) => nondeterministic = true,
+            Expr::Function(f) if is_nondeterministic(f, allow_clock) => nondeterministic = true,
             Expr::Lambda { .. } => lambda = true,
             _ => {}
         });
@@ -1962,6 +1979,11 @@ impl<'a> Profiler<'a> {
     }
 
     fn fan_out(&mut self, ctx: &Rc<Ctx<'a>>, index: usize) -> Option<String> {
+        self.fan_out_kind(ctx, index).map(|r| r.text)
+    }
+
+    /// Why the join of source `index` can multiply rows, and the join columns it pins.
+    fn fan_out_kind(&mut self, ctx: &Rc<Ctx<'a>>, index: usize) -> Option<FanReason> {
         let src = ctx.srcs[index].clone();
         let label = if src.label.is_empty() {
             src.alias.clone()
@@ -1969,12 +1991,26 @@ impl<'a> Profiler<'a> {
             src.label.clone()
         };
         let join = match ctx.joins[index] {
-            None => return Some(format!("fan_out_join: {label} is not a plain join")),
+            None => {
+                return Some(FanReason::new(
+                    "not_a_plain_join",
+                    format!("fan_out_join: {label} is not a plain join"),
+                    Vec::new(),
+                ))
+            }
             Some(_) if src.kind == SrcKind::Opaque => {
-                return Some(format!("fan_out_join: {label} is not a plain join"))
+                return Some(FanReason::new(
+                    "not_a_plain_join",
+                    format!("fan_out_join: {label} is not a plain join"),
+                    Vec::new(),
+                ))
             }
             Some(JoinRef::Comma) => {
-                return Some(format!("fan_out_join: {label} join can multiply rows"))
+                return Some(FanReason::new(
+                    "join_can_multiply_rows",
+                    format!("fan_out_join: {label} join can multiply rows"),
+                    Vec::new(),
+                ))
             }
             Some(JoinRef::Join(j)) => j,
         };
@@ -1984,11 +2020,11 @@ impl<'a> Profiler<'a> {
         ) || join.natural
             || matches!(join.constraint, JoinConstraint::None)
         {
-            return Some(format!("fan_out_join: {label} join can multiply rows"));
-        }
-        let grain = self.effective_grain(&src, ctx);
-        if !grain.known() {
-            return Some(format!("fan_out_join: {label} has no known grain"));
+            return Some(FanReason::new(
+                "join_can_multiply_rows",
+                format!("fan_out_join: {label} join can multiply rows"),
+                Vec::new(),
+            ));
         }
         let mut pinned: BTreeSet<String> = BTreeSet::new();
         match &join.constraint {
@@ -2028,12 +2064,24 @@ impl<'a> Profiler<'a> {
             }
             JoinConstraint::None => {}
         }
+        let grain = self.effective_grain(&src, ctx);
+        if !grain.known() {
+            return Some(FanReason::new(
+                "no_proven_unique_key",
+                format!("fan_out_join: {label} has no known grain"),
+                pinned.iter().cloned().collect(),
+            ));
+        }
         if !grain
             .keys
             .iter()
             .all(|k| pinned.contains(&k.to_lowercase()))
         {
-            return Some(format!("fan_out_join: {label} is not joined on its grain"));
+            return Some(FanReason::new(
+                "join_columns_do_not_cover_key",
+                format!("fan_out_join: {label} is not joined on its grain"),
+                pinned.iter().cloned().collect(),
+            ));
         }
         None
     }
@@ -2293,6 +2341,21 @@ impl<'a> Profiler<'a> {
     }
 }
 
+/// Why a join can multiply the rows that reach it.
+#[derive(Debug, Clone)]
+struct FanReason {
+    kind: &'static str,
+    text: String,
+    /// The columns of the joined side the join condition equates with the other side.
+    keys: Vec<String>,
+}
+
+impl FanReason {
+    fn new(kind: &'static str, text: String, keys: Vec<String>) -> Self {
+        FanReason { kind, text, keys }
+    }
+}
+
 fn by_qualified_name<'a>(parts: &[String], ctx: &Ctx<'a>) -> Option<(Src<'a>, usize)> {
     if parts.len() < 3 {
         return None;
@@ -2325,9 +2388,13 @@ fn by_qualified_name<'a>(parts: &[String], ctx: &Ctx<'a>) -> Option<(Src<'a>, us
     }
 }
 
-fn is_nondeterministic(f: &Function) -> bool {
+fn is_nondeterministic(f: &Function, allow_clock: bool) -> bool {
+    let name = sqlutil::base_function_name(f);
+    if allow_clock && name.starts_with("CURRENT_") {
+        return false;
+    }
     matches!(
-        sqlutil::base_function_name(f).as_str(),
+        name.as_str(),
         "GENERATE_UUID"
             | "RAND"
             | "SESSION_USER"
