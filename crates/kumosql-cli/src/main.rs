@@ -323,6 +323,24 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Report which declared Dataform assertions became facts (each one that did not, with a
+    /// reason code), whether documented table keys have a matching uniqueKey and nonNull, and how
+    /// the checks KumoSQL would generate compare with the declared ones. Reads local files only.
+    Assertions {
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Markdown files with YAML front matter, or YAML files, holding a `keys` mapping of table
+        /// names to key columns, or a folder of them. Repeatable. Default: `documented_keys` of
+        /// kumosql.yaml.
+        #[arg(long = "documented-keys", value_name = "PATH")]
+        documented_keys: Vec<PathBuf>,
+        /// A contract manifest (JSON or YAML) or saved facts report whose enabled unique,
+        /// not-null and row-predicate facts are expected as assertions too.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Generate violation SQL and Dataform assertion text from a JSON or YAML manifest or facts report.
     Checks {
         #[arg(value_name = "CONTRACTS")]
@@ -629,6 +647,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
+        | Cmd::Assertions { common, .. }
         | Cmd::Replay { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
@@ -1036,6 +1055,20 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
         } => (
             Request::Facts {
                 project_dir,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Assertions {
+            project_dir,
+            documented_keys,
+            contracts,
+            common,
+        } => (
+            Request::Assertions {
+                project_dir,
+                documented_keys,
+                contracts,
                 schema: common.schema,
             },
             common.pretty,

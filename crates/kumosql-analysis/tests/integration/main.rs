@@ -1,6 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod assertion_audit;
 mod assertion_facts;
 mod audit_columns;
 mod column_agreement;

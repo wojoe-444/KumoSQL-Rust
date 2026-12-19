@@ -72,7 +72,7 @@ pub(crate) fn facts_with_schema(
     ))
 }
 
-fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
+pub(crate) fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
     require_file(path, role)?;
     let mut text = String::new();
     std::fs::File::open(path)

@@ -59,7 +59,14 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 5] = ["actions", "transforms", "untangle", "facts", "serve"];
+const SCHEMA_COMMANDS: [&str; 6] = [
+    "actions",
+    "transforms",
+    "untangle",
+    "facts",
+    "assertions",
+    "serve",
+];
 
 /// The argument of each project command that takes the compiled graph (`change-report` takes the
 /// head project's). A flag beats the file's `compiled` key.
@@ -118,6 +125,18 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
             }
+        }
+        if top
+            && name == "assertions"
+            && id == "documented_keys"
+            && !settings.documented_keys.is_empty()
+        {
+            let values: Vec<&'static str> = settings
+                .documented_keys
+                .iter()
+                .map(|p| leak(config.resolve_path(p).to_string_lossy().into_owned()))
+                .collect();
+            return arg.default_values(values);
         }
         if top && name == "untangle" && id == "usage" && !settings.usage.is_empty() {
             let values: Vec<&'static str> = settings

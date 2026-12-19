@@ -52,6 +52,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN` | A [logic diff](metric-consistency.md#logic-diff) of two output columns: typed differences (aggregate, measure, row scope, ratio parts, scale, NULL handling, grain, time window, fan-out) with severity, file and line on both sides, as JSON or a Markdown table |
+| `kumosql assertions <project-dir> [--documented-keys PATH]... [--contracts FILE]` | [Every declared assertion](assertion-audit.md): the facts it gave or a reason code, each documented key with its assertion status, and expected checks against declared ones as matched, missing, extra or weaker |
 | `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 
@@ -117,7 +118,7 @@ Every report says how many actions came from each side in a `resolution` object 
 
 Without a graph, the loader evaluates a safe subset of `includes/*.js` itself. See [pipeline analysis](pipeline-analysis.md#includes-helpers-without-a-compiled-graph).
 
-`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call`, `facts` and `assertions` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
 ## Project config
 
@@ -445,6 +446,10 @@ Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for std
 ### `kumosql config [--explain]`
 
 The resolved settings of `kumosql.yaml` after flags are applied, as `kumosql/config/v1`; `--explain` adds each setting's origin (`file`, `flag` or `default`). See [config.md](config.md).
+
+### `kumosql assertions <project-dir> [--documented-keys PATH]... [--contracts FILE]`
+
+Reads the Dataform project and reports what became of each assertion it declares, whether the table keys written in documentation have assertions, and how the checks KumoSQL would generate compare with the declared ones. `--documented-keys` names Markdown files (with YAML front matter) or YAML files holding a `keys` mapping, or folders of them, and may repeat; without it the `documented_keys` list of `kumosql.yaml` is used. `--contracts` adds the enabled unique, not-null and row-predicate facts of a contract manifest as expected checks. Only local files are read and nothing is written. See [assertion audit](assertion-audit.md) for the formats, the reason codes and what `weaker` means.
 
 ### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N]`
 

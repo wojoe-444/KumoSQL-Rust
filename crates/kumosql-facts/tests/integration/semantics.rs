@@ -382,3 +382,84 @@ fn check_errors_name_structure_only() {
     let e = mismatch.check(&inst).unwrap_err().to_string();
     assert!(!e.contains("hunter2"));
 }
+
+// ------------------------------------------------------------------------ arithmetic terms
+
+#[test]
+fn arithmetic_terms_follow_sql_null_and_overflow_rules() {
+    use kumosql_facts::{add, sub, EvalError, Truth};
+    let eq = Predicate::eq(add(col("a"), col("b")), col("c"));
+    let at = |a, b, c| r(&[("a", a), ("b", b), ("c", c)]);
+    assert_eq!(eq.evaluate(&at(Int(1), Int(2), Int(3))), Ok(Truth::True));
+    assert_eq!(eq.evaluate(&at(Int(1), Int(2), Int(4))), Ok(Truth::False));
+    // a NULL operand makes the sum NULL, the comparison UNKNOWN
+    assert_eq!(eq.evaluate(&at(Null, Int(2), Int(3))), Ok(Truth::Unknown));
+    assert_eq!(eq.evaluate(&at(Int(1), Int(2), Null)), Ok(Truth::Unknown));
+    let diff = Predicate::ge(sub(col("a"), col("b")), lit(0));
+    assert_eq!(diff.evaluate(&at(Int(1), Int(2), Null)), Ok(Truth::False));
+    assert_eq!(diff.evaluate(&at(Int(2), Int(2), Null)), Ok(Truth::True));
+    // BigQuery fails the query on INT64 overflow: no row is silently wrong
+    assert_eq!(
+        eq.evaluate(&at(Int(i64::MAX), Int(1), Int(0))),
+        Err(EvalError::Overflow)
+    );
+    assert_eq!(
+        diff.evaluate(&at(Int(i64::MIN), Int(1), Null)),
+        Err(EvalError::Overflow)
+    );
+    // a sum of non-integers is a type error, never a guess
+    assert!(matches!(
+        eq.evaluate(&at(s("x"), Int(1), Int(1))),
+        Err(EvalError::TypeMismatch { .. })
+    ));
+}
+
+#[test]
+fn arithmetic_terms_name_their_columns_and_have_a_stable_identity() {
+    use kumosql_facts::{add, sub};
+    let p = Predicate::eq(sub(add(col("a"), col("b")), lit(1)), col("c"));
+    let names: Vec<String> = p.columns().iter().map(|c| c.as_str().to_owned()).collect();
+    assert_eq!(names, ["a", "b", "c"]);
+    // not commutative in the term: the operands keep their order
+    let ab = Fact::row_predicate("t", Predicate::eq(sub(col("a"), col("b")), lit(0)))
+        .build()
+        .unwrap();
+    let ba = Fact::row_predicate("t", Predicate::eq(sub(col("b"), col("a")), lit(0)))
+        .build()
+        .unwrap();
+    assert_ne!(ab.id(), ba.id());
+    let again = Fact::row_predicate("t", Predicate::eq(sub(col("a"), col("b")), lit(0)))
+        .build()
+        .unwrap();
+    assert_eq!(ab.id(), again.id());
+    // JSON round trip
+    let json = serde_json::to_string(&ab).unwrap();
+    assert!(
+        json.contains(r#""term":"arith""#) && json.contains(r#""op":"sub""#),
+        "{json}"
+    );
+    let back: Fact = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, ab);
+}
+
+#[test]
+fn a_condition_with_arithmetic_is_never_refuted() {
+    use kumosql_facts::{add, satisfiability, Satisfiability};
+    // `a + b > 0 AND a + b < 0` cannot hold, but sums are opaque to the checker: it says "not
+    // refuted" and never claims more
+    let both = Predicate::all([
+        Predicate::gt(add(col("a"), col("b")), lit(0)),
+        Predicate::lt(add(col("a"), col("b")), lit(0)),
+    ]);
+    assert_eq!(satisfiability(&both), Satisfiability::NotRefuted);
+    let rows = vec![r(&[("a", Int(1)), ("b", Int(1))])];
+    let pos = Fact::row_predicate("t", Predicate::gt(add(col("a"), col("b")), lit(0)))
+        .build()
+        .unwrap();
+    assert!(pos.holds_in(&Instance::new().with_rows("t", rows)).unwrap());
+    // a sum is not read as proving a column non-null
+    assert_eq!(
+        satisfiability(&Predicate::is_null(add(col("a"), col("b")))),
+        Satisfiability::NotRefuted
+    );
+}

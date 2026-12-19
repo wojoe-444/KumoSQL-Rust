@@ -15,6 +15,7 @@ protected: { schemas: ["reporting_*", "*_published"], names: ["fct_*"] }
 score_weights: { complexity: 1, duplication: 1, depth: 1 }
 suppressions: docs/untangle_suppressions.yaml
 known_differences: docs/known_differences.yaml
+documented_keys: [docs/tables]
 ```
 
 Every key is optional. An empty file is valid.
@@ -52,6 +53,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `score_weights` | map of axis to number | `untangle`: a multiplier per score axis, `complexity`, `duplication`, `depth`, `wrappers`, `filter_drift` or `orphans` (default 1 for an axis not listed). The weighted axis totals add up to `total_score`; an unknown axis name, a negative or a non-finite weight is an input error. |
 | `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
 | `known_differences` | path | (planned) |
+| `documented_keys` | list of paths | `assertions --documented-keys`, when the flag is absent: the flag replaces the whole list. Each path is a Markdown file (YAML front matter), a YAML file or a folder of them, read for a `keys` mapping of table names to key columns (see [assertion audit](assertion-audit.md#documented-keys)). Nothing is written. |
 
 Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
 them yet. Other commands read their inputs from arguments only.
@@ -93,7 +95,7 @@ When a file was used, every document gets a `config` member right after `kumosql
 ## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled FILE]`
 
 Prints the resolved settings as a `kumosql/config/v1` document (`kumosql schema config`).
-`settings` holds all ten keys; a key nothing set is `null` (or an empty list or map). Values from
+`settings` holds every key; a key nothing set is `null` (or an empty list or map). Values from
 the file are shown as written (relative to the file's folder); values given as flags are shown as
 given.
 

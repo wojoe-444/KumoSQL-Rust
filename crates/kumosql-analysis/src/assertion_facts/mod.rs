@@ -16,7 +16,7 @@
 //! | --- | --- | --- |
 //! | `nonNull: [c]` | `WHERE c IS NULL` | `NOT NULL c` |
 //! | `uniqueKey` / `uniqueKeys` | groups by the key (`NULL`s equal) with more than one row | unique, [`Matching::NullSafe`] |
-//! | `rowConditions: [p]` | `WHERE NOT (p)` | row predicate `p`, [`UnknownHandling::Permitted`] |
+//! | `rowConditions: [p]` | `WHERE NOT (p)` | row predicate `p` (comparisons, `IN` lists, `IS NULL OR`, `+`/`-`), [`UnknownHandling::Permitted`] |
 //! | `SELECT .. WHERE c IS NULL [AND f]` | rows of scope `f` with a `NULL` | `NOT NULL c` in scope `f` |
 //! | `GROUP BY k HAVING COUNT(*) > 1` | duplicate groups | unique `k`, [`Matching::NullSafe`] |
 //! | `SELECT .. WHERE v` | rows where `v` is `TRUE` | row predicate `NOT v`, permitted |
@@ -70,6 +70,7 @@
 //! declined and never quote SQL text or literals. Mining reads only the loaded project; it touches
 //! no file, runs no query and makes no network call.
 
+mod entries;
 mod predicate;
 mod shapes;
 
@@ -83,6 +84,7 @@ use kumosql_pipeline::{
 };
 use serde::{Deserialize, Serialize};
 
+pub use entries::{AssertionEntry, EntryKind, EntryReason, EntryStatus, ReasonCode};
 pub use shapes::{mine_violation_sql, Recognized, SqlMining};
 
 /// Which assertion shape a fact was read from.
@@ -443,12 +445,19 @@ fn lower_columns(columns: &[String]) -> Vec<String> {
 
 /// Mines every model of a loaded project: inline claims and standalone assertion actions.
 pub fn mine_pipeline(pipeline: &Pipeline) -> MiningReport {
+    mine_pipeline_entries(pipeline).0
+}
+
+/// [`mine_pipeline`] and, beside it, one [`AssertionEntry`] per declared assertion: what became of
+/// it, and for each that was not mined (fully), a [`ReasonCode`]. The report is the same.
+pub fn mine_pipeline_entries(pipeline: &Pipeline) -> (MiningReport, Vec<AssertionEntry>) {
     let resolve = |table: &str| pipeline.resolve(table);
     let mut report = MiningReport::default();
+    let mut entries = Vec::new();
     for model in pipeline.models.values() {
-        report.extend(mine_model(model, &resolve));
+        report.extend(mine_model_entries(model, &resolve, &mut entries));
     }
-    report
+    (report, entries)
 }
 
 /// Mines one model. `resolve` turns a table name written in SQL into the project's key for it
@@ -457,10 +466,19 @@ pub fn mine_pipeline(pipeline: &Pipeline) -> MiningReport {
 /// Inline claims come from [`Model::assertion_scope`], an assertion action's own query from
 /// [`Model::sql`]. Both are read; a model that has neither yields an empty report.
 pub fn mine_model(model: &Model, resolve: &dyn Fn(&str) -> Option<String>) -> MiningReport {
+    mine_model_entries(model, resolve, &mut Vec::new())
+}
+
+/// [`mine_model`], also pushing one [`AssertionEntry`] per declared assertion of the model.
+pub fn mine_model_entries(
+    model: &Model,
+    resolve: &dyn Fn(&str) -> Option<String>,
+    entries: &mut Vec<AssertionEntry>,
+) -> MiningReport {
     let mut report = MiningReport::default();
-    mine_claims(model, &mut report);
+    mine_claims(model, &mut report, entries);
     if model.kind == ModelKind::Assertion {
-        mine_action(model, resolve, &mut report);
+        mine_action(model, resolve, &mut report, entries);
     }
     report
 }
@@ -502,20 +520,52 @@ fn unmined_claim(
     }
 }
 
-fn mine_claims(model: &Model, report: &mut MiningReport) {
+fn claim_entry(
+    model: &Model,
+    claim: &AssertionClaim,
+    kind: entries::EntryKind,
+    status: entries::EntryStatus,
+) -> AssertionEntry {
+    AssertionEntry {
+        model: model.target.canonical_key(),
+        source: SourceKind::InlineClaim,
+        kind,
+        config_key: Some(claim.config_key.clone()),
+        path: model.path.clone(),
+        span: claim.span.clone(),
+        columns: lower_columns(&claim.columns),
+        status,
+        facts: Vec::new(),
+        reasons: Vec::new(),
+    }
+}
+
+fn declined_reason(code: UnminedCode, detail: &str) -> EntryReason {
+    EntryReason {
+        code: code.into(),
+        unmined: Some(code),
+        detail: detail.to_string(),
+    }
+}
+
+fn mine_claims(model: &Model, report: &mut MiningReport, entries: &mut Vec<AssertionEntry>) {
     let scope = &model.assertion_scope;
     let status = model_status(model, scope.model_disabled);
     let relation = relation_of(&model.target.key());
     let qualifier = model.target.name.to_lowercase();
     if let Some(key) = &scope.merge_key {
-        report.unmined.push(unmined_claim(
-            model,
-            key,
-            UnminedCode::MergeKey,
-            "the top-level `uniqueKey` of an incremental table is the key its merge matches on; Dataform does not check it",
-        ));
+        let detail = "the top-level `uniqueKey` of an incremental table is the key its merge matches on; Dataform does not check it";
+        report
+            .unmined
+            .push(unmined_claim(model, key, UnminedCode::MergeKey, detail));
+        let mut entry = claim_entry(model, key, EntryKind::MergeKey, EntryStatus::Unmined);
+        entry
+            .reasons
+            .push(declined_reason(UnminedCode::MergeKey, detail));
+        entries.push(entry);
     }
     for claim in &scope.claims {
+        let kind = entries::kind_of(claim.kind);
         if let Some(why) = &claim.unresolved {
             let code = if claim.kind == AssertionClaimKind::Block {
                 UnminedCode::UnreadableConfig
@@ -523,25 +573,45 @@ fn mine_claims(model: &Model, report: &mut MiningReport) {
                 UnminedCode::UnresolvedClaim
             };
             report.unmined.push(unmined_claim(model, claim, code, why));
+            let mut entry = claim_entry(model, claim, kind, EntryStatus::Unmined);
+            entry.reasons.push(declined_reason(code, why));
+            entries.push(entry);
             continue;
         }
         match shapes::claim_fact(claim, &relation, &qualifier) {
-            Ok((fact, shape)) => report.mined.push(MinedFact {
-                id: fact.id(),
-                fact,
-                origin: origin_of(model, claim, shape),
-                status,
-            }),
+            Ok((fact, shape)) => {
+                let mut entry = claim_entry(model, claim, kind, EntryStatus::Mined);
+                entry.facts.push(fact.id());
+                entry.reasons.extend(entries::disabled_reason(status));
+                entries.push(entry);
+                report.mined.push(MinedFact {
+                    id: fact.id(),
+                    fact,
+                    origin: origin_of(model, claim, shape),
+                    status,
+                });
+            }
             Err(decline) => {
                 report
                     .unmined
                     .push(unmined_claim(model, claim, decline.code, &decline.detail));
+                let mut entry = claim_entry(model, claim, kind, EntryStatus::Unmined);
+                entry
+                    .reasons
+                    .push(declined_reason(decline.code, &decline.detail));
+                entry.reasons.extend(entries::disabled_reason(status));
+                entries.push(entry);
             }
         }
     }
 }
 
-fn mine_action(model: &Model, resolve: &dyn Fn(&str) -> Option<String>, report: &mut MiningReport) {
+fn mine_action(
+    model: &Model,
+    resolve: &dyn Fn(&str) -> Option<String>,
+    report: &mut MiningReport,
+    entries: &mut Vec<AssertionEntry>,
+) {
     let standalone = model.standalone_assertion.as_ref();
     let status = model_status(
         model,
@@ -565,14 +635,50 @@ fn mine_action(model: &Model, resolve: &dyn Fn(&str) -> Option<String>, report: 
             .masked_tokens
             .iter()
             .any(|token| model.sql.contains(token.as_str()));
+    let mut entry = AssertionEntry {
+        model: model.target.canonical_key(),
+        source,
+        kind: EntryKind::AssertionSql,
+        config_key: None,
+        path: model.path.clone(),
+        span: None,
+        columns: Vec::new(),
+        status: EntryStatus::Unmined,
+        facts: Vec::new(),
+        reasons: Vec::new(),
+    };
     if unresolved {
-        report.unmined.push(here(
-            UnminedCode::UnresolvedExpression,
-            "the query holds a Dataform expression that is not a table reference and was not resolved, so what it reads is not known",
-        ));
+        let detail = "the query holds a Dataform expression that is not a table reference and was not resolved, so what it reads is not known";
+        report
+            .unmined
+            .push(here(UnminedCode::UnresolvedExpression, detail));
+        entry
+            .reasons
+            .push(declined_reason(UnminedCode::UnresolvedExpression, detail));
+        entry.reasons.extend(entries::disabled_reason(status));
+        entries.push(entry);
         return;
     }
     let mining = mine_violation_sql(&model.sql, resolve);
+    entry.status = match (mining.recognized.is_empty(), mining.declined.is_empty()) {
+        (false, true) => EntryStatus::Mined,
+        (false, false) => EntryStatus::PartlyMined,
+        (true, _) => EntryStatus::Unmined,
+    };
+    for d in &mining.declined {
+        entry.reasons.push(declined_reason(d.code, &d.detail));
+    }
+    if mining.recognized.is_empty() && mining.declined.is_empty() {
+        entry.reasons.push(declined_reason(
+            UnminedCode::UnrecognizedShape,
+            "no shape of the query was recognized",
+        ));
+    }
+    entry.reasons.extend(entries::disabled_reason(status));
+    entry.facts = mining.recognized.iter().map(|r| r.fact.id()).collect();
+    entry.facts.sort();
+    entry.facts.dedup();
+    entries.push(entry);
     for r in mining.recognized {
         report.mined.push(MinedFact {
             id: r.fact.id(),
