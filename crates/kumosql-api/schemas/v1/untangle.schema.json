@@ -458,7 +458,45 @@
         "nodes": { "description": "Size in AST nodes, for duplicate and repeated-code findings.", "type": "integer", "minimum": 0 },
         "impact": { "description": "Rank key: size (nodes, else 1) times copies (models) times readers (1 plus the models downstream).", "type": "number" },
         "sites": { "description": "Where the repeated code is: one entry per model and place.", "type": "array", "items": { "$ref": "#/$defs/site" } },
-        "groups": { "description": "The finding's groups per grouping (--group-by), keyed by grouping.", "type": "object", "additionalProperties": { "$ref": "#/$defs/strings" } }
+        "groups": { "description": "The finding's groups per grouping (--group-by), keyed by grouping.", "type": "object", "additionalProperties": { "$ref": "#/$defs/strings" } },
+        "drift": { "description": "For diamond_drift: the model, the shared ancestor, how many branch pairs meet there, and each drifted pair with the predicates that differ and checked example rows.", "$ref": "#/$defs/diamond_drift" }
+      }
+    },
+    "diamond_drift": {
+      "type": "object",
+      "required": ["model", "ancestor", "branch_pairs", "drifted_pairs", "pairs"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "ancestor": { "type": "string" },
+        "branch_pairs": { "description": "Branch pairs of the model that meet at the ancestor and could be compared.", "type": "integer", "minimum": 0 },
+        "drifted_pairs": { "description": "Of those, the pairs whose filters are not provably equivalent.", "type": "integer", "minimum": 0 },
+        "pairs": { "type": "array", "items": { "$ref": "#/$defs/drift_pair" } }
+      }
+    },
+    "drift_pair": {
+      "type": "object",
+      "required": ["first", "second", "relation", "first_only", "second_only"],
+      "additionalProperties": false,
+      "properties": {
+        "first": { "type": "string" },
+        "second": { "type": "string" },
+        "relation": { "enum": ["subset", "disjoint", "conflicting", "undecided"] },
+        "narrower": { "description": "For subset: the branch whose rows the other branch keeps too.", "type": "string" },
+        "first_only": { "description": "Predicates only the first branch applies.", "type": "array", "items": { "type": "string" } },
+        "second_only": { "description": "Predicates only the second branch applies.", "type": "array", "items": { "type": "string" } },
+        "examples": { "description": "Rows (checked by evaluation) that one branch admits and the other drops: one for subset, one per direction for conflicting.", "type": "array", "items": { "$ref": "#/$defs/drift_example" } },
+        "note": { "description": "Why the pair is undecided or has no example.", "type": "string" }
+      }
+    },
+    "drift_example": {
+      "type": "object",
+      "required": ["admitted_by", "dropped_by", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "admitted_by": { "type": "string" },
+        "dropped_by": { "type": "string" },
+        "values": { "description": "Ancestor column to value, as a SQL literal.", "type": "object", "additionalProperties": { "type": "string" } }
       }
     },
     "unknown_entry": {
