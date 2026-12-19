@@ -1,0 +1,117 @@
+//! Reading `kumosql.yaml` for the command line: finding the file, and turning its values into
+//! argument defaults so that a flag or argument given on the command line wins.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use clap::Command;
+use kumosql_cli::{CliError, ErrorKind, LoadedConfig};
+
+/// `--config FILE` and `--no-config`, read from the raw arguments (the file must be known before
+/// the arguments are parsed, because its values become their defaults).
+pub fn scan_flags(args: &[OsString]) -> (Option<PathBuf>, bool) {
+    let mut explicit = None;
+    let mut none = false;
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--" {
+            break;
+        }
+        if arg == "--no-config" {
+            none = true;
+        } else if arg == "--config" {
+            explicit = iter.next().map(PathBuf::from);
+        } else if let Some(value) = arg.to_str().and_then(|a| a.strip_prefix("--config=")) {
+            explicit = Some(PathBuf::from(value));
+        }
+    }
+    (explicit, none)
+}
+
+/// The subcommand: the first argument that is not `--config FILE` or `--no-config`.
+pub fn command_arg(args: &[OsString]) -> Option<OsString> {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        if arg == "--config" {
+            iter.next();
+        } else if arg != "--no-config" && !arg.to_string_lossy().starts_with("--config=") {
+            return Some(arg.clone());
+        }
+    }
+    None
+}
+
+/// The config file to use: the explicit one, else the one discovered from the current folder.
+pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>, CliError> {
+    if none {
+        return Ok(None);
+    }
+    if let Some(path) = explicit {
+        return LoadedConfig::load_file(path).map(Some);
+    }
+    match std::env::current_dir() {
+        Ok(cwd) => LoadedConfig::discover(&cwd),
+        Err(_) => Err(CliError::new(
+            ErrorKind::NotReadable,
+            "cannot read the current folder to look for kumosql.yaml",
+        )),
+    }
+}
+
+/// Subcommands whose `--schema` the file's `schema` key fills in.
+const SCHEMA_COMMANDS: [&str; 5] = ["actions", "transforms", "untangle", "facts", "serve"];
+
+/// Give the arguments the file's values as defaults: a required positional `PROJECT_DIR` (when it
+/// is the last required positional) becomes optional, `--schema` and `--usage` of the commands
+/// that read them take the file's values.
+pub fn apply(command: Command, config: &LoadedConfig) -> Command {
+    walk(command, config, 0)
+}
+
+fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
+    let name = command.get_name().to_string();
+    if depth > 0 && (name == "config" || name == "schema") {
+        return command;
+    }
+    let settings = &config.settings;
+    let last_required = command
+        .get_positionals()
+        .filter(|p| p.is_required_set())
+        .filter_map(|p| p.get_index())
+        .max();
+    let top = depth == 1;
+    let mut command = command.mut_args(|arg| {
+        let id = arg.get_id().as_str().to_string();
+        if arg.is_positional() && id == "project_dir" {
+            if let (Some(dir), true) = (
+                &settings.project_dir,
+                arg.is_required_set() && arg.get_index() == last_required,
+            ) {
+                let value = config.resolve_path(dir).to_string_lossy().into_owned();
+                return arg.required(false).default_value(leak(value));
+            }
+        }
+        if top && SCHEMA_COMMANDS.contains(&name.as_str()) {
+            if let (Some(schema), "schema") = (&settings.schema, id.as_str()) {
+                let value = config.resolve_path(schema).to_string_lossy().into_owned();
+                return arg.default_value(leak(value));
+            }
+        }
+        if top && name == "untangle" && id == "usage" && !settings.usage.is_empty() {
+            let values: Vec<&'static str> = settings
+                .usage
+                .iter()
+                .map(|u| leak(config.resolve_path(u).to_string_lossy().into_owned()))
+                .collect();
+            return arg.default_values(values);
+        }
+        arg
+    });
+    command = command.mut_subcommands(|sub| walk(sub, config, depth + 1));
+    command
+}
+
+/// Defaults must outlive the parser; the process parses once and exits.
+fn leak(value: String) -> &'static str {
+    Box::leak(value.into_boxed_str())
+}

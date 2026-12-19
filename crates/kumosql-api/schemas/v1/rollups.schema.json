@@ -9,6 +9,7 @@
   "properties": {
     "schema": { "const": "kumosql/rollups/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "summary": { "type": "string" },
     "target": { "$ref": "#/$defs/profile" },
     "rollups": { "type": "array", "items": { "$ref": "#/$defs/rollup" } },

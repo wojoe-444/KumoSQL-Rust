@@ -9,6 +9,7 @@
   "properties": {
     "schema": { "const": "kumosql/serve/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "target": { "description": "The target as given.", "type": "string" },
     "target_model": { "description": "The project model the target names, when found.", "$ref": "#/$defs/nullable_string" },
     "runs": { "type": "array", "items": { "$ref": "#/$defs/run" } },

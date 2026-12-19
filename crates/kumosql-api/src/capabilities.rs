@@ -432,6 +432,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
             ],
         ),
+        Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::RepeatedWork => e(
             "repeated-work",
             "repeated_work",
