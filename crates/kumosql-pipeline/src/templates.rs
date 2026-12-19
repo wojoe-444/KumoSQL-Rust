@@ -49,6 +49,12 @@ pub struct RefResolver {
     pub names_may_be_missing: bool,
     /// The project's `vars`.
     pub vars: BTreeMap<String, String>,
+    /// The `includes/*.js` modules, evaluated where they stay inside the safe subset
+    /// ([`crate::includes_eval`]).
+    pub includes: Option<std::sync::Arc<crate::includes_eval::Includes>>,
+    /// Module names the action's own `js` block declares again; those are not the `includes/`
+    /// modules there.
+    pub shadowed: Vec<String>,
 }
 
 impl RefResolver {
@@ -424,6 +430,15 @@ fn replace(
                     return text;
                 }
             }
+        }
+    }
+    if let Some(includes) = &resolver.includes {
+        match includes.evaluate(body, &resolver.shadowed) {
+            Some(Ok(text)) => return text,
+            Some(Err(failure)) => out
+                .problems
+                .push(("include_helper_unevaluated".into(), failure.to_string())),
+            None => {}
         }
     }
     original.to_string()

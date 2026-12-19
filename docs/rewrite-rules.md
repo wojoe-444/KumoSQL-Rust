@@ -73,3 +73,27 @@ Use `kumosql::rewrite::apply_rule` for one rule or `apply_rules` for a sequence.
 Statement edits preserve the order and number of comments, including comments in deleted CTEs. The splicer matches commented fragments between SQL keywords before aligning individual tokens. For example, a comment after a unique `SELECT` list stays with that list when inlining removes its trailing comma. If fragments repeat, disappear or change order, a comment may move to a nearby token boundary or to the start of the statement.
 
 In SQLX, removing an unused CTE also removes its literal table references. Identical references can be merged or repeated. Dynamic expressions and placeholders for whole clauses still require exactly one occurrence, and ordinary `restore_sqlx` remains strict.
+
+## Filters on grouping keys
+
+A shared pre-aggregated relation is usually read with a filter on one of its grouping columns. The prover normalizes two shapes so such a read proves equal to filtering first (rules R-REL-18 to R-REL-20 in the [rule audit](prover-rule-audit.md#14-update-filters-on-grouping-keys-563)):
+
+```sql
+SELECT k1, SUM(v) AS s FROM t WHERE k2 = 'X' GROUP BY k1;
+
+SELECT k1, s FROM (SELECT k1, k2, SUM(v) AS s FROM t GROUP BY k1, k2) WHERE k2 = 'X';
+```
+
+1. **Filter below the grouping (R-REL-18).** A conjunct of the reading query's `WHERE` that reads only grouping-key columns of the derived table moves into the derived table's `WHERE`, rewritten over the key expressions.
+2. **Pinned key dropped (R-REL-19).** A key fixed by `WHERE key = <literal>` leaves the `GROUP BY` when nothing reads it outside an aggregate.
+3. **Pruned pinned key (R-REL-20).** A pinned key column the reading query never names leaves the derived table's output, so rule 2 can fire. The two examples above normalize to the same query.
+
+The rules refuse, and the pair stays unproven, when:
+
+- the conjunct reads an aggregate, a non-key output, a column of an enclosing query, or holds a subquery, a window or a non-deterministic call;
+- the grouping is `ROLLUP`, `CUBE`, `GROUPING SETS` or `GROUP BY ALL`, or the derived table has `DISTINCT`, a window, `QUALIFY`, `ORDER BY` or `LIMIT`;
+- a key compares by anything but value identity: `FLOAT64` (`0.0` and `-0.0` are one group with two observable values), a non-binary collation, or an expression whose type is not known to be exact. A declared exact type records its premise; an undeclared column records the exact-value premise and the proof stays conditional, as for `DISTINCT` above;
+- the pin is anything but a top-level `key = literal` (`IS NULL`, `IN`, `OR`, a call such as `RAND()` or `CURRENT_DATE()`, a `NULL`, a literal of another kind than the declared type);
+- the pin would remove the only grouping key. `GROUP BY k` over no rows returns no row, while grouping by nothing returns one, so `SELECT SUM(v) FROM t WHERE k = 'X' GROUP BY k` is not `SELECT SUM(v) FROM t WHERE k = 'X'`.
+
+A filter that keeps several values of a key which is then projected away (`k2 IN ('X', 'Y')`) is not equal to grouping by the remaining keys; the counterexample search finds a database that separates the two. As for every canonical rule, runtime errors are not modeled: moving a filter below an aggregate can skip an overflow in a discarded group.

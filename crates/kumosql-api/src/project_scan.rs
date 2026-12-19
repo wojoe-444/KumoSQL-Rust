@@ -138,6 +138,17 @@ pub(crate) fn load_project(
     project_dir: &Path,
     schema: Option<&SchemaFile>,
 ) -> Result<Pipeline, CliError> {
+    load_project_with(project_dir, schema, None)
+}
+
+/// [`load_project`] with an optional compiled Dataform graph (`--compiled`): its SQL, targets,
+/// dependencies and declarations are the truth, and the project folder keeps supplying the
+/// `.sqlx` paths and whatever the graph does not list.
+pub(crate) fn load_project_with(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+    compiled: Option<&Path>,
+) -> Result<Pipeline, CliError> {
     let ignore = configured_ignore();
     let found = find_project(project_dir, &ignore)?;
     let rules = IgnoreRules::new(&ignore)
@@ -148,7 +159,10 @@ pub(crate) fn load_project(
     } else {
         project_dir.join(&found.folder)
     };
-    let options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    let mut options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    if let Some(graph) = compiled {
+        options.compiled_graph = Some(crate::read_compiled_input(graph)?);
+    }
     let (pipeline, skipped) =
         load_sqlx_project_ignoring(&folder, &options, &rules).map_err(|error| {
             let detail = match error {
@@ -219,6 +233,7 @@ mod tests {
             let request = Request::Actions {
                 project_dir: self.0.clone(),
                 schema: None,
+                compiled: None,
             };
             let options = RunOptions {
                 ignore: ignore.iter().map(|s| s.to_string()).collect(),

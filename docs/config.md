@@ -44,7 +44,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `ignore` | list of globs | the project scan of every command that loads a Dataform project: folders left out on top of `node_modules` and hidden folders (see [Repository roots](cli.md#repository-roots-and-project-discovery)). Globs are relative to the project folder the command is given. |
 | `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts` and `serve` |
 | `usage` | list of paths | `untangle --usage` (the exports are read as one table) |
-| `compiled` | path | `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
+| `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
 | `generated_marker` | string | (planned) |
 | `tag_groups` | map of name to tags | (planned) |
 | `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
@@ -70,7 +70,7 @@ When a file was used, every document gets a `config` member right after `kumosql
 - Without a config file the member is absent and the output is byte-for-byte what it was before
   config files existed. Error documents and `kumosql schema` output never carry it.
 
-## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled-graph FILE]`
+## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled FILE]`
 
 Prints the resolved settings as a `kumosql/config/v1` document (`kumosql schema config`).
 `settings` holds all ten keys; a key nothing set is `null` (or an empty list or map). Values from
