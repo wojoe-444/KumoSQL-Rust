@@ -64,6 +64,7 @@
 
 pub mod admission;
 pub mod assumptions;
+pub mod cache;
 pub mod canonical;
 mod closed;
 mod closed_kernel;
@@ -89,6 +90,7 @@ pub mod lift_subqueries;
 pub mod logic;
 #[allow(dead_code)] // Shadow lowering has no production consumers yet.
 mod plan;
+pub mod record;
 pub mod row_conditions;
 pub mod schema;
 pub mod search;
@@ -102,6 +104,7 @@ pub mod util;
 pub mod value;
 pub mod verdict_reason;
 pub mod volatile;
+pub mod work;
 pub mod z3;
 
 pub use admission::{
@@ -112,6 +115,7 @@ pub use assumptions::{
     assess_assumptions, classify_text, Assumption, AssumptionCategory, AssumptionPolicy,
     AssumptionReport, AssumptionStatus, CategorySet, DataRule, PolicyDecision,
 };
+pub use cache::{CacheStats, ProofCache};
 pub use canonical::{
     canonicalize_expr, canonicalize_query, canonicalize_sql, CanonError, CanonOptions, Canonical,
 };
@@ -138,6 +142,10 @@ pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
+pub use record::{
+    fd_rule_ids, kumosql_commit, rule_id, rule_ids, FactSource, ProofRecord, RecordFact,
+    RecordInputs, RecordStatus, KUMOSQL_VERSION, PROOF_RECORD_SCHEMA,
+};
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{
     key_comparison, ForeignKey, KeyComparison, ProverSchema, RelationKind, ScopedUniqueKey,

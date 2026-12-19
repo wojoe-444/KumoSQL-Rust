@@ -1116,7 +1116,7 @@ impl<'f> Solver<'f> {
         nodes: &mut usize,
     ) -> Result<Option<Vec<Option<bool>>>, SearchError> {
         *nodes += 1;
-        if *nodes > MAX_NODES || crate::deadline::tick() {
+        if *nodes > MAX_NODES || crate::work::tick() {
             return Err(SearchError::Budget);
         }
         match eval(f, assign) {

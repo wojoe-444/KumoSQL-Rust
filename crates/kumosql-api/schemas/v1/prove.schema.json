@@ -45,9 +45,52 @@
     "timed_out": {"type": "boolean"},
     "applied_facts": {"type": "array", "items": {"type": "string", "pattern": "^fact1:[0-9a-f]{32}$"}},
     "contract_assumptions": {"type": "array", "items": {"type": "string"}},
-    "excluded_contracts": {"type": "array", "items": {"type": "string"}}
+    "excluded_contracts": {"type": "array", "items": {"type": "string"}},
+    "record": {"$ref": "#/$defs/proofRecord"}
   },
   "$defs": {
+    "proofRecord": {
+      "title": "kumosql/proof-record/v1",
+      "description": "What produced a proof result. The report carries it without `inputs`; `kumosql prove --record FILE` writes it with `inputs` (both queries as written), which `kumosql replay` needs.",
+      "type": "object",
+      "required": ["schema", "kumosql_version", "kumosql_commit", "status", "method", "rule_ids", "facts", "assumptions", "left_fingerprint", "right_fingerprint"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "kumosql/proof-record/v1"},
+        "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+        "kumosql_commit": {"type": ["string", "null"], "pattern": "^[0-9a-f]{12,64}$"},
+        "status": {"enum": ["proven", "not_equivalent", "unknown"]},
+        "method": {"type": ["string", "null"]},
+        "rule_ids": {"type": "array", "items": {"type": "string", "pattern": "^(canonical|fd)/[a-z0-9-]+$"}},
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "source"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string"},
+              "source": {"enum": ["declaration", "assertion", "warehouse", "hypothesis", "schema"]}
+            }
+          }
+        },
+        "assumptions": {"type": "array", "items": {"type": "string"}},
+        "left_fingerprint": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "right_fingerprint": {"type": ["string", "null"], "pattern": "^[0-9a-f]{64}$"},
+        "inputs": {
+          "type": "object",
+          "required": ["left_sql", "right_sql", "same_tie_breaking", "contracts", "schema"],
+          "additionalProperties": false,
+          "properties": {
+            "left_sql": {"type": "string"},
+            "right_sql": {"type": "string"},
+            "same_tie_breaking": {"type": "boolean"},
+            "contracts": {"type": ["object", "null"]},
+            "schema": {"type": ["object", "null"]}
+          }
+        }
+      }
+    },
     "assumption": {
       "type": "object",
       "required": ["category", "code", "subject", "text", "status"],

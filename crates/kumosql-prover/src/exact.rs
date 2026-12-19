@@ -213,7 +213,7 @@ fn add_into(into: &mut Poly, mono: Mono, c: i128) -> Option<()> {
 
 impl Builder<'_> {
     fn build(&mut self, e: &Expr) -> Option<Poly> {
-        if crate::deadline::tick() {
+        if crate::work::tick() {
             return None;
         }
         let e = e.unnested();
