@@ -775,7 +775,7 @@ impl Project {
             self.settings.profiles_dir.clone(),
             self.settings.profiles_dir.join("join-profiles"),
         ] {
-            if let Ok(entries) = std::fs::read_dir(&folder) {
+            if let Ok(entries) = kumosql_core::fs_paths::read_dir(&folder) {
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if path.extension().is_some_and(|e| e == "json") {

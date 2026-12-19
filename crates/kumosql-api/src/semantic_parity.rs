@@ -131,7 +131,7 @@ enum JsonWorkbookColumns {
 fn read_bounded_utf8(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
     require_file(path, role)?;
     let mut text = String::new();
-    std::fs::File::open(path)
+    kumosql_pipeline::fs_paths::open_file(path)
         .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
         .map_err(|_| {
             CliError::new(

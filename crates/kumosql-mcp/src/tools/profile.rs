@@ -99,7 +99,11 @@ pub fn inside(p: &Project, text: &str) -> Result<PathBuf, ToolError> {
         return Err(ToolError::new("no such file in the project folder")
             .with_next("Pass the path relative to the project folder."));
     }
-    if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > MAX_LOCAL_BYTES {
+    if kumosql_core::fs_paths::metadata(&full)
+        .map(|m| m.len())
+        .unwrap_or(0)
+        > MAX_LOCAL_BYTES
+    {
         return Err(ToolError::new("the file is over 500 MB")
             .with_next("Use the sample_percent argument to profile a sample."));
     }

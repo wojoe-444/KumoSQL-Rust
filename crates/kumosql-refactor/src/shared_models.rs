@@ -794,7 +794,7 @@ fn free_name(
 pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     fn visit(dir: &Path, root: &Path, files: &mut BTreeMap<String, String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = kumosql_core::fs_paths::read_dir(dir) else {
             return;
         };
         let mut entries: Vec<_> = entries.flatten().collect();
@@ -813,9 +813,10 @@ pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
             if PROJECT_SUFFIXES.iter().any(|s| lower.ends_with(s))
                 || CONFIG_FILES.contains(&lower.as_str())
             {
-                if let (Ok(text), Ok(relative)) =
-                    (std::fs::read_to_string(&path), path.strip_prefix(root))
-                {
+                if let (Ok(text), Ok(relative)) = (
+                    kumosql_core::fs_paths::read_to_string(&path),
+                    path.strip_prefix(root),
+                ) {
                     let key = relative
                         .components()
                         .map(|c| c.as_os_str().to_string_lossy().to_string())

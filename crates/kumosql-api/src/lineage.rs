@@ -39,7 +39,7 @@ pub struct CompiledLineageOutput {
 
 fn read_graph(path: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliError> {
     require_file(path, "--compiled-graph file")?;
-    let bytes = std::fs::read(path).map_err(|_| {
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("--compiled-graph {} could not be read", display_name(path)),

@@ -281,7 +281,7 @@ impl Change {
 
 /// A change log: a JSON array (or JSON lines) of `{id, deployed_at, nodes, ...}`.
 pub fn load_changes(path: &std::path::Path) -> Result<Vec<Change>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| e.to_string())?;
     crate::costs::parse_records_text(&text)?
         .iter()
         .map(Change::from_json)

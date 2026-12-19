@@ -363,7 +363,7 @@ fn config_list(config: &str, key: &str) -> Vec<String> {
 }
 
 fn sqlx_files(base: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(base) else {
+    let Ok(entries) = kumosql_core::fs_paths::read_dir(base) else {
         return;
     };
     for entry in entries.flatten() {
@@ -402,7 +402,7 @@ pub fn read_project(root: &Path) -> IndexMap<String, Action> {
     files.sort();
     let mut actions = IndexMap::new();
     for path in files {
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) = kumosql_core::fs_paths::read(&path) else {
             continue;
         };
         let text = String::from_utf8_lossy(&bytes).into_owned();

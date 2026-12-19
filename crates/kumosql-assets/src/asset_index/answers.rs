@@ -1789,7 +1789,7 @@ impl<'a> Asker<'a> {
         files.sort_by(|a, b| (&a.0.source, &a.0.path).cmp(&(&b.0.source, &b.0.path)));
         for (row, location) in files {
             let file = absolute_file(&location, &row.path);
-            let Ok(data) = std::fs::read(&file) else {
+            let Ok(data) = kumosql_core::fs_paths::read(&file) else {
                 continue;
             };
             budget -= data.len() as i64;
