@@ -694,7 +694,6 @@ fn metric_proof(
     )
 }
 
-
 #[pyfunction]
 #[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None))]
 fn duplicate_drift(
