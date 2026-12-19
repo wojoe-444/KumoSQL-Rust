@@ -5,6 +5,7 @@
 ### New
 
 - **Metric definitions.** `kumosql_analysis::metrics::metric_definition` and `kumosql metric-definition` (`kumosql/metric-definition/v1`) state each output column in one canonical form: aggregate, measure, conditional, ratio with its zero-denominator behavior, exact scale and rounding, row scope in conjunctive normal form, time window, grain, fan-out risks, null handling and source locations. Equivalent spellings agree, differences stay visible, and anything that cannot be resolved is listed with a reason. See [metric consistency](docs/metric-consistency.md).
+- **Metric candidates.** `kumosql_analysis::metrics::metric_candidates` and `kumosql metric-candidates` (`kumosql/metric-candidates/v1`) find output columns that are probably the same metric. Pairs are scored from names (abbreviations, stemming, one `percent`/`rate`/`ratio` family, generic words weighing little), descriptions, metric definitions and readers, and every pair reports each signal's contribution and evidence. Pass-through copies are excluded and listed with their origin, name-only matches are labeled and ranked last, and blocking keeps the comparison far below all pairs. Abbreviations and thresholds come from options, flags or the new `metrics` section of `kumosql.yaml`; `cluster_metrics` accepts metrics from other sources. A candidate is not a claim of equality. See [candidate discovery](docs/metric-consistency.md#candidate-discovery).
 
 ## 0.4.1
 

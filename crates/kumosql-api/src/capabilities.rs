@@ -438,6 +438,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::metrics",
             &["dataform-project", "table-schema"],
         ),
+        Command::MetricCandidates => e(
+            "metric-candidates",
+            "metric_candidates",
+            "kumosql_analysis::metrics",
+            &["dataform-project", "table-schema"],
+        ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::RepeatedWork => e(
             "repeated-work",

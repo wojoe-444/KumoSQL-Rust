@@ -578,6 +578,50 @@ fn metric_definition(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_candidates(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    select: Vec<String>,
+    tags: Vec<String>,
+    folders: Vec<String>,
+    candidate_threshold: Option<f64>,
+    split_threshold: Option<f64>,
+    abbreviations: Vec<String>,
+    compare_within_model: bool,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let candidate_threshold = match opt_float_arg(candidate_threshold) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let split_threshold = match opt_float_arg(split_threshold) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    run(
+        py,
+        Request::MetricCandidates {
+            project_dir,
+            select,
+            tags,
+            folders,
+            candidate_threshold,
+            split_threshold,
+            abbreviations,
+            compare_within_model,
+            assume_grain,
+            config: None,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -601,5 +645,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reduce, m)?)?;
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_candidates, m)?)?;
     Ok(())
 }

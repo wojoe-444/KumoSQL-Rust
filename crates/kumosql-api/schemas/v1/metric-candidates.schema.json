@@ -1,0 +1,244 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/metric-candidates.schema.json",
+  "title": "kumosql metric-candidates",
+  "description": "Clusters of output columns that are probably trying to be the same metric, found from names, descriptions, metric definitions and readers. A candidate is not a claim of equal values or equal definitions. Each pair lists the contribution and the evidence of every signal. Pass-through copies are not compared; they are listed with their origin.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "settings", "clusters", "weak_pairs", "excluded_passthroughs", "stats", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/metric-candidates/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "settings": {
+      "description": "What the run used after flags, the config file's metrics section and the defaults were combined.",
+      "type": "object",
+      "required": ["candidate_threshold", "split_threshold", "abbreviations", "selection", "compare_within_model"],
+      "additionalProperties": false,
+      "properties": {
+        "candidate_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "split_threshold": { "type": "number", "minimum": 0, "maximum": 1 },
+        "abbreviations": { "description": "Added to the built-in list.", "type": "object", "additionalProperties": { "type": "string" } },
+        "selection": {
+          "type": "object",
+          "required": ["models", "tags", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "models": { "$ref": "#/$defs/strings" },
+            "tags": { "$ref": "#/$defs/strings" },
+            "folders": { "$ref": "#/$defs/strings" }
+          }
+        },
+        "compare_within_model": { "type": "boolean" }
+      }
+    },
+    "clusters": {
+      "description": "Meaning-backed clusters first, then name-only ones; each group by score, best first, then id.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/cluster" }
+    },
+    "weak_pairs": {
+      "description": "Candidate pairs in no cluster: they only hang together through weak links.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/pair" }
+    },
+    "excluded_passthroughs": { "type": "array", "items": { "$ref": "#/$defs/excluded" } },
+    "stats": { "$ref": "#/$defs/stats" },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unit": { "type": "number", "minimum": 0, "maximum": 1 },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "label": { "enum": ["meaning_backed", "name_only"] },
+    "metric_id": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "model", "column"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "column" },
+            "model": { "type": "string" },
+            "column": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "asset", "container", "field"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "external" },
+            "asset": { "type": "string" },
+            "container": { "type": "string" },
+            "field": { "type": "string" }
+          }
+        }
+      ]
+    },
+    "cluster": {
+      "type": "object",
+      "required": ["id", "members", "pairs", "label", "score", "oversized"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^mc-[0-9a-f]{12}$" },
+        "members": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/metric_id" } },
+        "pairs": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/pair" } },
+        "label": { "$ref": "#/$defs/label" },
+        "score": { "type": "number", "minimum": 0 },
+        "oversized": { "type": "boolean" }
+      }
+    },
+    "pair": {
+      "type": "object",
+      "required": ["a", "b", "score", "label", "signals"],
+      "additionalProperties": false,
+      "properties": {
+        "a": { "$ref": "#/$defs/metric_id" },
+        "b": { "$ref": "#/$defs/metric_id" },
+        "score": { "type": "number", "minimum": 0 },
+        "label": { "$ref": "#/$defs/label" },
+        "signals": {
+          "type": "object",
+          "required": ["name", "description", "meaning", "consumers"],
+          "additionalProperties": false,
+          "properties": {
+            "name": { "$ref": "#/$defs/name_signal" },
+            "description": { "$ref": "#/$defs/description_signal" },
+            "meaning": { "$ref": "#/$defs/meaning_signal" },
+            "consumers": { "$ref": "#/$defs/consumer_signal" }
+          }
+        }
+      }
+    },
+    "name_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["words_a", "words_b", "matched", "shared_unit_family", "kind_conflict"],
+          "additionalProperties": false,
+          "properties": {
+            "words_a": { "$ref": "#/$defs/strings" },
+            "words_b": { "$ref": "#/$defs/strings" },
+            "matched": { "$ref": "#/$defs/strings" },
+            "shared_unit_family": { "type": "boolean" },
+            "kind_conflict": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "description_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["available", "matched"],
+          "additionalProperties": false,
+          "properties": {
+            "available": { "type": "boolean" },
+            "matched": { "$ref": "#/$defs/strings" }
+          }
+        }
+      }
+    },
+    "meaning_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["shared_source_columns", "shared_source_tables", "aggregate_family_a", "aggregate_family_b", "same_aggregate_family", "shared_numerator_sources", "shared_denominator_sources"],
+          "additionalProperties": false,
+          "properties": {
+            "shared_source_columns": { "$ref": "#/$defs/strings" },
+            "shared_source_tables": { "$ref": "#/$defs/strings" },
+            "aggregate_family_a": { "type": ["string", "null"] },
+            "aggregate_family_b": { "type": ["string", "null"] },
+            "same_aggregate_family": { "type": "boolean" },
+            "shared_numerator_sources": { "$ref": "#/$defs/strings" },
+            "shared_denominator_sources": { "$ref": "#/$defs/strings" }
+          }
+        }
+      }
+    },
+    "consumer_signal": {
+      "type": "object",
+      "required": ["score", "weight", "contribution", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "score": { "$ref": "#/$defs/unit" },
+        "weight": { "type": "number", "minimum": 0 },
+        "contribution": { "type": "number", "minimum": 0 },
+        "evidence": {
+          "type": "object",
+          "required": ["shared", "consumers_a", "consumers_b"],
+          "additionalProperties": false,
+          "properties": {
+            "shared": { "$ref": "#/$defs/strings" },
+            "consumers_a": { "type": "integer", "minimum": 0 },
+            "consumers_b": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "excluded": {
+      "type": "object",
+      "required": ["id", "origin", "origin_compared"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "$ref": "#/$defs/metric_id" },
+        "origin": { "$ref": "#/$defs/metric_id" },
+        "origin_compared": { "type": "boolean" }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "required": ["inputs", "not_metrics", "compared_metrics", "compared_pairs", "blocks", "oversized_blocks", "candidate_pairs"],
+      "additionalProperties": false,
+      "properties": {
+        "inputs": { "type": "integer", "minimum": 0 },
+        "not_metrics": { "type": "integer", "minimum": 0 },
+        "compared_metrics": { "type": "integer", "minimum": 0 },
+        "compared_pairs": { "type": "integer", "minimum": 0 },
+        "blocks": { "type": "integer", "minimum": 0 },
+        "oversized_blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "size"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "type": "string" },
+              "size": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "candidate_pairs": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

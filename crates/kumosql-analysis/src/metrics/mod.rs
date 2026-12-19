@@ -17,12 +17,14 @@
 //!
 //! See `docs/metric-consistency.md`.
 
+mod candidates;
 mod definition;
 mod derive;
 mod locate;
 mod predicate;
 mod rational;
 
+pub use candidates::*;
 pub use definition::*;
 
 use kumosql_pipeline::table_profile::DeclaredGrains;

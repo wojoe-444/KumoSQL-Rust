@@ -13,6 +13,7 @@ tag_groups: { reporting: [TAG_A, TAG_B] }
 protected: { schemas: ["reporting_*", "*_published"], names: ["fct_*"] }
 score_weights: { complexity: 1, duplication: 1, depth: 1 }
 known_differences: docs/known_differences.yaml
+metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6 }
 ```
 
 Every key is optional. An empty file is valid.
@@ -48,6 +49,9 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
 | `score_weights` | map of axis to number | (planned) |
 | `known_differences` | path | (planned) |
+| `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
+
+`--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
 
 Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
 them yet. Other commands read their inputs from arguments only.
@@ -71,7 +75,7 @@ When a file was used, every document gets a `config` member right after `kumosql
 ## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled-graph FILE]`
 
 Prints the resolved settings as a `kumosql/config/v1` document (`kumosql schema config`).
-`settings` holds all nine keys; a key nothing set is `null` (or an empty list or map). Values from
+`settings` holds all ten keys; a key nothing set is `null` (or an empty list or map). Values from
 the file are shown as written (relative to the file's folder); values given as flags are shown as
 given.
 
