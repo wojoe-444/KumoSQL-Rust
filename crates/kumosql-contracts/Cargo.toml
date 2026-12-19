@@ -5,11 +5,12 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Standalone warehouse contracts for KumoSQL-Rust: a versioned framework-neutral JSON manifest and Rust builders that load into the shared fact model with evidence, and a bridge that hands only admitted facts to the equivalence prover"
+description = "Standalone warehouse contracts for KumoSQL-Rust: a versioned framework-neutral JSON/YAML manifest and Rust builders that load into the shared fact model with evidence, and a bridge that hands only admitted facts to the equivalence prover"
 
 [dependencies]
 kumosql-facts.workspace = true
 kumosql-prover.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml.workspace = true
 thiserror.workspace = true

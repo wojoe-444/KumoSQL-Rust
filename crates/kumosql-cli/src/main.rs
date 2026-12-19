@@ -53,12 +53,12 @@ struct Cli {
 /// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
-    /// Table schema file or - for stdin. Accepts CREATE TABLE DDL,
-    /// {"table": {"fields": [...]}} with nested records, or
-    /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array or JSON lines). Used by `malloy resolve`
-    /// (record paths), `transforms`, `change-report`, `mcp call` and `facts` (declared
-    /// tables), `serve` and `prove` (column types). Elsewhere it is read and checked but changes
-    /// nothing.
+    /// Table schema file or - for stdin. Accepts CREATE TABLE DDL, nested or wrapped JSON/YAML
+    /// ({"table": {"fields": [...]}} / {"tables": ...} / BigQuery tableReference metadata), or
+    /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array, JSON lines, or {"rows"|"columns": [...]}).
+    /// Used by `malloy resolve` (record paths), `transforms`, `change-report`, `mcp call` and
+    /// `facts` (declared tables), `serve` and `prove` (column types). Elsewhere it is read and
+    /// checked but changes nothing.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -167,7 +167,7 @@ enum Cmd {
     Prove {
         #[command(flatten)]
         pair: Pair,
-        /// Contract manifest or saved facts report to assume under the contractual policy.
+        /// Contract manifest (JSON or YAML) or saved facts report to assume under the contractual policy.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
         /// Local table schema with column names and types.
@@ -210,7 +210,7 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Generate violation SQL and Dataform assertion text from a manifest or facts report.
+    /// Generate violation SQL and Dataform assertion text from a JSON or YAML manifest or facts report.
     Checks {
         #[arg(value_name = "CONTRACTS")]
         contracts: PathBuf,
