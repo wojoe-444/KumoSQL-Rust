@@ -295,6 +295,48 @@ contracts:
     assert_eq!(inline_doc["shortcuts_applied"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn distinct_count_options_match_the_schemas_and_never_claim_equivalence_for_the_sketch() {
+    let request = json!({
+        "request": "kumosql/cube-plan-request/v1",
+        "sketch_precision": 14,
+        "tables": [{"name": "shop.orders", "rows": 100000, "distinct": {"customer_id": 4000, "region": 8}}],
+        "outputs": [{
+            "id": "buyers_by_region", "fact": "shop.orders", "group_by": ["shop.orders.region"],
+            "measures": [
+                {"name": "web_buyers", "agg": "count_distinct", "column": "shop.orders.customer_id",
+                 "filters": [{"column": "shop.orders.channel", "op": "=", "value": "web"}]},
+                {"name": "orders", "agg": "count"}
+            ]
+        }]
+    });
+    assert!(validator(CUBE_PLAN_REQUEST_SCHEMA).is_valid(&request));
+    let api = run(
+        &Request::CubePlanJson {
+            json: request.to_string(),
+            contracts: None,
+            policy: None,
+            cost: Default::default(),
+        },
+        false,
+    );
+    let doc: Value = serde_json::from_str(&api.stdout).unwrap();
+    let schema = validator(Command::CubePlan.json_schema());
+    let errors: Vec<String> = schema.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}\n{doc:#}");
+    let option = &doc["distinct_options"][0];
+    assert_eq!(option["condition_columns"][0], "shop.orders.channel");
+    assert_eq!(option["bridge"]["status"], "available");
+    assert_eq!(option["bridge"]["proof"]["equivalent"], true);
+    assert_eq!(option["sketch"]["precision"], 14);
+    assert_eq!(option["sketch"]["equivalent"], false);
+    assert_eq!(option["sketch"]["admitted"], false);
+    assert!(option["sketch"].get("proof").is_none());
+    let mut bad = request.clone();
+    bad["sketch_precision"] = json!(99);
+    assert!(!validator(CUBE_PLAN_REQUEST_SCHEMA).is_valid(&bad));
+}
+
 fn docs_path(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/examples")
@@ -332,7 +374,9 @@ fn outputs_over_a_model_match_the_api_and_both_schemas() {
         api.stdout.replace("\r\n", "\n")
     );
     let doc: Value = serde_json::from_str(&from_cli).unwrap();
-    assert!(validator(Command::CubePlan.json_schema()).is_valid(&doc));
+    let schema = validator(Command::CubePlan.json_schema());
+    let errors: Vec<String> = schema.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{errors:?}");
     assert!(doc["semantic"]["share_covered"].as_f64().unwrap() < 1.0);
 
     // the spec itself matches its schema, as YAML read to JSON

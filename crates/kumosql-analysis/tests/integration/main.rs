@@ -25,6 +25,7 @@ mod key_check;
 mod known_differences;
 mod malloy_serving;
 mod metric_candidates;
+mod metric_consistency;
 mod metric_diff;
 mod metrics;
 mod model_reuse;

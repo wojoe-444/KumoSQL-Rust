@@ -538,6 +538,18 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_refactor::metric_proof",
             &["dataform-project", "table-schema"],
         ),
+        Command::MetricConsistency => e(
+            "metrics consistency",
+            "metric_consistency",
+            "kumosql_analysis::metrics",
+            &["dataform-project", "table-schema", "tableau-workbook"],
+        ),
+        Command::MetricAcknowledge => e(
+            "metrics acknowledge",
+            "metric_acknowledge",
+            "kumosql_analysis::metrics",
+            &["dataform-project", "table-schema"],
+        ),
         Command::DuplicateDrift => e(
             "duplicate-drift",
             "duplicate_drift",

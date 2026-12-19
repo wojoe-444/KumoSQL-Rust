@@ -19,6 +19,7 @@ use kumosql_cli::{
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
+mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
 
@@ -332,6 +333,9 @@ enum Cmd {
     Local(local_args::Local),
     #[command(flatten)]
     ParityAnalysis(parity_analysis_args::ParityAnalysis),
+    /// Metric consistency: the ranked report of metric clusters and acknowledgements of intended
+    /// differences (`metrics consistency`, `metrics acknowledge`).
+    Metrics(metrics_args::MetricsArgs),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -907,6 +911,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
                 None => return Ok(None),
             }
         }
+        Cmd::Metrics(args) => {
+            let common = args.common_mut();
+            (&mut common.schema, common.pretty, false)
+        }
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format { .. }
@@ -1278,6 +1286,13 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             let (mut request, pretty) = cmd.request()?;
             if let Request::MetricCandidates { config: loaded, .. } = &mut request {
                 *loaded = config.cloned();
+            }
+            (request, pretty)
+        }
+        Cmd::Metrics(args) => {
+            let (mut request, pretty) = args.request()?;
+            if let Request::MetricConsistency { params, .. } = &mut request {
+                params.candidates.config = config.map(|c| c.settings.metrics.clone());
             }
             (request, pretty)
         }

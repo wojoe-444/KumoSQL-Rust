@@ -30,6 +30,11 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
+    baseline_keys, evaluate_gate, AcknowledgementRequest, DivergenceKey, GateReport,
+    MetricConsistencyOptions, MetricConsistencyReport, PairProof, ProofStatus,
+    FAIL_ON_NEW_DIVERGENCE,
+};
+use kumosql_analysis::metrics::{
     cluster_metrics, metric_candidate_inputs, MetricCandidateInput, MetricCandidateOptions,
     MetricCandidates, MetricId, MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
@@ -2890,11 +2895,23 @@ pub fn metric_candidates(
     metric_candidates_with_schema(project_dir, params, load_schema(schema)?.as_ref())
 }
 
-pub(crate) fn metric_candidates_with_schema(
+/// What a run of the metric commands compares: the settings, the loaded project and the metrics
+/// (warehouse columns, and the BI fields of `--assets`).
+struct CandidateSetup {
+    settings: MetricCandidateSettings,
+    options: MetricCandidateOptions,
+    pipeline: Pipeline,
+    inputs: Vec<MetricCandidateInput>,
+    not_metrics: usize,
+    bi: Option<BiMetrics>,
+}
+
+/// Combine flags, the config file and the defaults, load the project and read the workbooks.
+fn candidate_setup(
     project_dir: &Path,
     params: &MetricCandidateParams,
     schema: Option<&SchemaFile>,
-) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+) -> Result<CandidateSetup, CliError> {
     let file = params.config.clone().unwrap_or_default();
     let abbreviations = if params.abbreviations.is_empty() {
         file.abbreviations.clone()
@@ -2954,6 +2971,36 @@ pub(crate) fn metric_candidates_with_schema(
         inputs.extend(bi.candidate_inputs());
         Some(bi)
     };
+    let settings = MetricCandidateSettings {
+        candidate_threshold: pair_threshold,
+        split_threshold,
+        abbreviations,
+        selection: options.selection.clone(),
+        compare_within_model: params.compare_within_model,
+    };
+    Ok(CandidateSetup {
+        settings,
+        options,
+        pipeline,
+        inputs,
+        not_metrics,
+        bi,
+    })
+}
+
+pub(crate) fn metric_candidates_with_schema(
+    project_dir: &Path,
+    params: &MetricCandidateParams,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+    let CandidateSetup {
+        settings,
+        options,
+        pipeline,
+        inputs,
+        not_metrics,
+        bi,
+    } = candidate_setup(project_dir, params, schema)?;
     let mut candidates = cluster_metrics(&inputs, &options);
     candidates.stats.not_metrics = not_metrics;
     let bi = bi.map(|bi| BiSection {
@@ -2965,13 +3012,7 @@ pub(crate) fn metric_candidates_with_schema(
     Ok(Envelope::new(
         Command::MetricCandidates,
         MetricCandidatesOutput {
-            settings: MetricCandidateSettings {
-                candidate_threshold: pair_threshold,
-                split_threshold,
-                abbreviations,
-                selection: options.selection.clone(),
-                compare_within_model: params.compare_within_model,
-            },
+            settings,
             candidates,
             bi,
             unread: read_gaps(&pipeline),
@@ -3070,6 +3111,417 @@ pub(crate) fn metric_proof_with_schema(
         Command::MetricProof,
         MetricProofOutput {
             proof,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================== metric consistency
+
+/// What `metrics consistency` was asked, before the config file is applied.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MetricConsistencyParams {
+    /// Selection, thresholds, abbreviations, assets and the `metrics` section of the config file,
+    /// as for `metric-candidates`.
+    pub candidates: MetricCandidateParams,
+    /// Show only the first N clusters of the ranking.
+    pub top: Option<usize>,
+    /// Show only clusters whose rank score is at least this.
+    pub min_score: Option<f64>,
+    /// Try to prove each pair that differs by definition (`metric-proof`).
+    pub prove: bool,
+    /// An acknowledgement older than this many days is stale (beats the config file).
+    pub max_age_days: Option<u32>,
+    /// The date acknowledgements are aged at (`YYYY-MM-DD`; default today).
+    pub as_of: Option<String>,
+    /// A previous `kumosql/metric-consistency/v1` document: what is new is compared with it.
+    pub baseline: Option<PathBuf>,
+    /// Gates that fail the run: `new-metric-divergence`.
+    pub fail_on: Vec<String>,
+    /// The folder of the saved crosswalk (default: the KumoSQL data folder).
+    pub data_dir: Option<PathBuf>,
+}
+
+// The thresholds are finite (the CLI parser and `validate` reject NaN), so equality is total.
+impl Eq for MetricConsistencyParams {}
+
+/// How a `metrics consistency` run prints.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ConsistencyFormat {
+    /// The `kumosql/metric-consistency/v1` document.
+    #[default]
+    Json,
+    /// A pull request comment.
+    Markdown,
+    /// SARIF 2.1.0.
+    Sarif,
+}
+
+/// How the rank score is made, stated once per document.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RankingSettings {
+    pub formula: &'static str,
+    pub reach: &'static str,
+    pub severity: &'static str,
+    pub confidence: &'static str,
+}
+
+const RANKING: RankingSettings = RankingSettings {
+    formula: "reach x severity x confidence, to four decimals",
+    reach: "1 + the distinct models that read any member + the distinct consumers outside the project (BI sheets, dashboards, workbooks) of any member",
+    severity: "the worst open difference of the cluster: high 3, medium 2, low 1, nothing open 0 (acknowledged and proven-equal differences are not open)",
+    confidence: "the candidate score of the cluster (the mean score of its pairs, 0 to 1)",
+};
+
+/// The settings a run used.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricConsistencySettings {
+    #[serde(flatten)]
+    pub candidates: MetricCandidateSettings,
+    pub ranking: RankingSettings,
+    pub top: Option<usize>,
+    pub min_score: f64,
+    /// The date acknowledgements were aged at.
+    pub as_of: String,
+    pub max_age_days: Option<u32>,
+    pub prove: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricConsistencyOutput {
+    pub settings: MetricConsistencySettings,
+    #[serde(flatten)]
+    pub report: MetricConsistencyReport,
+    /// Present with `--baseline`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<GateReport>,
+    /// The workbook files of `--assets`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assets: Option<Vec<BiAssetSummary>>,
+    /// Calculated fields that could not be read completely (never dropped silently).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unparsed: Option<Vec<UnparsedField>>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// The consistency report of a Dataform project: clusters ranked by consumer reach, difference
+/// severity and candidate confidence, with a suggested canonical member and the diff of every
+/// other member against it. Reads the saved crosswalk (the KumoSQL data folder, or `data_dir`);
+/// writes nothing.
+pub fn metric_consistency(
+    project_dir: &Path,
+    params: &MetricConsistencyParams,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricConsistencyOutput>, CliError> {
+    metric_consistency_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+}
+
+fn validate_fail_on(params: &MetricConsistencyParams) -> Result<bool, CliError> {
+    for name in &params.fail_on {
+        if name != FAIL_ON_NEW_DIVERGENCE {
+            return Err(bad_args(format!(
+                "--fail-on takes {FAIL_ON_NEW_DIVERGENCE}, not {}",
+                name.chars().take(40).collect::<String>()
+            )));
+        }
+    }
+    let wanted = !params.fail_on.is_empty();
+    if wanted && params.baseline.is_none() {
+        return Err(bad_args(format!(
+            "--fail-on {FAIL_ON_NEW_DIVERGENCE} needs --baseline FILE: a previous metric-consistency JSON document"
+        )));
+    }
+    Ok(wanted)
+}
+
+fn read_baseline(path: &Path) -> Result<std::collections::BTreeSet<DivergenceKey>, CliError> {
+    let text = read_utf8_file(path, "baseline file")?;
+    let document: Value = serde_json::from_str(&text)
+        .map_err(|_| bad_input("the baseline file is not a JSON document"))?;
+    baseline_keys(&document).map_err(bad_input)
+}
+
+/// A pair of warehouse columns through the metric prover; a BI field has no warehouse query.
+fn prove_pair(
+    pipeline: &Pipeline,
+    options: &kumosql_refactor::metric_proof::MetricProofOptions,
+    a: &MetricId,
+    b: &MetricId,
+) -> PairProof {
+    use kumosql_refactor::metric_proof::{prove_metric_pair, MetricVerdict};
+    let (
+        MetricId::Column {
+            model: left_model,
+            column: left_column,
+        },
+        MetricId::Column {
+            model: right_model,
+            column: right_column,
+        },
+    ) = (a, b)
+    else {
+        let reason = kumosql_prover::VerdictReason::new(
+            kumosql_prover::UnknownReasonCode::InvalidRequest,
+            "metric consistency",
+            kumosql_prover::Resolution {
+                kind: kumosql_prover::ResolutionKind::ReviseInput,
+                detail: "a BI field has no warehouse query to prove: compare it with the model it reads by hand".into(),
+                rule_family: None,
+            },
+        );
+        return PairProof {
+            status: ProofStatus::Unknown,
+            detail: "a BI field has no warehouse query to prove".into(),
+            reason: Some(reason),
+        };
+    };
+    let proof = prove_metric_pair(
+        pipeline,
+        &ColumnRef {
+            model: left_model.clone(),
+            column: left_column.clone(),
+        },
+        &ColumnRef {
+            model: right_model.clone(),
+            column: right_column.clone(),
+        },
+        options,
+    );
+    match proof.verdict {
+        MetricVerdict::Equivalent { .. } => PairProof {
+            status: ProofStatus::Equivalent,
+            detail: "proven equal under the facts `metric-proof` lists".into(),
+            reason: None,
+        },
+        MetricVerdict::Different { summary } => PairProof {
+            status: ProofStatus::Different,
+            detail: summary,
+            reason: None,
+        },
+        MetricVerdict::Unknown { reason, detail, .. } => PairProof {
+            status: ProofStatus::Unknown,
+            detail,
+            reason: Some(reason),
+        },
+    }
+}
+
+pub(crate) fn metric_consistency_with_schema(
+    project_dir: &Path,
+    params: &MetricConsistencyParams,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricConsistencyOutput>, CliError> {
+    let enforced = validate_fail_on(params)?;
+    let file = params.candidates.config.clone().unwrap_or_default();
+    let min_score = params.min_score.unwrap_or(0.0);
+    let max_age_days = params.max_age_days.or(file.acknowledgement_max_age_days);
+    let as_of = params
+        .as_of
+        .clone()
+        .unwrap_or_else(kumosql_analysis::metrics::todays_date);
+    let baseline = params.baseline.as_deref().map(read_baseline).transpose()?;
+    let CandidateSetup {
+        settings,
+        options: candidate_options,
+        pipeline,
+        inputs,
+        not_metrics,
+        bi,
+    } = candidate_setup(project_dir, &params.candidates, schema)?;
+    let dir = params
+        .data_dir
+        .clone()
+        .unwrap_or_else(kumosql_analysis::metrics::default_crosswalk_dir);
+    let proof_options = kumosql_refactor::metric_proof::MetricProofOptions {
+        definition: candidate_options.definitions.clone(),
+        timeout: Some(Duration::from_secs(30)),
+        ..Default::default()
+    };
+    let prover = |a: &MetricId, b: &MetricId| prove_pair(&pipeline, &proof_options, a, b);
+    let options = MetricConsistencyOptions {
+        candidates: candidate_options,
+        inputs: Some((inputs, not_metrics)),
+        acknowledgements: kumosql_analysis::equivalences::load_all(&dir),
+        as_of: Some(as_of.clone()),
+        max_age_days,
+        top: params.top,
+        min_score,
+        prove: params.prove.then_some(&prover),
+    };
+    options.validate().map_err(bad_args)?;
+    let report = kumosql_analysis::metrics::metric_consistency(&pipeline, &options);
+    let gate = baseline.map(|keys| {
+        let mut gate = evaluate_gate(&report, &keys);
+        gate.enforced = enforced;
+        gate
+    });
+    let (assets, unparsed) = match bi {
+        Some(bi) => (Some(bi.assets), Some(bi.unparsed)),
+        None => (None, None),
+    };
+    Ok(Envelope::new(
+        Command::MetricConsistency,
+        MetricConsistencyOutput {
+            settings: MetricConsistencySettings {
+                candidates: settings,
+                ranking: RANKING,
+                top: params.top,
+                min_score,
+                as_of,
+                max_age_days,
+                prove: params.prove,
+            },
+            report,
+            gate,
+            assets,
+            unparsed,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+/// A link for the Markdown report: an `http://` or `https://` URL.
+pub(crate) fn check_json_link(link: &str) -> Result<(), CliError> {
+    let shaped = (link.starts_with("https://") || link.starts_with("http://"))
+        && link.len() <= 2000
+        && !link.chars().any(char::is_control);
+    if shaped {
+        Ok(())
+    } else {
+        Err(bad_args("--json-link must be an http:// or https:// URL"))
+    }
+}
+
+/// The printed form of a consistency run: the JSON document, the Markdown comment or SARIF. A
+/// tripped, enforced gate sets the exit status [`crate::EXIT_GATE`] and writes one line to stderr
+/// whatever the format.
+pub(crate) fn consistency_output(
+    document: &Envelope<MetricConsistencyOutput>,
+    format: ConsistencyFormat,
+    json_link: Option<&str>,
+    pretty: bool,
+) -> crate::Output {
+    let out = &document.report;
+    let mut output = match format {
+        ConsistencyFormat::Json => crate::Output {
+            stdout: crate::render(document, pretty),
+            stderr: None,
+            exit_code: crate::EXIT_OK,
+        },
+        ConsistencyFormat::Markdown => crate::Output {
+            stdout: kumosql_analysis::metrics::render_consistency_markdown(
+                &out.report,
+                out.gate.as_ref(),
+                &kumosql_analysis::metrics::MarkdownOptions {
+                    json_link: json_link.map(str::to_string),
+                    ..Default::default()
+                },
+            ),
+            stderr: None,
+            exit_code: crate::EXIT_OK,
+        },
+        ConsistencyFormat::Sarif => crate::Output {
+            stdout: crate::render(
+                &kumosql_analysis::metrics::render_consistency_sarif(&out.report, crate::VERSION),
+                pretty,
+            ),
+            stderr: None,
+            exit_code: crate::EXIT_OK,
+        },
+    };
+    if let Some(gate) = out.gate.as_ref().filter(|g| g.enforced && g.tripped) {
+        output.exit_code = crate::EXIT_GATE;
+        output.stderr = Some(format!(
+            "kumosql: gate {FAIL_ON_NEW_DIVERGENCE} failed: {} new metric divergence(s) not in the baseline",
+            gate.new_divergences.len()
+        ));
+    }
+    output
+}
+
+// ================================================================== metric acknowledge
+
+/// What `metrics acknowledge` was asked.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MetricAcknowledgeParams {
+    /// `model.column` of each side.
+    pub left: String,
+    pub right: String,
+    /// The known-difference rule that explains the difference (up to 120 characters).
+    pub explanation: String,
+    pub evidence: Option<String>,
+    /// Replace an existing acknowledgement of exactly this pair.
+    pub renew: bool,
+    /// The date written as `verified_at` (`YYYY-MM-DD`; default today).
+    pub as_of: Option<String>,
+    /// The folder of the saved crosswalk (default: the KumoSQL data folder).
+    pub data_dir: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricAcknowledgeOutput {
+    /// The crosswalk entry as saved (`status` `differs`).
+    pub recorded: Value,
+    /// An earlier entry for the same pair was replaced (`--renew`).
+    pub replaced: bool,
+    /// The file the entry is in, inside the crosswalk folder.
+    pub file: &'static str,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Record an intended difference between two output columns as a crosswalk `differs` entry, with
+/// today's date as `verified_at`. This writes `crosswalk.json` in the crosswalk folder (a file the
+/// KumoSQL commands and apps share); it is refused for the user's real data folder unless the
+/// process is a KumoSQL command. Both columns must exist in the project.
+pub fn metric_acknowledge(
+    project_dir: &Path,
+    params: &MetricAcknowledgeParams,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricAcknowledgeOutput>, CliError> {
+    metric_acknowledge_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn metric_acknowledge_with_schema(
+    project_dir: &Path,
+    params: &MetricAcknowledgeParams,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricAcknowledgeOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let (left_key, left_column) = metric_column(&pipeline, "LEFT", &params.left)?;
+    let (right_key, right_column) = metric_column(&pipeline, "RIGHT", &params.right)?;
+    if left_key.eq_ignore_ascii_case(&right_key) {
+        return Err(bad_args(
+            "the two columns are in one model: acknowledge a difference between two models",
+        ));
+    }
+    let verified_at = params
+        .as_of
+        .clone()
+        .unwrap_or_else(kumosql_analysis::metrics::todays_date);
+    let dir = params
+        .data_dir
+        .clone()
+        .unwrap_or_else(kumosql_analysis::metrics::default_crosswalk_dir);
+    let record = kumosql_analysis::metrics::acknowledge_difference(
+        &dir,
+        &AcknowledgementRequest {
+            left: left_key,
+            right: right_key,
+            left_column,
+            right_column,
+            explanation: params.explanation.clone(),
+            evidence: params.evidence.clone(),
+            verified_at,
+            renew: params.renew,
+        },
+    )
+    .map_err(|e| bad_args(e.0))?;
+    Ok(Envelope::new(
+        Command::MetricAcknowledge,
+        MetricAcknowledgeOutput {
+            recorded: record.entry,
+            replaced: record.replaced,
+            file: record.file,
             unread: read_gaps(&pipeline),
         },
     ))

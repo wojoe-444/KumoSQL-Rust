@@ -6,6 +6,7 @@ mod contracts;
 mod dataform_logs_bench;
 mod duckdb;
 mod merge_key_proofs;
+mod metric_consistency;
 mod parsecheck_sqlx;
 mod protocol;
 mod site_data;
