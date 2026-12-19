@@ -17,6 +17,7 @@ use kumosql_api::{CliError, Command, ErrorKind, Output, Request, SqlInput};
 use pyo3::prelude::*;
 
 mod local;
+mod parity_core;
 
 /// Run `request` exactly as the binary does (compact output) and return `(exit_status, stdout)`.
 ///
@@ -339,16 +340,72 @@ fn business_checks(py: Python<'_>, request: PathBuf) -> (i32, String) {
     run(py, Request::BusinessChecks { request }, None)
 }
 
+fn parse_contract_policy(
+    policy: Option<String>,
+) -> Result<Option<kumosql_api::ContractPolicy>, Output> {
+    match policy.as_deref() {
+        None => Ok(None),
+        Some(s) => s
+            .parse::<kumosql_api::ContractPolicy>()
+            .map(Some)
+            .map_err(|()| {
+                Output::error(
+                &CliError::new(
+                    ErrorKind::BadArguments,
+                    "unknown policy; expected one of strict, analysis, contractual, exploratory",
+                ),
+                false,
+            )
+            }),
+    }
+}
+
 /// `kumosql cube-plan <request>`: `(exit_status, json_text)`.
 #[pyfunction]
-fn cube_plan(py: Python<'_>, request: PathBuf) -> (i32, String) {
-    run(py, Request::CubePlan { request }, None)
+#[pyo3(signature = (request, contracts=None, policy=None))]
+fn cube_plan(
+    py: Python<'_>,
+    request: PathBuf,
+    contracts: Option<PathBuf>,
+    policy: Option<String>,
+) -> (i32, String) {
+    let policy = match parse_contract_policy(policy) {
+        Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    run(
+        py,
+        Request::CubePlan {
+            request,
+            contracts,
+            policy,
+        },
+        None,
+    )
 }
 
 /// `kumosql cube-plan -` with the request as JSON text: `(exit_status, json_text)`.
 #[pyfunction]
-fn cube_plan_json(py: Python<'_>, json: String) -> (i32, String) {
-    run(py, Request::CubePlanJson { json }, None)
+#[pyo3(signature = (json, contracts=None, policy=None))]
+fn cube_plan_json(
+    py: Python<'_>,
+    json: String,
+    contracts: Option<PathBuf>,
+    policy: Option<String>,
+) -> (i32, String) {
+    let policy = match parse_contract_policy(policy) {
+        Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    run(
+        py,
+        Request::CubePlanJson {
+            json,
+            contracts,
+            policy,
+        },
+        None,
+    )
 }
 
 /// `kumosql business-checks -` with the request as JSON text: `(exit_status, json_text)`.
@@ -502,6 +559,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_SCHEMA_BYTES", kumosql_api::MAX_SCHEMA_BYTES)?;
     local::register(m)?;
     malloy_text::register(m)?;
+    parity_core::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
     m.add_function(wrap_pyfunction!(compiled_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;

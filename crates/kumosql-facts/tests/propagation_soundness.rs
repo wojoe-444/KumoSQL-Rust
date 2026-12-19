@@ -369,6 +369,19 @@ struct Stats {
     dropped: BTreeMap<String, usize>,
 }
 
+impl Stats {
+    fn merge(&mut self, other: Stats) {
+        self.trials += other.trials;
+        self.derived_checked += other.derived_checked;
+        for (k, v) in other.by_rule {
+            *self.by_rule.entry(k).or_default() += v;
+        }
+        for (k, v) in other.dropped {
+            *self.dropped.entry(k).or_default() += v;
+        }
+    }
+}
+
 struct Chain {
     steps: Vec<Step>,
     instance: Instance,
@@ -619,24 +632,39 @@ fn base_instance(rng: &mut Rng) -> (Instance, Vec<String>) {
 
 const TRIALS: usize = 300;
 
+struct ChainCase {
+    inst: Instance,
+    chain: Chain,
+    produced: BTreeSet<String>,
+}
+
+fn gen_chain_case(rng: &mut Rng) -> ChainCase {
+    let (inst, r_cols) = base_instance(rng);
+    let rows = inst.rows(&Relation::new("r")).unwrap().to_vec();
+    let len = 1 + rng.below(3);
+    let (chain, _) = gen_chain(rng, "r", r_cols, rows, len, "h", false, inst.clone());
+    let produced: BTreeSet<String> = (0..len).map(|i| format!("h{i}")).collect();
+    ChainCase {
+        inst,
+        chain,
+        produced,
+    }
+}
+
 fn run_chains(propagator: &Propagator, seed: u64, stats: &mut Stats) -> Vec<String> {
     let mut rng = Rng(seed);
     let mut problems = Vec::new();
     let facts = universe("r", &["a", "b", "c"], Some(("s", &["x", "y"])));
     for _ in 0..TRIALS {
-        let (inst, r_cols) = base_instance(&mut rng);
-        let rows = inst.rows(&Relation::new("r")).unwrap().to_vec();
-        let len = 1 + rng.below(3);
-        let (chain, _) = gen_chain(&mut rng, "r", r_cols, rows, len, "h", false, inst.clone());
-        let given = holding(&facts, &inst);
-        let produced: BTreeSet<String> = (0..len).map(|i| format!("h{i}")).collect();
+        let case = gen_chain_case(&mut rng);
+        let given = holding(&facts, &case.inst);
         stats.trials += 1;
         problems.extend(check_plan(
             propagator,
-            &chain.steps,
+            &case.chain.steps,
             &given,
-            &chain.instance,
-            &produced,
+            &case.chain.instance,
+            &case.produced,
             stats,
         ));
         if !problems.is_empty() {
@@ -646,6 +674,166 @@ fn run_chains(propagator: &Propagator, seed: u64, stats: &mut Stats) -> Vec<Stri
     problems
 }
 
+fn run_chains_parallel(seed: u64, stats: &mut Stats) -> Vec<String> {
+    let mut rng = Rng(seed);
+    let facts = universe("r", &["a", "b", "c"], Some(("s", &["x", "y"])));
+    let cases: Vec<ChainCase> = (0..TRIALS).map(|_| gen_chain_case(&mut rng)).collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(cases.len().max(1));
+    let chunk_size = cases.len().div_ceil(workers).max(1);
+    let results: Vec<(Vec<String>, Stats)> = std::thread::scope(|s| {
+        let facts_ref = &facts;
+        let handles: Vec<_> = cases
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    let propagator = Propagator::new();
+                    let mut local_stats = Stats::default();
+                    let mut local_problems = Vec::new();
+                    for case in chunk {
+                        let given = holding(facts_ref, &case.inst);
+                        local_stats.trials += 1;
+                        local_problems.extend(check_plan(
+                            &propagator,
+                            &case.chain.steps,
+                            &given,
+                            &case.chain.instance,
+                            &case.produced,
+                            &mut local_stats,
+                        ));
+                        if !local_problems.is_empty() {
+                            break;
+                        }
+                    }
+                    (local_problems, local_stats)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut problems = Vec::new();
+    for (p, st) in results {
+        stats.merge(st);
+        problems.extend(p);
+    }
+    problems
+}
+
+struct UnionCase {
+    inst: Instance,
+    steps: Vec<Step>,
+    instance: Instance,
+    produced: BTreeSet<String>,
+}
+
+fn gen_union_case(rng: &mut Rng) -> UnionCase {
+    let (inst, r_cols) = base_instance(rng);
+    let mut t_rows = gen_rows(rng, &r_cols, 5, None);
+    let mut r_rows = inst.rows(&Relation::new("r")).unwrap().to_vec();
+    if rng.chance(40) {
+        // Partitioned: r keeps `a <= 1`, t keeps `a >= 2`, so a key on `a` can be disjoint.
+        r_rows = exec_filter(&r_rows, &Predicate::le(col("a"), lit(1)));
+        t_rows = exec_filter(&t_rows, &Predicate::ge(col("a"), lit(2)));
+    } else if rng.chance(50) {
+        // Partitioned on `a` with NULL keys kept on both sides: disjoint under SQL matching
+        // only, and no row condition tells the branches apart.
+        let keep = |p: Predicate| Predicate::any([p, Predicate::is_null(col("a"))]);
+        r_rows = exec_filter(&r_rows, &keep(Predicate::le(col("a"), lit(1))));
+        t_rows = exec_filter(&t_rows, &keep(Predicate::ge(col("a"), lit(2))));
+        // One NULL key on each side, so a null-safe key of each branch still holds while
+        // `UNION ALL` has two NULL keys.
+        for rows in [&mut r_rows, &mut t_rows] {
+            if let Some(first) = rows.first_mut() {
+                first.insert(Column::new("a"), Value::Null);
+            }
+        }
+    }
+    let inst = inst
+        .with_rows("r", r_rows.clone())
+        .with_rows("t", t_rows.clone());
+    // Each branch: 0-1 arity-preserving filters, then a projection to two columns.
+    let mut steps = Vec::new();
+    let mut instance = inst.clone();
+    let mut branch_rels = Vec::new();
+    for (tag, start, rows) in [("p", "r", r_rows), ("q", "t", t_rows)] {
+        let nfilters = rng.below(2);
+        let (chain, cols) = gen_chain(
+            rng,
+            start,
+            r_cols.clone(),
+            rows,
+            nfilters,
+            tag,
+            true,
+            instance.clone(),
+        );
+        instance = chain.instance.clone();
+        steps.extend(chain.steps.clone());
+        // project to two columns, possibly the same column twice
+        let rows_now = instance
+            .rows(&Relation::new(chain.last.clone()))
+            .unwrap()
+            .to_vec();
+        let c0 = rng.pick(&cols).clone();
+        let c1 = rng.pick(&cols).clone();
+        let rel = format!("{tag}_branch");
+        let map = vec![
+            (format!("{rel}_0"), ProjectSource::Column(c0.clone())),
+            (format!("{rel}_1"), ProjectSource::Column(c1.clone())),
+        ];
+        let mut proj = ProjectStep::new(chain.last.clone(), rel.clone());
+        proj = proj
+            .column(format!("{rel}_0"), c0)
+            .column(format!("{rel}_1"), c1);
+        steps.push(Step::from(proj));
+        instance = instance.with_rows(rel.clone(), exec_project(&rows_now, &map));
+        branch_rels.push(rel);
+    }
+    let swap = rng.chance(30);
+    let distinct = rng.chance(20);
+    let mut u = UnionStep::new("u", ["k", "v"]);
+    let mut union_rows: Rows = Vec::new();
+    for (i, rel) in branch_rels.iter().enumerate() {
+        let (first, second) = if swap && i == 1 { (1, 0) } else { (0, 1) };
+        u = u.branch(
+            rel.clone(),
+            [format!("{rel}_{first}"), format!("{rel}_{second}")],
+        );
+        for r in instance.rows(&Relation::new(rel.clone())).unwrap() {
+            let mut row = Row::new();
+            row.insert(
+                Column::new("k"),
+                r[&Column::new(format!("{rel}_{first}"))].clone(),
+            );
+            row.insert(
+                Column::new("v"),
+                r[&Column::new(format!("{rel}_{second}"))].clone(),
+            );
+            union_rows.push(row);
+        }
+    }
+    if distinct {
+        u = u.distinct();
+        union_rows = exec_dedup(&union_rows);
+    }
+    steps.push(Step::from(u));
+    instance = instance.with_rows("u", union_rows);
+
+    let mut produced: BTreeSet<String> = steps
+        .iter()
+        .map(|s| s.output().as_str().to_owned())
+        .collect();
+    produced.insert("u".to_owned());
+    UnionCase {
+        inst,
+        steps,
+        instance,
+        produced,
+    }
+}
+
 fn run_unions(propagator: &Propagator, seed: u64, stats: &mut Stats) -> Vec<String> {
     let mut rng = Rng(seed);
     let mut problems = Vec::new();
@@ -653,107 +841,16 @@ fn run_unions(propagator: &Propagator, seed: u64, stats: &mut Stats) -> Vec<Stri
     facts.extend(universe("t", &["a", "b", "c"], Some(("s", &["x", "y"]))));
     facts.extend(disjoint_universe());
     for _ in 0..TRIALS {
-        let (inst, r_cols) = base_instance(&mut rng);
-        let mut t_rows = gen_rows(&mut rng, &r_cols, 5, None);
-        let mut r_rows = inst.rows(&Relation::new("r")).unwrap().to_vec();
-        if rng.chance(40) {
-            // Partitioned: r keeps `a <= 1`, t keeps `a >= 2`, so a key on `a` can be disjoint.
-            r_rows = exec_filter(&r_rows, &Predicate::le(col("a"), lit(1)));
-            t_rows = exec_filter(&t_rows, &Predicate::ge(col("a"), lit(2)));
-        } else if rng.chance(50) {
-            // Partitioned on `a` with NULL keys kept on both sides: disjoint under SQL matching
-            // only, and no row condition tells the branches apart.
-            let keep = |p: Predicate| Predicate::any([p, Predicate::is_null(col("a"))]);
-            r_rows = exec_filter(&r_rows, &keep(Predicate::le(col("a"), lit(1))));
-            t_rows = exec_filter(&t_rows, &keep(Predicate::ge(col("a"), lit(2))));
-            // One NULL key on each side, so a null-safe key of each branch still holds while
-            // `UNION ALL` has two NULL keys.
-            for rows in [&mut r_rows, &mut t_rows] {
-                if let Some(first) = rows.first_mut() {
-                    first.insert(Column::new("a"), Value::Null);
-                }
-            }
-        }
-        let inst = inst
-            .with_rows("r", r_rows.clone())
-            .with_rows("t", t_rows.clone());
-        // Each branch: 0-1 arity-preserving filters, then a projection to two columns.
-        let mut steps = Vec::new();
-        let mut instance = inst.clone();
-        let mut branch_rels = Vec::new();
-        for (tag, start, rows) in [("p", "r", r_rows), ("q", "t", t_rows)] {
-            let nfilters = rng.below(2);
-            let (chain, cols) = gen_chain(
-                &mut rng,
-                start,
-                r_cols.clone(),
-                rows,
-                nfilters,
-                tag,
-                true,
-                instance.clone(),
-            );
-            instance = chain.instance.clone();
-            steps.extend(chain.steps.clone());
-            // project to two columns, possibly the same column twice
-            let rows_now = instance
-                .rows(&Relation::new(chain.last.clone()))
-                .unwrap()
-                .to_vec();
-            let c0 = rng.pick(&cols).clone();
-            let c1 = rng.pick(&cols).clone();
-            let rel = format!("{tag}_branch");
-            let map = vec![
-                (format!("{rel}_0"), ProjectSource::Column(c0.clone())),
-                (format!("{rel}_1"), ProjectSource::Column(c1.clone())),
-            ];
-            let mut proj = ProjectStep::new(chain.last.clone(), rel.clone());
-            proj = proj
-                .column(format!("{rel}_0"), c0)
-                .column(format!("{rel}_1"), c1);
-            steps.push(Step::from(proj));
-            instance = instance.with_rows(rel.clone(), exec_project(&rows_now, &map));
-            branch_rels.push(rel);
-        }
-        let swap = rng.chance(30);
-        let distinct = rng.chance(20);
-        let mut u = UnionStep::new("u", ["k", "v"]);
-        let mut union_rows: Rows = Vec::new();
-        for (i, rel) in branch_rels.iter().enumerate() {
-            let (first, second) = if swap && i == 1 { (1, 0) } else { (0, 1) };
-            u = u.branch(
-                rel.clone(),
-                [format!("{rel}_{first}"), format!("{rel}_{second}")],
-            );
-            for r in instance.rows(&Relation::new(rel.clone())).unwrap() {
-                let mut row = Row::new();
-                row.insert(
-                    Column::new("k"),
-                    r[&Column::new(format!("{rel}_{first}"))].clone(),
-                );
-                row.insert(
-                    Column::new("v"),
-                    r[&Column::new(format!("{rel}_{second}"))].clone(),
-                );
-                union_rows.push(row);
-            }
-        }
-        if distinct {
-            u = u.distinct();
-            union_rows = exec_dedup(&union_rows);
-        }
-        steps.push(Step::from(u));
-        instance = instance.with_rows("u", union_rows);
-
-        let given = holding(&facts, &inst);
-        let mut produced: BTreeSet<String> = steps
-            .iter()
-            .map(|s| s.output().as_str().to_owned())
-            .collect();
-        produced.insert("u".to_owned());
+        let case = gen_union_case(&mut rng);
+        let given = holding(&facts, &case.inst);
         stats.trials += 1;
         problems.extend(check_plan(
-            propagator, &steps, &given, &instance, &produced, stats,
+            propagator,
+            &case.steps,
+            &given,
+            &case.instance,
+            &case.produced,
+            stats,
         ));
         if !problems.is_empty() {
             break;
@@ -762,10 +859,59 @@ fn run_unions(propagator: &Propagator, seed: u64, stats: &mut Stats) -> Vec<Stri
     problems
 }
 
+fn run_unions_parallel(seed: u64, stats: &mut Stats) -> Vec<String> {
+    let mut rng = Rng(seed);
+    let mut facts = universe("r", &["a", "b", "c"], Some(("s", &["x", "y"])));
+    facts.extend(universe("t", &["a", "b", "c"], Some(("s", &["x", "y"]))));
+    facts.extend(disjoint_universe());
+    let cases: Vec<UnionCase> = (0..TRIALS).map(|_| gen_union_case(&mut rng)).collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(cases.len().max(1));
+    let chunk_size = cases.len().div_ceil(workers).max(1);
+    let results: Vec<(Vec<String>, Stats)> = std::thread::scope(|s| {
+        let facts_ref = &facts;
+        let handles: Vec<_> = cases
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    let propagator = Propagator::new();
+                    let mut local_stats = Stats::default();
+                    let mut local_problems = Vec::new();
+                    for case in chunk {
+                        let given = holding(facts_ref, &case.inst);
+                        local_stats.trials += 1;
+                        local_problems.extend(check_plan(
+                            &propagator,
+                            &case.steps,
+                            &given,
+                            &case.instance,
+                            &case.produced,
+                            &mut local_stats,
+                        ));
+                        if !local_problems.is_empty() {
+                            break;
+                        }
+                    }
+                    (local_problems, local_stats)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut problems = Vec::new();
+    for (p, st) in results {
+        stats.merge(st);
+        problems.extend(p);
+    }
+    problems
+}
+
 #[test]
 fn every_derived_fact_holds_on_executed_single_input_chains() {
     let mut stats = Stats::default();
-    let problems = run_chains(&Propagator::new(), 0x9E37_79B9_7F4A_7C15, &mut stats);
+    let problems = run_chains_parallel(0x9E37_79B9_7F4A_7C15, &mut stats);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     // The test must not pass vacuously.
     assert!(
@@ -811,7 +957,7 @@ fn every_derived_fact_holds_on_executed_single_input_chains() {
 #[test]
 fn every_derived_fact_holds_on_executed_unions() {
     let mut stats = Stats::default();
-    let problems = run_unions(&Propagator::new(), 0xD1B5_4A32_D192_ED03, &mut stats);
+    let problems = run_unions_parallel(0xD1B5_4A32_D192_ED03, &mut stats);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(
         stats.derived_checked > 3_000,

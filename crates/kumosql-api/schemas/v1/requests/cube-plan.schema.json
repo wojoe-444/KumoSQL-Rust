@@ -12,10 +12,42 @@
     "outputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/cube"}},
     "pinned": {"type": "array", "items": {"$ref": "#/$defs/cube"}},
     "existing": {"type": "array", "items": {"$ref": "#/$defs/cube"}},
-    "cost": {"$ref": "#/$defs/cost"}
+    "cost": {"$ref": "#/$defs/cost"},
+    "shortcuts": {"type": "array", "items": {"$ref": "#/$defs/join_shortcut"}}
   },
   "$defs": {
     "count": {"type": "number", "minimum": 0},
+    "join_shortcut": {
+      "type": "object",
+      "required": ["fact_id", "source_table", "dim_table", "on", "column_map"],
+      "additionalProperties": false,
+      "properties": {
+        "contract_id": {"type": ["string", "null"]},
+        "fact_id": {"type": "string", "minLength": 1},
+        "source_table": {"type": "string", "minLength": 1},
+        "dim_table": {"type": "string", "minLength": 1},
+        "on": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["fact", "dim"],
+            "additionalProperties": false,
+            "properties": {"fact": {"type": "string"}, "dim": {"type": "string"}}
+          }
+        },
+        "column_map": {"type": "object", "additionalProperties": {"type": "string"}},
+        "key_matching": {"enum": ["sql", "null_safe"]},
+        "scoped": {"type": "boolean"},
+        "unique_fact_id": {"type": ["string", "null"]},
+        "unique_null_safe": {"type": ["boolean", "null"]},
+        "inclusion_fact_id": {"type": ["string", "null"]},
+        "inclusion_null_safe": {"type": ["boolean", "null"]},
+        "not_null_fact_ids": {"type": "object", "additionalProperties": {"type": "string"}},
+        "authorized": {"type": "boolean"},
+        "assumptions": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "table": {
       "type": "object",
       "required": ["name"],

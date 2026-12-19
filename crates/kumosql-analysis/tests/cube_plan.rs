@@ -2,7 +2,8 @@
 //! sharing against the naive plan, and generated workloads whose every derivation is re-proven.
 
 use kumosql_analysis::cube_plan::{
-    check_rollup, plan_cubes, CubePlan, CubePlanRequest, CubeSpec, TableDecl, CUBE_PLAN_REQUEST,
+    check_rollup, plan_cubes, plan_cubes_with_shortcuts, CubePlan, CubePlanRequest, CubeSpec,
+    JoinKey, JoinShortcut, ShortcutKeyMatching, TableDecl, CUBE_PLAN_REQUEST,
 };
 use serde_json::{json, Value};
 
@@ -48,6 +49,7 @@ fn request(
         pinned,
         existing,
         cost: Default::default(),
+        shortcuts: Vec::new(),
     }
 }
 
@@ -543,4 +545,331 @@ fn cost_overrides_change_the_plan() {
     assert!(plan.intermediates.is_empty());
     assert!(plan.planned_cost <= plan.naive_cost);
     assert_derivations_valid(&req, &plan);
+}
+
+// -------------------------------------------------------------------------------- join shortcuts
+
+fn orders_locations_request(
+    join_kind: &str,
+    every_row_matches: bool,
+    with_dim_key: bool,
+) -> CubePlanRequest {
+    let mut loc = json!({"name": "locations", "rows": 500, "distinct": {"region": 5, "subregion": 25, "city": 100}});
+    if with_dim_key {
+        loc["key"] = json!(["location_id"]);
+    }
+    serde_json::from_value(json!({
+        "request": CUBE_PLAN_REQUEST,
+        "tables": [
+            {"name": "orders", "rows": 1000000, "distinct": {"location_id": 500}},
+            loc
+        ],
+        "outputs": [
+            {
+                "id": "by_subregion",
+                "fact": "orders",
+                "joins": [{
+                    "dim": "locations",
+                    "kind": join_kind,
+                    "every_row_matches": every_row_matches,
+                    "on": [{"fact": "location_id", "dim": "location_id"}]
+                }],
+                "group_by": ["locations.region", "locations.subregion"],
+                "measures": [{"name": "net_sales", "agg": "sum", "column": "orders.net_sales"}]
+            },
+            {
+                "id": "by_region",
+                "fact": "orders",
+                "joins": [{
+                    "dim": "locations",
+                    "kind": join_kind,
+                    "every_row_matches": every_row_matches,
+                    "on": [{"fact": "location_id", "dim": "location_id"}]
+                }],
+                "group_by": ["locations.region"],
+                "measures": [{"name": "net_sales", "agg": "sum", "column": "orders.net_sales"}]
+            }
+        ]
+    }))
+    .unwrap()
+}
+
+fn orders_locations_shortcut() -> JoinShortcut {
+    let mut column_map = std::collections::BTreeMap::new();
+    column_map.insert("region".into(), "sales_region".into());
+    column_map.insert("subregion".into(), "sales_subregion".into());
+    let mut not_null_fact_ids = std::collections::BTreeMap::new();
+    not_null_fact_ids.insert("location_id".into(), "fact1:nn".into());
+    JoinShortcut {
+        contract_id: Some("orders_loc_ca".into()),
+        fact_id: "fact1:ca".into(),
+        source_table: "orders".into(),
+        dim_table: "locations".into(),
+        on: vec![JoinKey {
+            fact: "location_id".into(),
+            dim: "location_id".into(),
+        }],
+        column_map,
+        key_matching: ShortcutKeyMatching::Sql,
+        scoped: false,
+        unique_fact_id: Some("fact1:uniq".into()),
+        unique_null_safe: Some(true),
+        inclusion_fact_id: Some("fact1:inc".into()),
+        inclusion_null_safe: Some(false),
+        not_null_fact_ids,
+        authorized: true,
+        assumptions: vec!["column_agreement fact1:ca assumed".into()],
+    }
+}
+
+#[test]
+fn join_shortcut_eliminates_locations_join_reduces_cost_and_rewrites_sql() {
+    let req = orders_locations_request("left", false, false);
+    let baseline = plan_cubes(&req).unwrap();
+    let base_json = serde_json::to_value(&baseline).unwrap();
+    assert!(base_json.get("shortcut_savings").is_none());
+    assert!(base_json.get("shortcuts_applied").is_none());
+    assert!(base_json.get("shortcuts_skipped").is_none());
+
+    let plan = plan_cubes_with_shortcuts(&req, &[orders_locations_shortcut()]).unwrap();
+    assert_eq!(plan.naive_cost, baseline.naive_cost);
+    assert!(plan.planned_cost < baseline.planned_cost);
+    assert!((plan.savings - (plan.naive_cost - plan.planned_cost)).abs() < 1e-6);
+    assert!(plan.shortcut_savings.unwrap() > 0.0);
+    assert_eq!(plan.shortcuts_applied.len(), 2);
+    assert!(plan.shortcuts_skipped.is_empty());
+
+    let sub = plan
+        .outputs
+        .iter()
+        .find(|o| o.id == "by_subregion")
+        .unwrap();
+    assert!(!sub.sql.contains("JOIN `locations`"), "{}", sub.sql);
+    assert!(sub.sql.contains("f.sales_region"), "{}", sub.sql);
+    assert!(sub.sql.contains("f.sales_subregion"), "{}", sub.sql);
+    // Distinct count hints from locations.region (5) and locations.subregion (25) are preserved.
+    let base_sub = baseline
+        .outputs
+        .iter()
+        .find(|o| o.id == "by_subregion")
+        .unwrap();
+    assert_eq!(sub.estimated_rows, 125.0);
+    assert_eq!(sub.estimated_rows, base_sub.estimated_rows);
+    // Cost eliminated equals join cost (1_000_000 + 500 = 1_000_500).
+    assert_eq!(sub.cost, 1_000_000.0);
+    assert_eq!(sub.naive_cost, 2_000_500.0);
+
+    let applied = plan
+        .shortcuts_applied
+        .iter()
+        .find(|s| s.cube == "by_subregion")
+        .unwrap();
+    assert_eq!(applied.contract_id.as_deref(), Some("orders_loc_ca"));
+    assert_eq!(applied.fact_id, "fact1:ca");
+    assert_eq!(
+        applied.columns.get("region").map(String::as_str),
+        Some("sales_region")
+    );
+    assert_eq!(
+        applied.columns.get("subregion").map(String::as_str),
+        Some("sales_subregion")
+    );
+    assert!(applied.assumptions.iter().any(|a| a.contains("fact1:uniq")));
+    assert!(applied.assumptions.iter().any(|a| a.contains("fact1:inc")));
+    assert!(applied.assumptions.iter().any(|a| a.contains("fact1:nn")));
+}
+
+#[test]
+fn join_shortcut_matches_composite_case_insensitive_backticked_keys() {
+    let req: CubePlanRequest = serde_json::from_value(json!({
+        "request": CUBE_PLAN_REQUEST,
+        "tables": [
+            {"name": "orders", "rows": 100000},
+            {"name": "locations", "rows": 100}
+        ],
+        "outputs": [{
+            "id": "by_region",
+            "fact": "orders",
+            "joins": [{
+                "dim": "locations",
+                "kind": "inner",
+                "on": [
+                    {"fact": "tenant_id", "dim": "tenant_id"},
+                    {"fact": "location_id", "dim": "location_id"}
+                ]
+            }],
+            "group_by": ["locations.REGION"],
+            "measures": [{"name": "net_sales", "agg": "sum", "column": "orders.net_sales"}]
+        }]
+    }))
+    .unwrap();
+    let sc = JoinShortcut {
+        contract_id: Some("comp".into()),
+        fact_id: "fact1:comp".into(),
+        source_table: "`ORDERS`".into(),
+        dim_table: "`LOCATIONS`".into(),
+        on: vec![
+            JoinKey {
+                fact: "`LOCATION_ID`".into(),
+                dim: "`LOCATION_ID`".into(),
+            },
+            JoinKey {
+                fact: "TENANT_ID".into(),
+                dim: "TENANT_ID".into(),
+            },
+        ],
+        column_map: [("REGION".into(), "sales_region".into())]
+            .into_iter()
+            .collect(),
+        key_matching: ShortcutKeyMatching::NullSafe,
+        scoped: false,
+        unique_fact_id: Some("fact1:u".into()),
+        unique_null_safe: Some(true),
+        inclusion_fact_id: Some("fact1:i".into()),
+        inclusion_null_safe: Some(true),
+        not_null_fact_ids: [
+            ("TENANT_ID".into(), "fact1:nn1".into()),
+            ("`location_id`".into(), "fact1:nn2".into()),
+        ]
+        .into_iter()
+        .collect(),
+        authorized: true,
+        assumptions: Vec::new(),
+    };
+    let plan = plan_cubes_with_shortcuts(&req, &[sc]).unwrap();
+    assert_eq!(plan.shortcuts_applied.len(), 1);
+    assert!(!plan.outputs[0].sql.contains("JOIN `locations`"));
+    assert!(plan.outputs[0].sql.contains("f.sales_region"));
+}
+
+#[test]
+fn join_shortcut_refused_when_column_missing() {
+    let mut req = orders_locations_request("left", false, false);
+    req.outputs[0].group_by.push("locations.city".into());
+    let plan = plan_cubes_with_shortcuts(&req, &[orders_locations_shortcut()]).unwrap();
+    let sub = plan
+        .outputs
+        .iter()
+        .find(|o| o.id == "by_subregion")
+        .unwrap();
+    assert!(sub.sql.contains("JOIN `locations`"), "{}", sub.sql);
+    assert!(plan
+        .shortcuts_skipped
+        .iter()
+        .any(|s| s.cube.as_deref() == Some("by_subregion") && s.reason.contains("city")));
+    // Other output still gets shortcutted.
+    assert!(plan.shortcuts_applied.iter().any(|s| s.cube == "by_region"));
+}
+
+#[test]
+fn join_shortcut_refused_when_uniqueness_missing_and_allows_declared_key_fallback() {
+    let req_no_key = orders_locations_request("left", false, false);
+    let mut sc = orders_locations_shortcut();
+    sc.unique_fact_id = None;
+    sc.unique_null_safe = None;
+    let plan = plan_cubes_with_shortcuts(&req_no_key, &[sc.clone()]).unwrap();
+    assert!(plan.shortcuts_applied.is_empty());
+    assert!(plan.outputs[0].sql.contains("JOIN `locations`"));
+    assert!(plan
+        .shortcuts_skipped
+        .iter()
+        .any(|s| s.reason.contains("unique key") && s.reason.contains("fanout")));
+
+    // Declared key on locations satisfies uniqueness with an explicit assumption.
+    let req_with_key = orders_locations_request("left", false, true);
+    let plan = plan_cubes_with_shortcuts(&req_with_key, &[sc]).unwrap();
+    assert_eq!(plan.shortcuts_applied.len(), 2);
+    assert!(plan.shortcuts_applied[0]
+        .assumptions
+        .iter()
+        .any(|a| a.contains("declared table key")));
+}
+
+#[test]
+fn join_shortcut_refused_when_inclusion_or_not_null_missing() {
+    for kind in ["left", "inner"] {
+        let req = orders_locations_request(kind, false, false);
+        let mut no_inc = orders_locations_shortcut();
+        no_inc.inclusion_fact_id = None;
+        no_inc.inclusion_null_safe = None;
+        let plan = plan_cubes_with_shortcuts(&req, &[no_inc]).unwrap();
+        assert!(plan.shortcuts_applied.is_empty(), "{kind}");
+        assert!(plan.outputs[0].sql.contains("JOIN `locations`"), "{kind}");
+        assert!(plan
+            .shortcuts_skipped
+            .iter()
+            .any(|s| s.reason.contains("inclusion")));
+
+        let mut no_nn = orders_locations_shortcut();
+        no_nn.not_null_fact_ids.clear();
+        let plan = plan_cubes_with_shortcuts(&req, &[no_nn.clone()]).unwrap();
+        assert!(plan.shortcuts_applied.is_empty(), "{kind}");
+        assert!(plan
+            .shortcuts_skipped
+            .iter()
+            .any(|s| s.reason.contains("NOT NULL")));
+
+        // `every_row_matches: true` satisfies row coverage and non-null keys.
+        let req_every = orders_locations_request(kind, true, false);
+        let plan = plan_cubes_with_shortcuts(&req_every, &[no_nn.clone()]).unwrap();
+        assert_eq!(plan.shortcuts_applied.len(), 2, "{kind}");
+        assert!(plan.shortcuts_applied[0]
+            .assumptions
+            .iter()
+            .any(|a| a.contains("every_row_matches")));
+
+        // Explicit `IS NOT NULL` filter on fact join key satisfies the SQL `=` NULL guard.
+        let mut req_filtered = orders_locations_request(kind, false, false);
+        for out in &mut req_filtered.outputs {
+            out.filters = serde_json::from_value(json!([
+                {"column": "orders.location_id", "op": "is_not_null"}
+            ]))
+            .unwrap();
+        }
+        let plan = plan_cubes_with_shortcuts(&req_filtered, &[no_nn]).unwrap();
+        assert_eq!(plan.shortcuts_applied.len(), 2, "{kind}");
+        assert!(plan.shortcuts_applied[0]
+            .assumptions
+            .iter()
+            .any(|a| a.contains("IS NOT NULL guarded")));
+    }
+}
+
+#[test]
+fn exploratory_and_scoped_shortcuts_are_never_applied() {
+    let req = orders_locations_request("left", false, false);
+
+    let mut exploratory = orders_locations_shortcut();
+    exploratory.authorized = false;
+    let plan = plan_cubes_with_shortcuts(&req, &[exploratory]).unwrap();
+    assert!(plan.shortcuts_applied.is_empty());
+    assert_eq!(plan.shortcut_savings, Some(0.0));
+    assert!(plan.outputs[0].sql.contains("JOIN `locations`"));
+    assert!(plan
+        .shortcuts_skipped
+        .iter()
+        .any(|s| s.reason.contains("exploratory")));
+
+    let mut scoped = orders_locations_shortcut();
+    scoped.scoped = true;
+    let plan = plan_cubes_with_shortcuts(&req, &[scoped]).unwrap();
+    assert!(plan.shortcuts_applied.is_empty());
+    assert!(plan
+        .shortcuts_skipped
+        .iter()
+        .any(|s| s.reason.contains("scoped")));
+}
+
+#[test]
+fn shortcut_validation_never_repeats_values() {
+    let mut req = orders_locations_request("left", false, false);
+    let mut bad = orders_locations_shortcut();
+    bad.source_table = MARKER.into();
+    bad.dim_table = MARKER.into();
+    req.shortcuts.push(bad);
+    let err = plan_cubes(&req).unwrap_err().to_string();
+    assert!(
+        err.starts_with("shortcuts[0].dim_table") && !err.contains(MARKER),
+        "{err}"
+    );
 }

@@ -1,0 +1,36 @@
+# Synthetic YAML contract manifest for cube-plan join-shortcut tests
+schema: kumosql/contracts/v1
+contracts:
+  - id: orders_locations_agreement
+    fact:
+      kind: column_agreement
+      source:
+        relation: orders
+        keys: [location_id]
+        columns: [sales_region, sales_subregion]
+      reference:
+        relation: locations
+        keys: [location_id]
+        columns: [region, subregion]
+      key_matching: sql
+  - id: locations_pk
+    fact:
+      kind: unique
+      relation: locations
+      columns: [location_id]
+      matching: null_safe
+  - id: orders_location_fk
+    fact:
+      kind: inclusion
+      child:
+        relation: orders
+        columns: [location_id]
+      parent:
+        relation: locations
+        columns: [location_id]
+      matching: sql
+  - id: orders_location_not_null
+    fact:
+      kind: not_null
+      relation: orders
+      column: location_id
