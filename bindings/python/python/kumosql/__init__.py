@@ -1581,7 +1581,6 @@ def reduce(
     preview: bool = False,
     exclude_moves: Sequence[str] | None = None,
     pin: Sequence[str] | None = None,
-    preview: bool = False,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
