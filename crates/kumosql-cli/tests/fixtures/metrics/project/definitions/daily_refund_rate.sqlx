@@ -1,0 +1,27 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+WITH orders_by_day AS (
+  SELECT
+    order_date AS day,
+    COUNT(*) AS orders
+  FROM ${ref("stg_orders")}
+  GROUP BY day
+),
+
+refunds_by_day AS (
+  SELECT
+    refund_date AS day,
+    COUNTIF(reason != 'fraud') AS refunds
+  FROM ${ref("refunds")}
+  GROUP BY day
+)
+
+SELECT
+  o.day,
+  o.orders,
+  ROUND(100 * SAFE_DIVIDE(r.refunds, o.orders), 1) AS refund_rate_pct
+FROM orders_by_day AS o
+LEFT JOIN refunds_by_day AS r USING (day)
