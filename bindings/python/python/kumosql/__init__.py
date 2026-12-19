@@ -1372,6 +1372,7 @@ def shared_models(
     name: str | None = None,
     kind: str | None = None,
     min_nodes: int = 12,
+    conventions: StrPath | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
@@ -1383,6 +1384,7 @@ def shared_models(
             name,
             kind,
             min_nodes,
+            conventions,
             *_schema_args(schema, schema_text),
         )
     )

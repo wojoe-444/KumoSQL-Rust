@@ -122,6 +122,12 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.default_value(leak(value));
             }
         }
+        if top && name == "shared-models" && id == "conventions" {
+            if let Some(path) = &settings.conventions {
+                let value = config.resolve_path(path).to_string_lossy().into_owned();
+                return arg.default_value(leak(value));
+            }
+        }
         if top && name == "untangle" && id == "suppressions" {
             if let Some(path) = &settings.suppressions {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();

@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 12] = [
+pub const KEYS: [&str; 13] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -42,6 +42,7 @@ pub const KEYS: [&str; 12] = [
     "suppressions",
     "known_differences",
     "metrics",
+    "conventions",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -120,6 +121,9 @@ pub struct ProjectConfig {
     /// Settings of the metric commands.
     #[serde(default)]
     pub metrics: MetricsConfig,
+    /// A local YAML convention file for new models (`shared-models --conventions`).
+    #[serde(default)]
+    pub conventions: Option<String>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -383,6 +387,10 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
         file_or_default(from_file.known_differences.is_some()),
     );
     origins.insert("metrics", file_or_default(!from_file.metrics.is_default()));
+    origins.insert(
+        "conventions",
+        file_or_default(from_file.conventions.is_some()),
+    );
     Resolved { settings, origins }
 }
 

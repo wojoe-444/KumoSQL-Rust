@@ -58,6 +58,7 @@ mod assertion_scope;
 pub mod boundary;
 pub mod column_docs;
 pub mod compiled_input;
+pub mod conventions;
 pub mod coverage;
 pub mod cycles;
 pub mod definition_conflicts;
