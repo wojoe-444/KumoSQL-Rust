@@ -49,7 +49,7 @@ use kumosql_analysis::malloy_serving::{
     check_serving_path_with_sql, ServingOptions, ServingReport,
 };
 use kumosql_analysis::untangle::{
-    diff_untangle, score_pipeline, UntangleConfig, UntangleDiff, UntangleReport, UsageTable,
+    diff_untangle, score_pipeline, UntangleDiff, UntangleReport, UsageTable,
 };
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
@@ -78,6 +78,9 @@ pub use cube_plan::{
 };
 mod config;
 pub use config::*;
+mod untangle_options;
+pub use kumosql_analysis::untangle_groups::GroupBy;
+pub use untangle_options::{check_score_weights, UntangleOptions};
 mod git_input;
 pub use git_input::SnapshotSource;
 mod project_scan;
@@ -941,6 +944,7 @@ pub fn untangle(
     generated_tags: &[String],
     generated_paths: &[String],
     schema: Option<&Path>,
+    options: &UntangleOptions,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
     let usage: Vec<&Path> = usage.into_iter().collect();
     untangle_with_schema(
@@ -952,6 +956,7 @@ pub fn untangle(
         &usage,
         generated_tags,
         generated_paths,
+        options,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -966,8 +971,10 @@ fn untangle_with_schema(
     usage: &[&Path],
     generated_tags: &[String],
     generated_paths: &[String],
+    options: &UntangleOptions,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
+    let prepared = options.prepare(generated_tags, generated_paths)?;
     // Several usage exports are one table: their rows are added together.
     let mut loaded_usage: Option<UsageTable> = None;
     for path in usage {
@@ -986,11 +993,7 @@ fn untangle_with_schema(
             None => loaded_usage = Some(table),
         }
     }
-    let mut config = UntangleConfig::default();
-    config.generated_tags.extend(generated_tags.iter().cloned());
-    config
-        .generated_paths
-        .extend(generated_paths.iter().cloned());
+    let config = &prepared.config;
 
     let anchors = git_input::Anchors::new(
         repo,
@@ -1000,7 +1003,7 @@ fn untangle_with_schema(
     );
     let base_side = git_input::load_side(project_dir, &anchors, schema, compiled)?;
     let pipeline = base_side.pipeline;
-    let report = score_pipeline(&pipeline, &config, loaded_usage.as_ref());
+    let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
 
@@ -1010,8 +1013,10 @@ fn untangle_with_schema(
                 let head_side = git_input::load_side(head_dir, &anchors, schema, compare_compiled)?;
                 let head_source = head_side.source;
                 let head_pipeline = head_side.pipeline;
-                let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
+                let mut head_report = score_pipeline(&head_pipeline, config, loaded_usage.as_ref());
+                // The diff reads the full reports; only the listed findings are cut.
                 let delta = diff_untangle(&report, &head_report);
+                prepared.apply(&mut head_report);
                 let head_unread = read_gaps(&head_pipeline);
                 let head_resolution = head_pipeline.input_resolution();
                 (
@@ -1024,6 +1029,7 @@ fn untangle_with_schema(
             }
             None => (None, None, Vec::new(), None, None),
         };
+    prepared.apply(&mut report);
 
     Ok(Envelope::new(
         Command::Untangle,
@@ -1283,6 +1289,8 @@ pub enum Request {
         usage: Vec<PathBuf>,
         generated_tags: Vec<String>,
         generated_paths: Vec<String>,
+        /// Grouping, axis weights and noise control.
+        options: UntangleOptions,
         schema: Option<PathBuf>,
     },
     Serve {
@@ -1897,6 +1905,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             usage,
             generated_tags,
             generated_paths,
+            options,
             ..
         } => Output::document(
             untangle_with_schema(
@@ -1908,6 +1917,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 generated_tags,
                 generated_paths,
+                options,
                 schema,
             ),
             pretty,

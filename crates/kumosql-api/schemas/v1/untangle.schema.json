@@ -72,6 +72,10 @@
       "type": "array",
       "items": { "$ref": "#/$defs/unknown_entry" }
     },
+    "axes": { "description": "The score axes, each with a total and a per-model share.", "type": "array", "items": { "$ref": "#/$defs/axis" } },
+    "groups": { "description": "One entry per --group-by grouping: the score, axes and findings of each group. A model with several tags counts in each tag and once in the totals.", "type": "array", "items": { "$ref": "#/$defs/grouping" } },
+    "findings_summary": { "$ref": "#/$defs/findings_summary" },
+    "suppressions": { "$ref": "#/$defs/suppression_report" },
     "compare_report": {
       "oneOf": [
         { "type": "null" },
@@ -285,7 +289,13 @@
         },
         "penalty": { "type": "number" },
         "models": { "$ref": "#/$defs/strings" },
-        "detail": { "type": "string" }
+        "detail": { "type": "string" },
+        "fingerprint": { "description": "A stable id (16 hex characters) from the kind, the normalized SQL and the model keys; reformatting a model keeps it. Suppressions match by it.", "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "axis": { "enum": ["complexity", "duplication", "depth", "wrappers", "filter_drift", "orphans"] },
+        "nodes": { "description": "Size in AST nodes, for duplicate and repeated-code findings.", "type": "integer", "minimum": 0 },
+        "impact": { "description": "Rank key: size (nodes, else 1) times copies (models) times readers (1 plus the models downstream).", "type": "number" },
+        "sites": { "description": "Where the repeated code is: one entry per model and place.", "type": "array", "items": { "$ref": "#/$defs/site" } },
+        "groups": { "description": "The finding's groups per grouping (--group-by), keyed by grouping.", "type": "object", "additionalProperties": { "$ref": "#/$defs/strings" } }
       }
     },
     "unknown_entry": {
@@ -370,6 +380,146 @@
         "unknown": {
           "type": "array",
           "items": { "$ref": "#/$defs/unknown_entry" }
+        },
+        "axes": { "type": "array", "items": { "$ref": "#/$defs/axis" } },
+        "groups": { "type": "array", "items": { "$ref": "#/$defs/grouping" } },
+        "findings_summary": { "$ref": "#/$defs/findings_summary" },
+        "suppressions": { "$ref": "#/$defs/suppression_report" }
+      }
+    },
+    "site": {
+      "type": "object",
+      "required": ["model", "place", "count"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "place": { "type": "string" },
+        "count": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "axis": {
+      "type": "object",
+      "required": ["axis", "weight", "total", "weighted_total", "models"],
+      "additionalProperties": false,
+      "properties": {
+        "axis": { "enum": ["complexity", "duplication", "depth", "wrappers", "filter_drift", "orphans"] },
+        "weight": { "description": "The score_weights multiplier (1 when not set).", "type": "number" },
+        "total": { "description": "The unweighted total of the axis.", "type": "number" },
+        "weighted_total": { "description": "total times weight: what the axis adds to total_score.", "type": "number" },
+        "models": {
+          "description": "Models with a non-zero score on the axis, largest first.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["model", "score", "share"],
+            "additionalProperties": false,
+            "properties": {
+              "model": { "type": "string" },
+              "score": { "type": "number" },
+              "share": { "description": "score divided by the axis total.", "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "grouping": {
+      "type": "object",
+      "required": ["by", "total_models", "total_score", "groups"],
+      "additionalProperties": false,
+      "properties": {
+        "by": { "enum": ["tag", "tag-group", "folder", "schema"] },
+        "total_models": { "description": "Distinct scored models: each counts once however many groups it is in.", "type": "integer", "minimum": 0 },
+        "total_score": { "type": "number" },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["group", "models", "score", "share", "findings", "axes"],
+            "additionalProperties": false,
+            "properties": {
+              "group": { "type": "string" },
+              "models": { "type": "integer", "minimum": 0 },
+              "score": { "description": "The weighted axis scores of the group's models, added.", "type": "number" },
+              "share": { "description": "score divided by total_score. Models in several groups count in each, so shares can add up to more than 1.", "type": "number" },
+              "findings": { "description": "Findings that name at least one model of the group.", "type": "integer", "minimum": 0 },
+              "axes": { "type": "object", "additionalProperties": { "type": "number" } }
+            }
+          }
+        }
+      }
+    },
+    "group_delta": {
+      "type": "object",
+      "required": ["by", "group", "before_score", "after_score", "delta", "before_models", "after_models", "axes"],
+      "additionalProperties": false,
+      "properties": {
+        "by": { "enum": ["tag", "tag-group", "folder", "schema"] },
+        "group": { "type": "string" },
+        "before_score": { "type": "number" },
+        "after_score": { "type": "number" },
+        "delta": { "type": "number" },
+        "before_models": { "type": "integer", "minimum": 0 },
+        "after_models": { "type": "integer", "minimum": 0 },
+        "axes": { "description": "The change per axis (only axes that changed).", "type": "object", "additionalProperties": { "type": "number" } }
+      }
+    },
+    "findings_summary": {
+      "description": "How many findings there are and where the unlisted ones went: total = shown + hidden_by_filters + suppressed + hidden_by_top.",
+      "type": "object",
+      "required": ["total", "shown", "hidden_by_filters", "suppressed", "hidden_by_top", "top", "by_kind"],
+      "additionalProperties": false,
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "shown": { "type": "integer", "minimum": 0 },
+        "hidden_by_filters": { "description": "Hidden by --kinds or --min-nodes.", "type": "integer", "minimum": 0 },
+        "suppressed": { "description": "Hidden by an applied suppression.", "type": "integer", "minimum": 0 },
+        "hidden_by_top": { "description": "Cut by --top (default 50).", "type": "integer", "minimum": 0 },
+        "top": { "description": "The limit used; null when all findings are listed.", "type": ["integer", "null"], "minimum": 0 },
+        "by_kind": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "total", "shown", "hidden_by_filters", "suppressed", "hidden_by_top", "penalty"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "type": "string" },
+              "total": { "type": "integer", "minimum": 0 },
+              "shown": { "type": "integer", "minimum": 0 },
+              "hidden_by_filters": { "type": "integer", "minimum": 0 },
+              "suppressed": { "type": "integer", "minimum": 0 },
+              "hidden_by_top": { "type": "integer", "minimum": 0 },
+              "penalty": { "description": "The penalty of all findings of the kind.", "type": "number" }
+            }
+          }
+        }
+      }
+    },
+    "suppression_report": {
+      "description": "What became of each suppression of --suppressions.",
+      "type": "object",
+      "required": ["today", "applied", "expired", "unmatched", "entries"],
+      "additionalProperties": false,
+      "properties": {
+        "today": { "description": "The date expiries were compared with (YYYY-MM-DD).", "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "applied": { "type": "integer", "minimum": 0 },
+        "expired": { "description": "Entries past their expiry date: reported, not applied.", "type": "integer", "minimum": 0 },
+        "unmatched": { "description": "Live entries that match no finding.", "type": "integer", "minimum": 0 },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["index", "matcher", "kind", "reason", "expires", "status", "matched_findings"],
+            "additionalProperties": false,
+            "properties": {
+              "index": { "description": "Position in the file, from 1.", "type": "integer", "minimum": 1 },
+              "matcher": { "type": "string" },
+              "kind": { "type": ["string", "null"] },
+              "reason": { "type": "string" },
+              "expires": { "type": ["string", "null"] },
+              "status": { "enum": ["applied", "expired", "unmatched"] },
+              "matched_findings": { "description": "Findings the entry matches (for an expired entry: what it would match).", "type": "integer", "minimum": 0 }
+            }
+          }
         }
       }
     },
@@ -413,7 +563,8 @@
           "items": { "$ref": "#/$defs/model_delta" }
         },
         "added_models": { "$ref": "#/$defs/strings" },
-        "removed_models": { "$ref": "#/$defs/strings" }
+        "removed_models": { "$ref": "#/$defs/strings" },
+        "group_deltas": { "description": "Per-group changes, largest absolute change first (with --group-by).", "type": "array", "items": { "$ref": "#/$defs/group_delta" } }
       }
     }
   }

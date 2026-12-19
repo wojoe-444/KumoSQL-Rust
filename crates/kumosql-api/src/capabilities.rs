@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 17] = [
+pub const INPUT_FORMATS: [InputFormat; 18] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -68,6 +68,10 @@ pub const INPUT_FORMATS: [InputFormat; 17] = [
     InputFormat {
         id: "usage-table",
         description: "A table usage file (CSV or JSON)",
+    },
+    InputFormat {
+        id: "suppressions-file",
+        description: "A file of finding suppressions (YAML or JSON), each by fingerprint, model pair or glob with a reason and an optional expiry date",
     },
     InputFormat {
         id: "tableau-workbook",
@@ -154,6 +158,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "git-revision",
                 "compiled-graph-json",
                 "usage-table",
+                "suppressions-file",
                 "table-schema",
             ],
         ),

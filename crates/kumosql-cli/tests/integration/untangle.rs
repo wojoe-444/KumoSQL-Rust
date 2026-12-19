@@ -316,3 +316,167 @@ fn untangle_reports_missing_and_invalid_usage_safely() {
     assert!(!run_bad.stderr.contains("private_table_marker"));
     assert!(!run_bad.stdout.contains(tmp.path().to_str().unwrap()));
 }
+
+fn write_pairs(dir: &Path, pairs: usize) {
+    let mut files: Vec<(String, String)> = vec![
+        (
+            "workflow_settings.yaml".to_string(),
+            "defaultProject: p\ndefaultDataset: d\n".to_string(),
+        ),
+        (
+            "definitions/orders.sqlx".to_string(),
+            r#"config { type: "declaration", schema: "raw", name: "orders" }"#.to_string(),
+        ),
+    ];
+    for i in 0..pairs {
+        for side in ["a", "b"] {
+            files.push((
+                format!("definitions/area_{}/m{i}_{side}.sqlx", i % 2),
+                format!(
+                    "config {{ type: \"table\", tags: [\"t{}\", \"all\"] }}\nSELECT customer_id, SUM(amount) AS revenue_{i}\nFROM ${{ref(\"orders\")}}\nWHERE status = 'paid_{i}'\nGROUP BY customer_id",
+                    i % 2
+                ),
+            ));
+        }
+    }
+    let refs: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect();
+    write_files(dir, &refs);
+}
+
+#[test]
+fn untangle_lists_the_top_fifty_and_counts_the_rest() {
+    let tmp = TempDir::new("top");
+    let project = tmp.path().join("proj");
+    write_pairs(&project, 55);
+    let run = kumosql(&["untangle", project.to_str().unwrap()]);
+    let doc = checked(&run, "untangle");
+    assert_eq!(doc["findings"].as_array().unwrap().len(), 50);
+    assert_eq!(doc["findings_summary"]["total"], 55);
+    assert_eq!(doc["findings_summary"]["hidden_by_top"], 5);
+    assert_eq!(
+        doc["findings_summary"]["by_kind"][0]["kind"],
+        "exact_duplicate"
+    );
+    for flag in [vec!["--all"], vec!["--top", "0"]] {
+        let mut args = vec!["untangle", project.to_str().unwrap()];
+        args.extend(flag);
+        let all = checked(&kumosql(&args), "untangle");
+        assert_eq!(all["findings"].as_array().unwrap().len(), 55);
+        assert_eq!(all["findings_summary"]["hidden_by_top"], 0);
+        assert!(all["findings_summary"]["top"].is_null());
+    }
+    let few = checked(
+        &kumosql(&["untangle", project.to_str().unwrap(), "--top", "4"]),
+        "untangle",
+    );
+    assert_eq!(few["findings"].as_array().unwrap().len(), 4);
+    let both = kumosql(&["untangle", project.to_str().unwrap(), "--all", "--top", "4"]);
+    assert_eq!(both.code, 2);
+}
+
+#[test]
+fn untangle_groups_suppressions_and_config_keys() {
+    let tmp = TempDir::new("groups");
+    let project = tmp.path().join("proj");
+    let head = tmp.path().join("head");
+    write_pairs(&project, 4);
+    write_pairs(&head, 2);
+    let first = checked(
+        &kumosql(&["untangle", project.to_str().unwrap(), "--all"]),
+        "untangle",
+    );
+    let fingerprint = first["findings"][0]["fingerprint"].as_str().unwrap();
+    fs::write(
+        tmp.path().join("suppress.yaml"),
+        format!(
+            "suppressions:\n  - fingerprint: {fingerprint}\n    reason: on purpose\n    expires: 2026-06-30\n"
+        ),
+    )
+    .unwrap();
+    let run = |today: &str| {
+        checked(
+            &kumosql(&[
+                "untangle",
+                project.to_str().unwrap(),
+                "--compare",
+                head.to_str().unwrap(),
+                "--group-by",
+                "tag",
+                "--group-by",
+                "folder",
+                "--suppressions",
+                tmp.path().join("suppress.yaml").to_str().unwrap(),
+                "--today",
+                today,
+                "--kinds",
+                "exact_duplicate,wrapper_model",
+                "--min-nodes",
+                "1",
+            ]),
+            "untangle",
+        )
+    };
+    let early = run("2026-06-30");
+    assert_eq!(early["findings_summary"]["suppressed"], 1);
+    assert_eq!(early["suppressions"]["expired"], 0);
+    let late = run("2026-07-01");
+    assert_eq!(late["findings_summary"]["suppressed"], 0);
+    assert_eq!(late["suppressions"]["expired"], 1);
+    assert_eq!(late["suppressions"]["entries"][0]["status"], "expired");
+    assert_eq!(late["groups"].as_array().unwrap().len(), 2);
+    let deltas = late["diff"]["group_deltas"].as_array().unwrap();
+    assert!(!deltas.is_empty());
+    assert!(
+        deltas[0]["delta"].as_f64().unwrap().abs()
+            >= deltas[deltas.len() - 1]["delta"].as_f64().unwrap().abs()
+    );
+
+    // tag_groups, score_weights and suppressions come from kumosql.yaml.
+    fs::write(
+        project.join("kumosql.yaml"),
+        "tag_groups: { zeros: [t0], ones: [t1] }\nscore_weights: { duplication: 0 }\nsuppressions: ../suppress.yaml\n",
+    )
+    .unwrap();
+    let out = kumosql(&[
+        "--config",
+        project.join("kumosql.yaml").to_str().unwrap(),
+        "untangle",
+        project.to_str().unwrap(),
+        "--group-by",
+        "tag-group",
+        "--today",
+        "2026-06-30",
+    ]);
+    let doc = checked(&out, "untangle");
+    let names: Vec<&str> = doc["groups"][0]["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["group"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"zeros") && names.contains(&"ones"),
+        "{names:?}"
+    );
+    let dup = doc["axes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["axis"] == "duplication")
+        .unwrap();
+    assert_eq!(dup["weighted_total"], 0.0);
+    assert_eq!(doc["findings_summary"]["suppressed"], 1);
+
+    let bad = kumosql(&[
+        "untangle",
+        project.to_str().unwrap(),
+        "--group-by",
+        "pipeline",
+    ]);
+    assert_eq!(bad.code, 2);
+    let bad = kumosql(&["untangle", project.to_str().unwrap(), "--kinds", "bogus"]);
+    assert_eq!(bad.code, 2);
+}

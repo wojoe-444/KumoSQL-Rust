@@ -380,6 +380,21 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["untangle", DATAFORM, "--generated-tag", "gen", "--generated-path", "definitions/gen/", "--schema", SCHEMA],
     ),
     (
+        "untangle-groups-and-noise",
+        lambda: kumosql.untangle(
+            DATAFORM,
+            group_by=("tag", "folder"),
+            top=5,
+            min_nodes=1,
+            kinds=("exact_duplicate", "wrapper_model"),
+            today="2026-12-19",
+        ),
+        [
+            "untangle", DATAFORM, "--group-by", "tag", "--group-by", "folder", "--top", "5",
+            "--min-nodes", "1", "--kinds", "exact_duplicate,wrapper_model", "--today", "2026-12-19",
+        ],
+    ),
+    (
         "semantic-parity-inline",
         lambda: kumosql.semantic_parity(
             "SELECT order_id, amount FROM orders",
