@@ -117,6 +117,8 @@ pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 pub use usage_input::{
     load_usage, load_usage_file, load_usage_opt, usage, usage_table, UsageOutput,
 };
+mod parity_models;
+pub use parity_models::ModelSelection;
 mod semantic_parity;
 pub use semantic_parity::ReconcileFlags;
 pub use semantic_parity::{
@@ -1568,6 +1570,9 @@ pub enum Request {
         admission: AssumptionPolicy,
         /// `--as-of`, `--key` and `--float-tolerance` for `reconciliation_sql`.
         reconcile: ReconcileFlags,
+        /// `--model`, `--replaces`, `--base`, `--head`: take the two sides from models of a
+        /// project instead of from `legacy_sql` and `replacement_sql`.
+        models: Option<ModelSelection>,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -2291,6 +2296,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             shared_choice,
             admission,
             reconcile,
+            models,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -2306,6 +2312,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *shared_choice,
                 admission,
                 reconcile,
+                models.as_ref(),
             ),
             pretty,
         ),

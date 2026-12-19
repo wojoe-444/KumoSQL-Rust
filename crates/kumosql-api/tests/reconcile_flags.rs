@@ -27,6 +27,7 @@ fn parity(flags: ReconcileFlags) -> (i32, Value) {
             shared_choice: false,
             admission: Default::default(),
             reconcile: flags,
+            models: None,
         },
         false,
     );

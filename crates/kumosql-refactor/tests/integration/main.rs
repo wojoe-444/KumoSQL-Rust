@@ -13,6 +13,7 @@ mod inline_object_rules;
 mod inline_refactors;
 mod inline_usage_sources;
 mod inline_workload_costs;
+mod keep_assertions;
 mod keep_auto;
 mod long_paths;
 mod metric_proof;

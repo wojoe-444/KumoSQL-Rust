@@ -27,6 +27,9 @@ pub struct ReduceKeepArgs {
     pub protect_schemas: Vec<String>,
     /// Table or action name globs that stay (config `protected.names`).
     pub protect_names: Vec<String>,
+    /// Never drop any assertion (`--keep-assertions strict`). Without it an assertion goes only
+    /// when it checks nothing a kept action reads, and the output says why.
+    pub strict_assertions: bool,
     /// Plan only: list deletions and folds, prove nothing.
     pub preview: bool,
 }

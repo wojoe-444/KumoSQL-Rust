@@ -854,7 +854,7 @@ def request_json(request: str) -> dict[str, Any]:
 
 
 def semantic_parity(
-    legacy_sql: str,
+    legacy_sql: str = "",
     replacement_sql: str | None = None,
     *,
     columns: Sequence[str] | None = None,
@@ -874,6 +874,15 @@ def semantic_parity(
     known_differences: StrPath | None = None,
     old_model: str | None = None,
     new_model: str | None = None,
+    model: str | None = None,
+    replaces: str | None = None,
+    project: StrPath | None = None,
+    base: StrPath | None = None,
+    head: StrPath | None = None,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    inline_left: Sequence[str] = (),
+    inline_right: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -892,6 +901,14 @@ def semantic_parity(
     ``docs/known-differences.md``): a pair that differs only inside its entries is
     ``known_difference``, with the entry ids under ``known_differences``; ``old_model`` and
     ``new_model`` name the models the entries' ``models`` are matched against.
+
+    ``model`` takes both sides from models of the project folder ``project`` (default: the
+    current folder) instead of SQL: ``model`` with ``replaces`` compares two models, and
+    ``model`` with ``base`` and/or ``head`` (folders or git revisions, read with ``git``
+    read-only; ``repo`` is a folder in the repository) compares one model across two states.
+    ``compiled`` is a compiled Dataform graph. ``inline_left`` and ``inline_right`` fold
+    intermediate models (or ``"all"``) into a side. The resolved SQL, file and revision of each
+    side are in ``left`` and ``right``; ``old_model`` and ``new_model`` default to the models.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -920,6 +937,15 @@ def semantic_parity(
             known_differences,
             old_model,
             new_model,
+            model,
+            replaces,
+            project,
+            base,
+            head,
+            repo,
+            compiled,
+            list(inline_left),
+            list(inline_right),
         )
     )
 
@@ -1531,7 +1557,7 @@ def reduce(
     project_dir: StrPath,
     keep: Sequence[str],
     *,
-    keep_assertions: bool = False,
+    keep_assertions: bool | str = False,
     strict: bool = False,
     no_rewrite: bool = False,
     no_factor: bool = False,
@@ -1555,6 +1581,10 @@ def reduce(
     A file whose header marks it as generated is left as written unless ``include_generated``
     is true.
 
+    ``keep_assertions`` is ``False`` (the default: an assertion goes only when it checks nothing a
+    kept action reads, and the result says why), ``True`` (the same) or ``"strict"`` (no assertion
+    is dropped). The result lists ``retained_assertions`` with what keeps each one.
+
     ``keep`` may contain ``"auto"``: it keeps every action that only assertions read (or nothing
     reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
     ``kumosql assets`` report) and every action matching ``protect_schemas`` or ``protect_names``
@@ -1564,6 +1594,8 @@ def reduce(
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
+        raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
     for name, value in (
         ("usage", usage),
         ("allow_delete", allow_delete),
@@ -1592,6 +1624,7 @@ def reduce(
             None if protect_schemas is None else list(protect_schemas),
             None if protect_names is None else list(protect_names),
             bool(preview),
+            keep_assertions == "strict",
         )
     )
 

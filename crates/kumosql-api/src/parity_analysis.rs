@@ -2176,6 +2176,15 @@ pub struct ReduceOutput {
     pub added: Vec<Value>,
     pub fixed: Vec<Value>,
     pub dropped_assertions: Vec<Value>,
+    /// Every assertion that stays and the dependency that keeps it: `{model, path, kind, kept_by,
+    /// handling}`.
+    pub retained_assertions: Vec<Value>,
+    /// `guarding` (an assertion goes only when it guards nothing a kept action reads) or `strict`.
+    pub assertion_mode: String,
+    /// The declared keys and NOT NULL columns a proof may rest on, the assertion or declaration
+    /// that supplies each, and the kept outputs whose proofs may use it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fact_dependencies: Vec<Value>,
     pub moves: Vec<String>,
     pub rejected_moves: Vec<Value>,
     pub tried: usize,
@@ -2341,6 +2350,11 @@ pub(crate) fn reduce_with_schema(
     };
     let options = ReduceOptions {
         keep_assertions,
+        assertions: if limits.keep_args.strict_assertions {
+            kumosql_refactor::project_reduction::AssertionMode::Strict
+        } else {
+            kumosql_refactor::project_reduction::AssertionMode::Guarding
+        },
         strict,
         rewrite: !no_rewrite,
         factor: !no_factor,
@@ -2392,6 +2406,18 @@ pub(crate) fn reduce_with_schema(
             added: json["added"].as_array().cloned().unwrap_or_default(),
             fixed: json["fixed"].as_array().cloned().unwrap_or_default(),
             dropped_assertions: json["dropped_assertions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            retained_assertions: json["retained_assertions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            assertion_mode: json["assertion_mode"]
+                .as_str()
+                .unwrap_or("guarding")
+                .to_string(),
+            fact_dependencies: json["fact_dependencies"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default(),

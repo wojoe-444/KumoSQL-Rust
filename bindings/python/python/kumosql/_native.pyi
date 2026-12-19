@@ -207,6 +207,15 @@ def semantic_parity(
     known_differences: _Path | None = None,
     old_model: str | None = None,
     new_model: str | None = None,
+    model: str | None = None,
+    replaces: str | None = None,
+    project: _Path | None = None,
+    base: _Path | None = None,
+    head: _Path | None = None,
+    repo: _Path | None = None,
+    compiled: _Path | None = None,
+    inline_left: list[str] = ...,
+    inline_right: list[str] = ...,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
@@ -481,6 +490,7 @@ def reduce(
     protect_schemas: list[str] | None = None,
     protect_names: list[str] | None = None,
     preview: bool = False,
+    strict_assertions: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
