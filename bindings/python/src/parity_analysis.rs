@@ -556,6 +556,30 @@ fn advisor(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, model=None, column=None, assume_grain=Vec::new(), schema=None, schema_text=None))]
+fn metric_definition(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    model: Option<String>,
+    column: Option<String>,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricDefinition {
+            project_dir,
+            model,
+            column,
+            assume_grain,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -578,5 +602,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(minimize, m)?)?;
     m.add_function(wrap_pyfunction!(reduce, m)?)?;
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
     Ok(())
 }

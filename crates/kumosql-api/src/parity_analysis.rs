@@ -29,6 +29,9 @@ use kumosql_analysis::joinorder::{
     Estimator, FactorEstimator, Plan as JoinPlan, Statistics,
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
+use kumosql_analysis::metrics::{
+    metric_definitions, model_metric_definitions, MetricDefinition, MetricDefinitionOptions,
+};
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_analysis::reconcile::{
@@ -2367,4 +2370,91 @@ pub(crate) fn advisor_with_schema(
             unread: read_gaps(&pipeline),
         },
     ))
+}
+
+// ================================================================== metric-definition
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricDefinitionOutput {
+    pub definitions: Vec<MetricDefinition>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// The metric definition of one output column, of every column of one model, or of every column
+/// of every model of a Dataform project.
+pub fn metric_definition(
+    project_dir: &Path,
+    model: Option<&str>,
+    column: Option<&str>,
+    assume_grain: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricDefinitionOutput>, CliError> {
+    metric_definition_with_schema(
+        project_dir,
+        model,
+        column,
+        assume_grain,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn metric_definition_with_schema(
+    project_dir: &Path,
+    model: Option<&str>,
+    column: Option<&str>,
+    assume_grain: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricDefinitionOutput>, CliError> {
+    if column.is_some() && model.is_none() {
+        return Err(bad_args("--column needs --model"));
+    }
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let options = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let definitions = match (model, column) {
+        (None, _) => metric_definitions(&pipeline, &options),
+        (Some(model), None) => {
+            if pipeline
+                .resolve(model)
+                .is_none_or(|k| !pipeline.models.contains_key(&k))
+            {
+                return Err(bad_args("the project has no model with that name"));
+            }
+            model_metric_definitions(&pipeline, model, &options)
+        }
+        (Some(model), Some(column)) => {
+            let Some(key) = pipeline
+                .resolve(model)
+                .filter(|k| pipeline.models.contains_key(k))
+            else {
+                return Err(bad_args("the project has no model with that name"));
+            };
+            let Some(written) = pipeline
+                .output_columns(&key)
+                .into_iter()
+                .find(|c| c.eq_ignore_ascii_case(column))
+            else {
+                return Err(bad_args("the model has no output column with that name"));
+            };
+            vec![metric_definition_of(&pipeline, &key, &written, &options)]
+        }
+    };
+    Ok(Envelope::new(
+        Command::MetricDefinition,
+        MetricDefinitionOutput {
+            definitions,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+fn metric_definition_of(
+    pipeline: &Pipeline,
+    key: &str,
+    column: &str,
+    options: &MetricDefinitionOptions,
+) -> MetricDefinition {
+    kumosql_analysis::metrics::metric_definition(pipeline, key, column, options)
 }

@@ -454,6 +454,25 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Describe what determines the value of an output column: its aggregate and measure, the
+    /// condition inside it, ratio sides, scale, row scope, time window, grain, fan-out risks and
+    /// NULL handling. Without --model every column of every model is described.
+    MetricDefinition {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Model name or key (all models when omitted).
+        #[arg(long)]
+        model: Option<String>,
+        /// Output column of --model (all its columns when omitted).
+        #[arg(long, requires = "model")]
+        column: Option<String>,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 impl ParityAnalysis {
@@ -474,7 +493,8 @@ impl ParityAnalysis {
             | Self::SharedModels { common, .. }
             | Self::Minimize { common, .. }
             | Self::Reduce { common, .. }
-            | Self::Advisor { common, .. } => Some(common),
+            | Self::Advisor { common, .. }
+            | Self::MetricDefinition { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
     }
@@ -499,7 +519,8 @@ impl ParityAnalysis {
             | Self::Consolidate { .. }
             | Self::SharedModels { .. }
             | Self::Reduce { .. }
-            | Self::Advisor { .. } => false,
+            | Self::Advisor { .. }
+            | Self::MetricDefinition { .. } => false,
         }
     }
 
@@ -941,6 +962,22 @@ impl ParityAnalysis {
                     days: parse_float(days)?,
                     budget_bytes: parse_float(budget_bytes)?,
                     limit,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::MetricDefinition {
+                project_dir,
+                model,
+                column,
+                assume_grain,
+                common,
+            } => (
+                Request::MetricDefinition {
+                    project_dir,
+                    model,
+                    column,
+                    assume_grain,
                     schema: common.schema,
                 },
                 common.pretty,

@@ -88,6 +88,7 @@ __all__ = [
     "minimize",
     "reduce",
     "advisor",
+    "metric_definition",
     "transforms",
     "untangle",
 ]
@@ -1349,6 +1350,29 @@ def advisor(
             days,
             budget_bytes,
             limit,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_definition(
+    project_dir: StrPath,
+    *,
+    model: str | None = None,
+    column: str | None = None,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """The canonical definition of every output column of a Dataform project, or of one model or column."""
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_definition(
+            project_dir,
+            model,
+            column,
+            list(assume_grain),
             *_schema_args(schema, schema_text),
         )
     )

@@ -1,0 +1,16 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  o.order_id,
+  o.order_date,
+  o.amount,
+  o.status,
+  c.region,
+  r.amount AS refund_amount
+FROM ${ref("stg_orders")} AS o
+JOIN ${ref("customers")} AS c ON o.customer_id = c.id
+LEFT JOIN ${ref("refunds")} AS r ON r.order_id = o.order_id
+WHERE o.order_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 90 DAY)
