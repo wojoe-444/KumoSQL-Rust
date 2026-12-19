@@ -854,7 +854,7 @@ fn finish(mut nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> GraphResult {
 }
 
 /// Strongly connected components, iteratively (no recursion, so any size is safe).
-fn tarjan(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
+pub(crate) fn tarjan(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
     let n = adjacency.len();
     let mut index = vec![usize::MAX; n];
     let mut low = vec![0usize; n];
