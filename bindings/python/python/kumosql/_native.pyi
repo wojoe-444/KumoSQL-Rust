@@ -28,6 +28,7 @@ def change_report(
     schema_text: str | None = None,
     base_compiled: _Path | None = None,
     head_compiled: _Path | None = None,
+    repo: _Path | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
@@ -90,6 +91,7 @@ def untangle(
     schema_text: str | None = None,
     compiled: _Path | None = None,
     compare_compiled: _Path | None = None,
+    repo: _Path | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,

@@ -351,6 +351,91 @@ pub fn discover_project(root: &Path, ignore: &[String]) -> Result<Discovery, Dis
     }
 }
 
+/// The folders and files of a listing of paths, for [`discover_in_listing`].
+#[derive(Default)]
+struct ListedDir {
+    files: std::collections::BTreeSet<String>,
+    dirs: std::collections::BTreeSet<String>,
+}
+
+/// [`discover_project`] over a list of file paths (relative to the given folder, forward slashes)
+/// instead of a folder on disk: the files of a git tree. The rules are the same.
+///
+/// A path with an empty segment or a `.`/`..` segment is not part of the listing.
+pub fn discover_in_listing(
+    paths: &[String],
+    ignore: &[String],
+) -> Result<Discovery, DiscoveryError> {
+    let rules = IgnoreRules::new(ignore).map_err(DiscoveryError::BadGlob)?;
+    let mut tree: std::collections::BTreeMap<String, ListedDir> = Default::default();
+    for path in paths {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == "..")
+        {
+            continue;
+        }
+        let mut dir = String::new();
+        for (i, part) in parts.iter().enumerate() {
+            let entry = tree.entry(dir.clone()).or_default();
+            if i + 1 == parts.len() {
+                entry.files.insert((*part).to_string());
+            } else {
+                entry.dirs.insert((*part).to_string());
+                dir = join(&dir, part);
+            }
+        }
+    }
+    let is_project = |dir: &str| -> bool {
+        tree.get(dir).is_some_and(|d| {
+            CONFIG_FILES.iter().any(|name| d.files.contains(*name))
+                || d.dirs.contains("definitions")
+        })
+    };
+    if is_project("") {
+        return Ok(Discovery {
+            folder: String::new(),
+            ignored: Vec::new(),
+        });
+    }
+    let mut candidates = Vec::new();
+    let mut ignored = Vec::new();
+    let mut stack = vec![String::new()];
+    while let Some(dir) = stack.pop() {
+        let Some(listed) = tree.get(&dir) else {
+            continue;
+        };
+        for name in listed.dirs.iter().rev() {
+            let relative = join(&dir, name);
+            if let Some(reason) = rules.reason(&relative, name) {
+                ignored.push(IgnoredFolder {
+                    path: relative,
+                    reason,
+                });
+            } else if is_project(&relative) {
+                candidates.push(relative);
+            } else {
+                stack.push(relative);
+            }
+        }
+    }
+    ignored.sort();
+    ignored.dedup();
+    candidates.sort();
+    match candidates.len() {
+        0 => Ok(Discovery {
+            folder: String::new(),
+            ignored,
+        }),
+        1 => Ok(Discovery {
+            folder: candidates.remove(0),
+            ignored,
+        }),
+        _ => Err(DiscoveryError::Ambiguous { candidates }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,6 +469,76 @@ mod tests {
             discover_project(dir.path(), &[]).unwrap().folder,
             "warehouse/etl"
         );
+    }
+
+    fn listing(paths: &[&str]) -> Vec<String> {
+        paths.iter().map(|p| p.to_string()).collect()
+    }
+
+    #[test]
+    fn a_listing_follows_the_same_rules_as_a_folder() {
+        let one = |paths: &[&str]| discover_in_listing(&listing(paths), &[]);
+        assert_eq!(
+            one(&["workflow_settings.yaml", "o/definitions/a.sqlx"])
+                .unwrap()
+                .folder,
+            ""
+        );
+        assert_eq!(
+            one(&["definitions/a.sqlx", "app/definitions/b.sqlx"])
+                .unwrap()
+                .folder,
+            ""
+        );
+        assert_eq!(
+            one(&["app/dataform.json", "readme.md"]).unwrap().folder,
+            "app"
+        );
+        assert_eq!(
+            one(&["warehouse/etl/definitions/a.sqlx"]).unwrap().folder,
+            "warehouse/etl"
+        );
+        // No project: the given folder as it is.
+        assert_eq!(one(&["a.sql", "b/c.sql"]).unwrap().folder, "");
+        let error = one(&["a/dataform.json", "b/definitions/x.sqlx"]).unwrap_err();
+        assert_eq!(
+            error,
+            DiscoveryError::Ambiguous {
+                candidates: vec!["a".into(), "b".into()]
+            }
+        );
+    }
+
+    #[test]
+    fn a_listing_skips_node_modules_hidden_folders_and_globs() {
+        let paths = listing(&[
+            "app/dataform.json",
+            "node_modules/p/definitions/x.sqlx",
+            ".github/definitions/y.sqlx",
+            "docs/site/definitions/z.sqlx",
+        ]);
+        let found = discover_in_listing(&paths, &["docs/site".to_string()]).unwrap();
+        assert_eq!(found.folder, "app");
+        let ignored: Vec<(&str, &str)> = found
+            .ignored
+            .iter()
+            .map(|f| (f.path.as_str(), f.reason.as_str()))
+            .collect();
+        assert_eq!(
+            ignored,
+            vec![
+                (".github", "hidden folder"),
+                ("docs/site", "ignore pattern \"docs/site\""),
+                ("node_modules", "node_modules"),
+            ]
+        );
+        // Paths with empty or dot segments are not part of a listing.
+        let odd = listing(&[
+            "../x/dataform.json",
+            "a//dataform.json",
+            "./b/dataform.json",
+        ]);
+        assert_eq!(discover_in_listing(&odd, &[]).unwrap().folder, "");
     }
 
     #[test]

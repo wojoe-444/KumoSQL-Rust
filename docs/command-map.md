@@ -113,6 +113,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `notebook` | A Jupyter notebook, or a folder of them |
 | `malloy-run-file` | A .malloy file holding run: statements |
 | `json-input` | Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots) |
+| `git-revision` | A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder |
 
 ## Library modules and their commands
 
@@ -168,6 +169,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::error` | | Support module: error types. |
 | `kumosql_pipeline::fact_propagation` | `facts-propagate` | |
 | `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
+| `kumosql_pipeline::git_snapshot` | | Support module: reads a git revision of a local repository, read-only, for `change-report` and `untangle`. |
 | `kumosql_pipeline::graph` | `pipeline-graph` | |
 | `kumosql_pipeline::impact` | `impact` | |
 | `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
