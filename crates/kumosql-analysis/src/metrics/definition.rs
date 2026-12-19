@@ -163,8 +163,8 @@ pub enum MetricGrain {
 pub struct FanoutRisk {
     /// The joined table, model or CTE.
     pub join: String,
-    /// The joined side's columns the join condition equates with the other side (lower case),
-    /// sorted. Empty when the condition pins none.
+    /// The joined side's columns the join condition pins, by equating them with the other side
+    /// or with a constant in `ON` (lower case), sorted. Empty when the condition pins none.
     pub keys: Vec<String>,
     pub origin_model: String,
     /// `no_proven_unique_key`, `join_columns_do_not_cover_key`, `join_can_multiply_rows` or
@@ -291,8 +291,14 @@ impl MetricDefinition {
     }
 
     /// The definition reduced to its meaning: no locations, no model or column names, no
-    /// provenance (the model that wrote each predicate or join, `passthrough_of`), and the row
-    /// scope read as a set. Two columns are the same metric exactly when these are equal.
+    /// provenance (the model or clause that wrote each predicate or join, `passthrough_of`), and
+    /// the row scope read as a set of conditions. A condition written in `WHERE` on one side and
+    /// in an inner join's `ON` on the other keeps the same rows, so the clause is not compared:
+    /// every row-scope and time-window predicate reads as [`PredicateOrigin::Where`] here.
+    ///
+    /// Equal views mean the same metric. Unequal views do not mean different values: the
+    /// normalization is syntactic, so definitions equal only by arithmetic or by project facts
+    /// have different views. Deciding that is the prover's job, not this comparison's.
     pub fn semantic_view(&self) -> MetricDefinition {
         let mut d = self.without_locations();
         d.visit_mut(&mut |d| {
@@ -305,8 +311,9 @@ impl MetricDefinition {
             for list in [&mut d.row_scope, &mut d.time_window] {
                 for p in list.iter_mut() {
                     p.origin_model.clear();
+                    p.origin = PredicateOrigin::Where;
                 }
-                list.sort_by(|a, b| (&a.predicate, a.origin).cmp(&(&b.predicate, b.origin)));
+                list.sort_by(|a, b| a.predicate.cmp(&b.predicate));
                 list.dedup();
             }
             for f in &mut d.fanout_risk {
