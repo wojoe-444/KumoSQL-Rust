@@ -465,6 +465,13 @@ pub fn resolve_model(pipeline: &Pipeline, name: &str) -> Result<String, String> 
     if matches.len() == 1 {
         return Ok(matches[0].clone());
     }
+    if matches.len() > 1 {
+        let listed: Vec<&str> = matches.iter().map(|k| k.as_str()).collect();
+        return Err(format!(
+            "{wanted} is ambiguous: it could be {}; give more of the name",
+            listed.join(", ")
+        ));
+    }
     Err(format!("{wanted} is not a model of the loaded project"))
 }
 

@@ -521,7 +521,7 @@ fn prove(
 
 /// `kumosql semantic-parity`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None, as_of=None, reconcile_key=vec![], float_tolerance=None, known_differences=None, old_model=None, new_model=None))]
+#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None, as_of=None, reconcile_key=vec![], float_tolerance=None, known_differences=None, old_model=None, new_model=None, model=None, replaces=None, project=None, base=None, head=None, repo=None, compiled=None, inline_left=vec![], inline_right=vec![]))]
 #[allow(clippy::too_many_arguments)]
 fn semantic_parity(
     py: Python<'_>,
@@ -544,11 +544,31 @@ fn semantic_parity(
     known_differences: Option<PathBuf>,
     old_model: Option<String>,
     new_model: Option<String>,
+    model: Option<String>,
+    replaces: Option<String>,
+    project: Option<PathBuf>,
+    base: Option<PathBuf>,
+    head: Option<PathBuf>,
+    repo: Option<PathBuf>,
+    compiled: Option<PathBuf>,
+    inline_left: Vec<String>,
+    inline_right: Vec<String>,
 ) -> (i32, String) {
     let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
         Ok(policy) => policy,
         Err(error) => return error_result(&error),
     };
+    let models = model.map(|model| kumosql_api::ModelSelection {
+        model,
+        replaces,
+        project,
+        base,
+        head,
+        repo,
+        compiled,
+        inline_left,
+        inline_right,
+    });
     run(
         py,
         Request::SemanticParity {
@@ -571,6 +591,7 @@ fn semantic_parity(
                 old_model,
                 new_model,
             },
+            models,
         },
         schema_text,
     )
