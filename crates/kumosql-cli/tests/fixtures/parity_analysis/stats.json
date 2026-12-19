@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "tables": {
+    "customers": {
+      "name": "customers",
+      "rows": 100,
+      "columns": ["id", "region"],
+      "sample": [
+        {"id": 1, "region": "us"},
+        {"id": 2, "region": "eu"}
+      ],
+      "pinned": 0,
+      "weight": 50.0,
+      "keys": {
+        "id": {
+          "domain": "customers.id",
+          "count": [50.0, 50.0],
+          "distinct": [50.0, 50.0],
+          "sample_bins": [0, 1],
+          "exact_bins": []
+        }
+      }
+    },
+    "orders": {
+      "name": "orders",
+      "rows": 1000,
+      "columns": ["customer_id", "amount"],
+      "sample": [
+        {"customer_id": 1, "amount": 25.0},
+        {"customer_id": 2, "amount": 75.0}
+      ],
+      "pinned": 0,
+      "weight": 500.0,
+      "keys": {
+        "customer_id": {
+          "domain": "customers.id",
+          "count": [500.0, 500.0],
+          "distinct": [50.0, 50.0],
+          "sample_bins": [0, 1],
+          "exact_bins": []
+        }
+      }
+    }
+  },
+  "domains": {
+    "customers.id": {
+      "name": "customers.id",
+      "nbins": 2,
+      "binning": "range",
+      "heavy": []
+    }
+  },
+  "column_domain": [
+    ["customers", "id", "customers.id"],
+    ["orders", "customer_id", "customers.id"]
+  ]
+}

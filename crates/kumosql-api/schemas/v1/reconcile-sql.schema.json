@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/reconcile-sql.schema.json",
+  "title": "kumosql reconcile-sql",
+  "description": "Read-only keyed FULL OUTER JOIN reconciliation SQL generated offline from a schema. Nothing was run.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "executed",
+    "left",
+    "right",
+    "dialect",
+    "keys",
+    "compared",
+    "left_only",
+    "right_only",
+    "ignored",
+    "skipped",
+    "notes",
+    "include_samples",
+    "sample_limit",
+    "standalone",
+    "sql",
+    "differs",
+    "comparisons",
+    "float_tolerance"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/reconcile-sql/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "executed": { "const": false },
+    "left": { "$ref": "#/$defs/input" },
+    "right": { "$ref": "#/$defs/input" },
+    "dialect": { "type": "string" },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [{ "type": "string" }, { "type": "string" }],
+        "items": false,
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "compared": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [{ "$ref": "#/$defs/column" }, { "$ref": "#/$defs/column" }],
+        "items": false,
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "left_only": { "$ref": "#/$defs/strings" },
+    "right_only": { "$ref": "#/$defs/strings" },
+    "ignored": { "$ref": "#/$defs/strings" },
+    "skipped": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": { "type": "string" } }
+    },
+    "notes": { "$ref": "#/$defs/strings" },
+    "include_samples": { "type": "boolean" },
+    "sample_limit": { "type": "integer", "minimum": 0 },
+    "standalone": { "type": "boolean" },
+    "sql": { "type": "string" },
+    "differs": { "$ref": "#/$defs/strings" },
+    "comparisons": { "type": "array", "items": { "type": "object" } },
+    "float_tolerance": {
+      "type": "array",
+      "prefixItems": [{ "type": "number" }, { "type": "number" }],
+      "items": false,
+      "minItems": 2,
+      "maxItems": 2
+    }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "input": {
+      "type": "object",
+      "required": ["spec", "kind", "source", "table"],
+      "additionalProperties": false,
+      "properties": {
+        "spec": { "type": "string" },
+        "kind": { "enum": ["table", "file", "query"] },
+        "source": { "type": "string" },
+        "table": { "type": ["string", "null"] }
+      }
+    },
+    "column": {
+      "type": "object",
+      "required": ["name", "type", "repeated", "fields"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "type": "string" },
+        "repeated": { "type": "boolean" },
+        "fields": { "type": "array", "items": { "$ref": "#/$defs/column" } }
+      }
+    }
+  }
+}

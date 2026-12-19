@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/minimize.schema.json",
+  "title": "kumosql minimize",
+  "description": "Dry-run table minimization over a JSON map of {name: sql}. Never writes files.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "applied",
+    "tables",
+    "protected",
+    "proofs",
+    "score",
+    "original_score",
+    "moves",
+    "removed",
+    "changed",
+    "added",
+    "tried",
+    "rejected",
+    "rejected_moves",
+    "stopped",
+    "seconds",
+    "complexity_unscored_tables",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/minimize/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "applied": { "const": false },
+    "tables": { "type": "object", "additionalProperties": { "type": "string" } },
+    "protected": { "$ref": "#/$defs/strings" },
+    "proofs": { "type": "object", "additionalProperties": { "$ref": "#/$defs/proof" } },
+    "score": { "type": "number" },
+    "original_score": { "type": "number" },
+    "moves": { "$ref": "#/$defs/strings" },
+    "removed": { "$ref": "#/$defs/strings" },
+    "changed": { "$ref": "#/$defs/strings" },
+    "added": { "$ref": "#/$defs/strings" },
+    "tried": { "type": "integer", "minimum": 0 },
+    "rejected": { "type": "integer", "minimum": 0 },
+    "rejected_moves": { "type": "array", "items": { "type": "object" } },
+    "stopped": { "type": "string" },
+    "seconds": { "type": "number" },
+    "complexity_unscored_tables": { "type": "integer", "minimum": 0 },
+    "evidence": { "type": "string" }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "admission_reason": {
+      "type": "object",
+      "required": ["code", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "required": ["permitted", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "permitted": { "type": "boolean" },
+        "reasons": { "type": "array", "items": { "$ref": "#/$defs/admission_reason" } }
+      }
+    },
+    "proof": {
+      "type": "object",
+      "required": ["table", "status", "reason", "assumptions", "admission"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "status": { "enum": ["unchanged", "proved", "missing", "unknown"] },
+        "reason": { "type": "string" },
+        "assumptions": { "$ref": "#/$defs/strings" },
+        "admission": { "$ref": "#/$defs/admission" }
+      }
+    }
+  }
+}

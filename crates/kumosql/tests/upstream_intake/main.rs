@@ -636,7 +636,7 @@ fn a_copied_pair_or_held_out_sql_is_refused() {
     let problems = cross_problems(&intake, &index, &held);
     assert!(
         problems.iter().any(|p| p.contains(
-            "planted-copy duplicates a pair already in crates/kumosql-prover/tests/rules.rs"
+            "planted-copy duplicates a pair already in crates/kumosql-prover/tests/integration/rules.rs"
         )),
         "{problems:?}"
     );

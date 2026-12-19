@@ -25,6 +25,7 @@ pub use proofs::{
     checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
 };
 
+use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 
@@ -75,6 +76,8 @@ mod semantic_parity;
 pub use semantic_parity::{extract_workbook_columns, semantic_parity, MAX_STAR_BYTES};
 mod parity_core;
 pub use parity_core::*;
+mod parity_analysis;
+pub use parity_analysis::*;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -133,12 +136,29 @@ pub enum Command {
     ColumnDocs,
     Coverage,
     WarehouseLineage,
+    TableProfile,
+    Duplicates,
+    Overlap,
+    Rollups,
+    ModelReuse,
+    ViewCandidates,
+    ReconcileSql,
+    FingerprintSql,
+    KeyCheckSql,
+    JoinOrder,
+    Incremental,
+    CiCheck,
+    Consolidate,
+    SharedModels,
+    Minimize,
+    Reduce,
+    Advisor,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 41] = [
+    pub const ALL: [Command; 58] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -179,6 +199,23 @@ impl Command {
         Command::ColumnDocs,
         Command::Coverage,
         Command::WarehouseLineage,
+        Command::TableProfile,
+        Command::Duplicates,
+        Command::Overlap,
+        Command::Rollups,
+        Command::ModelReuse,
+        Command::ViewCandidates,
+        Command::ReconcileSql,
+        Command::FingerprintSql,
+        Command::KeyCheckSql,
+        Command::JoinOrder,
+        Command::Incremental,
+        Command::CiCheck,
+        Command::Consolidate,
+        Command::SharedModels,
+        Command::Minimize,
+        Command::Reduce,
+        Command::Advisor,
         Command::Error,
     ];
 
@@ -225,6 +262,23 @@ impl Command {
             Command::ColumnDocs => "column-docs",
             Command::Coverage => "coverage",
             Command::WarehouseLineage => "warehouse-lineage",
+            Command::TableProfile => "table-profile",
+            Command::Duplicates => "duplicates",
+            Command::Overlap => "overlap",
+            Command::Rollups => "rollups",
+            Command::ModelReuse => "model-reuse",
+            Command::ViewCandidates => "view-candidates",
+            Command::ReconcileSql => "reconcile-sql",
+            Command::FingerprintSql => "fingerprint-sql",
+            Command::KeyCheckSql => "key-check-sql",
+            Command::JoinOrder => "join-order",
+            Command::Incremental => "incremental",
+            Command::CiCheck => "ci-check",
+            Command::Consolidate => "consolidate",
+            Command::SharedModels => "shared-models",
+            Command::Minimize => "minimize",
+            Command::Reduce => "reduce",
+            Command::Advisor => "advisor",
             Command::Error => "error",
         }
     }
@@ -277,6 +331,23 @@ impl Command {
             Command::ColumnDocs => "kumosql/column-docs/v1",
             Command::Coverage => "kumosql/coverage/v1",
             Command::WarehouseLineage => "kumosql/warehouse-lineage/v1",
+            Command::TableProfile => "kumosql/table-profile/v1",
+            Command::Duplicates => "kumosql/duplicates/v1",
+            Command::Overlap => "kumosql/overlap/v1",
+            Command::Rollups => "kumosql/rollups/v1",
+            Command::ModelReuse => "kumosql/model-reuse/v1",
+            Command::ViewCandidates => "kumosql/view-candidates/v1",
+            Command::ReconcileSql => "kumosql/reconcile-sql/v1",
+            Command::FingerprintSql => "kumosql/fingerprint-sql/v1",
+            Command::KeyCheckSql => "kumosql/key-check-sql/v1",
+            Command::JoinOrder => "kumosql/join-order/v1",
+            Command::Incremental => "kumosql/incremental/v1",
+            Command::CiCheck => "kumosql/ci-check/v1",
+            Command::Consolidate => "kumosql/consolidate/v1",
+            Command::SharedModels => "kumosql/shared-models/v1",
+            Command::Minimize => "kumosql/minimize/v1",
+            Command::Reduce => "kumosql/reduce/v1",
+            Command::Advisor => "kumosql/advisor/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -328,6 +399,23 @@ impl Command {
             Command::WarehouseLineage => {
                 include_str!("../schemas/v1/warehouse-lineage.schema.json")
             }
+            Command::TableProfile => include_str!("../schemas/v1/table-profile.schema.json"),
+            Command::Duplicates => include_str!("../schemas/v1/duplicates.schema.json"),
+            Command::Overlap => include_str!("../schemas/v1/overlap.schema.json"),
+            Command::Rollups => include_str!("../schemas/v1/rollups.schema.json"),
+            Command::ModelReuse => include_str!("../schemas/v1/model-reuse.schema.json"),
+            Command::ViewCandidates => include_str!("../schemas/v1/view-candidates.schema.json"),
+            Command::ReconcileSql => include_str!("../schemas/v1/reconcile-sql.schema.json"),
+            Command::FingerprintSql => include_str!("../schemas/v1/fingerprint-sql.schema.json"),
+            Command::KeyCheckSql => include_str!("../schemas/v1/key-check-sql.schema.json"),
+            Command::JoinOrder => include_str!("../schemas/v1/join-order.schema.json"),
+            Command::Incremental => include_str!("../schemas/v1/incremental.schema.json"),
+            Command::CiCheck => include_str!("../schemas/v1/ci-check.schema.json"),
+            Command::Consolidate => include_str!("../schemas/v1/consolidate.schema.json"),
+            Command::SharedModels => include_str!("../schemas/v1/shared-models.schema.json"),
+            Command::Minimize => include_str!("../schemas/v1/minimize.schema.json"),
+            Command::Reduce => include_str!("../schemas/v1/reduce.schema.json"),
+            Command::Advisor => include_str!("../schemas/v1/advisor.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -1194,6 +1282,160 @@ pub enum Request {
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
+    TableProfile {
+        project_dir: Option<PathBuf>,
+        sql: Option<String>,
+        assume_grain: Vec<String>,
+        role_declared: Vec<String>,
+        schema: Option<PathBuf>,
+    },
+    Duplicates {
+        project_dir: PathBuf,
+        min_nodes: usize,
+        threshold: FloatArg,
+        schema: Option<PathBuf>,
+    },
+    Overlap {
+        project_dir: PathBuf,
+        model: Option<String>,
+        sql: Option<String>,
+        assume_grain: Vec<String>,
+        schema: Option<PathBuf>,
+    },
+    Rollups {
+        project_dir: PathBuf,
+        model: Option<String>,
+        sql: Option<String>,
+        mappings: Vec<String>,
+        assume_grain: Vec<String>,
+        schema: Option<PathBuf>,
+    },
+    ModelReuse {
+        query: String,
+        model: String,
+        model_name: String,
+        identity: bool,
+        unique_keys: BTreeMap<String, Vec<Vec<String>>>,
+        not_null: BTreeMap<String, Vec<String>>,
+        schema: Option<PathBuf>,
+    },
+    ViewCandidates {
+        project_dir: Option<PathBuf>,
+        workload: Option<PathBuf>,
+        workload_json: Option<String>,
+        min_support: usize,
+        max_tables: usize,
+        budget: Option<usize>,
+        schema: Option<PathBuf>,
+    },
+    ReconcileSql {
+        left: String,
+        right: String,
+        keys: Vec<String>,
+        ignore: Vec<String>,
+        include_samples: bool,
+        sample_limit: usize,
+        standalone: bool,
+        float_tolerance: FloatArg,
+        float_relative: FloatArg,
+        tolerance: Option<String>,
+        schema: Option<PathBuf>,
+    },
+    FingerprintSql {
+        project_dir: Option<PathBuf>,
+        before: Option<String>,
+        after: Option<String>,
+        before_dataset: Option<String>,
+        after_dataset: Option<String>,
+        columns: Vec<String>,
+        label: Option<String>,
+        where_clause: Option<String>,
+        normalize: BTreeMap<String, String>,
+        keys: Vec<String>,
+        limit: Option<usize>,
+        schema: Option<PathBuf>,
+    },
+    KeyCheckSql {
+        table: String,
+        keys: Vec<String>,
+        join: Option<String>,
+        on: Vec<String>,
+        split: Option<String>,
+        include_samples: bool,
+        top: usize,
+        schema: Option<PathBuf>,
+    },
+    JoinOrder {
+        sql: String,
+        stats: Option<PathBuf>,
+        stats_json: Option<String>,
+        model: String,
+        greedy: bool,
+    },
+    Incremental {
+        project_dir: Option<PathBuf>,
+        sqlx: Option<String>,
+        seeds: u64,
+        batches: usize,
+        seed: u64,
+        change_kinds: Vec<String>,
+        schema: Option<PathBuf>,
+    },
+    CiCheck {
+        base: PathBuf,
+        head: PathBuf,
+        fail_on_unproven: bool,
+        schema: Option<PathBuf>,
+    },
+    Consolidate {
+        project_dir: PathBuf,
+        tables: Vec<String>,
+        target: String,
+        stable_selection: bool,
+        timeout_seconds: Option<FloatArg>,
+        schema: Option<PathBuf>,
+    },
+    SharedModels {
+        project_dir: PathBuf,
+        group_id: Option<String>,
+        name: Option<String>,
+        kind: Option<String>,
+        min_nodes: usize,
+        schema: Option<PathBuf>,
+    },
+    Minimize {
+        tables: Option<PathBuf>,
+        tables_json: Option<String>,
+        protect: Vec<String>,
+        factor: bool,
+        lower_score_only: bool,
+        max_seconds: Option<FloatArg>,
+        max_steps: Option<usize>,
+        timeout_seconds: Option<FloatArg>,
+        schema: Option<PathBuf>,
+    },
+    Reduce {
+        project_dir: PathBuf,
+        keep: Vec<String>,
+        keep_assertions: bool,
+        strict: bool,
+        no_rewrite: bool,
+        no_factor: bool,
+        new_table_type: String,
+        max_seconds: Option<FloatArg>,
+        timeout_seconds: Option<FloatArg>,
+        schema: Option<PathBuf>,
+    },
+    Advisor {
+        project_dir: PathBuf,
+        jobs: Option<PathBuf>,
+        sizes: Option<PathBuf>,
+        refresh_per_day: Option<FloatArg>,
+        days: Option<FloatArg>,
+        budget_bytes: Option<FloatArg>,
+        limit: Option<usize>,
+        schema: Option<PathBuf>,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1290,7 +1532,23 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
         | Request::ChangeReport { schema, .. }
-        | Request::McpCall { schema, .. } => schema.as_deref(),
+        | Request::McpCall { schema, .. }
+        | Request::TableProfile { schema, .. }
+        | Request::Duplicates { schema, .. }
+        | Request::Overlap { schema, .. }
+        | Request::Rollups { schema, .. }
+        | Request::ModelReuse { schema, .. }
+        | Request::ViewCandidates { schema, .. }
+        | Request::ReconcileSql { schema, .. }
+        | Request::FingerprintSql { schema, .. }
+        | Request::KeyCheckSql { schema, .. }
+        | Request::Incremental { schema, .. }
+        | Request::CiCheck { schema, .. }
+        | Request::Consolidate { schema, .. }
+        | Request::SharedModels { schema, .. }
+        | Request::Minimize { schema, .. }
+        | Request::Reduce { schema, .. }
+        | Request::Advisor { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -1324,6 +1582,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::JoinOrder { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
             if text.is_some() =>
@@ -1347,6 +1606,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::JoinOrder { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
         | Request::Schema { .. } => None,
@@ -1558,6 +1818,338 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::ParityCore(inner) => inner.run(schema, pretty),
+        Request::TableProfile {
+            project_dir,
+            sql,
+            assume_grain,
+            role_declared,
+            ..
+        } => Output::document(
+            parity_analysis::table_profile_with_schema(
+                project_dir.as_deref(),
+                sql.as_deref(),
+                assume_grain,
+                role_declared,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::Duplicates {
+            project_dir,
+            min_nodes,
+            threshold,
+            ..
+        } => Output::document(
+            parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
+            pretty,
+        ),
+        Request::Overlap {
+            project_dir,
+            model,
+            sql,
+            assume_grain,
+            ..
+        } => Output::document(
+            parity_analysis::overlap_with_schema(
+                project_dir,
+                model.as_deref(),
+                sql.as_deref(),
+                assume_grain,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::Rollups {
+            project_dir,
+            model,
+            sql,
+            mappings,
+            assume_grain,
+            ..
+        } => Output::document(
+            parity_analysis::rollups_with_schema(
+                project_dir,
+                model.as_deref(),
+                sql.as_deref(),
+                mappings,
+                assume_grain,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::ModelReuse {
+            query,
+            model,
+            model_name,
+            identity,
+            unique_keys,
+            not_null,
+            ..
+        } => Output::document(
+            parity_analysis::model_reuse_with_schema(
+                query,
+                model,
+                model_name,
+                *identity,
+                unique_keys,
+                not_null,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::ViewCandidates {
+            project_dir,
+            workload,
+            workload_json,
+            min_support,
+            max_tables,
+            budget,
+            ..
+        } => Output::document(
+            parity_analysis::view_candidates_with_schema(
+                project_dir.as_deref(),
+                workload.as_deref(),
+                workload_json.as_deref(),
+                *min_support,
+                *max_tables,
+                *budget,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::ReconcileSql {
+            left,
+            right,
+            keys,
+            ignore,
+            include_samples,
+            sample_limit,
+            standalone,
+            float_tolerance,
+            float_relative,
+            tolerance,
+            ..
+        } => Output::document(
+            parity_analysis::reconcile_sql_with_schema(
+                left,
+                right,
+                keys,
+                ignore,
+                *include_samples,
+                *sample_limit,
+                *standalone,
+                *float_tolerance,
+                *float_relative,
+                tolerance.as_deref(),
+                schema,
+            ),
+            pretty,
+        ),
+        Request::FingerprintSql {
+            project_dir,
+            before,
+            after,
+            before_dataset,
+            after_dataset,
+            columns,
+            label,
+            where_clause,
+            normalize,
+            keys,
+            limit,
+            ..
+        } => Output::document(
+            parity_analysis::fingerprint_sql_with_schema(
+                project_dir.as_deref(),
+                before.as_deref(),
+                after.as_deref(),
+                before_dataset.as_deref(),
+                after_dataset.as_deref(),
+                columns,
+                label.as_deref(),
+                where_clause.as_deref(),
+                normalize,
+                keys,
+                *limit,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::KeyCheckSql {
+            table,
+            keys,
+            join,
+            on,
+            split,
+            include_samples,
+            top,
+            ..
+        } => Output::document(
+            parity_analysis::key_check_sql_with_schema(
+                table,
+                keys,
+                join.as_deref(),
+                on,
+                split.as_deref(),
+                *include_samples,
+                *top,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::JoinOrder {
+            sql,
+            stats,
+            stats_json,
+            model,
+            greedy,
+        } => Output::document(
+            parity_analysis::join_order(
+                sql,
+                stats.as_deref(),
+                stats_json.as_deref(),
+                model,
+                *greedy,
+            ),
+            pretty,
+        ),
+        Request::Incremental {
+            project_dir,
+            sqlx,
+            seeds,
+            batches,
+            seed,
+            change_kinds,
+            ..
+        } => Output::document(
+            parity_analysis::incremental_with_schema(
+                project_dir.as_deref(),
+                sqlx.as_deref(),
+                *seeds,
+                *batches,
+                *seed,
+                change_kinds,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::CiCheck {
+            base,
+            head,
+            fail_on_unproven,
+            ..
+        } => Output::document(
+            parity_analysis::ci_check_with_schema(base, head, *fail_on_unproven, schema),
+            pretty,
+        ),
+        Request::Consolidate {
+            project_dir,
+            tables,
+            target,
+            stable_selection,
+            timeout_seconds,
+            ..
+        } => Output::document(
+            parity_analysis::consolidate_with_schema(
+                project_dir,
+                tables,
+                target,
+                *stable_selection,
+                *timeout_seconds,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::SharedModels {
+            project_dir,
+            group_id,
+            name,
+            kind,
+            min_nodes,
+            ..
+        } => Output::document(
+            parity_analysis::shared_models_with_schema(
+                project_dir,
+                group_id.as_deref(),
+                name.as_deref(),
+                kind.as_deref(),
+                *min_nodes,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::Minimize {
+            tables,
+            tables_json,
+            protect,
+            factor,
+            lower_score_only,
+            max_seconds,
+            max_steps,
+            timeout_seconds,
+            ..
+        } => Output::document(
+            parity_analysis::minimize_with_schema(
+                tables.as_deref(),
+                tables_json.as_deref(),
+                protect,
+                *factor,
+                *lower_score_only,
+                *max_seconds,
+                *max_steps,
+                *timeout_seconds,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::Reduce {
+            project_dir,
+            keep,
+            keep_assertions,
+            strict,
+            no_rewrite,
+            no_factor,
+            new_table_type,
+            max_seconds,
+            timeout_seconds,
+            ..
+        } => Output::document(
+            parity_analysis::reduce_with_schema(
+                project_dir,
+                keep,
+                *keep_assertions,
+                *strict,
+                *no_rewrite,
+                *no_factor,
+                new_table_type,
+                *max_seconds,
+                *timeout_seconds,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::Advisor {
+            project_dir,
+            jobs,
+            sizes,
+            refresh_per_day,
+            days,
+            budget_bytes,
+            limit,
+            ..
+        } => Output::document(
+            parity_analysis::advisor_with_schema(
+                project_dir,
+                jobs.as_deref(),
+                sizes.as_deref(),
+                *refresh_per_day,
+                *days,
+                *budget_bytes,
+                *limit,
+                schema,
+            ),
+            pretty,
+        ),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

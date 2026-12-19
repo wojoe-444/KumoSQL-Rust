@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/incremental.schema.json",
+  "title": "kumosql incremental",
+  "description": "Offline incremental model proof and contract-driven counterexample search results.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "models", "summary", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/incremental/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "models": { "type": "array", "items": { "$ref": "#/$defs/model_row" } },
+    "summary": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "counterexample": {
+      "type": "object",
+      "required": ["initial", "batches", "batch_index", "status", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "initial": { "$ref": "#/$defs/strings" },
+        "batches": { "type": "array", "items": { "$ref": "#/$defs/strings" } },
+        "batch_index": { "type": "integer", "minimum": 0 },
+        "status": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "verdict": {
+      "type": "object",
+      "required": ["outcome", "rule", "detail", "counterexample"],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": { "enum": ["safe", "diverges", "nondeterministic", "unknown", "unsupported", "timeout"] },
+        "rule": { "type": "string" },
+        "detail": { "type": "string" },
+        "counterexample": { "anyOf": [{ "$ref": "#/$defs/counterexample" }, { "type": "null" }] }
+      }
+    },
+    "model_row": {
+      "type": "object",
+      "required": ["model", "verdicts"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "verdicts": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/verdict" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/join-order.schema.json",
+  "title": "kumosql join-order",
+  "description": "Offline join-order plan computed from a query and a JSON or gzip-JSON statistics cache.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "model", "algorithm", "tables", "estimated_card", "estimated_cost", "plan_text", "plan", "optimized_sql"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/join-order/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "model": { "enum": ["cout", "hash"] },
+    "algorithm": { "enum": ["dpccp", "greedy"] },
+    "tables": { "type": "array", "items": { "type": "string" } },
+    "estimated_card": { "type": "number" },
+    "estimated_cost": { "type": "number" },
+    "plan_text": { "type": "string" },
+    "plan": { "$ref": "#/$defs/node" },
+    "optimized_sql": { "type": ["string", "null"] }
+  },
+  "$defs": {
+    "node": {
+      "type": "object",
+      "required": ["aliases", "card", "cost", "left", "right"],
+      "additionalProperties": false,
+      "properties": {
+        "aliases": { "type": "array", "items": { "type": "string" } },
+        "card": { "type": "number" },
+        "cost": { "type": "number" },
+        "left": { "anyOf": [{ "$ref": "#/$defs/node" }, { "type": "null" }] },
+        "right": { "anyOf": [{ "$ref": "#/$defs/node" }, { "type": "null" }] }
+      }
+    }
+  }
+}

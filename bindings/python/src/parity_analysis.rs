@@ -1,0 +1,580 @@
+//! PyO3 bindings for the 17 offline `kumosql-analysis` and `kumosql-refactor` commands.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use kumosql_api::{CliError, FloatArg, Output, Request};
+use pyo3::prelude::*;
+
+use super::run;
+
+fn err_doc(err: CliError) -> (i32, String) {
+    let out = Output::error(&err, false);
+    (out.exit_code, out.stdout)
+}
+
+fn float_arg(value: f64) -> Result<FloatArg, (i32, String)> {
+    FloatArg::from_f64(value).map_err(err_doc)
+}
+
+fn opt_float_arg(value: Option<f64>) -> Result<Option<FloatArg>, (i32, String)> {
+    value.map(float_arg).transpose()
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir=None, sql=None, assume_grain=vec![], role_declared=vec![], schema=None, schema_text=None))]
+fn table_profile(
+    py: Python<'_>,
+    project_dir: Option<PathBuf>,
+    sql: Option<String>,
+    assume_grain: Vec<String>,
+    role_declared: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::TableProfile {
+            project_dir,
+            sql,
+            assume_grain,
+            role_declared,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, min_nodes=12, threshold=0.7, schema=None, schema_text=None))]
+fn duplicates(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    min_nodes: usize,
+    threshold: f64,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let threshold = match float_arg(threshold) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::Duplicates {
+            project_dir,
+            min_nodes,
+            threshold,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, model=None, sql=None, assume_grain=vec![], schema=None, schema_text=None))]
+fn overlap(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    model: Option<String>,
+    sql: Option<String>,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Overlap {
+            project_dir,
+            model,
+            sql,
+            assume_grain,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, model=None, sql=None, mappings=vec![], assume_grain=vec![], schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn rollups(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    model: Option<String>,
+    sql: Option<String>,
+    mappings: Vec<String>,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Rollups {
+            project_dir,
+            model,
+            sql,
+            mappings,
+            assume_grain,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (query, model, model_name="mv0".to_string(), identity=false, unique_keys=BTreeMap::new(), not_null=BTreeMap::new(), schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn model_reuse(
+    py: Python<'_>,
+    query: String,
+    model: String,
+    model_name: String,
+    identity: bool,
+    unique_keys: BTreeMap<String, Vec<Vec<String>>>,
+    not_null: BTreeMap<String, Vec<String>>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::ModelReuse {
+            query,
+            model,
+            model_name,
+            identity,
+            unique_keys,
+            not_null,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir=None, workload=None, workload_json=None, min_support=2, max_tables=4, budget=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn view_candidates(
+    py: Python<'_>,
+    project_dir: Option<PathBuf>,
+    workload: Option<PathBuf>,
+    workload_json: Option<String>,
+    min_support: usize,
+    max_tables: usize,
+    budget: Option<usize>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::ViewCandidates {
+            project_dir,
+            workload,
+            workload_json,
+            min_support,
+            max_tables,
+            budget,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn reconcile_sql(
+    py: Python<'_>,
+    left: String,
+    right: String,
+    keys: Vec<String>,
+    ignore: Vec<String>,
+    include_samples: bool,
+    sample_limit: usize,
+    standalone: bool,
+    float_tolerance: f64,
+    float_relative: f64,
+    tolerance: Option<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let float_tolerance = match float_arg(float_tolerance) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let float_relative = match float_arg(float_relative) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::ReconcileSql {
+            left,
+            right,
+            keys,
+            ignore,
+            include_samples,
+            sample_limit,
+            standalone,
+            float_tolerance,
+            float_relative,
+            tolerance,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir=None, before=None, after=None, before_dataset=None, after_dataset=None, columns=vec![], label=None, where_clause=None, normalize=BTreeMap::new(), keys=vec![], limit=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn fingerprint_sql(
+    py: Python<'_>,
+    project_dir: Option<PathBuf>,
+    before: Option<String>,
+    after: Option<String>,
+    before_dataset: Option<String>,
+    after_dataset: Option<String>,
+    columns: Vec<String>,
+    label: Option<String>,
+    where_clause: Option<String>,
+    normalize: BTreeMap<String, String>,
+    keys: Vec<String>,
+    limit: Option<usize>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::FingerprintSql {
+            project_dir,
+            before,
+            after,
+            before_dataset,
+            after_dataset,
+            columns,
+            label,
+            where_clause,
+            normalize,
+            keys,
+            limit,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (table, keys, join=None, on=vec![], split=None, include_samples=false, top=5, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn key_check_sql(
+    py: Python<'_>,
+    table: String,
+    keys: Vec<String>,
+    join: Option<String>,
+    on: Vec<String>,
+    split: Option<String>,
+    include_samples: bool,
+    top: usize,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::KeyCheckSql {
+            table,
+            keys,
+            join,
+            on,
+            split,
+            include_samples,
+            top,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (sql, stats=None, stats_json=None, model="cout".to_string(), greedy=false))]
+fn join_order(
+    py: Python<'_>,
+    sql: String,
+    stats: Option<PathBuf>,
+    stats_json: Option<String>,
+    model: String,
+    greedy: bool,
+) -> (i32, String) {
+    run(
+        py,
+        Request::JoinOrder {
+            sql,
+            stats,
+            stats_json,
+            model,
+            greedy,
+        },
+        None,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir=None, sqlx=None, seeds=20, batches=4, seed=0, change_kinds=vec![], schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn incremental(
+    py: Python<'_>,
+    project_dir: Option<PathBuf>,
+    sqlx: Option<String>,
+    seeds: u64,
+    batches: usize,
+    seed: u64,
+    change_kinds: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Incremental {
+            project_dir,
+            sqlx,
+            seeds,
+            batches,
+            seed,
+            change_kinds,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (base, head, fail_on_unproven=false, schema=None, schema_text=None))]
+fn ci_check(
+    py: Python<'_>,
+    base: PathBuf,
+    head: PathBuf,
+    fail_on_unproven: bool,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::CiCheck {
+            base,
+            head,
+            fail_on_unproven,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn consolidate(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    tables: Vec<String>,
+    target: String,
+    stable_selection: bool,
+    timeout_seconds: Option<f64>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::Consolidate {
+            project_dir,
+            tables,
+            target,
+            stable_selection,
+            timeout_seconds,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn shared_models(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    group_id: Option<String>,
+    name: Option<String>,
+    kind: Option<String>,
+    min_nodes: usize,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::SharedModels {
+            project_dir,
+            group_id,
+            name,
+            kind,
+            min_nodes,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn minimize(
+    py: Python<'_>,
+    protect: Vec<String>,
+    tables: Option<PathBuf>,
+    tables_json: Option<String>,
+    factor: bool,
+    lower_score_only: bool,
+    max_seconds: Option<f64>,
+    max_steps: Option<usize>,
+    timeout_seconds: Option<f64>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let max_seconds = match opt_float_arg(max_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::Minimize {
+            tables,
+            tables_json,
+            protect,
+            factor,
+            lower_score_only,
+            max_seconds,
+            max_steps,
+            timeout_seconds,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn reduce(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    keep: Vec<String>,
+    keep_assertions: bool,
+    strict: bool,
+    no_rewrite: bool,
+    no_factor: bool,
+    new_table_type: String,
+    max_seconds: Option<f64>,
+    timeout_seconds: Option<f64>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let max_seconds = match opt_float_arg(max_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::Reduce {
+            project_dir,
+            keep,
+            keep_assertions,
+            strict,
+            no_rewrite,
+            no_factor,
+            new_table_type,
+            max_seconds,
+            timeout_seconds,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, jobs=None, sizes=None, refresh_per_day=None, days=None, budget_bytes=None, limit=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn advisor(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    jobs: Option<PathBuf>,
+    sizes: Option<PathBuf>,
+    refresh_per_day: Option<f64>,
+    days: Option<f64>,
+    budget_bytes: Option<f64>,
+    limit: Option<usize>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let refresh_per_day = match opt_float_arg(refresh_per_day) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let days = match opt_float_arg(days) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let budget_bytes = match opt_float_arg(budget_bytes) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::Advisor {
+            project_dir,
+            jobs,
+            sizes,
+            refresh_per_day,
+            days,
+            budget_bytes,
+            limit,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add(
+        "MAX_PARITY_INPUT_BYTES",
+        kumosql_api::MAX_PARITY_INPUT_BYTES,
+    )?;
+    m.add_function(wrap_pyfunction!(table_profile, m)?)?;
+    m.add_function(wrap_pyfunction!(duplicates, m)?)?;
+    m.add_function(wrap_pyfunction!(overlap, m)?)?;
+    m.add_function(wrap_pyfunction!(rollups, m)?)?;
+    m.add_function(wrap_pyfunction!(model_reuse, m)?)?;
+    m.add_function(wrap_pyfunction!(view_candidates, m)?)?;
+    m.add_function(wrap_pyfunction!(reconcile_sql, m)?)?;
+    m.add_function(wrap_pyfunction!(fingerprint_sql, m)?)?;
+    m.add_function(wrap_pyfunction!(key_check_sql, m)?)?;
+    m.add_function(wrap_pyfunction!(join_order, m)?)?;
+    m.add_function(wrap_pyfunction!(incremental, m)?)?;
+    m.add_function(wrap_pyfunction!(ci_check, m)?)?;
+    m.add_function(wrap_pyfunction!(consolidate, m)?)?;
+    m.add_function(wrap_pyfunction!(shared_models, m)?)?;
+    m.add_function(wrap_pyfunction!(minimize, m)?)?;
+    m.add_function(wrap_pyfunction!(reduce, m)?)?;
+    m.add_function(wrap_pyfunction!(advisor, m)?)?;
+    Ok(())
+}

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/key-check-sql.schema.json",
+  "title": "kumosql key-check-sql",
+  "description": "Read-only key uniqueness and optional join fanout check SQL. Nothing was run.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "executed", "table", "dialect", "keys", "other", "on", "include_samples", "top", "notes", "sql", "join_sql"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/key-check-sql/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "executed": { "const": false },
+    "table": { "$ref": "#/$defs/input" },
+    "dialect": { "type": "string" },
+    "keys": { "type": "array", "items": { "type": "string" } },
+    "other": { "anyOf": [{ "$ref": "#/$defs/input" }, { "type": "null" }] },
+    "on": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [{ "type": "string" }, { "type": "string" }],
+        "items": false,
+        "minItems": 2,
+        "maxItems": 2
+      }
+    },
+    "include_samples": { "type": "boolean" },
+    "top": { "type": "integer", "minimum": 1 },
+    "notes": { "type": "array", "items": { "type": "string" } },
+    "sql": { "type": "string" },
+    "join_sql": { "type": ["string", "null"] }
+  },
+  "$defs": {
+    "input": {
+      "type": "object",
+      "required": ["spec", "kind", "source", "table"],
+      "additionalProperties": false,
+      "properties": {
+        "spec": { "type": "string" },
+        "kind": { "enum": ["table", "file", "query"] },
+        "source": { "type": "string" },
+        "table": { "type": ["string", "null"] }
+      }
+    }
+  }
+}
