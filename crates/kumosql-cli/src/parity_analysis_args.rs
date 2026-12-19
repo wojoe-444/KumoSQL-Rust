@@ -396,6 +396,11 @@ pub enum ParityAnalysis {
         /// Dataform project folder.
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
+        /// Compiled Dataform graph (dataform compile --json, also --compiled-graph): its
+        /// dependencies and declarations complete what the raw files name. The patch still edits
+        /// the original `.sqlx` text.
+        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+        compiled: Option<PathBuf>,
         /// Output model to keep (repeatable).
         #[arg(long = "keep", required = true)]
         keep: Vec<String>,
@@ -952,6 +957,7 @@ impl ParityAnalysis {
             }
             Self::Reduce {
                 project_dir,
+                compiled,
                 keep,
                 keep_assertions,
                 strict,
@@ -964,6 +970,7 @@ impl ParityAnalysis {
             } => (
                 Request::Reduce {
                     project_dir,
+                    compiled,
                     keep,
                     keep_assertions,
                     strict,

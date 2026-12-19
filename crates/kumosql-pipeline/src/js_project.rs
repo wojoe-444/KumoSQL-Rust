@@ -52,7 +52,7 @@ fn call_re() -> Regex {
 
 fn loop_res() -> [Regex; 2] {
     [
-        Regex::new(r"([A-Za-z_$][\w$.]*|\[[^\]]*\])\s*\.forEach\s*\(\s*(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)|([A-Za-z_$][\w$]*))\s*=>").expect("valid regex"),
+        Regex::new(r"([A-Za-z_$][\w$.]*|\[[^\]]*\])\s*\.forEach\s*\(\s*(?:\(\s*([A-Za-z_$][\w$]*)[^)]*\)\s*=>|([A-Za-z_$][\w$]*)\s*=>|function\s*[\w$]*\s*\(\s*([A-Za-z_$][\w$]*)[^)]*\))").expect("valid regex"),
         Regex::new(r"\bfor\s*\(\s*(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s+of\s+([^)]+)\)").expect("valid regex"),
     ]
 }
@@ -275,6 +275,7 @@ pub fn read_js(
         let variable = caps
             .get(2)
             .or(caps.get(3))
+            .or(caps.get(4))
             .map_or("", |m| m.as_str())
             .to_string();
         let open = stripped[..whole.end()]

@@ -46,7 +46,9 @@ use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGra
 use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
 use kumosql_analysis::view_candidates::{mine as mine_views, select as select_views};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
-use kumosql_pipeline::{docs_keys, malloy as malloy_keys, Pipeline, SchemaField, SchemaFile};
+use kumosql_pipeline::{
+    docs_keys, malloy as malloy_keys, InputResolution, Pipeline, SchemaField, SchemaFile,
+};
 use kumosql_prover::admission::AdmissionPolicy;
 use kumosql_refactor::advisor::{advise, load_sizes, AdviseOptions as MaterializationOptions};
 use kumosql_refactor::change_report::{build_change_report, ReportOptions};
@@ -2128,6 +2130,9 @@ pub struct ReduceOutput {
     pub evidence: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files.
+    pub resolution: InputResolution,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2146,6 +2151,7 @@ pub fn reduce(
 ) -> Result<Envelope<ReduceOutput>, CliError> {
     reduce_with_schema(
         project_dir,
+        None,
         keep,
         keep_assertions,
         strict,
@@ -2161,6 +2167,7 @@ pub fn reduce(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reduce_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     keep: &[String],
     keep_assertions: bool,
     strict: bool,
@@ -2204,6 +2211,7 @@ pub(crate) fn reduce_with_schema(
         timeout,
         progress: None,
         admission: AdmissionPolicy::default(),
+        compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2245,6 +2253,7 @@ pub(crate) fn reduce_with_schema(
             notes: reduction.notes,
             evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
             timed_out,
+            resolution: reduction.resolution,
         },
     ))
 }

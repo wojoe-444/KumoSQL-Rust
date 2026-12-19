@@ -44,6 +44,8 @@ Use `kumosql::refactor::pipeline_equivalence::prove_pair` to compare two models 
 
 Use `kumosql::refactor::project_reduction::reduce_project` with `ReduceOptions` to search for a smaller project that preserves the selected outputs. Inspect the proposed edits and proof evidence before applying changes. A timeout or unknown result leaves the proposed change unproven.
 
+Set `ReduceOptions::compiled_graph` to a parsed `dataform compile --json` value to take dependencies and declarations from the compiled graph. The edits still apply to the original `.sqlx` text, so `${...}` expressions and `js` blocks keep their bytes. `ProjectReduction::resolution` counts actions taken from the graph and from raw SQLX.
+
 ## Refactor inline SQL and SQLX
 
 Pass named snippets directly. These calls run locally in memory and require no workspace, settings file, source catalog, or project directory.

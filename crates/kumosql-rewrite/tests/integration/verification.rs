@@ -803,3 +803,44 @@ fn a_project_is_required() {
     )
     .is_err());
 }
+
+#[test]
+fn an_unproven_rewrite_says_why_where_and_what_would_settle_it() {
+    use kumosql_prover::{ResolutionKind, UnknownReasonCode};
+
+    // LIMIT without ORDER BY picks different rows on each run: unresolved, not refuted
+    let v = verify_rewrite("SELECT a FROM t LIMIT 1", "SELECT a FROM t LIMIT 2", None);
+    assert_eq!(v.status, VerificationStatus::Unproven, "{v:#?}");
+    let reason = v.unknown_reason.as_ref().expect("a typed reason");
+    assert_eq!(
+        reason.code,
+        UnknownReasonCode::Nondeterministic,
+        "{reason:#?}"
+    );
+    assert!(
+        reason.location.scope.starts_with("statement 0"),
+        "{reason:#?}"
+    );
+    assert_eq!(reason.resolution.kind, ResolutionKind::ReviseInput);
+    assert_eq!(
+        v.to_json()["unknown_reason"]["code"],
+        json!("nondeterministic")
+    );
+
+    // a proven or unchanged rewrite carries none
+    let same = verify_rewrite("SELECT a FROM t", "SELECT a FROM t", None);
+    assert!(same.unknown_reason.is_none());
+    let proven = verify_rewrite(
+        "SELECT a FROM t WHERE b = 1 AND c = 2",
+        "SELECT a FROM t WHERE c = 2 AND b = 1",
+        None,
+    );
+    assert!(proven.unknown_reason.is_none(), "{proven:#?}");
+
+    // a change outside the query is named as such
+    let moved = verify_rewrite("SELECT 1; SELECT 2", "SELECT 1", None);
+    assert_eq!(
+        moved.unknown_reason.expect("a reason").code,
+        UnknownReasonCode::StatementMismatch
+    );
+}

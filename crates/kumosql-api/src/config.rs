@@ -29,8 +29,9 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 10] = [
+pub const KEYS: [&str; 11] = [
     "project_dir",
+    "ignore",
     "compiled",
     "schema",
     "usage",
@@ -83,6 +84,11 @@ pub struct ProjectConfig {
     /// The Dataform project folder (the positional `PROJECT_DIR` of the project commands).
     #[serde(default)]
     pub project_dir: Option<String>,
+    /// Folders a project scan leaves out, as globs relative to the given project folder (on top
+    /// of `node_modules` and hidden folders): `name` matches a folder name at any depth, `a/b`
+    /// and `**/c` match paths.
+    #[serde(default)]
+    pub ignore: Vec<String>,
     /// A local `dataform compile --json` graph.
     #[serde(default)]
     pub compiled: Option<String>,
@@ -154,6 +160,8 @@ impl LoadedConfig {
                 ));
             }
         }
+        kumosql_pipeline::project_discovery::validate_ignore_globs(&settings.ignore)
+            .map_err(|detail| bad(name, &format!("ignore: {detail}")))?;
         let metrics = &settings.metrics;
         for (key, value) in [
             ("candidate_threshold", metrics.candidate_threshold),
@@ -343,6 +351,7 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
         origins.insert("usage", Origin::Flag);
     }
     let file_or_default = |set: bool| if set { Origin::File } else { Origin::Default };
+    origins.insert("ignore", file_or_default(!from_file.ignore.is_empty()));
     origins.insert(
         "generated_marker",
         file_or_default(from_file.generated_marker.is_some()),
@@ -395,7 +404,18 @@ pub fn config_report(
 
 /// Add the `config` member (path and hash) right after `kumosql_version` of a printed document.
 /// Error documents and anything that is not a `kumosql/...` envelope are returned unchanged.
-pub fn attach_config_ref(mut output: Output, config: &ConfigRef, pretty: bool) -> Output {
+pub fn attach_config_ref(output: Output, config: &ConfigRef, pretty: bool) -> Output {
+    splice_member(output, "config", config, pretty)
+}
+
+/// Add the member `name` right after `kumosql_version` of a printed success document; anything
+/// else is returned unchanged.
+pub(crate) fn splice_member(
+    mut output: Output,
+    name: &str,
+    value: &impl Serialize,
+    pretty: bool,
+) -> Output {
     if output.exit_code != crate::EXIT_OK {
         return output;
     }
@@ -422,12 +442,12 @@ pub fn attach_config_ref(mut output: Output, config: &ConfigRef, pretty: bool) -
     };
     let end = value_start + len + 1;
     let member = if pretty {
-        let body = serde_json::to_string_pretty(config).unwrap_or_default();
-        format!(",\n  \"config\": {}", body.replace('\n', "\n  "))
+        let body = serde_json::to_string_pretty(value).unwrap_or_default();
+        format!(",\n  \"{name}\": {}", body.replace('\n', "\n  "))
     } else {
         format!(
-            ",\"config\":{}",
-            serde_json::to_string(config).unwrap_or_default()
+            ",\"{name}\":{}",
+            serde_json::to_string(value).unwrap_or_default()
         )
     };
     output.stdout.insert_str(end, &member);
@@ -501,6 +521,20 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         assert!(top.message.contains("unknown key `project_dri`"), "{top}");
         let nested = parse("protected: { schemas: [], tables: [] }\n").unwrap_err();
         assert!(nested.message.contains("unknown key `tables`"), "{nested}");
+    }
+
+    #[test]
+    fn ignore_globs_are_checked() {
+        assert_eq!(
+            parse("ignore: [docs/site, legacy_*]\n")
+                .unwrap()
+                .settings
+                .ignore,
+            vec!["docs/site", "legacy_*"]
+        );
+        let error = parse("ignore: ['[']\n").unwrap_err();
+        assert_eq!(error.kind, ErrorKind::BadInput);
+        assert!(error.message.contains("ignore"), "{error}");
     }
 
     #[test]

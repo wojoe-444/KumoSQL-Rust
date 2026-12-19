@@ -61,6 +61,16 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 /// Subcommands whose `--schema` the file's `schema` key fills in.
 const SCHEMA_COMMANDS: [&str; 5] = ["actions", "transforms", "untangle", "facts", "serve"];
 
+/// The argument of each project command that takes the compiled graph (`change-report` takes the
+/// head project's). A flag beats the file's `compiled` key.
+fn compiled_arg(command: &str) -> Option<&'static str> {
+    match command {
+        "actions" | "transforms" | "untangle" | "reduce" => Some("compiled"),
+        "change-report" => Some("head_compiled"),
+        _ => None,
+    }
+}
+
 /// Give the arguments the file's values as defaults: a required positional `PROJECT_DIR` (when it
 /// is the last required positional) becomes optional, `--schema` and `--usage` of the commands
 /// that read them take the file's values.
@@ -94,6 +104,12 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         if top && SCHEMA_COMMANDS.contains(&name.as_str()) {
             if let (Some(schema), "schema") = (&settings.schema, id.as_str()) {
                 let value = config.resolve_path(schema).to_string_lossy().into_owned();
+                return arg.default_value(leak(value));
+            }
+        }
+        if top && compiled_arg(&name) == Some(id.as_str()) {
+            if let Some(compiled) = &settings.compiled {
+                let value = config.resolve_path(compiled).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
             }
         }

@@ -40,7 +40,7 @@ use crate::error::Result;
 use crate::loader::{load_sqlx_project_with, LoadOptions};
 use crate::pipeline::Pipeline;
 use crate::schema_file::SchemaFile;
-use crate::types::{is_asset_failure, ModelKind, Target};
+use crate::types::{is_asset_failure, InputResolution, ModelKind, Target};
 
 /// Diagnostic codes besides the asset failures that mean part of a file or config was not read.
 const READ_GAPS: &[&str] = &[
@@ -50,6 +50,7 @@ const READ_GAPS: &[&str] = &[
     "compiled_graph_not_requested",
     "compiled_graph_unavailable",
     "compilation_error",
+    "include_helper_unevaluated",
 ];
 
 /// Every action of a project and what could not be read.
@@ -59,6 +60,9 @@ pub struct ActionsReport {
     pub actions: Vec<ActionRecord>,
     /// Files, configs and refs that could not be read, ordered by file.
     pub unknown: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph and how many from raw files.
+    #[serde(default)]
+    pub resolution: InputResolution,
 }
 
 /// One Dataform action.
@@ -206,6 +210,7 @@ pub fn action_records(pipeline: &Pipeline) -> ActionsReport {
     ActionsReport {
         actions,
         unknown: unknown_of(pipeline),
+        resolution: pipeline.input_resolution(),
     }
 }
 

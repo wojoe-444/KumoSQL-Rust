@@ -3,6 +3,13 @@
 use kumosql_prover::{prove_equivalent, ProveOptions, ProverSchema, TableSchema};
 
 fn check(left: &str, right: &str, schema: Option<ProverSchema>, expected: bool) {
+    // identical text is proven by the identity rule; these checks exercise the prover proper
+    let respelled = format!("{right} ");
+    let right = if left == right {
+        respelled.as_str()
+    } else {
+        right
+    };
     let opts = ProveOptions {
         schema,
         counterexamples: false,
