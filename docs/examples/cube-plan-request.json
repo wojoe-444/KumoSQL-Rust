@@ -1,0 +1,58 @@
+{
+  "request": "kumosql/cube-plan-request/v1",
+  "tables": [
+    {"name": "sales", "rows": 1000000, "distinct": {"store_id": 500, "product_id": 2000, "channel": 3, "sale_date": 365}},
+    {"name": "stores", "rows": 500, "key": ["store_id"], "distinct": {"region": 5, "subregion": 25}},
+    {"name": "products", "rows": 2000, "key": ["product_id"], "distinct": {"category": 20}}
+  ],
+  "outputs": [
+    {
+      "id": "net_sales_by_subregion",
+      "fact": "sales",
+      "joins": [{"dim": "stores", "on": [{"fact": "store_id", "dim": "store_id"}]}],
+      "group_by": ["stores.region", "stores.subregion"],
+      "measures": [
+        {"name": "net_sales", "agg": "sum", "column": "sales.amount"},
+        {"name": "orders", "agg": "count"}
+      ]
+    },
+    {
+      "id": "net_sales_by_region",
+      "fact": "sales",
+      "joins": [{"dim": "stores", "on": [{"fact": "store_id", "dim": "store_id"}]}],
+      "group_by": ["stores.region"],
+      "measures": [{"name": "net_sales", "agg": "sum", "column": "sales.amount"}]
+    },
+    {
+      "id": "web_sales_by_category",
+      "fact": "sales",
+      "joins": [{"dim": "products", "on": [{"fact": "product_id", "dim": "product_id"}]}],
+      "group_by": ["products.category"],
+      "filters": [{"column": "sales.channel", "op": "=", "value": "web", "selectivity": 0.4}],
+      "measures": [
+        {"name": "net_sales", "agg": "sum", "column": "sales.amount"},
+        {"name": "avg_ticket", "agg": "avg", "column": "sales.amount"}
+      ]
+    },
+    {
+      "id": "sales_by_region_and_category",
+      "fact": "sales",
+      "joins": [
+        {"dim": "stores", "on": [{"fact": "store_id", "dim": "store_id"}]},
+        {"dim": "products", "on": [{"fact": "product_id", "dim": "product_id"}]}
+      ],
+      "group_by": ["stores.region", "products.category"],
+      "measures": [
+        {"name": "net_sales", "agg": "sum", "column": "sales.amount"},
+        {"name": "max_ticket", "agg": "max", "column": "sales.amount"}
+      ]
+    },
+    {
+      "id": "active_stores_by_region",
+      "fact": "sales",
+      "joins": [{"dim": "stores", "on": [{"fact": "store_id", "dim": "store_id"}]}],
+      "group_by": ["stores.region"],
+      "measures": [{"name": "active_stores", "agg": "count_distinct", "column": "sales.store_id"}]
+    }
+  ]
+}

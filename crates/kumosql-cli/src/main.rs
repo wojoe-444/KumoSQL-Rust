@@ -240,6 +240,16 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Plan shared intermediate cubes for aggregate outputs over fact and dimension tables from
+    /// one kumosql/cube-plan-request/v1 file: roll-up proofs, SQL sketches and costs. Nothing is
+    /// run.
+    CubePlan {
+        /// The request JSON file, or - for stdin (up to 1 MiB).
+        #[arg(value_name = "REQUEST", default_value = "-")]
+        request: PathBuf,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -376,6 +386,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::QueryContainment { .. }
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
+        | Cmd::CubePlan { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -672,6 +683,16 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 }
             } else {
                 Request::BusinessChecks { request }
+            };
+            (request, output.pretty)
+        }
+        Cmd::CubePlan { request, output } => {
+            let request = if request.as_os_str() == "-" {
+                Request::CubePlanJson {
+                    json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
+                }
+            } else {
+                Request::CubePlan { request }
             };
             (request, output.pretty)
         }
