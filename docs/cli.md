@@ -49,6 +49,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
+| `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 
 For the same tasks in the **Rust library**, see [mining assertions](assertion-facts.md)
 for `facts`, [generating checks](violation-sql.md) for `checks` and

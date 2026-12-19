@@ -1,0 +1,13 @@
+config {
+  type: "view",
+  schema: "staging"
+}
+
+SELECT
+  id AS order_id,
+  customer_id,
+  amount,
+  status,
+  order_date
+FROM ${ref("orders")}
+WHERE status != 'test'

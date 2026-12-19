@@ -1,0 +1,12 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  region,
+  SUM(IF(status = 'complete', amount, 0)) AS completed_revenue,
+  COUNTIF(refund_amount IS NOT NULL) AS refunded_orders,
+  COUNT(DISTINCT order_id) AS orders
+FROM ${ref("orders_enriched")}
+GROUP BY region
