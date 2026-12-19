@@ -158,6 +158,9 @@ pub struct RewriteOutput {
     pub status: VerificationStatus,
     pub admission: kumosql_prover::admission::AdmissionSummary,
     pub rules: Vec<String>,
+    /// For an `unproven` result: why, where, and what would settle it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<kumosql_prover::VerdictReason>,
 }
 
 /// Apply a sequence of registered rules. Only return a changed query when verification passed.
@@ -182,6 +185,7 @@ pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, C
             sql: output,
             status: result.verification.status,
             admission: result.verification.admission.summary(),
+            unknown_reason: result.verification.unknown_reason,
             rules,
         },
     ))
@@ -255,13 +259,59 @@ pub struct ProofOutput<S> {
     pub status: S,
     pub proof_outcome: kumosql_prover::ProofOutcome,
     pub admission: kumosql_prover::admission::AdmissionSummary,
+    /// The rules that admitted or refused: `proof.unconditional`, `admit.universal`,
+    /// `data.require_check_sql`, ... Absent when the comparison has no policy.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub admission_rules: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantics: Option<ContainmentSemantics>,
     pub reason: String,
     pub method: Option<String>,
     pub assumptions: Vec<String>,
+    /// Why an unknown result stayed open: a typed code, where, and what would settle it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<kumosql_prover::VerdictReason>,
+    /// Each assumption of `assumptions` (and of `contract_assumptions`) typed: category, code,
+    /// subject and text, with how it stands for the proof.
+    pub assumption_details: Vec<kumosql_prover::Assumption>,
+    /// Whether both queries fail on the same inputs, and why not when they may not. Absent for
+    /// a comparison that does not read queries this way.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_preservation: Option<kumosql_prover::ErrorPreservation>,
     #[serde(flatten)]
     pub details: Option<crate::ProofDetails>,
+}
+
+/// The note added when SQLX bodies are compared.
+const SQLX_NOTE: &str =
+    "only SQLX query bodies are compared, with literal refs resolved as written";
+
+/// Type each listed assumption: the proof's own classification when it has one, else the
+/// prover's classification of the text, else a note of this layer.
+pub(crate) fn assumption_details(
+    classified: &[kumosql_prover::Assumption],
+    listed: &[String],
+) -> Vec<kumosql_prover::Assumption> {
+    use kumosql_prover::{Assumption, AssumptionCategory};
+    let mut out: Vec<Assumption> = Vec::new();
+    for text in listed {
+        let item = if let Some(found) = classified.iter().find(|a| a.text == *text) {
+            found.clone()
+        } else if text == SQLX_NOTE {
+            Assumption::declared(
+                AssumptionCategory::Execution,
+                "sqlx_literal_refs",
+                None,
+                text,
+            )
+        } else {
+            kumosql_prover::classify_text(text)
+        };
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 // Preserve site-specific assumptions and make an explicit opt-in visible even for an
@@ -280,9 +330,7 @@ pub(crate) fn assumptions(
         notes.push(SAME_TIE_BREAKING_ASSUMPTION.into());
     }
     if kumosql_sql::looks_like_sqlx(left) || kumosql_sql::looks_like_sqlx(right) {
-        notes.push(
-            "only SQLX query bodies are compared, with literal refs resolved as written".into(),
-        );
+        notes.push(SQLX_NOTE.into());
     }
     notes
 }
@@ -333,6 +381,7 @@ pub fn query_containment(
             ..Default::default()
         },
     );
+    let listed = assumptions(result.assumptions, narrow, broad, same_tie_breaking);
     Ok(Envelope::new(
         Command::QueryContainment,
         ProofOutput {
@@ -341,9 +390,21 @@ pub fn query_containment(
             admission: decision.admission.summary(),
             semantics: Some(result.semantics),
             details: None,
+            unknown_reason: result.unknown_reason,
             reason: result.reason,
             method: result.method,
-            assumptions: assumptions(result.assumptions, narrow, broad, same_tie_breaking),
+            assumption_details: assumption_details(
+                &decision
+                    .assessment
+                    .premises
+                    .iter()
+                    .map(kumosql_prover::Assumption::of_premise)
+                    .collect::<Vec<_>>(),
+                &listed,
+            ),
+            admission_rules: Vec::new(),
+            error_preservation: None,
+            assumptions: listed,
         },
     ))
 }

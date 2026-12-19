@@ -40,19 +40,27 @@ fn run(py: Python<'_>, request: Request, schema_text: Option<String>) -> (i32, S
     (output.exit_code, output.stdout)
 }
 
+/// The error document for an invalid argument, as `(exit_status, stdout)`.
+fn error_result(error: &CliError) -> (i32, String) {
+    let output = Output::error(error, false);
+    (output.exit_code, output.stdout)
+}
+
 /// `kumosql actions`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, schema=None, schema_text=None, compiled=None))]
 fn actions(
     py: Python<'_>,
     project_dir: PathBuf,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Actions {
             project_dir,
+            compiled,
             schema,
         },
         schema_text,
@@ -117,19 +125,21 @@ fn malloy_resolve(
 
 /// `kumosql transforms`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, table=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, table=None, schema=None, schema_text=None, compiled=None))]
 fn transforms(
     py: Python<'_>,
     project_dir: PathBuf,
     table: Option<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Transforms {
             project_dir,
             table,
+            compiled,
             schema,
         },
         schema_text,
@@ -138,7 +148,7 @@ fn transforms(
 
 /// `kumosql untangle`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn untangle(
     py: Python<'_>,
@@ -149,11 +159,15 @@ fn untangle(
     generated_paths: Option<Vec<String>>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
+    compare_compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Untangle {
             project_dir,
+            compiled,
+            compare_compiled,
             compare_dir: compare,
             usage: usage.into_iter().collect(),
             generated_tags: generated_tags.unwrap_or_default(),
@@ -417,7 +431,8 @@ fn business_checks_json(py: Python<'_>, json: String) -> (i32, String) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None))]
+#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None, admit=None, data=None))]
+#[allow(clippy::too_many_arguments)]
 fn prove(
     py: Python<'_>,
     left: String,
@@ -426,7 +441,13 @@ fn prove(
     contracts: Option<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    admit: Option<String>,
+    data: Option<String>,
 ) -> (i32, String) {
+    let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
+        Ok(policy) => policy,
+        Err(error) => return error_result(&error),
+    };
     run(
         py,
         Request::ProveWithContracts {
@@ -435,6 +456,7 @@ fn prove(
             left,
             right,
             same_tie_breaking,
+            admission,
         },
         schema_text,
     )
@@ -442,7 +464,7 @@ fn prove(
 
 /// `kumosql semantic-parity`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false))]
+#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, admit=None, data=None))]
 #[allow(clippy::too_many_arguments)]
 fn semantic_parity(
     py: Python<'_>,
@@ -455,7 +477,13 @@ fn semantic_parity(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     same_tie_breaking: bool,
+    admit: Option<String>,
+    data: Option<String>,
 ) -> (i32, String) {
+    let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
+        Ok(policy) => policy,
+        Err(error) => return error_result(&error),
+    };
     run(
         py,
         Request::SemanticParity {
@@ -467,6 +495,7 @@ fn semantic_parity(
             contracts,
             schema,
             same_tie_breaking,
+            admission,
         },
         schema_text,
     )

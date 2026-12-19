@@ -13,7 +13,7 @@ use kumosql_assets::bi_workbook::{open_workbook, FieldView, WorkbookView};
 use kumosql_contracts::ProverBridge;
 use kumosql_facts::{AdmissionContext, SelectionPolicy};
 use kumosql_pipeline::SchemaFile;
-use kumosql_prover::{ProverSchema, TableSchema};
+use kumosql_prover::{Assumption, AssumptionCategory, AssumptionPolicy, ProverSchema, TableSchema};
 use serde::Deserialize;
 
 use crate::{
@@ -278,6 +278,33 @@ pub fn semantic_parity(
     schema: Option<&Path>,
     same_tie_breaking: bool,
 ) -> Result<Envelope<ParityReport>, CliError> {
+    semantic_parity_with_policy(
+        legacy_sql,
+        replacement_sql,
+        columns,
+        star,
+        workbook,
+        contracts,
+        schema,
+        same_tie_breaking,
+        &AssumptionPolicy::default(),
+    )
+}
+
+/// As [`semantic_parity`], deciding admission under `admission`: the report's
+/// `admission_permitted` follows the policy and `admission_rules` names the rules.
+#[allow(clippy::too_many_arguments)]
+pub fn semantic_parity_with_policy(
+    legacy_sql: &str,
+    replacement_sql: Option<&str>,
+    columns: Option<&[String]>,
+    star: Option<&Path>,
+    workbook: Option<&Path>,
+    contracts: Option<&Path>,
+    schema: Option<&Path>,
+    same_tie_breaking: bool,
+    admission: &AssumptionPolicy,
+) -> Result<Envelope<ParityReport>, CliError> {
     let loaded = crate::load_schema(schema)?;
     semantic_parity_with_schema(
         legacy_sql,
@@ -288,6 +315,7 @@ pub fn semantic_parity(
         contracts,
         loaded.as_ref(),
         same_tie_breaking,
+        admission,
     )
 }
 
@@ -301,6 +329,7 @@ pub(crate) fn semantic_parity_with_schema(
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
     same_tie_breaking: bool,
+    admission: &AssumptionPolicy,
 ) -> Result<Envelope<ParityReport>, CliError> {
     let target = match (replacement_sql, star) {
         (Some(sql), None) => ParityTarget::Single {
@@ -364,10 +393,17 @@ pub(crate) fn semantic_parity_with_schema(
         column_mask,
         schema: prover_schema,
         same_tie_breaking,
+        admission: *admission,
     });
     for note in contract_assumptions {
         if !report.assumptions.contains(&note) {
-            report.assumptions.push(note);
+            report.assumptions.push(note.clone());
+            report.assumption_details.push(Assumption::declared(
+                AssumptionCategory::Data,
+                "contract_declaration",
+                None,
+                note,
+            ));
         }
         if report.status == ParityStatus::Equivalent {
             report.status = ParityStatus::ParityWithAssumptions;

@@ -22,7 +22,69 @@
     "status": {"enum": ["contained", "not_contained", "unknown"]},
     "semantics": {"enum": ["bag", "set"]},
     "reason": {"type": "string"},
+    "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
     "method": {"type": ["string", "null"]},
-    "assumptions": {"type": "array", "items": {"type": "string"}}
+    "assumptions": {"type": "array", "items": {"type": "string"}},
+    "assumption_details": {"type": "array", "items": {"$ref": "#/$defs/assumption"}}
+  },
+  "$defs": {
+    "assumption": {
+      "type": "object",
+      "required": ["category", "code", "subject", "text", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "category": {"enum": ["universal", "execution", "data", "user"]},
+        "code": {"type": "string"},
+        "subject": {"type": ["string", "null"]},
+        "text": {"type": "string"},
+        "status": {"enum": ["input", "proved", "scope", "external"]},
+        "by": {"type": "string"}
+      }
+    },
+    "unknown_reason": {
+      "type": "object",
+      "description": "Why a pair is neither proven nor refuted: a typed code, where the prover stopped (literals redacted) and the smallest input that would settle it.",
+      "required": ["code", "location", "resolution"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_rule",
+            "masked_template",
+            "missing_schema",
+            "missing_declaration",
+            "nondeterministic",
+            "unsupported_syntax",
+            "parse_error",
+            "statement_mismatch",
+            "timeout",
+            "size_limit",
+            "budget",
+            "invalid_request",
+            "backend_unavailable"
+          ]
+        },
+        "location": {
+          "type": "object",
+          "required": ["scope"],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {"type": "string", "minLength": 1},
+            "left_fragment": {"type": "string"},
+            "right_fragment": {"type": "string"}
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": ["kind", "detail"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"enum": ["declaration", "schema_column", "compiled_graph", "prover_rule", "raise_limit", "revise_input"]},
+            "detail": {"type": "string", "minLength": 1},
+            "rule_family": {"type": "string"}
+          }
+        }
+      }
+    }
   }
 }

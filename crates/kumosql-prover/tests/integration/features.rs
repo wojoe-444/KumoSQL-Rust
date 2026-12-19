@@ -275,7 +275,7 @@ fn tie_detection() {
     // the prover refuses tie-dependent windows but accepts ones a key decides
     assert!(!prove(
         "SELECT ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at) AS rn FROM shop.orders",
-        "SELECT ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at) AS rn FROM shop.orders",
+        "SELECT ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY created_at) AS rn FROM shop.orders ",
     )
     .proven());
     let schema = ProverSchema::new().with_table(

@@ -242,9 +242,15 @@ fn query_comparisons_keep_direction_multiplicity_and_tie_assumptions() {
     let set = checked(&kumosql(&[cmd, all, distinct, "--set"]), cmd);
     assert_eq!(set["semantics"], "set");
     assert_eq!(set["status"], "contained");
+    // Identical text is proven by reflexivity, but a tie-dependent query is never admitted on it.
+    let identical = checked(&kumosql(&["prove", TIED, TIED]), "prove");
+    assert_eq!(identical["status"], "proven");
+    assert_eq!(identical["admission"]["permitted"], false);
+    // A respelled copy (trailing space) is not identical text, so the tie stays unproven.
+    let respelled = format!("{TIED} ");
     for (name, expected) in [("prove", "proven"), (cmd, "contained")] {
         assert_eq!(
-            checked(&kumosql(&[name, TIED, TIED]), name)["status"],
+            checked(&kumosql(&[name, TIED, &respelled]), name)["status"],
             "unknown"
         );
         let doc = checked(&kumosql(&[name, TIED, TIED, "--same-tie-breaking"]), name);

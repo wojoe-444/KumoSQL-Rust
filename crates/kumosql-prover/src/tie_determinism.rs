@@ -1497,7 +1497,7 @@ mod tests {
         ] {
             let report = check_tie_determinism(sql, &HashMap::new());
             assert!(report.deterministic(), "{sql}: {report:?}");
-            let r = prove_equivalent(sql, sql, &ProveOptions::default());
+            let r = prove_equivalent(sql, &format!("{sql} "), &ProveOptions::default());
             assert!(r.proven(), "{sql}: {r:?}");
             assert!(r.assumptions.iter().any(|a| a.contains(basis)), "{sql}: {r:?}");
             assert!(!r.assumptions.iter().any(|a| a.starts_with(crate::smt::SAME_TIE_BREAKING_ASSUMPTION)));
@@ -1533,7 +1533,7 @@ mod tests {
         assert_eq!(r.findings.len(), 1, "{r:?}");
         assert_eq!(r.findings[0].function, "ROW_NUMBER");
         assert!(r.judged_assuming.iter().any(|a| a.contains("QUALIFY")));
-        assert!(!prove_equivalent(sql, sql, &ProveOptions::default()).proven());
+        assert!(!prove_equivalent(sql, &format!("{sql} "), &ProveOptions::default()).proven());
         let opts = ProveOptions {
             same_tie_breaking: true,
             ..ProveOptions::default()
@@ -1621,14 +1621,16 @@ mod tests {
             let sql = format!("{config}{body}");
             let r = check_tie_determinism(&sql, &HashMap::new());
             assert!(r.findings.iter().any(|f| f.kind == TieKind::Window), "{sql}: {r:?}");
-            assert!(!prove_equivalent(&sql, &sql, &ProveOptions::default()).proven(), "{sql}");
+            assert!(!prove_equivalent(&sql, &format!("{sql} "), &ProveOptions::default()).proven(), "{sql}");
         }
         let sql = format!("{config}SELECT id, ROW_NUMBER() OVER(ORDER BY id) AS rn FROM t");
         for other in [
             sql.replace("[\"id\"]", "vars.key"),
             sql.replace("[\"id\"]", "[\"id\", \"tenant\"]"),
         ] {
-            assert!(!prove_equivalent(&other, &other, &ProveOptions::default()).proven());
+            assert!(
+                !prove_equivalent(&other, &format!("{other} "), &ProveOptions::default()).proven()
+            );
             assert!(!prove_equivalent(&sql, &other, &ProveOptions::default()).proven());
         }
     }

@@ -109,6 +109,11 @@ pub struct ContainmentResult {
     /// not because a search was inconclusive.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unsupported: bool,
+    /// For an unknown result: a typed reason code, where the prover stopped and the smallest
+    /// input that would settle the pair (see [`crate::verdict_reason`]). Always set by the
+    /// public entry points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<crate::verdict_reason::VerdictReason>,
 }
 
 impl ContainmentResult {
@@ -148,6 +153,7 @@ impl ContainmentResult {
             assumptions: Vec::new(),
             counterexample: None,
             unsupported: false,
+            unknown_reason: None,
         }
     }
 
@@ -171,6 +177,7 @@ impl ContainmentResult {
             assumptions,
             counterexample: None,
             unsupported: false,
+            unknown_reason: None,
         }
     }
 }
@@ -204,6 +211,34 @@ pub fn check_containment_with(
 /// Like [`check_containment_with`], with the same opt-in tie assumption as
 /// [`crate::ProveOptions::same_tie_breaking`]. Proofs relying on it list the affected sites.
 pub fn check_containment_with_ties(
+    narrow: &str,
+    broad: &str,
+    schema: Option<&ProverSchema>,
+    semantics: ContainmentSemantics,
+    search: &SearchConfig,
+    same_tie_breaking: bool,
+) -> ContainmentResult {
+    let mut result =
+        check_containment_inner(narrow, broad, schema, semantics, search, same_tie_breaking);
+    if result.status == ContainmentStatus::Unknown && result.unknown_reason.is_none() {
+        let parse = |text: &str| {
+            let masked = crate::sqlx::Input::new(text).ok()?;
+            kumosql_sql::parse_query(&masked.sql).ok()
+        };
+        let pair = parse(narrow).zip(parse(broad));
+        result.unknown_reason = Some(crate::verdict_reason::derive(
+            &crate::verdict_reason::Signals {
+                unsupported: result.unsupported,
+                ..crate::verdict_reason::Signals::text(&result.reason)
+            },
+            pair.as_ref().map(|(n, b)| (n, b)),
+            "query",
+        ));
+    }
+    result
+}
+
+fn check_containment_inner(
     narrow: &str,
     broad: &str,
     schema: Option<&ProverSchema>,
@@ -264,6 +299,7 @@ pub fn check_containment_with_ties(
             assumptions: Vec::new(),
             counterexample: Some(narrow.restore_witness(Counterexample::from_found(&found))),
             unsupported: false,
+            unknown_reason: None,
         };
     }
     ContainmentResult {
