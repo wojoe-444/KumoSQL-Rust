@@ -24,7 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_prover::admission::{assess, decide, AdmissionPolicy};
+use kumosql_prover::admission::{assess, decide, AdmissionPolicy, ProofOutcome};
 use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{data_type_to_sql, expr_to_sql, query_to_sql_compact};
@@ -771,10 +771,15 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
     let admission = decide(&assessment, &AdmissionPolicy::default());
 
     let proof_status = Some(
-        match eq_result.status {
-            EquivalenceStatus::Proven => "proven",
-            EquivalenceStatus::NotEquivalent => "not_equivalent",
-            EquivalenceStatus::Unknown => "unknown",
+        match assessment.outcome {
+            ProofOutcome::Unconditional | ProofOutcome::Scoped | ProofOutcome::Conditional => {
+                "proven"
+            }
+            ProofOutcome::WitnessedDifference => "not_equivalent",
+            ProofOutcome::Unresolved => match eq_result.status {
+                EquivalenceStatus::NotEquivalent => "not_equivalent",
+                _ => "unknown",
+            },
         }
         .to_string(),
     );
@@ -832,17 +837,19 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             .as_ref()
             .is_some_and(pivot_cx_only_null_group_diff);
 
-    let status = match eq_result.status {
-        EquivalenceStatus::Proven
+    let status = match assessment.outcome {
+        ProofOutcome::Unconditional | ProofOutcome::Scoped | ProofOutcome::Conditional
             if admission.permitted && !has_structural_assumptions && ctx.breaks.is_empty() =>
         {
             ParityStatus::Equivalent
         }
-        EquivalenceStatus::Proven => ParityStatus::ParityWithAssumptions,
-        EquivalenceStatus::NotEquivalent if one_hot_cx_violated || pivot_cx_null_only => {
+        ProofOutcome::Unconditional | ProofOutcome::Scoped | ProofOutcome::Conditional => {
             ParityStatus::ParityWithAssumptions
         }
-        EquivalenceStatus::NotEquivalent => {
+        ProofOutcome::WitnessedDifference if one_hot_cx_violated || pivot_cx_null_only => {
+            ParityStatus::ParityWithAssumptions
+        }
+        ProofOutcome::WitnessedDifference => {
             ctx.record_break(
                 ParityBreakKind::FormulaDrift,
                 None,
@@ -850,7 +857,19 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             );
             ParityStatus::Broken
         }
-        EquivalenceStatus::Unknown => {
+        ProofOutcome::Unresolved if eq_result.status == EquivalenceStatus::NotEquivalent => {
+            if one_hot_cx_violated || pivot_cx_null_only {
+                ParityStatus::ParityWithAssumptions
+            } else {
+                ctx.record_break(
+                    ParityBreakKind::FormulaDrift,
+                    None,
+                    format!("prover refuted candidate derivation: {}", eq_result.reason),
+                );
+                ParityStatus::Broken
+            }
+        }
+        ProofOutcome::Unresolved => {
             if !eq_result.conditions.is_empty() || has_structural_assumptions {
                 ParityStatus::ParityWithAssumptions
             } else if has_recognized_derivation {
