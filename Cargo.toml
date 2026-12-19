@@ -73,6 +73,12 @@ num-integer = "0.1"
 # Optional BigQuery HTTP transport
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "default-tls", "charset", "http2"] }
 
+# Match CI: omit debug symbols in dev/test builds (profile.test inherits profile.dev) to keep
+# per-worktree target/ directories smaller. Override with CARGO_PROFILE_DEV_DEBUG=true or
+# "line-tables-only" when attaching a debugger.
+[profile.dev]
+debug = 0
+
 # The lineage oracle test runs 10,000 generated scripts on 48 datasets each: optimize the crates
 # it spends its time in, also in test builds.
 [profile.dev.package.kumosql-lineage]
