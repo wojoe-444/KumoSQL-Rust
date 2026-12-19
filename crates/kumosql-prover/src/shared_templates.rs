@@ -510,11 +510,18 @@ fn annotate(mut result: EquivalenceResult, blocked: &[&Verdict]) -> EquivalenceR
     result
 }
 
+const ASSUMPTION_HEAD: &str = "the Dataform expression `";
+const ASSUMPTION_TAIL: &str = "` renders the same single self-contained SQL value expression on both sides, reads no column of the query and gives the same value on every evaluation; nothing else about its value is assumed";
+
 fn assumption(original: &str) -> String {
-    format!(
-        "the Dataform expression `{}` renders the same single self-contained SQL value expression on both sides, reads no column of the query and gives the same value on every evaluation; nothing else about its value is assumed",
-        shown(original)
-    )
+    format!("{ASSUMPTION_HEAD}{}{ASSUMPTION_TAIL}", shown(original))
+}
+
+/// The expression a shared-template assumption names, or `None` for any other text.
+pub(crate) fn assumption_subject(text: &str) -> Option<String> {
+    text.strip_prefix(ASSUMPTION_HEAD)?
+        .strip_suffix(ASSUMPTION_TAIL)
+        .map(str::to_owned)
 }
 
 /// Put the source text back and record what the proof rests on.
@@ -543,10 +550,18 @@ fn restore(mut result: EquivalenceResult, symbols: &BTreeMap<String, String>) ->
     }
     result.left_fingerprint = result.normalized_left.as_deref().map(fingerprint);
     result.right_fingerprint = result.normalized_right.as_deref().map(fingerprint);
+    if !result.conditions.is_empty() {
+        result.diagnostics.push(
+            "the check SQL of the conditions is omitted: the compared text holds shared template expressions, so it is not runnable SQL"
+                .into(),
+        );
+    }
     for condition in &mut result.conditions {
         back(&mut condition.table);
         back(&mut condition.text);
-        back(&mut condition.check_sql);
+        // A check on the substituted text would call a routine that does not exist, and the
+        // source text is a template, not SQL: neither can run as a read-only check.
+        condition.check_sql.clear();
         if let Some(parent) = &mut condition.parent {
             back(parent);
         }

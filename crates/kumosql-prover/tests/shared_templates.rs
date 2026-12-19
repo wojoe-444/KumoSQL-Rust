@@ -308,3 +308,29 @@ fn a_sqlx_model_with_blocks_proves_when_the_blocks_match() {
     );
     assert_ne!(changed.status, EquivalenceStatus::Proven);
 }
+
+#[test]
+fn the_assumption_is_a_user_assumption_with_its_own_code() {
+    let result = prove(BEFORE, AFTER);
+    let text = result
+        .assumptions
+        .iter()
+        .find(|a| a.contains(START))
+        .expect("assumption");
+    let typed = kumosql_prover::assumptions::classify_text(text);
+    assert_eq!(typed.category.as_str(), "user");
+    assert_eq!(typed.code, "shared_template");
+    assert_eq!(typed.subject.as_deref(), Some(START));
+}
+
+#[test]
+fn the_budgeted_entry_point_applies_the_shared_layer() {
+    let result = kumosql_prover::work::prove_equivalent(BEFORE, AFTER, &options());
+    assert_eq!(
+        result.status,
+        EquivalenceStatus::Proven,
+        "{}",
+        result.reason
+    );
+    assert!(names(&result, START));
+}
