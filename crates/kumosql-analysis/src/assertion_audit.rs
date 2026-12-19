@@ -161,6 +161,75 @@ pub fn parse_documented_keys(doc: &str, text: &str) -> Result<Vec<DocumentedKey>
     Ok(out)
 }
 
+/// A table description written in documentation.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct DocumentedDescription {
+    /// The table as written (`shop.orders`).
+    pub table: String,
+    pub text: String,
+    /// The document it was read from, as the caller named it.
+    pub doc: String,
+}
+
+/// The table descriptions documented in one file: the `descriptions` mapping of table names to
+/// text, in the same places and under the same rules as the `keys` of [`parse_documented_keys`].
+/// A file without one documents no descriptions and is not an error.
+///
+/// ```yaml
+/// ---
+/// descriptions:
+///   shop.orders: One row per placed order.
+/// ---
+/// ```
+///
+/// # Errors
+/// [`KeysError`] for invalid YAML or a `descriptions` entry that is not a table name with text.
+pub fn parse_documented_descriptions(
+    doc: &str,
+    text: &str,
+) -> Result<Vec<DocumentedDescription>, KeysError> {
+    let text = text.replace("\r\n", "\n");
+    let lower = doc.to_ascii_lowercase();
+    let yaml = if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        match front_matter(&text) {
+            Some(block) => block,
+            None => return Ok(Vec::new()),
+        }
+    } else {
+        text.as_str()
+    };
+    let value: serde_yaml::Value = serde_yaml::from_str(yaml).map_err(|_| KeysError::Yaml {
+        doc: doc.to_string(),
+    })?;
+    let Some(descriptions) = value.get("descriptions") else {
+        return Ok(Vec::new());
+    };
+    let not_a_mapping = || KeysError::NotAMapping {
+        doc: doc.to_string(),
+    };
+    let map = descriptions.as_mapping().ok_or_else(not_a_mapping)?;
+    let mut out = Vec::new();
+    for (table, value) in map {
+        let (Some(table), Some(body)) = (table.as_str(), value.as_str()) else {
+            return Err(not_a_mapping());
+        };
+        if body.trim().is_empty() {
+            continue;
+        }
+        out.push(DocumentedDescription {
+            table: table.trim().to_string(),
+            text: body.trim().to_string(),
+            doc: doc.to_string(),
+        });
+        if out.len() > MAX_KEYS_PER_DOC {
+            return Err(KeysError::TooMany {
+                doc: doc.to_string(),
+            });
+        }
+    }
+    Ok(out)
+}
+
 /// The YAML between the first line `---` and the next `---` (or `...`) line, when the text starts
 /// with one.
 fn front_matter(text: &str) -> Option<&str> {
@@ -673,6 +742,24 @@ mod tests {
                 ("shop.stores", vec!["store_id"]),
             ]
         );
+    }
+
+    #[test]
+    fn front_matter_descriptions() {
+        let md = "---\nkeys:\n  shop.orders: [id]\ndescriptions:\n  shop.orders: One row per order.\n  shop.items: \"  \"\n---\n";
+        let found = parse_documented_descriptions("docs/tables.md", md).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].table, "shop.orders");
+        assert_eq!(found[0].text, "One row per order.");
+        assert_eq!(found[0].doc, "docs/tables.md");
+        assert!(parse_documented_descriptions("a.md", "# no front matter\n")
+            .unwrap()
+            .is_empty());
+        assert!(parse_documented_descriptions("a.yaml", "keys: {}\n")
+            .unwrap()
+            .is_empty());
+        assert!(parse_documented_descriptions("a.yaml", "descriptions: [a]\n").is_err());
+        assert!(parse_documented_descriptions("a.yaml", "descriptions: {t: [a]}\n").is_err());
     }
 
     #[test]

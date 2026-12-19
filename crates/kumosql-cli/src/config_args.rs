@@ -152,6 +152,12 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.default_value(leak(value));
             }
         }
+        if top && name == "to-sqlx" && id == "conventions" {
+            if let Some(path) = &settings.conventions {
+                let value = config.resolve_path(path).to_string_lossy().into_owned();
+                return arg.default_value(leak(value));
+            }
+        }
         if top && name == "untangle" && id == "suppressions" {
             if let Some(path) = &settings.suppressions {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();
@@ -170,7 +176,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
             }
         }
         if top
-            && name == "assertions"
+            && matches!(name.as_str(), "assertions" | "to-sqlx")
             && id == "documented_keys"
             && !settings.documented_keys.is_empty()
         {

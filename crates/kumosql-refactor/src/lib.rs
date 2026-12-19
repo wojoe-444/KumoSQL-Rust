@@ -56,6 +56,7 @@ pub mod reduction_app;
 pub mod refactor;
 pub mod shared_model_advice;
 pub mod shared_models;
+pub mod sqlx_project;
 pub mod table_minimizer;
 
 pub mod advisor;

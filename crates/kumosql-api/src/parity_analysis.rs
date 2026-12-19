@@ -1912,7 +1912,9 @@ pub(crate) fn consolidate_with_schema(
 // ================================================================================ 14. shared-models
 
 /// Read a convention file (YAML, up to 256 KiB). The error names the file, never its text.
-fn load_conventions(path: &Path) -> Result<kumosql_pipeline::conventions::Conventions, CliError> {
+pub(crate) fn load_conventions(
+    path: &Path,
+) -> Result<kumosql_pipeline::conventions::Conventions, CliError> {
     let name = display_name(path);
     let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
         CliError::new(

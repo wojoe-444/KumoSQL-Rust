@@ -23,7 +23,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
-| `kumosql to-sqlx [<sql-file>]` | SQL (a workbook, a job's script, DDL and DML) converted to Dataform SQLX files, returned in the document |
+| `kumosql to-sqlx [<sql-file>] [--project DIR]` | SQL (a workbook, a job's script, DDL and DML) converted to Dataform SQLX files, returned in the document; with a project, in its conventions |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
 
 ### Commands added since 0.3.0
@@ -468,7 +468,7 @@ Answers from saved data profiles: either one JSON file (a single profile, a list
 {"schema":"kumosql/containment/v1","kumosql_version":"0.4.2","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
 
-### `kumosql to-sqlx [<sql-file>]`
+### `kumosql to-sqlx [<sql-file>] [--project DIR] [--conventions FILE] [--documented-keys PATH]...`
 
 Converts SQL, such as a workbook, a scheduled job's script, or a mix of `CREATE TABLE ... AS SELECT`, views, `INSERT`, `UPDATE`, `MERGE` and `CALL` statements, into Dataform SQLX files. The SQL is read from the file, or from standard input when the file is `-` or left out. The conversion is done by `kumosql_pipeline::to_sqlx::convert`.
 
@@ -491,6 +491,16 @@ echo '{"cells":["CREATE TABLE ds.t AS SELECT 1 AS id", "INSERT INTO ds.t VALUES 
 - A named query destination requires an explicit supported `WRITE_TRUNCATE` job. Ambiguous writes, conflicting models and reserved SQLX input syntax fail the conversion rather than returning a partial project.
 
 In Rust, `kumosql::pipeline::to_sqlx::convert(input)` returns the files and warnings without the CLI envelope.
+
+#### Following a project (`--project`)
+
+`--project DIR` names a Dataform project the generated models should join. Without it nothing below happens and the output is what it always was. `--conventions FILE` (or `conventions` in `kumosql.yaml`) and `--documented-keys PATH` (or `documented_keys`; repeatable, files or folders) name the convention file and the documentation pages; both need `--project`. The project folder, the convention file and the pages are read locally and nothing is written. The SQLX files carry the changes; the new `project_changes` object of the document explains them.
+
+- **References.** A table the project declares (a declaration, or a model that builds a table) and the SQL reads by name becomes `${ref(...)}`, including the tables of a comma join and of subqueries. The style is the project's own: `ref("name")` or `ref("schema", "name")`, whichever its models mostly write (`project_changes.reference_style`, with the evidence; with no `ref()` at all the two-part form is used because it is never ambiguous). A one-part `ref` is used only when the name is unique among the declared tables, and a table of another project gets `ref("project", "schema", "name")`. A table the project does not declare, or that several models match, stays raw and is listed in `undeclared_tables` (per model and for the whole conversion). A model never refers to itself, and a read of an earlier generated model keeps its two-part `ref`.
+- **Config.** `config` of each model lists every field the project filled in, with `sources` saying where each value came from: `docs_page` (a documented key or description), `proved_fact` (the grain KumoSQL derives from the query, or a column the `WHERE` clause rejects `NULL` for), `convention` (the required tags and, when a description is required, one listing what the query reads) or `input_sql` (a description already in the `OPTIONS`). `uniqueKey` and `nonNull` come only from a documented key or a proved fact, never from a guess. A documented key of the table the query reads is carried to the model only when the query just selects its columns (renamed or not) and filters its rows: a join, grouping or set operation drops it. Convention rules the new model breaks (naming pattern, schema for its prefix, missing tag or description) are reported in `convention_violations` and as warnings; the target is never renamed, because later statements may read it. Documentation pages may carry a `descriptions` mapping beside `keys` (see [assertion audit](assertion-audit.md)).
+- **Reuse.** `reuse` lists existing models of the project that already hold the query, each with the prover's verdict. `equivalent` means the query equals a projection of the model. `containing` means the query equals itself with a table it reads replaced by the model: the model holds every row the query needs, and `proposed_query` is the query reading it. Only a proof the default admission policy accepts (no authorised facts, no error-scope relaxation) is reported. A model that differs by one predicate, lacks a column the query needs, or whose containment the prover does not show is not reported. The generated file itself is not rewritten: the choice is yours.
+
+In Rust, `kumosql::refactor::sqlx_project::convert_for_project` does the same given a loaded project, and `kumosql_api::to_sqlx_in` reads the files. In Python, `kumosql.to_sqlx(path, project=..., conventions=..., documented_keys=[...])`.
 
 ```json
 {"schema":"kumosql/to-sqlx/v1","kumosql_version":"0.2.1","files":[{"path":"definitions/001_orders_clean.sqlx","contents":"config {\n  type: \"table\",\n  name: \"orders_clean\",\n  schema: \"analytics\"\n}\n\nSELECT id AS order_id, ..."},{"path":"definitions/002_order_totals.sqlx","contents":"config {\n  type: \"view\",\n  ...}\n\nSELECT order_id, SUM(amount) AS total\nFROM ${ref(\"analytics\", \"orders_clean\")}\n..."}],"warnings":[]}

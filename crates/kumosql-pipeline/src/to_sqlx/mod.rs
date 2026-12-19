@@ -2,6 +2,12 @@
 
 mod ddl;
 mod input;
+pub mod project;
+
+pub use project::{
+    ConfigField, Enrichment, FieldSource, ModelDraft, ModelReport, Project, ProjectReport, Reuse,
+    Rewrite, Violation,
+};
 
 use kumosql_sql::{scripts::token_reads, tokenize, Token};
 use serde::Serialize;
@@ -12,6 +18,9 @@ use std::collections::HashSet;
 pub struct Conversion {
     pub files: Vec<SqlxFile>,
     pub warnings: Vec<String>,
+    /// What the project changed, when [`convert_with`] was given one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_changes: Option<ProjectReport>,
 }
 
 /// A relative project path and the complete UTF-8 SQLX source.
@@ -25,6 +34,17 @@ pub struct SqlxFile {
 /// Fails atomically on unsafe SQLX syntax or ambiguous destinations. This is not
 /// a SQL validator. A plain CREATE becomes a rebuildable model, with a warning.
 pub fn convert(input: &str) -> Result<Conversion, String> {
+    convert_with(input, None)
+}
+
+/// [`convert`] for a project: tables the project declares become `ref()` calls in its style, and
+/// each model gets the config the project can fill in with its sources and any existing model
+/// that already returns the query ([`Project`]). Without a project this is [`convert`] exactly.
+/// Nothing is written and no SQL runs.
+pub fn convert_with(
+    input: &str,
+    mut project: Option<&mut dyn Project>,
+) -> Result<Conversion, String> {
     let mut actions = Vec::new();
     let mut warnings = Vec::new();
     for unit in input::decode(input)? {
@@ -54,9 +74,45 @@ pub fn convert(input: &str) -> Result<Conversion, String> {
     let mut files = Vec::new();
     let mut available = HashSet::new();
     let mut previous = None;
+    let mut reports = Vec::new();
     for (index, mut model) in actions.into_iter().enumerate() {
+        let mut extra = Vec::new();
+        let mut report = None;
         if model.kind != "operations" {
-            model.query = references(&model.query, &available)?;
+            let original = model.query.clone();
+            let own = model.target.clone();
+            let (query, rewrites) = references(
+                &model.query,
+                &available,
+                project.as_deref().map(|p| (p, own.as_slice())),
+            )?;
+            model.query = query;
+            if let Some(project) = project.as_deref_mut() {
+                let enrichment = project.enrich(&ModelDraft {
+                    index: index + 1,
+                    target: &own,
+                    kind: model.kind,
+                    sql: &original,
+                    config: &model.config,
+                });
+                extra = enrichment.config;
+                warnings.extend(enrichment.warnings);
+                report = Some(ModelReport {
+                    path: String::new(),
+                    target: own.join("."),
+                    undeclared_tables: undeclared(&original, &available, &own, &rewrites),
+                    rewritten_references: rewrites
+                        .into_iter()
+                        .map(|r| Rewrite {
+                            from: r.from,
+                            to: r.to,
+                        })
+                        .collect(),
+                    config: enrichment.fields,
+                    reuse: enrichment.reuse,
+                    convention_violations: enrichment.violations,
+                });
+            }
             available.insert(model.target.join("."));
         }
         if model.target.is_empty() {
@@ -66,10 +122,75 @@ pub fn convert(input: &str) -> Result<Conversion, String> {
             }
             model.target.push(name);
         }
-        files.push(render(&model, index + 1, previous));
+        let file = render(&model, index + 1, previous, &extra);
+        if let Some(mut report) = report {
+            report.path = file.path.clone();
+            reports.push(report);
+        }
+        files.push(file);
         previous = Some(dependency(&model.target));
     }
-    Ok(Conversion { files, warnings })
+    let project = project.map(|project| {
+        let (reference_style, style_evidence) = project.style();
+        let mut undeclared: Vec<String> = reports
+            .iter()
+            .flat_map(|m| m.undeclared_tables.iter().cloned())
+            .collect();
+        undeclared.sort();
+        undeclared.dedup();
+        ProjectReport {
+            reference_style,
+            style_evidence,
+            models: reports,
+            undeclared_tables: undeclared,
+        }
+    });
+    Ok(Conversion {
+        files,
+        warnings,
+        project_changes: project,
+    })
+}
+
+/// A table reference that became a `ref()`.
+struct Rewritten {
+    /// The reference as written, backticks and all.
+    from: String,
+    to: String,
+    /// The parts, lower-cased and joined by dots.
+    key: String,
+}
+
+/// The tables `sql` reads that stayed raw: not an earlier generated model, not the model itself,
+/// not rewritten to a `ref()`. Sorted, as written.
+fn undeclared(
+    sql: &str,
+    available: &HashSet<String>,
+    own: &[String],
+    rewritten: &[Rewritten],
+) -> Vec<String> {
+    let done: HashSet<String> = rewritten.iter().map(|r| r.key.clone()).collect();
+    let earlier: HashSet<String> = available.iter().map(|k| k.to_lowercase()).collect();
+    let own = own.join(".").to_lowercase();
+    let mut out: Vec<String> = token_reads(sql)
+        .0
+        .iter()
+        .map(|table| {
+            [table.project.as_deref(), table.dataset.as_deref()]
+                .into_iter()
+                .flatten()
+                .chain([table.name.as_str()])
+                .collect::<Vec<_>>()
+                .join(".")
+        })
+        .filter(|path| {
+            let key = path.to_lowercase();
+            !done.contains(&key) && !earlier.contains(&key) && key != own
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn operations(sql: &str) -> ddl::Model {
@@ -176,10 +297,64 @@ fn statements<'a>(sql: &'a str, tokens: &'a [Token]) -> Vec<(&'a str, &'a Token)
     result
 }
 
-fn references(sql: &str, available: &HashSet<String>) -> Result<String, String> {
+/// Words that end a table reference: what follows `FROM t` that is not an alias.
+const CLAUSE_WORDS: &[&str] = &[
+    "WHERE",
+    "GROUP",
+    "ORDER",
+    "LIMIT",
+    "HAVING",
+    "QUALIFY",
+    "WINDOW",
+    "UNION",
+    "INTERSECT",
+    "EXCEPT",
+    "JOIN",
+    "INNER",
+    "LEFT",
+    "RIGHT",
+    "FULL",
+    "CROSS",
+    "NATURAL",
+    "ON",
+    "USING",
+    "OUTER",
+    "FOR",
+    "TABLESAMPLE",
+    "PIVOT",
+    "UNPIVOT",
+    "WITH",
+    "SELECT",
+    "LATERAL",
+];
+
+/// The index of the last token of the dotted name that starts at `start`.
+fn path_end(tokens: &[Token], start: usize) -> usize {
+    let mut end = start;
+    while end + 2 < tokens.len() && tokens[end + 1].text == "." {
+        end += 2;
+    }
+    end
+}
+
+/// Write a `ref()` for each table a model's query reads from an earlier generated model, and,
+/// with a project, for each table the project declares (also the tables of a comma join).
+fn references(
+    sql: &str,
+    available: &HashSet<String>,
+    project: Option<(&dyn Project, &[String])>,
+) -> Result<(String, Vec<Rewritten>), String> {
     let tokens = tokenize(sql).map_err(|_| "could not tokenize model query")?;
+    // Unqualified names that are tables, not WITH tables.
+    let bare: HashSet<String> = token_reads(sql)
+        .0
+        .iter()
+        .filter(|table| table.project.is_none() && table.dataset.is_none())
+        .map(|table| table.name.to_lowercase())
+        .collect();
     let mut result = String::new();
     let mut cursor = 0;
+    let mut rewrites = Vec::new();
     let mut extract_depths = Vec::new();
     let mut depth = 0usize;
     for (index, pair) in tokens.windows(2).enumerate() {
@@ -203,28 +378,69 @@ fn references(sql: &str, available: &HashSet<String>) -> Result<String, String> 
         if !pair[0].is_keyword("FROM") && !pair[0].is_keyword("JOIN") {
             continue;
         }
-        let start = pair[1].span.start;
-        let mut end = index + 1;
-        while end + 2 < tokens.len() && tokens[end + 1].text == "." {
-            end += 2;
+        let mut at = index + 1;
+        loop {
+            let end = path_end(&tokens, at);
+            if tokens
+                .get(end + 1)
+                .is_some_and(|next| matches!(next.text.as_str(), "(" | "-" | "@" | "$" | "*"))
+            {
+                break;
+            }
+            let start = tokens[at].span.start;
+            let stop = tokens[end].span.end;
+            let raw = &sql[start..stop];
+            let path = raw.trim_matches('`');
+            let parts: Vec<String> = path
+                .split('.')
+                .map(|part| part.trim_matches('`').to_string())
+                .collect();
+            let replacement = if start < cursor {
+                None
+            } else if path.contains('.') && available.contains(path) {
+                Some(format!("${{ref(\"{}\")}}", path.replace('.', "\", \"")))
+            } else if let Some((project, own)) = project.filter(|_| {
+                (1..=3).contains(&parts.len())
+                    && parts.iter().all(|part| {
+                        !part.is_empty() && !part.contains(['"', '\\', '$', '{', '}', '`'])
+                    })
+                    && (parts.len() > 1 || bare.contains(&parts[0].to_lowercase()))
+            }) {
+                project.reference(&parts, own)
+            } else {
+                None
+            };
+            if let Some(replacement) = replacement {
+                result.push_str(&sql[cursor..start]);
+                result.push_str(&replacement);
+                cursor = stop;
+                if project.is_some() {
+                    rewrites.push(Rewritten {
+                        from: raw.to_string(),
+                        to: replacement,
+                        key: parts.join(".").to_lowercase(),
+                    });
+                }
+            }
+            // `FROM a AS x, b AS y`: step over the alias to the comma.
+            let mut next = end + 1;
+            if tokens.get(next).is_some_and(|t| t.is_keyword("AS")) {
+                next += 2;
+            } else if tokens
+                .get(next)
+                .is_some_and(|t| t.is_word() && !CLAUSE_WORDS.iter().any(|word| t.is_keyword(word)))
+            {
+                next += 1;
+            }
+            if tokens.get(next).is_some_and(|t| t.text == ",") && next + 1 < tokens.len() {
+                at = next + 1;
+            } else {
+                break;
+            }
         }
-        if tokens
-            .get(end + 1)
-            .is_some_and(|next| matches!(next.text.as_str(), "(" | "-" | "@" | "$"))
-        {
-            continue;
-        }
-        let stop = tokens[end].span.end;
-        let path = sql[start..stop].trim_matches('`');
-        if start < cursor || !path.contains('.') || !available.contains(path) {
-            continue;
-        }
-        result.push_str(&sql[cursor..start]);
-        result.push_str(&format!("${{ref(\"{}\")}}", path.replace('.', "\", \"")));
-        cursor = stop;
     }
     result.push_str(&sql[cursor..]);
-    Ok(result)
+    Ok((result, rewrites))
 }
 
 fn reads_self(model: &ddl::Model) -> bool {
@@ -278,10 +494,16 @@ fn dependency(target: &[String]) -> String {
     format!("dependencyTargets: [{{ {} }}]", parts.join(", "))
 }
 
-fn render(model: &ddl::Model, index: usize, previous: Option<String>) -> SqlxFile {
+fn render(
+    model: &ddl::Model,
+    index: usize,
+    previous: Option<String>,
+    extra: &[String],
+) -> SqlxFile {
     let mut config = vec![format!("type: \"{}\"", model.kind)];
     config.extend(fields(&model.target, ["name", "schema", "database"]));
     config.extend(model.config.iter().cloned());
+    config.extend(extra.iter().cloned());
     config.extend(previous);
     let stem: String = model
         .target

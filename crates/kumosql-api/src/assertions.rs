@@ -10,8 +10,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use kumosql_analysis::assertion_audit::{
-    audit, is_comparable, parse_documented_keys, AuditInput, DiffCounts, DocumentedKey,
-    DocumentedKeyStatus, Expected, ExpectedFrom, KeyStatus, RoundTrip,
+    audit, is_comparable, parse_documented_descriptions, parse_documented_keys, AuditInput,
+    DiffCounts, DocumentedDescription, DocumentedKey, DocumentedKeyStatus, Expected, ExpectedFrom,
+    KeyStatus, RoundTrip,
 };
 use kumosql_analysis::assertion_facts::{
     mine_pipeline_entries, AssertionEntry, EntryStatus, ReasonCode,
@@ -279,8 +280,19 @@ fn has_doc_extension(name: &str) -> bool {
 }
 
 fn read_documents(paths: &[PathBuf]) -> Result<(DocsRead, Vec<DocumentedKey>), CliError> {
+    let (docs, keys, _) = read_documents_with(paths, false)?;
+    Ok((docs, keys))
+}
+
+/// The documented keys of the documents, and with `descriptions` their documented table
+/// descriptions too (a document that cannot be read as either is reported in `problems`).
+pub(crate) fn read_documents_with(
+    paths: &[PathBuf],
+    descriptions: bool,
+) -> Result<(DocsRead, Vec<DocumentedKey>, Vec<DocumentedDescription>), CliError> {
     let mut docs = DocsRead::default();
     let mut keys = Vec::new();
+    let mut described = Vec::new();
     for (label, path) in collect_docs(paths)? {
         docs.files += 1;
         let text = match read_text(&path, "documented keys file", MAX_DOC_BYTES) {
@@ -301,12 +313,21 @@ fn read_documents(paths: &[PathBuf]) -> Result<(DocsRead, Vec<DocumentedKey>), C
                 keys.extend(found);
             }
             Err(e) => docs.problems.push(DocProblem {
-                doc: label,
+                doc: label.clone(),
                 problem: e.to_string(),
             }),
         }
+        if descriptions {
+            match parse_documented_descriptions(&label, &text) {
+                Ok(found) => described.extend(found),
+                Err(e) => docs.problems.push(DocProblem {
+                    doc: label,
+                    problem: e.to_string(),
+                }),
+            }
+        }
     }
-    Ok((docs, keys))
+    Ok((docs, keys, described))
 }
 
 #[cfg(test)]

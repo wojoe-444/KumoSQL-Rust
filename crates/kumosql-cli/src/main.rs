@@ -375,6 +375,19 @@ enum Cmd {
         /// The SQL file; `-` or nothing reads standard input.
         #[arg(value_name = "SQL_FILE")]
         input: Option<PathBuf>,
+        /// A Dataform project folder to follow: the tables it declares become `${ref(...)}` calls
+        /// in its style, each model gets config with the source of every field, and an existing
+        /// model that provably returns the query is reported. Reads local files only.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// With --project: a YAML convention file (required tags and description, naming rules).
+        /// Default: `conventions` of kumosql.yaml.
+        #[arg(long, value_name = "FILE", requires = "project")]
+        conventions: Option<PathBuf>,
+        /// With --project: Markdown or YAML documentation pages (or folders) with documented keys
+        /// and descriptions. Repeatable. Default: `documented_keys` of kumosql.yaml.
+        #[arg(long = "documented-keys", value_name = "PATH", requires = "project")]
+        documented_keys: Vec<PathBuf>,
         /// Read local files only (the default and the only mode).
         #[arg(long)]
         offline: bool,
@@ -1319,14 +1332,26 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             },
             common.pretty,
         ),
-        Cmd::ToSqlx { input, pretty, .. } => {
+        Cmd::ToSqlx {
+            input,
+            project,
+            conventions,
+            documented_keys,
+            pretty,
+            ..
+        } => {
             let input = match input {
                 Some(path) if path.as_os_str() != "-" => SqlInput::File(path),
                 _ => SqlInput::Text(std::io::read_to_string(std::io::stdin().lock()).map_err(
                     |_| CliError::new(ErrorKind::BadInput, "standard input is not UTF-8 text"),
                 )?),
             };
-            (Request::ToSqlx { input }, pretty)
+            let project = project.map(|project_dir| kumosql_cli::SqlxProjectInput {
+                project_dir,
+                conventions,
+                documented_keys,
+            });
+            (Request::ToSqlx { input, project }, pretty)
         }
         Cmd::BusinessChecks { request, output } => {
             let request = if request.as_os_str() == "-" {

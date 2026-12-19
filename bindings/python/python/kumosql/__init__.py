@@ -657,19 +657,44 @@ def query_containment(
     return _document(_native.query_containment(narrow, broad, set, same_tie_breaking))
 
 
-def to_sqlx(path: StrPath | None = None, *, sql: str | None = None) -> dict[str, Any]:
+def to_sqlx(
+    path: StrPath | None = None,
+    *,
+    sql: str | None = None,
+    project: StrPath | None = None,
+    conventions: StrPath | None = None,
+    documented_keys: Sequence[StrPath] = (),
+) -> dict[str, Any]:
     """Convert SQL (a workbook, a job's script, DDL and DML) to Dataform SQLX files
     (``kumosql to-sqlx``).
 
     Give exactly one of ``path``, a SQL file read as UTF-8, and ``sql``, SQL text. Returns a
     ``kumosql/to-sqlx/v1`` document: ``files`` (each ``{"path": "definitions/....sqlx",
     "contents": ...}``) and ``warnings``. Nothing is written to disk.
+
+    With ``project``, a Dataform project folder, the tables it declares become ``${ref(...)}``
+    calls in its style, each model gets config whose fields name their sources, and an existing
+    model that provably returns the query is reported (``project`` in the document).
+    ``conventions`` is a YAML convention file and ``documented_keys`` documentation pages;
+    both need ``project``.
     """
     if (path is None) == (sql is None):
         raise TypeError("give exactly one of path and sql")
     if sql is not None and not isinstance(sql, str):
         raise TypeError("sql must be a string")
-    return _document(_native.to_sqlx(path, sql))
+    if isinstance(documented_keys, (str, os.PathLike)):
+        raise TypeError("pass documented_keys as a sequence of paths")
+    if project is None and (conventions is not None or documented_keys):
+        raise TypeError("conventions and documented_keys need project")
+    return _document(
+        _native.to_sqlx(
+            path,
+            sql,
+            project,
+            conventions,
+            [os.fspath(p) for p in documented_keys],
+        )
+    )
 
 
 def json_schema(command: str) -> dict[str, Any]:
