@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/column-docs.schema.json",
+  "title": "kumosql column-docs",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "columns_total",
+    "columns_documented",
+    "coverage_ratio",
+    "tables",
+    "unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/column-docs/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "columns_total": {"type": "integer", "minimum": 0},
+    "columns_documented": {"type": "integer", "minimum": 0},
+    "coverage_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "tables": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["table", "columns_total", "columns_documented", "coverage_ratio", "columns"],
+        "additionalProperties": false,
+        "properties": {
+          "table": {"type": "string"},
+          "columns_total": {"type": "integer", "minimum": 0},
+          "columns_documented": {"type": "integer", "minimum": 0},
+          "coverage_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["column", "attributes"],
+              "additionalProperties": false,
+              "properties": {
+                "column": {"type": "string"},
+                "attributes": {
+                  "type": "object",
+                  "additionalProperties": {"type": "string"}
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  }
+}

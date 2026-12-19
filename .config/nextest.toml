@@ -1,0 +1,15 @@
+[profile.default]
+slow-timeout = { period = "30s", terminate-after = 10 }
+
+# Tests that internally fan out across worker threads via std::thread::scope.
+[[profile.default.overrides]]
+filter = "package(kumosql-facts) & test(every_derived_fact_and_analysis_claim_holds_on_executed_joins)"
+threads-required = 4
+
+[[profile.default.overrides]]
+filter = "package(kumosql-facts) & (test(every_derived_fact_holds_on_executed_single_input_chains) | test(every_derived_fact_holds_on_executed_unions))"
+threads-required = 4
+
+[[profile.default.overrides]]
+filter = "package(kumosql-rewrite) & test(smoke_suite_is_clean_covers_every_family_and_all_three_truth_values)"
+threads-required = 4

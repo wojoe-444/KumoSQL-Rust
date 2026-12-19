@@ -4,7 +4,7 @@ In brief: KumoSQL is a library for Rust programs. It helps you find where data c
 
 Start with the [application embedding guide](embedding-guide.md) for Rust, Python, JavaScript, C, editors and Arrow.
 
-[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.4.0) describes the available Rust functions, types, and options.
+[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.4.1) describes the available Rust functions, types, and options.
 
 | Guide | What you can do |
 | --- | --- |

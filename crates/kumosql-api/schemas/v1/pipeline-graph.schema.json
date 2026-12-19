@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/pipeline-graph.schema.json",
+  "title": "kumosql pipeline-graph",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "nodes",
+    "edges",
+    "order",
+    "layers",
+    "roots",
+    "leaves",
+    "cycles",
+    "datasets",
+    "unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/pipeline-graph/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "key", "project", "dataset", "name", "node_kind", "resolved", "depth", "cyclic"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string"},
+          "key": {"type": "string"},
+          "project": {"type": "string"},
+          "dataset": {"type": "string"},
+          "name": {"type": "string"},
+          "node_kind": {"type": "string"},
+          "resolved": {"type": "boolean"},
+          "depth": {"type": "integer", "minimum": 0},
+          "cyclic": {"type": "boolean"}
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "upstream",
+          "downstream",
+          "declared",
+          "parsed",
+          "observed",
+          "first_seen",
+          "last_seen",
+          "observed_count",
+          "confidence",
+          "decorator_samples",
+          "decorator_count"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "upstream": {"type": "string"},
+          "downstream": {"type": "string"},
+          "declared": {"type": "boolean"},
+          "parsed": {"type": "boolean"},
+          "observed": {"type": "boolean"},
+          "first_seen": {"type": ["string", "null"]},
+          "last_seen": {"type": ["string", "null"]},
+          "observed_count": {"type": "integer", "minimum": 0},
+          "confidence": {"enum": ["high", "medium", "low"]},
+          "decorator_samples": {"type": "array", "items": {"type": "string"}},
+          "decorator_count": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "order": {"type": "array", "items": {"type": "string"}},
+    "layers": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+    "roots": {"type": "array", "items": {"type": "string"}},
+    "leaves": {"type": "array", "items": {"type": "string"}},
+    "cycles": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+    "datasets": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"type": "string"}}
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  }
+}

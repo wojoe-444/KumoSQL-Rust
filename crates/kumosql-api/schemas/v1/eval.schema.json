@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/eval.schema.json",
+  "title": "kumosql eval",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "columns",
+    "rows",
+    "ordered",
+    "deterministic",
+    "inexact",
+    "value_table",
+    "reasons"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/eval/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"type": ["string", "null"]},
+          "type": {"type": "string"}
+        }
+      }
+    },
+    "rows": {
+      "type": "array",
+      "items": {"type": "array"}
+    },
+    "ordered": {"type": "boolean"},
+    "deterministic": {"type": "boolean"},
+    "inexact": {"type": "boolean"},
+    "value_table": {"type": "boolean"},
+    "reasons": {"type": "array", "items": {"type": "string"}}
+  }
+}

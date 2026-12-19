@@ -1,0 +1,23 @@
+{
+  "request": "kumosql/cube-plan-request/v1",
+  "tables": [
+    {"name": "orders", "rows": 1000000, "distinct": {"location_id": 500}},
+    {"name": "locations", "rows": 500, "distinct": {"region": 5, "subregion": 25}}
+  ],
+  "outputs": [
+    {
+      "id": "sales_by_subregion",
+      "fact": "orders",
+      "joins": [{"dim": "locations", "kind": "left", "on": [{"fact": "location_id", "dim": "location_id"}]}],
+      "group_by": ["locations.region", "locations.subregion"],
+      "measures": [{"name": "net_sales", "agg": "sum", "column": "orders.net_sales"}]
+    },
+    {
+      "id": "sales_by_region",
+      "fact": "orders",
+      "joins": [{"dim": "locations", "kind": "left", "on": [{"fact": "location_id", "dim": "location_id"}]}],
+      "group_by": ["locations.region"],
+      "measures": [{"name": "net_sales", "agg": "sum", "column": "orders.net_sales"}]
+    }
+  ]
+}
