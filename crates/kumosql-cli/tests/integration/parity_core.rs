@@ -520,5 +520,52 @@ fn pipeline_commands_and_warehouse_lineage_match_schemas() {
     assert_eq!(doc["summary"]["column_rows"], 2);
     assert_eq!(doc["summary"]["complete_rows"], 2);
 
+    // warehouse-lineage (2-hop job history populating chain_step expression and sources)
+    let jobs_2hop = tmp.join("jobs_2hop.json");
+    let schema_2hop = tmp.join("schema_2hop.json");
+    std::fs::write(
+        &jobs_2hop,
+        r#"[
+            {"job_id":"job_stage","statement_type":"SELECT","destination_table":"proj.stage.paid","query":"SELECT order_id, amount * 1.0 AS net_amount FROM `proj.raw.orders` WHERE status = 'paid'"},
+            {"job_id":"job_mart","statement_type":"SELECT","destination_table":"proj.mart.totals","query":"SELECT order_id, net_amount FROM `proj.stage.paid`"}
+        ]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &schema_2hop,
+        r#"{
+            "proj.raw.orders":{"fields":[{"name":"order_id","type":"INT64"},{"name":"amount","type":"FLOAT64"},{"name":"status","type":"STRING"}]},
+            "proj.stage.paid":{"fields":[{"name":"order_id","type":"INT64"},{"name":"net_amount","type":"FLOAT64"}]}
+        }"#,
+    )
+    .unwrap();
+    let (out, _, code) = cli(
+        &[
+            "warehouse-lineage",
+            "--jobs",
+            jobs_2hop.to_str().unwrap(),
+            "--schema",
+            schema_2hop.to_str().unwrap(),
+            "--root",
+            "proj.raw.*",
+            "--target",
+            "proj.mart.totals",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::WarehouseLineage, &out);
+    let cols = doc["columns"].as_array().unwrap();
+    assert!(cols.iter().any(|c| {
+        c["chain"].as_array().is_some_and(|chain| {
+            chain.iter().any(|step| {
+                step.get("expression").is_some()
+                    && step["sources"]
+                        .as_array()
+                        .is_some_and(|srcs| !srcs.is_empty())
+            })
+        })
+    }));
+
     let _ = std::fs::remove_dir_all(&tmp);
 }

@@ -185,7 +185,7 @@
     },
     "chain_step": {
       "type": "object",
-      "required": ["depth", "table", "column", "lifecycle", "status", "transform"],
+      "required": ["depth", "table", "column", "lifecycle", "status", "transform", "sources"],
       "additionalProperties": false,
       "properties": {
         "depth": {"type": "integer", "minimum": 0},
@@ -197,7 +197,11 @@
         "statements": {"type": "array", "items": {"type": "integer", "minimum": 0}},
         "lifecycle": {"enum": ["persistent", "temporary", "dropped"]},
         "status": {"enum": ["traced", "constant", "unknown"]},
-        "transform": {"type": "string"}
+        "transform": {"type": "string"},
+        "expression": {"type": "string"},
+        "reason": {"type": "string"},
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/column_ref"}},
+        "filters_unknown": {"type": "boolean"}
       }
     },
     "end": {
