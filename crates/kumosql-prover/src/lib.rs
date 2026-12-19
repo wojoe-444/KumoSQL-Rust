@@ -63,6 +63,8 @@
 pub mod admission;
 pub mod canonical;
 mod closed;
+mod closed_kernel;
+mod closed_lower;
 pub mod comparison;
 pub mod containment;
 pub mod deadline;

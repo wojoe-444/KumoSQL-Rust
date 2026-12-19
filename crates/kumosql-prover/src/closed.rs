@@ -325,9 +325,30 @@ fn kinds(r: &Relation) -> Vec<Vec<&'static str>> {
         .collect()
 }
 
+/// `Some(reason)` when both queries are closed and the decision of the translated kernel
+/// ([`crate::closed_lower::decide_queries`], over [`crate::closed_kernel`]) accepts them.
+///
+/// The bounded evaluator runs first, as before: it enforces the step budget and the deadline
+/// polls, and its own comparison must agree. It can only turn a success into Unknown, so every
+/// reported success is one the kernel decided. Debug builds check that the two agree.
+pub(crate) fn prove_closed(l: &Query, r: &Query, compare_names: bool) -> Option<String> {
+    let legacy = legacy_prove_closed(l, r, compare_names)?;
+    let rows = crate::closed_lower::decide_queries(l, r, compare_names);
+    debug_assert_eq!(
+        rows.map(closed_reason).as_ref(),
+        Some(&legacy),
+        "closed kernel and bounded evaluator disagree"
+    );
+    rows.map(closed_reason)
+}
+
+fn closed_reason(rows: usize) -> String {
+    format!("both queries read no data and return the same {rows} row(s)")
+}
+
 /// `Some(reason)` when both queries are closed and the evaluator returns the same bag, with the
 /// same inferred column types and runtime value types, for both.
-pub(crate) fn prove_closed(l: &Query, r: &Query, compare_names: bool) -> Option<String> {
+fn legacy_prove_closed(l: &Query, r: &Query, compare_names: bool) -> Option<String> {
     let l_schema = infer_query(l)?;
     let r_schema = infer_query(r)?;
     let l_types: Vec<ClosedType> = l_schema.into_iter().map(|(_, t)| t.finalized()).collect();

@@ -1,0 +1,240 @@
+# Kernel Rust and the `--kernel` translator
+
+Implementation proofs (tier 3 in [PLAN.md](PLAN.md)) need Lean definitions
+that are the production Rust. Hand-written models and the token-matching
+`--admission`-style projections are not enough. `--kernel` is a general
+translator for a documented subset of Rust ("kernel Rust"). It translates
+any function in the subset by structural rules, one construct at a time. It
+never matches a whole function's shape. For anything outside the subset it
+stops with
+
+    unsupported Rust in kernel <file>:<line>:<col>: <construct>
+
+and produces no output.
+
+```
+cargo run --locked --manifest-path experiments/proof-coverage/Cargo.toml -- --kernel <path/to/module.rs>
+```
+
+It writes one Lean module per Rust module to stdout. The module name is the
+Rust module name in CamelCase (`closed_kernel.rs` becomes `ClosedKernel`),
+and every declaration is fully qualified (`ClosedKernel.decide`). Output is
+deterministic. The first line is
+`/- Generated with --kernel <path>. Do not edit: change the Rust and regenerate. -/`.
+
+## Checks
+
+[`check_kernel.py`](check_kernel.py) reads the registry
+[`kernel_mutations.json`](kernel_mutations.json). `check_lean.py` runs both of
+its checks.
+
+* **Drift.** Every registered module must equal, byte for byte, what `--kernel`
+  generates from the current Rust. A Lean file that starts with the
+  `--kernel` header but is not registered is an error.
+  `python check_kernel.py --regenerate` rewrites the modules.
+* **Negative controls.** Each mutation is a source edit of kernel Rust. The
+  harness applies it to a copy of the Rust and regenerates every module. The
+  modules must still elaborate, and the named theorem must then fail. Lean
+  reports every failing declaration, and each error is attributed to the
+  theorem above its line. Each refusal is an out-of-subset edit that must make
+  the translator stop with the expected message.
+  `python check_kernel.py --challenge` runs them standalone.
+
+## Module rules
+
+| Rust | Lean |
+|---|---|
+| `struct S { f: T, .. }` (named fields) | `structure M.S` with the same fields, or `inductive M.S \| mk (f : T) ..` plus accessor defs when `S` is in a recursive group |
+| `enum E { A, B(T, U), C { f: T } }` | `inductive M.E` with the same constructors in the same order. Tuple fields become arguments; struct-variant fields become named arguments |
+| types that refer to each other (through `Box`, `Vec`, `Option`, tuples) | one `mutual` block per strongly connected component, in dependency order |
+| `type A = T;` | `abbrev M.A := T` |
+| `fn f(x: T, ..) -> R` (free function) | `def M.f (x : T) .. : R` |
+| mutually recursive functions | one `mutual` block per strongly connected component of the call graph, each `termination_by structural p` |
+| `#[derive(PartialEq, Eq)]` | `deriving DecidableEq`. `==` and `!=` are Lean `==` and `!=`. Lean cannot derive equality for a mutual group, so `==` on such a type does not elaborate |
+| `#[derive(PartialOrd, Ord)]` on an enum | `M.E.rank` (variant index) and `M.E.rcmp`: variants compare by index, then fields lexicographically, as Rust derives it. `instance : Rust.Cmp M.E` |
+| `#[derive(Debug, Clone, Copy, Hash, Serialize, Deserialize, Default)]` | nothing (no effect on values the kernel computes) |
+| `use std::cmp::Ordering` | Lean `Ordering` (`Less`, `Equal`, `Greater` are `lt`, `eq`, `gt`) |
+| `use crate::m::{a, B}` (another kernel module) | `import M`. The names must be `pub` there |
+| `use other_crate::path::{T, ..}` | **mirror**: the named types are translated from `crates/<crate>/src/<path>.rs` into `M.<Crate>.<Path>.T`. Their attributes are ignored. Fields of types that are not imported become `Rust.Opaque`, about which nothing is known |
+| `#[cfg(test)] mod` | skipped |
+
+Allowed items are `use`, `struct`, `enum`, `type`, `fn` and `#[cfg(test)]`
+modules. Allowed function attributes are doc comments, `must_use` and
+`inline`. Visibility is ignored.
+
+## Types
+
+| Rust | Lean | Note |
+|---|---|---|
+| `&T`, `Box<T>` | `T` | Kernel Rust has no `&mut`, no interior mutability and no addresses, so references carry no information |
+| `Vec<T>`, `&[T]` | `List T` | |
+| `Option<T>` | `Option T` | |
+| `Result<T, E>` | `Except E T` | |
+| `(A, B, ..)` | `A × B × ..` | |
+| `String`, `&str` | `String` | Lean strings are sequences of Unicode scalar values, as Rust's are |
+| `bool`, `char` | `Bool`, `Char` | |
+| `i64`, `i32`, `u8`, `u32`, `u64` | `Int64`, `Int32`, `UInt8`, `UInt32`, `UInt64` | Literals must fit; rustc rejects literals that do not |
+| `usize` | `Nat` | `+ - * / %` are refused on every integer type, so `usize` only carries lengths and indices |
+| `std::cmp::Ordering` | `Ordering` | |
+
+## Expressions and statements
+
+The body is translated in continuation-passing style, so that `return`, `?`
+and updates of `let mut` locals become plain functional Lean.
+
+| Rust | Lean |
+|---|---|
+| `let p = e;` (irrefutable `p`) | `let p := e; ..` |
+| `let p = e else { .. };` | `match e with \| p => .. \| _ => else-branch` |
+| `if c { a } else { b }`, `if let p = e { a } else { b }` | `if c then a else b`, `match e with \| p => a \| _ => b` |
+| `match e { p if g => a, .. }` | `match e with ..`. A guarded arm becomes `if g then a else` the match of the remaining arms. A tuple scrutinee with tuple patterns becomes a multi-discriminant match |
+| `return e` | the value of the whole function, with the rest of the block dropped |
+| `e?` on `Option` / `Result` | `match e with \| some x => .. \| none => none` (`.ok`/`.error` for `Except`). Nested `?` is first bound to a fresh name `«?n»` in evaluation order, before the expression that contains it |
+| `a && b`, `a \|\| b` | Lean `&&`, `\|\|` (also short-circuit). A `?` inside the right operand is refused, because hoisting it would evaluate it eagerly |
+| `a == b`, `a != b` | `a == b`, `a != b` (derived `DecidableEq` agrees with derived `PartialEq`) |
+| `a < b`, `<=`, `>`, `>=` | `Rust.lt a b`, `Rust.le`, `Rust.gt`, `Rust.ge` (from `Rust.Cmp`) |
+| `!b` | `!b` |
+| `-literal` | the negative literal. Any other negation is refused: use `checked_neg` |
+| `x.f` (named field) | `x.f` |
+| `S { f: e, .. }`, `E::V(e, ..)`, `E::V { f: e }` | the constructor applied in declaration order |
+| `Some`, `None`, `Ok`, `Err`, `Box::new(e)`, `Vec::new()`, `String::new()` | `some`, `none`, `.ok`, `.error`, `e`, `[]`, `""` |
+| `vec![a, b]`, `matches!(e, p)` | `[a, b]`, `match e with \| p => true \| _ => false` |
+| `f(a, ..)` (kernel function) | `M.f a ..` |
+| `recv.m(args)` (allowlisted method) | `Rust.m recv args` |
+| `\|x\| e` (closure) | `fun x => e` |
+| `let mut x = e;` then `x = e2;` / `x.push(e)` / `x.extend(e)` / `x.sort()` | `let x := e2;` / `let x := Rust.push x e;` / … (rebinding) |
+| `for p in xs { .. }` updating `let mut` locals `a, b` | `let (a, b) := List.foldl (fun (a, b) p => ..) (a, b) xs` |
+| string, char, integer and bool literals | the same literal, with Lean escapes |
+
+Patterns: wildcards, bindings, literals, tuples, enum variants (tuple, struct
+and unit), struct patterns, or-patterns, slice patterns with an optional
+trailing `rest @ ..`, and `&` patterns (erased).
+
+## Recursion
+
+Functions are grouped by strongly connected components of the call graph. A
+group is accepted only if each function has a parameter on which every
+recursive call in the group passes a value bound by a pattern inside that
+parameter. Such a value is a strict subterm. The group is emitted with
+`termination_by structural`, so Lean checks the claim. Recursion through a
+closure, or on a value that is not a pattern subterm, is refused. The Lean
+definitions are therefore total and compute the same values as the Rust on
+every input. A Rust stack overflow on an extremely deep input aborts the
+process. It does not produce a different answer.
+
+## Standard library: the prelude
+
+[`KernelPrelude.lean`](../sql-foundations/kernel/KernelPrelude.lean) gives the
+Lean model of every allowed method and operator. Each definition cites the Rust
+documentation it follows. The allowlist in `src/kernel/body.rs` (`METHODS`,
+`MUTATORS`) names exactly the functions the prelude defines:
+
+* conversions that keep the value: `clone iter into_iter as_slice as_ref as_str as_deref to_vec to_owned to_string cloned copied collect`
+* sequences: `len is_empty map filter all any zip enumerate flat_map count rev find position chain concat first last get contains fold`, mutators `push extend sort`
+* `Option`, `Result`, `bool`: `is_some is_none and_then unwrap_or unwrap_or_default ok_or or or_else then_some`
+* strings: `chars to_lowercase strip_prefix starts_with`
+* integers and ordering: `checked_add checked_sub checked_mul checked_neg cmp is_eq is_ne is_lt is_le is_gt is_ge reverse`
+
+Some prelude models are not literally the Rust algorithm. Each one states why
+it computes the same value:
+
+* **Iterators are lists.** Kernel iterators are finite and free of side
+  effects, so evaluating an adaptor chain eagerly gives the same sequence.
+  `collect` is the identity. A `collect` into anything but a `Vec` fails to
+  elaborate, because the types differ.
+* **`str` ordering.** Rust compares UTF-8 bytes. The prelude compares
+  characters lexicographically by scalar value. RFC 3629 §1 states that the
+  two orders agree.
+* **`sort`.** `slice::sort` is stable. A stable sort's result depends only on
+  the input and the comparison, so Lean's stable `List.mergeSort` with the
+  same `≤` returns the same list.
+* **`checked_*`.** These return `none` exactly when the mathematical result is
+  outside the type's range. Lemma `Rust.int64Of_toInt` proves this.
+* **`to_lowercase`.** This is an `opaque` constant: the full Unicode lowercase
+  mapping is not modeled. Every theorem therefore holds for any mapping.
+  Proofs that need its values cannot be written. This is deliberate, and the
+  limit is stated here.
+
+The prelude also proves the lemmas that generated-code proofs need.
+`LawfulCmp` is the total-order contract that Rust's `Ord` requires. It is
+proved for `Int64`, `Bool`, `Char` and `String`, and for lists of any lawful
+type. Further lemmas: `sort_perm`, `sort_eq_of_perm` (sorting maps
+permutations to one list) and `simp` unfolding lemmas for the identity
+conversions.
+
+## What is trusted
+
+* **rustc** compiles the Rust that the translator reads. Literal ranges, type
+  inference, exhaustiveness and the borrow checker belong to rustc.
+* **syn** parses that Rust.
+* **The per-construct rules** in `src/kernel/` (`mod.rs` items and types,
+  `body.rs` expressions, `doc.rs` Lean printing) and the tables above. A wrong
+  rule would make generated Lean differ from the Rust. The negative controls
+  test the rules on real mutations, but they do not prove them.
+* **The prelude models** and their documentation citations.
+* **Mirrors.** A mirrored AST type keeps its constructors and field order.
+  Fields of types that are not imported are `Rust.Opaque`. Lowering may only
+  test such fields for presence (`None`, `is_empty`). It cannot read them.
+* **Lean** (4.24.0) and the three standard axioms (`propext`, `Quot.sound`,
+  `Classical.choice`).
+
+## Refused
+
+Among others: methods with receivers (`self`), generics, traits and impls,
+`unsafe`, `async` and `const` functions, macros other than `vec!` and
+`matches!`, `while`, `loop`, labeled blocks, `break`, `continue`, ranges,
+indexing (`x[i]`, which can panic; use `get`), `as` casts, unchecked `+ - * / %`
+and bit operators, compound assignment, `&mut`, `mut` bindings in patterns,
+`let mut` inside closures, `?` inside closures, loops and short-circuit
+operands, `return` inside closures and loops, tuple fields (`t.0`), struct
+update syntax, methods outside the allowlist, and recursion that is not
+structural.
+
+## The closed route (VP-02)
+
+| | |
+|---|---|
+| Kernel module | `crates/kumosql-prover/src/closed_kernel.rs` → `experiments/sql-foundations/kernel/ClosedKernel.lean` |
+| Lowering | `crates/kumosql-prover/src/closed_lower.rs` → `experiments/sql-foundations/kernel/ClosedLower.lean` (mirrors `kumosql_sql::ast` from `crates/kumosql-sql/src/ast.rs`) |
+| Prelude | `experiments/sql-foundations/kernel/KernelPrelude.lean` |
+| Theorems | `experiments/sql-foundations/kernel/ClosedKernelProofs.lean` |
+| Controls | `experiments/proof-coverage/kernel_mutations.json` |
+
+The IR (`CType`, `CValue`, `CBinOp`, `CExpr`, `CItem`, `CSource`, `CSelect`,
+`CQuery`, `CColumn`, `Scope`, `Relation`) is plain data with public fields.
+The decision is `closed_kernel::decide(l, r, compare_names) -> Option<usize>`
+(`ClosedKernel.decide`), and it is composed of:
+
+* type inference: `infer_query`, `infer_sources`, `infer_items`, `infer_expr`, `resolve`, `unify`, `merge_columns`, `finalized`
+* evaluation: `eval_query`, `eval_sources`, `product`, `keep_rows`, `project_rows`, `eval_expr`, `binary`, `compare_values`, `arith`, `parse_int_literal`
+* comparison: `same_bag` (sort-based bag equality) and the names
+
+`closed_lower::lower_query` (`ClosedLower.lower_query`) lowers a parsed
+`kumosql_sql::ast::Query` to `CQuery` and refuses everything outside the
+closed fragment. `closed_lower::decide_queries` (`ClosedLower.decide_queries`)
+composes the two.
+
+`closed::prove_closed` returns a success only when `decide_queries` does. It
+first runs the earlier bounded evaluator (`legacy_prove_closed`, unchanged).
+That run keeps the step budget and deadline polls, and keeps the existing
+`--closed` projection chain, which reads that function, valid. Debug builds
+assert that the two agree. Every success is therefore a kernel decision. Once
+the refinement proof binds `ClosedKernel.decide`, the legacy conjunct can be
+removed.
+
+Theorems in `ClosedKernelProofs`, each with at least one registered mutation:
+`unify_comm`, `unify_self`, `merge_columns_spec`, `union_columns`,
+`same_bag_perm`, `same_bag_of_perm`, `compare_null`, `compare_lt_int`,
+`and_false`, `decide_refl`, `decide_sound`, `lower_set_union`,
+`lower_query_plain`, `decide_queries_lowered`. `lawful_cvalue` (derived
+`Ord` on `CValue` is a total order) is a lemma for `same_bag_of_perm`.
+
+Open correspondence items, stated rather than hidden:
+
+* The step budget and deadline are enforced by the legacy evaluator that runs
+  first, not by the kernel.
+* `to_lowercase` (identifier normalization) is opaque in Lean.
+* Mirror erasure: lowering cannot see `Rust.Opaque` fields, beyond presence
+  tests.
+* No theorem yet relates the kernel to a BigQuery specification. That is the
+  refinement proof against `BqClosed`, which is separate work.
