@@ -133,3 +133,20 @@ fn malformed_requests_are_refused_by_parser_and_schema() {
         );
     }
 }
+
+#[test]
+fn the_calendar_example_matches_both_schemas() {
+    let path = root().join("docs/examples/calendar-checks-request.json");
+    let text = std::fs::read_to_string(path).unwrap();
+    let request: Value = serde_json::from_str(&text).unwrap();
+    assert!(request_validator().is_valid(&request));
+    let doc = business_checks_json(&text).unwrap();
+    let value = doc.to_value();
+    assert!(output_validator().is_valid(&value), "{value}");
+    for check in value["checks"].as_array().unwrap() {
+        assert!(check["assertion"]["source"]
+            .as_str()
+            .unwrap()
+            .starts_with("config {\n  type: \"assertion\""));
+    }
+}

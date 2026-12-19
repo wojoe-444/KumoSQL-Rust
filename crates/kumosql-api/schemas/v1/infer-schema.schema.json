@@ -1,0 +1,265 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/infer-schema.schema.json",
+  "title": "kumosql infer-schema",
+  "description": "The columns a project reads from source tables nothing declares, derived from how its queries use them and labeled inferred_from_usage with a confidence. An inferred list is never complete: it is not used to expand a SELECT *. Each table carries a read-only query that lists the expected columns the warehouse table lacks. Nothing is run.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "complete",
+    "sources",
+    "inferred_schema",
+    "unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/infer-schema/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "complete": {
+      "description": "Always false: an inferred list never claims to be the table's whole column list.",
+      "const": false
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "inferred_schema": {
+      "description": "The lists as the {table: {fields}} form --schema reads back, each marked inferred_from_usage. A reader keeps them partial.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/inferredTable"
+      }
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "required": [
+        "table",
+        "column_source",
+        "confidence",
+        "complete",
+        "columns",
+        "read_by",
+        "star_read_by",
+        "reasons",
+        "existence_check_sql"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string",
+          "minLength": 1
+        },
+        "column_source": {
+          "const": "inferred_from_usage"
+        },
+        "confidence": {
+          "description": "high: every reading names its columns and every column resolved. low: a reading is partial (a star, or an unresolved column).",
+          "enum": [
+            "high",
+            "low"
+          ]
+        },
+        "complete": {
+          "const": false
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "read_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "star_read_by": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "existence_check_sql": {
+          "description": "A read-only query over the dataset's INFORMATION_SCHEMA.COLUMNS listing the expected columns the table does not have; null when there is nothing to check.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "check_truncated": {
+          "description": "The check lists the first 500 columns only.",
+          "const": true
+        }
+      }
+    },
+    "inferredTable": {
+      "type": "object",
+      "required": [
+        "column_source",
+        "complete",
+        "confidence",
+        "fields"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "column_source": {
+          "const": "inferred_from_usage"
+        },
+        "complete": {
+          "const": false
+        },
+        "confidence": {
+          "enum": [
+            "high",
+            "low"
+          ]
+        },
+        "fields": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

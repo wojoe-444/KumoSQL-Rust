@@ -101,6 +101,7 @@ pub mod shared_templates;
 pub mod smt;
 pub mod sqlsolver;
 mod sqlx;
+pub mod star_columns;
 mod statement_premises;
 pub mod synthetic;
 pub mod tie_determinism;
@@ -164,6 +165,9 @@ pub use shared_templates::prove_equivalent_shared;
 pub use smt::{
     prove_equivalent_smt, prove_equivalent_smt_extended, Condition, ConditionKind, Counterexample,
     SmtEquivalenceResult, SmtOptions, SmtStatus,
+};
+pub use star_columns::{
+    check_star_columns, star_columns_subject, star_columns_text, StarColumns, StarRefusal,
 };
 pub use synthetic::{
     check_result_equivalence, check_result_equivalence_with_runner, generate_synthetic_dataset,

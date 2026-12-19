@@ -20,11 +20,23 @@
       "additionalProperties": false,
       "properties": {
         "id": {"type": "string"},
-        "kind": {"enum": ["join_match", "disjoint_keys", "period_overlap", "invoice_reconciliation"]},
+        "kind": {"enum": ["join_match", "disjoint_keys", "period_overlap", "invoice_reconciliation", "period_calendar", "calendar_integrity"]},
         "description": {"type": "string"},
         "sql": {"type": "string"},
         "columns": {"type": "array", "items": {"type": "string"}},
-        "script": {"type": "string"}
+        "script": {"type": "string"},
+        "assertion": {
+          "description": "The check as a Dataform SQLX assertion (calendar kinds). Text only: nothing is written.",
+          "type": "object",
+          "required": ["name", "file_name", "source"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"},
+            "file_name": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\.sqlx$"},
+            "source": {"type": "string"}
+          }
+        },
+        "assertion_error": {"description": "Why `assertion` is absent for a calendar check.", "type": "string"}
       }
     }
   }

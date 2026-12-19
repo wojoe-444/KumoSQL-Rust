@@ -37,6 +37,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::generated_files::GeneratedFile;
 use crate::loader::{load_sqlx_project_with, LoadOptions};
 use crate::pipeline::Pipeline;
 use crate::schema_file::SchemaFile;
@@ -63,6 +64,11 @@ pub struct ActionsReport {
     /// How many actions were resolved from a compiled graph and how many from raw files.
     #[serde(default)]
     pub resolution: InputResolution,
+    /// The files the generated-file marker matched, with the spec each names, the action each
+    /// defines and why a file is not a live, configured action (see [`crate::generated_files`]).
+    /// Left out when no file is marked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated_files: Vec<GeneratedFile>,
 }
 
 /// One Dataform action.
@@ -211,6 +217,7 @@ pub fn action_records(pipeline: &Pipeline) -> ActionsReport {
         actions,
         unknown: unknown_of(pipeline),
         resolution: pipeline.input_resolution(),
+        generated_files: pipeline.generated_files.clone(),
     }
 }
 

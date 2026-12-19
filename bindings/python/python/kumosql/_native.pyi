@@ -92,6 +92,14 @@ def untangle(
     compiled: _Path | None = None,
     compare_compiled: _Path | None = None,
     repo: _Path | None = None,
+    group_by: list[str] | None = None,
+    top: int | None = None,
+    min_nodes: int | None = None,
+    kinds: list[str] | None = None,
+    suppressions: _Path | None = None,
+    today: str | None = None,
+    tag_groups: dict[str, list[str]] | None = None,
+    score_weights: dict[str, float] | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -396,6 +404,7 @@ def consolidate(
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def shared_models(
     project_dir: _Path,
@@ -431,8 +440,14 @@ def reduce(
     schema: _Path | None = None,
     schema_text: str | None = None,
     compiled: _Path | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
+def infer_schema(
+    project_dir: _Path,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def repeated_work(
     project_dir: _Path,
     min_nodes: int = 12,

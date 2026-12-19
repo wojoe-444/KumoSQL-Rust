@@ -1830,6 +1830,7 @@ pub fn consolidate(
         tables,
         target,
         stable_selection,
+        false,
         timeout,
         load_schema(schema)?.as_ref(),
     )
@@ -1840,6 +1841,7 @@ pub(crate) fn consolidate_with_schema(
     tables: &[String],
     target: &str,
     stable_selection: bool,
+    include_generated: bool,
     timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
@@ -1854,11 +1856,18 @@ pub(crate) fn consolidate_with_schema(
     let options = ConsolidateOptions {
         schema: Some(prover_schema(&pipeline)),
         stable_selection,
+        include_generated,
         timeout,
         admission: AdmissionPolicy::default(),
     };
-    let result = consolidate_tables(&pipeline, tables, target, &options)
-        .map_err(|_| bad_input("could not build a consolidation proposal for these models"))?;
+    let result = consolidate_tables(&pipeline, tables, target, &options).map_err(|error| {
+        if error.generated {
+            // names only the table and the spec path, never SQL
+            bad_input(error.message)
+        } else {
+            bad_input("could not build a consolidation proposal for these models")
+        }
+    })?;
     let admission = serde_json::to_value(&result.admission)
         .map_err(|_| CliError::internal("could not serialize admission decision"))?;
     Ok(Envelope::new(
@@ -2148,6 +2157,10 @@ pub struct ReduceOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
     pub resolution: InputResolution,
+    /// Every generated file of the project and whether the patch edits it (see
+    /// [`kumosql_pipeline::generated_files`]); left out when no file is marked.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub generated: Vec<Value>,
     /// The deterministic work budget the search ran under, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_budget: Option<u64>,
@@ -2169,6 +2182,9 @@ pub struct ReduceLimits {
     /// A folder to remember proofs in across runs. It is created if missing and is the only place
     /// a reduction writes; no folder is used unless this is given.
     pub proof_cache: Option<std::path::PathBuf>,
+    /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). Without it a
+    /// file whose header marks it as generated is left as written.
+    pub include_generated: bool,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2295,6 +2311,8 @@ pub(crate) fn reduce_with_schema(
         progress: None,
         admission: AdmissionPolicy::default(),
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
+        include_generated: limits.include_generated,
+        generated_marker: crate::project_scan::configured_generated_marker(),
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2340,6 +2358,7 @@ pub(crate) fn reduce_with_schema(
             work_units: json["work_units"].as_u64(),
             proof_cache: json.get_mut("proof_cache").map(Value::take),
             resolution: reduction.resolution,
+            generated: reduction.generated,
         },
     ))
 }
