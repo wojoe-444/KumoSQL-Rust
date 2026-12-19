@@ -14,6 +14,7 @@ use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Re
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
+mod parity_core_args;
 
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
@@ -267,6 +268,12 @@ enum Cmd {
         /// The request JSON file, or - for stdin (up to 1 MiB).
         #[arg(value_name = "REQUEST", default_value = "-")]
         request: PathBuf,
+        /// Contract manifest (JSON or YAML) or saved facts report supplying column-agreement join shortcuts.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        /// Admission policy for --contracts (default: contractual). Exploratory never applies shortcuts.
+        #[arg(long, value_enum)]
+        policy: Option<kumosql_cli::ContractPolicy>,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -300,6 +307,8 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    #[command(flatten)]
+    ParityCore(parity_core_args::ParityCore),
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -460,6 +469,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
         Cmd::Local(local) => match local.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
+            None => return Ok(None),
+        },
+        Cmd::ParityCore(inner) => match inner.stdin_schema() {
+            Some(info) => info,
             None => return Ok(None),
         },
         #[cfg(feature = "lsp")]
@@ -788,13 +801,24 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             };
             (request, output.pretty)
         }
-        Cmd::CubePlan { request, output } => {
+        Cmd::CubePlan {
+            request,
+            contracts,
+            policy,
+            output,
+        } => {
             let request = if request.as_os_str() == "-" {
                 Request::CubePlanJson {
                     json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
+                    contracts,
+                    policy,
                 }
             } else {
-                Request::CubePlan { request }
+                Request::CubePlan {
+                    request,
+                    contracts,
+                    policy,
+                }
             };
             (request, output.pretty)
         }
@@ -833,6 +857,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 output.pretty,
             )
         }
+        Cmd::ParityCore(inner) => inner.request()?,
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }
@@ -881,13 +906,29 @@ fn main() -> ExitCode {
                         | "lineage"
                         | "query-containment"
                         | "semantic-parity"
+                        | "sql-complexity"
+                        | "sql-validate"
+                        | "sql-script"
+                        | "translate-duckdb"
+                        | "eval"
+                        | "simplify-fd"
+                        | "ties"
                 )
             ) {
                 "invalid query arguments".to_string()
             } else if std::env::args_os().any(|arg| {
                 matches!(
                     arg.to_string_lossy().split('=').next(),
-                    Some("--text" | "--target-sql" | "--buffer")
+                    Some(
+                        "--text"
+                            | "--target-sql"
+                            | "--buffer"
+                            | "--bindings-json"
+                            | "--tables-json"
+                            | "--fds-json"
+                            | "--facts-json"
+                            | "--thresholds-json"
+                    )
                 )
             }) {
                 // Argument parser diagnostics can quote the supplied SQL or Malloy.

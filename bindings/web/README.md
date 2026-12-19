@@ -25,7 +25,7 @@ CHROME_PATH=/path/to/chrome npm test
 npm pack
 ```
 
-Install the tarball in your application with `npm install ./kumosql-core-0.4.0.tgz`. The version follows the source workspace. It does not indicate an npm release. The test uses an independent installation, type checks the TypeScript example and opens the editor example with networking disabled. To use the HTML in a project, resolve the package through your application's bundler or import map.
+Install the tarball in your application with `npm install ./kumosql-core-0.4.1.tgz`. The version follows the source workspace. It does not indicate an npm release. The test uses an independent installation, type checks the TypeScript example and opens the editor example with networking disabled. To use the HTML in a project, resolve the package through your application's bundler or import map.
 
 ## Local measurements
 
