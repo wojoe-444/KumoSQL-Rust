@@ -12,6 +12,7 @@ mod dependency_sql;
 mod malloy_text;
 mod parity_core;
 mod proof_decisions;
+mod repo_root;
 mod semantic_parity;
 mod shared_api;
 mod untangle;

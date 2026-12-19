@@ -12,8 +12,8 @@ use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{
-    attach_config_ref, run_with_schema_text, CliError, Command, ConfigOverrides, ErrorKind,
-    LoadedConfig, Output, Request, SqlInput,
+    attach_config_ref, run_with_options, CliError, Command, ConfigOverrides, ErrorKind,
+    LoadedConfig, Output, Request, RunOptions, SqlInput,
 };
 use malloy_args::{bad_args, TextArgs};
 
@@ -1209,7 +1209,13 @@ fn main() -> ExitCode {
     };
     match request(cli.command, config.as_ref()) {
         Ok((request, pretty)) => {
-            let output = run_with_schema_text(&request, pretty, schema.as_deref());
+            let options = RunOptions {
+                ignore: config
+                    .as_ref()
+                    .map(|c| c.settings.ignore.clone())
+                    .unwrap_or_default(),
+            };
+            let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             emit(&match &config {
                 Some(config) => attach_config_ref(output, &config.reference, pretty),
                 None => output,
