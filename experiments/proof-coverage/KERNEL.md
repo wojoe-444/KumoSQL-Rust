@@ -211,8 +211,8 @@ The IR (`CType`, `CValue`, `CBinOp`, `CExpr`, `CItem`, `CSource`, `CSelect`,
 The decision is `closed_kernel::decide(l, r, compare_names) -> Option<usize>`
 (`ClosedKernel.decide`), and it is composed of:
 
-* type inference: `infer_query`, `infer_sources`, `infer_items`, `infer_expr`, `resolve`, `unify`, `merge_columns`, `finalized`
-* evaluation: `eval_query`, `eval_sources`, `product`, `keep_rows`, `project_rows`, `eval_expr`, `binary`, `compare_values`, `arith`, `parse_int_literal`
+* type inference: `infer_query`, `infer_sources`, `infer_items`, `infer_expr`, `resolve_type`, `unify`, `supertype`, `finalized`
+* evaluation: `eval_query`, `eval_from`, `select_rows`, `passes`, `project`, `constants_ok`, `resolve_value`, `eval_expr`, `binary`, `compare_values`, `arith`, `parse_int_literal`
 * comparison: `same_bag` (sort-based bag equality) and the names
 
 `closed_lower::lower_query` (`ClosedLower.lower_query`) lowers a parsed
@@ -264,6 +264,12 @@ Open correspondence items, stated rather than hidden:
 * The denotation `ClosedDenote` and the specification `BqClosed` are trusted
   to describe BigQuery; the fixtures in `crates/kumosql-prover/tests/closed_bags.rs`
   check the kernel's decisions on concrete queries.
+* The theorems start from the parsed AST, so the `kumosql_sql` parser is
+  trusted: lexing, string escapes, operator precedence, and the extended
+  mode's rewrite of Spark/Calcite `VALUES` and `LEFT SEMI`/`ANTI JOIN` into
+  BigQuery syntax (`parse_query_extended`, reached through
+  `prove_equivalent_smt_extended`). For such input the claim is about the
+  rewritten BigQuery query.
 * Mirror erasure: lowering cannot see `Rust.Opaque` fields, beyond presence
   tests.
 * The specification orders `STRING` by Unicode scalar value (the prelude's
