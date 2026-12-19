@@ -155,7 +155,7 @@ fn untangle(
         Request::Untangle {
             project_dir,
             compare_dir: compare,
-            usage,
+            usage: usage.into_iter().collect(),
             generated_tags: generated_tags.unwrap_or_default(),
             generated_paths: generated_paths.unwrap_or_default(),
             schema,
