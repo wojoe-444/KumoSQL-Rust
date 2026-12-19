@@ -65,8 +65,9 @@ mod business;
 pub use business::{
     business_checks, business_checks_json, generate_business_checks, parse_business_checks_request,
     read_business_checks_json, BusinessCheck, BusinessChecksOutput, BusinessChecksRequest,
-    GeneratedCheck, NamedCheck, BUSINESS_CHECKS_REQUEST, BUSINESS_CHECKS_REQUEST_SCHEMA,
-    BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS, MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
+    GeneratedAssertion, GeneratedCheck, NamedCheck, BUSINESS_CHECKS_REQUEST,
+    BUSINESS_CHECKS_REQUEST_SCHEMA, BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS,
+    MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
 };
 mod containment_input;
 mod cube_plan;

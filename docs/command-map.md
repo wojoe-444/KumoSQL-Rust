@@ -155,6 +155,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::value_containment` | `containment` | |
 | `kumosql_analysis::view_candidates` | `view-candidates` | |
 | `kumosql_checks::asof` | | Library-only: as-of check SQL is not one of the `business-checks` request kinds yet. |
+| `kumosql_checks::calendar` | `business-checks` | |
 | `kumosql_checks::periods` | `business-checks` | |
 | `kumosql_checks::reconciliation` | `business-checks` | |
 | `kumosql_checks::relational` | `business-checks` | |

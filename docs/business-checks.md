@@ -10,11 +10,12 @@ cargo run -p kumosql-checks --example business_checks
 | --- | --- | --- |
 | `periods` | `PeriodOverlap { table, entity, start, end, null_start, null_end }` | Half-open periods `[start, end)` of one entity never share a point |
 | `reconciliation` | `InvoiceReconciliation { headers, lines, tolerance }` | Each header total equals the sum of its lines, within an absolute tolerance |
+| `calendar` | `PeriodCalendar { rule, table, period, entity, calendar, .. }`, `CalendarIntegrity { calendar }` | A period column is complete, unduplicated, continuous and fresh against an ISO, fiscal or table calendar |
 | `asof` | `AsOfJoin`, recorded `OverlapRun`s, `AsOfContext` | Not a check: a diagnosis that bounds an as-of join's matches per probe row by one from a passing period-check run |
 
-Both return `Result<BusinessCheckSql, TypedCheckError>`. `BusinessCheckSql { kind, description, sql, columns }` has `.standalone()` for a commented script ending in a semicolon. Each returned row is one violation, named in its `violation` column. `TypedCheckError::InvalidInput { field, reason }` names the input field and the rule it breaks. It never includes table names, column names or values.
+Each returns `Result<BusinessCheckSql, TypedCheckError>`. `BusinessCheckSql { kind, description, sql, columns }` has `.standalone()` and `.dataform_assertion(name)` for a commented script ending in a semicolon. Each returned row is one violation, named in its `violation` column. `TypedCheckError::InvalidInput { field, reason }` names the input field and the rule it breaks. It never includes table names, column names or values.
 
-Both inputs are strict when serialized with serde: every field except the ones documented as optional is required (neither has optional fields today), unknown fields are rejected, and enums are `snake_case` strings. The JSON below is what a caller supplies. To run these and the [relational checks](relational-checks.md) from the command line, Python or another host, put them in [one request](#one-request-from-the-cli-python-or-a-rust-host).
+The inputs are strict when serialized with serde: every field except the ones documented as optional is required (only the calendar rules have optional fields, `from`, `to` and `max_lag`, and a rule is refused fields it does not use), unknown fields are rejected, and enums are `snake_case` strings. The JSON below is what a caller supplies. To run these and the [relational checks](relational-checks.md) from the command line, Python or another host, put them in [one request](#one-request-from-the-cli-python-or-a-rust-host).
 
 ## Effective periods do not overlap (`periods`)
 
@@ -202,6 +203,58 @@ Otherwise it returns `withheld` with every reason, in order:
 - `inexact_amount` for each `float64` side. `1e16 + 1` rounds to `1e16` in `FLOAT64`, so the check passes a header of `1e16` against lines `1e16` and `1`.
 
 **Rounding counterexample.** Lines `0.333`, `0.333` and `0.334` reconcile exactly with a header of `1.00`. If a load rounds each line to cents first, they become `0.33` three times and sum to `0.99`, although the rounded total is still `1.00`. A `0.01` tolerance hides the lost cent. With tolerance `0` the check reports it as `total_mismatch` with `difference = 0.01`. The exact reading concerns the stored amounts. It cannot detect rounding that happened before the data was stored.
+## Period columns against a calendar (`calendar`)
+
+Reporting tables keyed by week or fiscal period break quietly when a period is missing, repeated or out of sequence, and a retail calendar with 53-week years makes a hand-written check wrong once every five or six years. `calendar::PeriodCalendar` generates one zero-row query per rule over a table and period column. The calendar says what a period is and which period follows which. Nothing in the SQL adds seven days and assumes 52 weeks a year.
+
+| Rule | Input | Rows returned (`violation`) |
+| --- | --- | --- |
+| `coverage` | `from`, `to` (dates) | each calendar period overlapping the range that has no row (`missing_period`); `range_outside_calendar` when a fiscal or table calendar does not reach the range, since periods it does not define cannot be judged |
+| `duplicates` | `entity` | each (entity, period) with more than one row (`duplicate_period`, `violation_count` rows) |
+| `continuity` | `entity` | each hole between two consecutive present periods of one entity (`gap`, `violation_count` periods missing); rows with a `NULL` period (`null_period`) or in no calendar period (`outside_calendar`) |
+| `freshness` | `max_lag` (periods) | one row when the latest period trails the period holding today by more than `max_lag` periods (`stale`); `no_periods` for a table without dated rows; `today_outside_calendar` when the calendar does not reach today |
+
+`coverage` and `freshness` are per table and take no `entity`. A rule that is given a field it does not use is refused, so a typo cannot silently weaken a check. `NULL` entity values group together. A row is matched to its period by date, so several rows inside one week are one period for `duplicates` and `continuity`.
+
+The calendar (`calendar.type`):
+
+| Type | Definition | Period label (`period_key`) |
+| --- | --- | --- |
+| `iso_week` | ISO 8601 weeks, Monday to Sunday, generated over the dates the rule reads. Whether a year has 52 or 53 weeks comes from `EXTRACT(ISOYEAR ...)` and `EXTRACT(ISOWEEK ...)`. | `2020-W53` |
+| `fiscal_year_starts` | The start date of each week-aligned fiscal year, then the start of the year after the last (`year_starts`, ascending). A year runs to the day before the next start. A 53-week year is two start dates 371 days apart. Retail 4-5-4, 4-4-5 and 5-4-4 calendars group weeks into months without changing which weeks exist, so one definition serves them all. | the calendar year of the year's start and the week in the year: `2024-W53` |
+| `table` | A calendar table: `table`, `key`, `start`, `end` (inclusive), and `period_value`: whether the checked column holds a `date` inside the period or the calendar `key`. Any granularity, including fiscal months. | the table's `key` |
+
+Periods are numbered by the calendar's own order, and two periods are consecutive when their numbers differ by one. For a 53-week fiscal year that makes week 53 a real period: a table that skips it has a `gap`. `fiscal_years()` returns the week count each date range gives (`[52, 53, 52]` for `2023-01-30, 2024-01-29, 2025-02-03, 2026-02-02`). Start dates that are not whole weeks apart, not ascending or not real dates are refused, and so is a year longer than 60 weeks, which is a guard against a mistyped date and not an assumption that years have 52 or 53 weeks.
+
+```json
+{
+  "id": "weekly_sales_fiscal_weeks_are_continuous",
+  "check": "period_calendar",
+  "rule": "continuity",
+  "table": "shop.weekly_sales",
+  "period": "sales_date",
+  "entity": ["store_id"],
+  "calendar": {"type": "fiscal_year_starts", "year_starts": ["2023-01-30", "2024-01-29", "2025-02-03", "2026-02-02"]}
+}
+```
+
+```rust
+use kumosql::checks::calendar::{CalendarSource, PeriodCalendar};
+
+let check = PeriodCalendar::continuity("shop.weekly_sales", "sales_date", ["store_id"], CalendarSource::IsoWeek)
+    .violation_sql()?;
+```
+
+A store with rows in weeks `2024-W52` and `2025-W01` but none in the 53rd week `2024-W53` is reported as `7, gap, 2024-W52, 2025-W01, 1`: the last present period before the hole, the next one and the number of periods between them.
+
+**Today.** `freshness` reads `CURRENT_DATE()` (UTC). The same data can pass today and fail next week, and the description, script header and Dataform comment say so. A latest period after today is not stale. Every other rule depends only on the data.
+
+**A calendar table has to be sound.** A duplicated, overlapping or holed calendar table would make every result wrong, so `calendar_integrity` checks it: `null_value`, `reversed_period`, `duplicate_key`, `overlapping_period` and `gap_before_period` (a period that does not start the day after the previous one ends). Only a calendar table can be checked: ISO and `fiscal_year_starts` calendars are consecutive by construction.
+
+**Dataform assertions.** In a `business-checks` answer the two calendar kinds carry an `assertion` with `name`, `file_name` and `source`. The source is a SQLX assertion in the usual form: a `config` block with `type: "assertion"`, `name` (`kumosql_` and the check id, with other characters written as `_`) and `description`, then a comment header and the query without a semicolon. A Dataform assertion passes when its query returns no rows. Put the file at `definitions/assertions/<file_name>`. The text is returned and never written: KumoSQL writes no file, and placing it is yours to do after review. Tables are literal quoted paths, as in the request, so the file declares no `ref()` dependency. When a table or column name holds text SQLX would reinterpret (`${`, a backslash), `assertion` is absent and `assertion_error` says why; the plain query is still produced. Two ids that give the same assertion name are refused. The other typed checks do not carry assertion text yet.
+
+**How it is verified.** `crates/kumosql-api/tests/calendar_checks.rs` runs the generated SQL on the in-repo evaluator (with its clock pinned for freshness) over invented tables: an ISO year with week 53, a fiscal calendar with a 53-week year given by start dates and by a calendar table (matched by date and by key), missing, duplicated, `NULL` and out-of-calendar periods, staleness counted in periods, and the assertion text. Every statement passes `validate_readonly_query`. Results on BigQuery itself are not tested here. [docs/examples/calendar-checks-request.json](examples/calendar-checks-request.json) is a request with one of each rule.
+
 ## One request from the CLI, Python or a Rust host
 
 `kumosql business-checks` takes the four typed checks (`join_match` and `disjoint_keys` from [relational checks](relational-checks.md), `period_overlap` and `invoice_reconciliation` above) in one strict, versioned request, and returns one query per check. [docs/examples/business-checks-request.json](examples/business-checks-request.json) is a complete request for a small shop:
