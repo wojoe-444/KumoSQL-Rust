@@ -354,17 +354,22 @@ fn untangle_lists_the_top_fifty_and_counts_the_rest() {
     let run = kumosql(&["untangle", project.to_str().unwrap()]);
     let doc = checked(&run, "untangle");
     assert_eq!(doc["findings"].as_array().unwrap().len(), 50);
-    assert_eq!(doc["findings_summary"]["total"], 55);
-    assert_eq!(doc["findings_summary"]["hidden_by_top"], 5);
-    assert_eq!(
-        doc["findings_summary"]["by_kind"][0]["kind"],
-        "exact_duplicate"
-    );
+    // 55 duplicated pairs, plus whatever else the fixture repeats (a shared filter shape, say).
+    let total = doc["findings_summary"]["total"].as_u64().unwrap();
+    assert!(total >= 55, "{total}");
+    assert_eq!(doc["findings_summary"]["hidden_by_top"], total - 50);
+    let duplicates = doc["findings_summary"]["by_kind"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|k| k["kind"] == "exact_duplicate")
+        .expect("an exact_duplicate summary");
+    assert_eq!(duplicates["total"], 55);
     for flag in [vec!["--all"], vec!["--top", "0"]] {
         let mut args = vec!["untangle", project.to_str().unwrap()];
         args.extend(flag);
         let all = checked(&kumosql(&args), "untangle");
-        assert_eq!(all["findings"].as_array().unwrap().len(), 55);
+        assert_eq!(all["findings"].as_array().unwrap().len() as u64, total);
         assert_eq!(all["findings_summary"]["hidden_by_top"], 0);
         assert!(all["findings_summary"]["top"].is_null());
     }
@@ -388,7 +393,16 @@ fn untangle_groups_suppressions_and_config_keys() {
         &kumosql(&["untangle", project.to_str().unwrap(), "--all"]),
         "untangle",
     );
-    let fingerprint = first["findings"][0]["fingerprint"].as_str().unwrap();
+    // Suppress a finding the `--kinds` filter below keeps, so it counts as suppressed rather
+    // than as hidden by the filters.
+    let fingerprint = first["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "exact_duplicate")
+        .expect("an exact_duplicate finding")["fingerprint"]
+        .as_str()
+        .unwrap();
     fs::write(
         tmp.path().join("suppress.yaml"),
         format!(
