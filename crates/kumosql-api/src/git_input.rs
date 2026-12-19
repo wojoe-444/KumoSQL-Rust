@@ -204,6 +204,7 @@ pub(crate) fn load_side(
         .read_project(&commit, &ignore)
         .map_err(git_error)?;
     let mut options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    options.generated_marker = crate::project_scan::configured_generated_marker();
     if let Some(graph) = compiled {
         options.compiled_graph = Some(read_compiled_input(graph)?);
     }

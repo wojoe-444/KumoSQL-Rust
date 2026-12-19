@@ -134,6 +134,15 @@ impl LoadedConfig {
                 ));
             }
         }
+        if let Some(marker) = &settings.generated_marker {
+            let limit = kumosql_pipeline::generated_files::MAX_MARKER_BYTES;
+            if marker.len() > limit {
+                return Err(bad(
+                    name,
+                    &format!("generated_marker must be at most {limit} bytes"),
+                ));
+            }
+        }
         kumosql_pipeline::project_discovery::validate_ignore_globs(&settings.ignore)
             .map_err(|detail| bad(name, &format!("ignore: {detail}")))?;
         let digest = Sha256::digest(normalised.as_bytes());
@@ -470,6 +479,14 @@ known_differences: docs/known_differences.yaml
         let error = parse("ignore: ['[']\n").unwrap_err();
         assert_eq!(error.kind, ErrorKind::BadInput);
         assert!(error.message.contains("ignore"), "{error}");
+    }
+
+    #[test]
+    fn an_oversized_generated_marker_is_rejected() {
+        assert!(parse("generated_marker: '-- Generated from {spec}'\n").is_ok());
+        let long = "x".repeat(300);
+        let error = parse(&format!("generated_marker: '{long}'\n")).unwrap_err();
+        assert!(error.message.contains("generated_marker"), "{error}");
     }
 
     #[test]
