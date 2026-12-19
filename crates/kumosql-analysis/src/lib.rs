@@ -72,6 +72,7 @@ pub mod rollups;
 pub mod shared_logic;
 pub mod source_grain;
 pub mod table_roles;
+pub mod untangle;
 pub mod value_containment;
 pub mod view_candidates;
 

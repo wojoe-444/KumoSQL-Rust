@@ -71,6 +71,15 @@ def transforms(
     project_dir: _Path, table: str | None = None, schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def untangle(
+    project_dir: _Path,
+    compare: _Path | None = None,
+    usage: _Path | None = None,
+    generated_tags: list[str] | None = None,
+    generated_paths: list[str] | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
     target: str,

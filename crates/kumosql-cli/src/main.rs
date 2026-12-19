@@ -96,6 +96,26 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
+    Untangle {
+        /// The Dataform project folder (base snapshot when --compare is used).
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Head Dataform project folder to compare against PROJECT_DIR.
+        #[arg(long, value_name = "DIR")]
+        compare: Option<PathBuf>,
+        /// Usage CSV or JSON file for upstream rollup and orphan/report-chain scoring.
+        #[arg(long, value_name = "FILE")]
+        usage: Option<PathBuf>,
+        /// Treat models with this tag as generated (repeatable).
+        #[arg(long = "generated-tag", value_name = "TAG")]
+        generated_tags: Vec<String>,
+        /// Treat models under this path prefix as generated (repeatable).
+        #[arg(long = "generated-path", value_name = "PREFIX")]
+        generated_paths: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Whether a Malloy file's run: statements can serve a target table.
     Serve {
         /// The .malloy file holding the run: statements; imports are read relative to it.
@@ -344,6 +364,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
         | Cmd::Transforms { common, .. }
+        | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
@@ -484,6 +505,24 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             Request::Transforms {
                 project_dir,
                 table,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Untangle {
+            project_dir,
+            compare,
+            usage,
+            generated_tags,
+            generated_paths,
+            common,
+        } => (
+            Request::Untangle {
+                project_dir,
+                compare_dir: compare,
+                usage,
+                generated_tags,
+                generated_paths,
                 schema: common.schema,
             },
             common.pretty,

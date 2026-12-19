@@ -33,6 +33,9 @@ pub mod malloy_input;
 use kumosql_analysis::malloy_serving::{
     check_serving_path_with_sql, ServingOptions, ServingReport,
 };
+use kumosql_analysis::untangle::{
+    diff_untangle, score_pipeline, UntangleConfig, UntangleDiff, UntangleReport, UsageTable,
+};
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
 use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
@@ -88,6 +91,7 @@ pub enum Command {
     Malloy,
     MalloyResolve,
     Transforms,
+    Untangle,
     Serve,
     Containment,
     ToSqlx,
@@ -111,11 +115,12 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 23] = [
+    pub const ALL: [Command; 24] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
         Command::Transforms,
+        Command::Untangle,
         Command::Serve,
         Command::Containment,
         Command::ToSqlx,
@@ -144,6 +149,7 @@ impl Command {
             Command::Malloy => "malloy",
             Command::MalloyResolve => "malloy-resolve",
             Command::Transforms => "transforms",
+            Command::Untangle => "untangle",
             Command::Serve => "serve",
             Command::Containment => "containment",
             Command::ToSqlx => "to-sqlx",
@@ -178,6 +184,7 @@ impl Command {
             Command::Malloy => "kumosql/malloy/v1",
             Command::MalloyResolve => "kumosql/malloy-resolve/v1",
             Command::Transforms => "kumosql/transforms/v1",
+            Command::Untangle => "kumosql/untangle/v1",
             Command::Serve => "kumosql/serve/v1",
             Command::Containment => "kumosql/containment/v1",
             Command::ToSqlx => "kumosql/to-sqlx/v1",
@@ -207,6 +214,7 @@ impl Command {
             Command::Malloy => include_str!("../schemas/v1/malloy.schema.json"),
             Command::MalloyResolve => include_str!("../schemas/v1/malloy-resolve.schema.json"),
             Command::Transforms => include_str!("../schemas/v1/transforms.schema.json"),
+            Command::Untangle => include_str!("../schemas/v1/untangle.schema.json"),
             Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
             Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
             Command::ToSqlx => include_str!("../schemas/v1/to-sqlx.schema.json"),
@@ -302,6 +310,20 @@ pub struct TransformsOutput {
     /// Files, folders and configs of the project that could not be read (as `kumosql actions`
     /// lists them in `unknown`).
     pub unread: Vec<ActionUnknown>,
+}
+
+/// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
+/// any unreadable files in each project folder.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct UntangleOutput {
+    #[serde(flatten)]
+    pub report: UntangleReport,
+    pub compare_report: Option<UntangleReport>,
+    pub diff: Option<UntangleDiff>,
+    /// Files, folders and configs of `project_dir` that could not be read.
+    pub unread: Vec<ActionUnknown>,
+    /// Files, folders and configs of `--compare` that could not be read; empty without `--compare`.
+    pub compare_unread: Vec<ActionUnknown>,
 }
 
 /// `kumosql serve`: the serving report, and what the `--project` loader could not read.
@@ -645,6 +667,83 @@ fn transforms_with_schema(
     ))
 }
 
+/// `kumosql untangle <project-dir> [--compare <head-dir>] [--usage <file>]`: score pipeline
+/// complexity, duplication, pure reshape wrappers and DAG tangle, optionally comparing against a
+/// head snapshot and rolling up flat usage CSV/JSON.
+pub fn untangle(
+    project_dir: &Path,
+    compare_dir: Option<&Path>,
+    usage: Option<&Path>,
+    generated_tags: &[String],
+    generated_paths: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<UntangleOutput>, CliError> {
+    untangle_with_schema(
+        project_dir,
+        compare_dir,
+        usage,
+        generated_tags,
+        generated_paths,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+fn untangle_with_schema(
+    project_dir: &Path,
+    compare_dir: Option<&Path>,
+    usage: Option<&Path>,
+    generated_tags: &[String],
+    generated_paths: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<UntangleOutput>, CliError> {
+    let loaded_usage = match usage {
+        Some(path) => {
+            require_file(path, "usage file")?;
+            Some(UsageTable::load(path).map_err(|e| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    format!(
+                        "the usage file {} could not be read: {e}",
+                        display_name(path)
+                    ),
+                )
+            })?)
+        }
+        None => None,
+    };
+    let mut config = UntangleConfig::default();
+    config.generated_tags.extend(generated_tags.iter().cloned());
+    config
+        .generated_paths
+        .extend(generated_paths.iter().cloned());
+
+    let pipeline = load_project(project_dir, schema)?;
+    let report = score_pipeline(&pipeline, &config, loaded_usage.as_ref());
+    let unread = read_gaps(&pipeline);
+
+    let (compare_report, diff, compare_unread) = match compare_dir {
+        Some(head_dir) => {
+            let head_pipeline = load_project(head_dir, schema)?;
+            let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
+            let delta = diff_untangle(&report, &head_report);
+            let head_unread = read_gaps(&head_pipeline);
+            (Some(head_report), Some(delta), head_unread)
+        }
+        None => (None, None, Vec::new()),
+    };
+
+    Ok(Envelope::new(
+        Command::Untangle,
+        UntangleOutput {
+            report,
+            compare_report,
+            diff,
+            unread,
+            compare_unread,
+        },
+    ))
+}
+
 /// `kumosql serve <run-file> --target <TABLE>`: can the file's `run:` statements serve the
 /// target table.
 ///
@@ -868,6 +967,14 @@ pub enum Request {
         table: Option<String>,
         schema: Option<PathBuf>,
     },
+    Untangle {
+        project_dir: PathBuf,
+        compare_dir: Option<PathBuf>,
+        usage: Option<PathBuf>,
+        generated_tags: Vec<String>,
+        generated_paths: Vec<String>,
+        schema: Option<PathBuf>,
+    },
     Serve {
         run_file: PathBuf,
         target: String,
@@ -1062,6 +1169,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Malloy { schema, .. }
         | Request::MalloyResolve { schema, .. }
         | Request::Transforms { schema, .. }
+        | Request::Untangle { schema, .. }
         | Request::Serve { schema, .. }
         | Request::Containment { schema, .. }
         | Request::ContainmentJson { schema, .. }
@@ -1167,6 +1275,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             project_dir, table, ..
         } => Output::document(
             transforms_with_schema(project_dir, table.as_deref(), schema),
+            pretty,
+        ),
+        Request::Untangle {
+            project_dir,
+            compare_dir,
+            usage,
+            generated_tags,
+            generated_paths,
+            ..
+        } => Output::document(
+            untangle_with_schema(
+                project_dir,
+                compare_dir.as_deref(),
+                usage.as_deref(),
+                generated_tags,
+                generated_paths,
+                schema,
+            ),
             pretty,
         ),
         Request::Serve {
