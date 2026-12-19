@@ -1,0 +1,11 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  customer_id,
+  SUM(amount) AS revenue
+FROM ${ref("orders")}
+WHERE status != 'test'
+GROUP BY customer_id

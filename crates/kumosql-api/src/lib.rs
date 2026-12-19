@@ -187,6 +187,7 @@ pub enum Command {
     Reduce,
     Advisor,
     MetricDefinition,
+    MetricDiff,
     Config,
     RepeatedWork,
     Replay,
@@ -196,7 +197,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 63] = [
+    pub const ALL: [Command; 64] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -255,6 +256,7 @@ impl Command {
         Command::Reduce,
         Command::Advisor,
         Command::MetricDefinition,
+        Command::MetricDiff,
         Command::Config,
         Command::RepeatedWork,
         Command::Replay,
@@ -323,6 +325,7 @@ impl Command {
             Command::Reduce => "reduce",
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
+            Command::MetricDiff => "metric-diff",
             Command::Config => "config",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
@@ -397,6 +400,7 @@ impl Command {
             Command::Reduce => "kumosql/reduce/v1",
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
+            Command::MetricDiff => "kumosql/metric-diff/v1",
             Command::Config => "kumosql/config/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
@@ -472,6 +476,7 @@ impl Command {
             Command::MetricDefinition => {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
+            Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
@@ -1626,6 +1631,16 @@ pub enum Request {
         assume_grain: Vec<String>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metric-diff`: how two output columns differ as metrics. `left` and `right` are
+    /// `model.column`; `markdown` prints a table instead of the JSON document.
+    MetricDiff {
+        project_dir: PathBuf,
+        left: String,
+        right: String,
+        assume_grain: Vec<String>,
+        markdown: bool,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -1641,7 +1656,7 @@ pub enum Request {
 /// What to print and how to exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
-    /// One JSON document, `\n`-terminated.
+    /// One JSON document, `\n`-terminated (a Markdown table for `metric-diff --format markdown`).
     pub stdout: String,
     /// One line for an error (no trailing newline), else `None`.
     pub stderr: Option<String>,
@@ -1768,7 +1783,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Minimize { schema, .. }
         | Request::Reduce { schema, .. }
         | Request::Advisor { schema, .. }
-        | Request::MetricDefinition { schema, .. } => schema.as_deref(),
+        | Request::MetricDefinition { schema, .. }
+        | Request::MetricDiff { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2471,6 +2487,30 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::MetricDiff {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            markdown,
+            ..
+        } => {
+            let result = parity_analysis::metric_diff_with_schema(
+                project_dir,
+                left,
+                right,
+                assume_grain,
+                schema,
+            );
+            match result {
+                Ok(doc) if *markdown => Output {
+                    stdout: kumosql_analysis::metrics::render_markdown(&doc.report.diff),
+                    stderr: None,
+                    exit_code: EXIT_OK,
+                },
+                other => Output::document(other, pretty),
+            }
+        }
         Request::Config {
             config,
             overrides,

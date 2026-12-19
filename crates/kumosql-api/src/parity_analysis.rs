@@ -30,7 +30,8 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    metric_definitions, model_metric_definitions, MetricDefinition, MetricDefinitionOptions,
+    diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
+    MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
 };
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
@@ -2554,4 +2555,88 @@ fn metric_definition_of(
     options: &MetricDefinitionOptions,
 ) -> MetricDefinition {
     kumosql_analysis::metrics::metric_definition(pipeline, key, column, options)
+}
+
+// ================================================================== metric-diff
+
+/// The body of a `kumosql/metric-diff/v1` document: the diff and what could not be read of the
+/// project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricDiffOutput {
+    #[serde(flatten)]
+    pub diff: MetricDiff,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// How two output columns of a Dataform project differ as metrics. `left` and `right` are
+/// `model.column` (the model by name or key).
+pub fn metric_diff(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricDiffOutput>, CliError> {
+    metric_diff_with_schema(
+        project_dir,
+        left,
+        right,
+        assume_grain,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+/// The model key and the column as the model writes it, from `model.column`. The column is what
+/// follows the last dot.
+fn metric_column(
+    pipeline: &Pipeline,
+    flag: &str,
+    spec: &str,
+) -> Result<(String, String), CliError> {
+    let Some((model, column)) = spec.rsplit_once('.') else {
+        return Err(bad_args(format!("{flag} must be MODEL.COLUMN")));
+    };
+    let Some(key) = pipeline
+        .resolve(model)
+        .filter(|k| pipeline.models.contains_key(k))
+    else {
+        return Err(bad_args(format!(
+            "the project has no model with that name ({flag})"
+        )));
+    };
+    let Some(written) = pipeline
+        .output_columns(&key)
+        .into_iter()
+        .find(|c| c.eq_ignore_ascii_case(column))
+    else {
+        return Err(bad_args(format!(
+            "the model has no output column with that name ({flag})"
+        )));
+    };
+    Ok((key, written))
+}
+
+pub(crate) fn metric_diff_with_schema(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricDiffOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let options = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let (left_key, left_column) = metric_column(&pipeline, "--left", left)?;
+    let (right_key, right_column) = metric_column(&pipeline, "--right", right)?;
+    let a = metric_definition_of(&pipeline, &left_key, &left_column, &options);
+    let b = metric_definition_of(&pipeline, &right_key, &right_column, &options);
+    Ok(Envelope::new(
+        Command::MetricDiff,
+        MetricDiffOutput {
+            diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            unread: read_gaps(&pipeline),
+        },
+    ))
 }

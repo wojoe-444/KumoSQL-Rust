@@ -90,6 +90,7 @@ __all__ = [
     "reduce",
     "advisor",
     "metric_definition",
+    "metric_diff",
     "transforms",
     "untangle",
 ]
@@ -1448,6 +1449,32 @@ def metric_definition(
             project_dir,
             model,
             column,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_diff(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """How two output columns (``"model.column"``) differ as metrics: typed differences with severity, fragments and locations on both sides.
+
+    ``equal_definitions`` is definitional equality, not a proof that the values are equal.
+    """
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_diff(
+            project_dir,
+            left,
+            right,
             list(assume_grain),
             *_schema_args(schema, schema_text),
         )
