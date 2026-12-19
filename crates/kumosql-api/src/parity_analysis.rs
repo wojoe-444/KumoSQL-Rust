@@ -33,6 +33,10 @@ use kumosql_analysis::metrics::{
     diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
     MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
 };
+use kumosql_analysis::metrics::{
+    metric_candidates as discover_metric_candidates, MetricCandidateOptions, MetricCandidates,
+    MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
+};
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_analysis::reconcile::{
@@ -2648,6 +2652,114 @@ pub(crate) fn metric_diff_with_schema(
         Command::MetricDiff,
         MetricDiffOutput {
             diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================== metric-candidates
+
+/// What `metric-candidates` was asked, before the config file is applied.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MetricCandidateParams {
+    /// Model globs.
+    pub select: Vec<String>,
+    pub tags: Vec<String>,
+    pub folders: Vec<String>,
+    pub candidate_threshold: Option<f64>,
+    pub split_threshold: Option<f64>,
+    /// `word=expansion`.
+    pub abbreviations: Vec<String>,
+    pub compare_within_model: bool,
+    pub assume_grain: Vec<String>,
+    /// The `metrics` section of the config file, if one was used.
+    pub config: Option<crate::MetricsConfig>,
+}
+
+/// The settings a run used, after flags, the config file and the defaults were combined.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricCandidateSettings {
+    pub candidate_threshold: f64,
+    pub split_threshold: f64,
+    /// The abbreviations added to the built-in list.
+    pub abbreviations: BTreeMap<String, String>,
+    pub selection: MetricSelection,
+    pub compare_within_model: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricCandidatesOutput {
+    pub settings: MetricCandidateSettings,
+    #[serde(flatten)]
+    pub candidates: MetricCandidates,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Clusters of output columns that are probably the same metric. A flag beats the config file,
+/// which beats the default.
+pub fn metric_candidates(
+    project_dir: &Path,
+    params: &MetricCandidateParams,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+    metric_candidates_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn metric_candidates_with_schema(
+    project_dir: &Path,
+    params: &MetricCandidateParams,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+    let file = params.config.clone().unwrap_or_default();
+    let abbreviations = if params.abbreviations.is_empty() {
+        file.abbreviations.clone()
+    } else {
+        let mut parsed = BTreeMap::new();
+        for spec in &params.abbreviations {
+            let Some((word, expansion)) = spec.split_once('=') else {
+                return Err(bad_args("--abbreviation expects WORD=EXPANSION"));
+            };
+            parsed.insert(word.trim().to_lowercase(), expansion.trim().to_lowercase());
+        }
+        parsed
+    };
+    let pair_threshold = params
+        .candidate_threshold
+        .or(file.candidate_threshold)
+        .unwrap_or(DEFAULT_PAIR_THRESHOLD);
+    // Unless somebody sets it, the split threshold follows a raised pair threshold.
+    let explicit_split = params.split_threshold.or(file.split_threshold);
+    let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
+    let options = MetricCandidateOptions {
+        selection: MetricSelection {
+            models: params.select.clone(),
+            tags: params.tags.clone(),
+            folders: params.folders.clone(),
+        },
+        pair_threshold,
+        split_threshold,
+        abbreviations: abbreviations.clone(),
+        compare_within_container: params.compare_within_model,
+        definitions: MetricDefinitionOptions {
+            declared_grains: declared,
+        },
+        ..MetricCandidateOptions::default()
+    };
+    options.validate().map_err(bad_args)?;
+    let candidates = discover_metric_candidates(&pipeline, &options);
+    Ok(Envelope::new(
+        Command::MetricCandidates,
+        MetricCandidatesOutput {
+            settings: MetricCandidateSettings {
+                candidate_threshold: pair_threshold,
+                split_threshold,
+                abbreviations,
+                selection: options.selection.clone(),
+                compare_within_model: params.compare_within_model,
+            },
+            candidates,
             unread: read_gaps(&pipeline),
         },
     ))

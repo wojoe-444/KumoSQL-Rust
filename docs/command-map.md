@@ -83,6 +83,7 @@ schema` name is the first column.
 | `reduce` | `kumosql reduce` | `kumosql_api::reduce` | `kumosql_refactor::project_reduction` | `kumosql/reduce/v1` |
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
+| `metric-candidates` | `kumosql metric-candidates` | `kumosql_api::metric_candidates` | `kumosql_analysis::metrics` | `kumosql/metric-candidates/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
@@ -148,7 +149,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::known_differences` | `semantic-parity`, `reconcile-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
-| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff` | |
+| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff`, `metric-candidates` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
 | `kumosql_analysis::reconcile_rules` | | Support module: named known-difference predicates for a reconciliation (the predicate checker `known_differences` entries reuse); not a flag of `reconcile-sql`, whose file is `--known-differences`. |

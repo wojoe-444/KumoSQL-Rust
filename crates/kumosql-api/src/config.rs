@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 11] = [
+pub const KEYS: [&str; 12] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -41,6 +41,7 @@ pub const KEYS: [&str; 11] = [
     "score_weights",
     "suppressions",
     "known_differences",
+    "metrics",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -53,6 +54,28 @@ pub struct Protected {
     /// Table or model name globs.
     #[serde(default)]
     pub names: Vec<String>,
+}
+
+/// Settings of the metric commands (`metric-candidates`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MetricsConfig {
+    /// Abbreviations merged over the built-in list (`cnt`, `amt`, `pct`, `qty`, `num`, `avg`,
+    /// `cust`) when comparing metric names: `{rev: revenue}`. One word each.
+    #[serde(default)]
+    pub abbreviations: BTreeMap<String, String>,
+    /// The score (0 to 1) from which two metrics are a candidate pair.
+    #[serde(default)]
+    pub candidate_threshold: Option<f64>,
+    /// The score (0 to 1) below which a pair is a weak link when a group is split.
+    #[serde(default)]
+    pub split_threshold: Option<f64>,
+}
+
+impl MetricsConfig {
+    fn is_default(&self) -> bool {
+        *self == MetricsConfig::default()
+    }
 }
 
 /// The settings of `kumosql.yaml`. Paths are relative to the config file's folder.
@@ -94,6 +117,9 @@ pub struct ProjectConfig {
     /// A local file of accepted differences.
     #[serde(default)]
     pub known_differences: Option<String>,
+    /// Settings of the metric commands.
+    #[serde(default)]
+    pub metrics: MetricsConfig,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -142,6 +168,40 @@ impl LoadedConfig {
         }
         kumosql_pipeline::project_discovery::validate_ignore_globs(&settings.ignore)
             .map_err(|detail| bad(name, &format!("ignore: {detail}")))?;
+        let metrics = &settings.metrics;
+        for (key, value) in [
+            ("candidate_threshold", metrics.candidate_threshold),
+            ("split_threshold", metrics.split_threshold),
+        ] {
+            if let Some(v) = value {
+                if !v.is_finite() || !(0.0..=1.0).contains(&v) {
+                    return Err(bad(
+                        name,
+                        &format!("metrics.{key} must be a number from 0 to 1"),
+                    ));
+                }
+            }
+        }
+        if let (Some(pair), Some(split)) = (metrics.candidate_threshold, metrics.split_threshold) {
+            if split < pair {
+                return Err(bad(
+                    name,
+                    "metrics.split_threshold must not be below metrics.candidate_threshold",
+                ));
+            }
+        }
+        for (word, expansion) in &metrics.abbreviations {
+            let one_word = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric());
+            let has_words = expansion.chars().any(|c| c.is_ascii_alphanumeric());
+            if !one_word || !has_words {
+                return Err(bad(
+                    name,
+                    &format!(
+                        "metrics.abbreviations.{word} must be a word (letters and digits) that expands to words"
+                    ),
+                ));
+            }
+        }
         let digest = Sha256::digest(normalised.as_bytes());
         Ok(LoadedConfig {
             reference: ConfigRef {
@@ -322,6 +382,7 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
         "known_differences",
         file_or_default(from_file.known_differences.is_some()),
     );
+    origins.insert("metrics", file_or_default(!from_file.metrics.is_default()));
     Resolved { settings, origins }
 }
 
@@ -417,6 +478,7 @@ tag_groups: { reporting: [TAG_A, TAG_B] }
 protected: { schemas: [\"reporting_*\"], names: [\"fct_*\"] }
 score_weights: { complexity: 1, duplication: 2.5, depth: 1 }
 known_differences: docs/known_differences.yaml
+metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6 }
 ";
 
     fn parse(text: &str) -> Result<LoadedConfig, CliError> {
@@ -432,6 +494,9 @@ known_differences: docs/known_differences.yaml
         assert_eq!(s.tag_groups["reporting"], ["TAG_A", "TAG_B"]);
         assert_eq!(s.protected.names, ["fct_*"]);
         assert_eq!(s.score_weights["duplication"], 2.5);
+        assert_eq!(s.metrics.abbreviations["rev"], "revenue");
+        assert_eq!(s.metrics.candidate_threshold, Some(0.45));
+        assert_eq!(s.metrics.split_threshold, Some(0.6));
         assert_eq!(loaded.reference.sha256.len(), 64);
     }
 
@@ -494,6 +559,28 @@ known_differences: docs/known_differences.yaml
     fn bad_weights_are_rejected() {
         assert!(parse("score_weights: { depth: -1 }\n").is_err());
         assert!(parse("score_weights: { depth: .nan }\n").is_err());
+    }
+
+    #[test]
+    fn bad_metrics_settings_are_rejected() {
+        for text in [
+            "metrics: { candidate_threshold: 1.5 }\n",
+            "metrics: { split_threshold: -0.1 }\n",
+            "metrics: { candidate_threshold: .nan }\n",
+            "metrics: { candidate_threshold: 0.6, split_threshold: 0.4 }\n",
+            "metrics: { abbreviations: { two words: x } }\n",
+            "metrics: { abbreviations: { rev: \"\" } }\n",
+        ] {
+            let error = parse(text).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::BadInput, "{text}");
+            assert!(error.message.contains("metrics"), "{text}: {error}");
+        }
+        let unknown = parse("metrics: { threshold: 0.5 }\n").unwrap_err();
+        assert!(
+            unknown.message.contains("unknown key `threshold`"),
+            "{unknown}"
+        );
+        assert!(parse("metrics: { candidate_threshold: 0, split_threshold: 1 }\n").is_ok());
     }
 
     #[test]

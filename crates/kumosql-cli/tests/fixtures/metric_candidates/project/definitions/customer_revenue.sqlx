@@ -1,0 +1,10 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  customer_id,
+  SUM(amount) AS net_rev
+FROM ${ref("orders")}
+GROUP BY customer_id
