@@ -528,6 +528,17 @@ struct ReconcileArgs {
     /// absolute VALUE, e.g. rel:1e-6. Columns of unknown type are compared exactly.
     #[arg(long, value_name = "abs:V|rel:V")]
     float_tolerance: Option<String>,
+    /// A YAML or JSON file of accepted differences (default: `known_differences` of
+    /// kumosql.yaml). A pair that differs only inside its entries is `known_difference`; the
+    /// entry ids are in the report. Anything outside an entry still fails.
+    #[arg(long, value_name = "FILE")]
+    known_differences: Option<PathBuf>,
+    /// The name of the old model, which entries with `models` are matched against.
+    #[arg(long, value_name = "NAME")]
+    old_model: Option<String>,
+    /// The name of the new model, which entries with `models` are matched against.
+    #[arg(long, value_name = "NAME")]
+    new_model: Option<String>,
 }
 
 impl ReconcileArgs {
@@ -536,6 +547,9 @@ impl ReconcileArgs {
             as_of: self.as_of,
             key: self.reconcile_key,
             float_tolerance: self.float_tolerance,
+            known_differences: self.known_differences,
+            old_model: self.old_model,
+            new_model: self.new_model,
         }
     }
 }

@@ -33,6 +33,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 
 use crate::data_profile::{self, Executor, ProfileError};
+use crate::known_differences::{
+    AppliedEntry, KnownDifference, KnownDifferenceReport, KnownSet, MagnitudeCheck,
+};
 use crate::reconcile_rules::{self, KnownDiffRule, RuleError};
 use crate::sqlutil;
 
@@ -877,6 +880,16 @@ pub fn resolve_crosswalk(
 
 // ------------------------------------------------------------------ the plan
 
+/// One known-differences entry written into the query.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KnownPlan {
+    pub entry: KnownDifference,
+    /// A condition over the row flags that the predicate flag alone cannot state: both sides have
+    /// the row and no compared column outside the entry's columns differs. Empty when the entry
+    /// has no `columns`.
+    pub when: String,
+}
+
 /// Everything resolved before the query runs, and the query itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
@@ -890,6 +903,12 @@ pub struct Plan {
     pub ignored: Vec<String>,
     pub skipped: Vec<BTreeMap<String, String>>,
     pub rules: Vec<KnownDiffRule>,
+    /// Entries of a known-differences file, numbered after `rules` in the query.
+    #[serde(default)]
+    pub known: Vec<KnownPlan>,
+    /// What the known-differences file did to this plan (present only when one was given).
+    #[serde(default)]
+    pub known_report: Option<KnownDifferenceReport>,
     pub explanations: BTreeMap<String, String>,
     pub notes: Vec<String>,
     pub include_samples: bool,
@@ -908,6 +927,9 @@ pub struct ReconcileOptions {
     pub ignore: Vec<String>,
     pub crosswalk: Option<Crosswalk>,
     pub rules: Vec<KnownDiffRule>,
+    /// A known-differences file ([`crate::known_differences`]): rows its entries account for are
+    /// explained, within each entry's expected size.
+    pub known: Option<KnownSet>,
     pub include_samples: bool,
     pub sample_limit: usize,
     pub standalone: bool,
@@ -925,6 +947,7 @@ impl Default for ReconcileOptions {
             ignore: Vec::new(),
             crosswalk: None,
             rules: Vec::new(),
+            known: None,
             include_samples: false,
             sample_limit: DEFAULT_SAMPLE_LIMIT,
             standalone: false,
@@ -1396,13 +1419,48 @@ fn build_sql(plan: &Plan, rule_sql: &[String], needed: &Needed) -> String {
     }
     let mut mismatch = vec!["NOT (kumo_hl AND kumo_hr)".to_string()];
     mismatch.extend((0..plan.compared.len()).map(|i| format!("kumo_m{i}")));
+    let rules_len = plan.rules.len();
+    // The condition under which a row is accounted for by rule or entry `j` (counted from 1).
+    let holds = |j: usize| -> String {
+        match j.checked_sub(rules_len + 1).and_then(|k| plan.known.get(k)) {
+            Some(known) if !known.when.is_empty() => {
+                format!("(kumo_p{j} AND {})", known.when)
+            }
+            _ => format!("kumo_p{j}"),
+        }
+    };
+    // An entry with an expected size explains rows only while it stays within that size.
+    let within = |j: usize| -> Option<String> {
+        let expected = plan
+            .known
+            .get(j.checked_sub(rules_len + 1)?)?
+            .entry
+            .expected?;
+        let mut tests = Vec::new();
+        if let Some(rows) = expected.max_rows {
+            tests.push(format!("kumo_sz.kumo_n{j} <= {rows}"));
+        }
+        if let Some(share) = expected.max_row_share {
+            tests.push(format!(
+                "kumo_sz.kumo_n{j} <= {} * kumo_sz.kumo_total",
+                number(share)
+            ));
+        }
+        Some(tests.join(" AND "))
+    };
+    let sized: Vec<usize> = (1..=rule_sql.len())
+        .filter(|j| within(*j).is_some())
+        .collect();
     let first = if rule_sql.is_empty() {
         "0".to_string()
     } else {
         format!(
             "CASE WHEN NOT kumo_mis THEN 0{} ELSE 0 END",
             (1..=rule_sql.len())
-                .map(|j| format!(" WHEN kumo_p{j} THEN {j}"))
+                .map(|j| match within(j) {
+                    Some(test) => format!(" WHEN {} AND ({test}) THEN {j}", holds(j)),
+                    None => format!(" WHEN {} THEN {j}", holds(j)),
+                })
                 .collect::<String>()
         )
     };
@@ -1431,8 +1489,27 @@ fn build_sql(plan: &Plan, rule_sql: &[String], needed: &Needed) -> String {
     }
     for j in 1..=rule_sql.len() {
         totals.push(format!("COUNTIF(kumo_rule = {j}) AS r{j}"));
-        if plan.standalone {
-            totals.push(format!("COUNTIF(kumo_mis AND kumo_p{j}) AS s{j}"));
+        if plan.standalone || j > rules_len {
+            totals.push(format!("COUNTIF(kumo_mis AND {}) AS s{j}", holds(j)));
+        }
+        if let Some(expected) = plan
+            .known
+            .get(j.wrapping_sub(rules_len + 1))
+            .and_then(|k| k.entry.expected)
+        {
+            let rows = format!("COUNTIF(kumo_mis AND {})", holds(j));
+            let mut tests = Vec::new();
+            if let Some(max) = expected.max_rows {
+                tests.push(format!("{rows} <= {max}"));
+            }
+            if let Some(share) = expected.max_row_share {
+                tests.push(format!(
+                    "{rows} <= {} * COUNTIF(kumo_hl OR kumo_hr)",
+                    number(share)
+                ));
+            }
+            totals.push(format!("{rows} AS k{j}_rows"));
+            totals.push(format!("({}) AS k{j}_within", tests.join(" AND ")));
         }
     }
     if plan.include_samples {
@@ -1483,7 +1560,18 @@ fn build_sql(plan: &Plan, rule_sql: &[String], needed: &Needed) -> String {
         format!("kumo_r AS (SELECT {select_r}, 1 AS {MARKER} FROM {} AS kumo_src),", plan.right.source),
         format!("kumo_j AS (SELECT {} FROM kumo_l AS l FULL OUTER JOIN kumo_r AS r ON {on}),", flags.join(", ")),
         format!("kumo_f AS (SELECT *, kumo_hl AND kumo_hr AS kumo_b, {} AS kumo_mis FROM kumo_j),", mismatch.join(" OR ")),
-        format!("kumo_c AS (SELECT *, {first} AS kumo_rule FROM kumo_f)"),
+        if sized.is_empty() {
+            format!("kumo_c AS (SELECT *, {first} AS kumo_rule FROM kumo_f)")
+        } else {
+            let counts = sized
+                .iter()
+                .map(|j| format!("COUNTIF(kumo_mis AND {}) AS kumo_n{j}", holds(*j)))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "kumo_sz AS (SELECT {counts}, COUNTIF(kumo_hl OR kumo_hr) AS kumo_total FROM kumo_f),\nkumo_c AS (SELECT kumo_f.*, {first} AS kumo_rule FROM kumo_f CROSS JOIN kumo_sz)"
+            )
+        },
         "SELECT * FROM".to_string(),
         "(SELECT COUNT(*) AS left_rows FROM kumo_l) AS kumo_s1".to_string(),
         "CROSS JOIN (SELECT COUNT(*) AS right_rows FROM kumo_r) AS kumo_s2".to_string(),
@@ -1492,6 +1580,113 @@ fn build_sql(plan: &Plan, rule_sql: &[String], needed: &Needed) -> String {
         format!("CROSS JOIN (SELECT {} FROM kumo_c) AS kumo_t", totals.join(", ")),
     ]
     .join("\n")
+}
+
+/// The entries of a known-differences file that are about this comparison, written as extra
+/// conditions of the query (after the rules). An entry that cannot match anything here (none of
+/// its columns is compared, or its predicate names a column a side lacks) is reported as stale
+/// and left out.
+fn plan_known(
+    set: Option<&KnownSet>,
+    left_table: Option<&str>,
+    right_table: Option<&str>,
+    compared: &[(Column, Column)],
+    sides: &Sides,
+    needed: &mut Needed,
+    rule_texts: &mut Vec<String>,
+) -> Result<(Vec<KnownPlan>, Option<KnownDifferenceReport>), ReconcileError> {
+    let Some(set) = set else {
+        return Ok((Vec::new(), None));
+    };
+    let named = KnownSet {
+        entries: set.entries.clone(),
+        old_model: set
+            .old_model
+            .clone()
+            .or_else(|| left_table.map(str::to_string)),
+        new_model: set
+            .new_model
+            .clone()
+            .or_else(|| right_table.map(str::to_string)),
+    };
+    let (applicable, other) = named.select();
+    let mut report = KnownDifferenceReport {
+        entries: set.entries.len(),
+        not_applicable: other,
+        ..Default::default()
+    };
+    let mut plans = Vec::new();
+    for entry in applicable {
+        let mut when = String::new();
+        if !entry.columns.is_empty() {
+            let inside: BTreeSet<usize> = compared
+                .iter()
+                .enumerate()
+                .filter(|(_, (l, r))| entry.has_column(&l.name) || entry.has_column(&r.name))
+                .map(|(i, _)| i)
+                .collect();
+            if inside.is_empty() {
+                report.stale.push(entry.id.clone());
+                report.notes.push(format!(
+                    "entry '{}': none of its columns is compared, so it can match nothing here",
+                    entry.id
+                ));
+                continue;
+            }
+            let mut parts = vec!["kumo_b".to_string()];
+            parts.extend(
+                (0..compared.len())
+                    .filter(|i| !inside.contains(i))
+                    .map(|i| format!("NOT kumo_m{i}")),
+            );
+            when = parts.join(" AND ");
+        }
+        let flag = match &entry.predicate {
+            Some(predicate) => {
+                let rule = KnownDiffRule {
+                    name: entry.id.clone(),
+                    predicate: predicate.clone(),
+                    verified_at: String::new(),
+                    description: String::new(),
+                    verified_count: None,
+                    max_growth_ratio: None,
+                    columns: Vec::new(),
+                };
+                match rule_sql(&rule, sides, needed) {
+                    Ok(text) => text,
+                    Err(_) => {
+                        report.stale.push(entry.id.clone());
+                        report.notes.push(format!(
+                            "entry '{}': its predicate names a column this comparison does not have, so it can match nothing here",
+                            entry.id
+                        ));
+                        continue;
+                    }
+                }
+            }
+            None => "TRUE".to_string(),
+        };
+        rule_texts.push(flag);
+        if entry.expected.is_some() {
+            let j = rule_texts.len();
+            report.checks.push(MagnitudeCheck {
+                id: entry.id.clone(),
+                columns: vec![format!("k{j}_rows"), format!("k{j}_within")],
+            });
+        }
+        report.applied.push(AppliedEntry::of(entry));
+        plans.push(KnownPlan {
+            entry: entry.clone(),
+            when,
+        });
+    }
+    if !report.checks.is_empty() {
+        report.notes.push(
+            "an entry with an expected size explains rows only while its matching rows stay within it; `k<N>_within` in the query is that check (share of the keys on either side)"
+                .into(),
+        );
+    }
+    Ok((plans, Some(report)))
 }
 
 /// Resolve both sides, the key, the columns to compare and the rules, and write the one
@@ -1743,6 +1938,15 @@ pub fn plan_reconcile_inputs(
     for rule in &options.rules {
         rule_texts.push(rule_sql(rule, &sides, &mut needed)?);
     }
+    let (known, known_report) = plan_known(
+        options.known.as_ref(),
+        lin.table.as_deref(),
+        rin.table.as_deref(),
+        &compared,
+        &sides,
+        &mut needed,
+        &mut rule_texts,
+    )?;
     for side in ["l", "r"] {
         if needed[side].contains_key(MARKER) {
             return Err(invalid(format!(
@@ -1872,6 +2076,8 @@ pub fn plan_reconcile_inputs(
         ignored,
         skipped,
         rules: options.rules.clone(),
+        known,
+        known_report,
         explanations: column_explanations,
         notes,
         include_samples: options.include_samples,
@@ -1948,6 +2154,9 @@ pub struct ReconcileResult {
     pub column_mismatches: Vec<(String, u64)>,
     pub unexplained_column_mismatches: Vec<(String, u64)>,
     pub rules: Vec<Json>,
+    /// The known-differences entries, each with the rows it accounts for and whether it is stale.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub known_differences: Vec<Json>,
     pub duplicate_keys: BTreeMap<String, u64>,
     pub null_keys: BTreeMap<String, u64>,
     pub column_explanations: BTreeMap<String, String>,
@@ -2054,6 +2263,36 @@ fn result_of(
         .enumerate()
         .map(|(j, r)| json!({"name": r.name, "verified_at": r.verified_at, "matched_rows": n(&format!("r{}", j + 1))}))
         .collect();
+    let rules_len = plan.rules.len();
+    let mut known_differences: Vec<Json> = plan
+        .known
+        .iter()
+        .enumerate()
+        .map(|(k, known)| {
+            let j = rules_len + k + 1;
+            let matched = n(&format!("r{j}"));
+            let standalone = n(&format!("s{j}"));
+            let mut item = json!({
+                "id": known.entry.id,
+                "matched_rows": matched,
+                "matching_rows": standalone,
+                "stale": standalone == 0,
+            });
+            if known.entry.expected.is_some() {
+                item["within_expected"] = row
+                    .get(&format!("k{j}_within"))
+                    .cloned()
+                    .unwrap_or(Json::Null);
+            }
+            item
+        })
+        .collect();
+    if let Some(report) = &plan.known_report {
+        for id in &report.stale {
+            known_differences
+                .push(json!({"id": id, "matched_rows": 0, "matching_rows": 0, "stale": true}));
+        }
+    }
     let mut notes = plan.notes.clone();
     let duplicates = BTreeMap::from([
         ("left".to_string(), n("dup_left")),
@@ -2128,6 +2367,7 @@ fn result_of(
         column_mismatches: nonzero(column_counts),
         unexplained_column_mismatches: nonzero(unexplained_counts),
         rules,
+        known_differences,
         duplicate_keys: duplicates,
         null_keys: nulls,
         column_explanations: plan.explanations.clone(),

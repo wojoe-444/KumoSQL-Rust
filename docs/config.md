@@ -49,7 +49,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `tag_groups` | map of name to tags | (planned) |
 | `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
 | `score_weights` | map of axis to number | (planned) |
-| `known_differences` | path | (planned) |
+| `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
 
 Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
 them yet. Other commands read their inputs from arguments only.

@@ -398,3 +398,75 @@ fn project_commands_read_the_compiled_graph_from_the_file() {
     let explained = valid(&repo.run(".", &["config", "--explain"]), "config");
     assert_eq!(explained["origins"]["compiled"], "file");
 }
+
+#[test]
+fn known_differences_key_fills_the_flag_of_semantic_parity_and_reconcile_sql() {
+    let repo = Repo::new("known");
+    repo.write("kumosql.yaml", "known_differences: docs/known.yaml\n");
+    repo.write(
+        "docs/known.yaml",
+        "- id: status_dropped\n  columns: [status]\n",
+    );
+    repo.write(
+        "other.json",
+        r#"[{"id": "other_entry", "columns": ["status"]}]"#,
+    );
+    repo.write(
+        "schema.json",
+        r#"{"proj.raw.orders": {"fields": [{"name": "id", "type": "INT64"}, {"name": "amount", "type": "FLOAT64"}, {"name": "status", "type": "STRING"}]}}"#,
+    );
+    let parity = [
+        "semantic-parity",
+        "SELECT id, amount AS net_sales, status FROM proj.raw.orders",
+        "SELECT id, amount AS net_sales FROM proj.raw.orders",
+        "--schema",
+        "schema.json",
+    ];
+    let doc = valid(&repo.run(".", &parity), "semantic-parity");
+    assert_eq!(doc["status"], "known_difference", "{doc}");
+    assert_eq!(
+        doc["known_differences"]["applied"][0]["id"],
+        "status_dropped"
+    );
+    assert_eq!(doc["config"]["path"], "kumosql.yaml");
+
+    // A flag beats the file; --no-config leaves the verdict as it was.
+    let mut flagged = parity.to_vec();
+    flagged.extend(["--known-differences", "other.json"]);
+    let doc = valid(&repo.run(".", &flagged), "semantic-parity");
+    assert_eq!(doc["known_differences"]["applied"][0]["id"], "other_entry");
+    let mut bare = vec!["--no-config"];
+    bare.extend(parity);
+    let doc = valid(&repo.run(".", &bare), "semantic-parity");
+    assert_eq!(doc["status"], "broken");
+    assert!(doc.get("known_differences").is_none());
+
+    let reconcile = [
+        "reconcile-sql",
+        "--left",
+        "proj.raw.orders",
+        "--right",
+        "SELECT id, amount, status FROM proj.raw.orders",
+        "--key",
+        "id",
+        "--schema",
+        "schema.json",
+    ];
+    let doc = valid(&repo.run(".", &reconcile), "reconcile-sql");
+    assert_eq!(
+        doc["known_differences"]["applied"][0]["id"],
+        "status_dropped"
+    );
+
+    // A file that is not valid is an input error, and the message does not repeat it.
+    repo.write(
+        "docs/known.yaml",
+        "- id: leaky\n  predicate: \"l.x = 'PRIVATE_VALUE_3'; SELECT 1\"\n",
+    );
+    let run = repo.run(".", &reconcile);
+    assert_eq!(run.code, 2, "{}", run.stdout);
+    let doc: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(doc["error"]["kind"], "bad_input");
+    assert!(!run.stdout.contains("PRIVATE_VALUE_3"), "{}", run.stdout);
+    assert!(!run.stderr.contains("PRIVATE_VALUE_3"), "{}", run.stderr);
+}
