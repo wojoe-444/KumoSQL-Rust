@@ -123,6 +123,9 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let mut effects: BTreeMap<&'static str, usize> = BTreeMap::new();
     for a in &affected {
         let mut item = crate::obj! {"model" => a.model.as_str(), "effect" => effect(a.severity), "via" => via(a.via), "depth" => a.distance};
+        if let Some(path) = p.file_of(&a.model) {
+            item.insert("path", path);
+        }
         if !a.columns.is_empty() {
             let mut cols: Vec<String> = a.columns.iter().take(4).cloned().collect();
             if a.columns.len() > 4 {

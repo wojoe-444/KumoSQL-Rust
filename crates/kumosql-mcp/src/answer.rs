@@ -16,6 +16,8 @@ pub const DEFAULT_BYTES: usize = 2000;
 pub const MIN_BYTES: usize = 1000;
 pub const MAX_BYTES: usize = 20000;
 pub const MAX_CLIP: usize = 160;
+/// Most `references` (action key and file) one answer cites.
+pub const MAX_REFERENCES: usize = 10;
 
 /// Which lists may lose an item in one round of cutting.
 type Tier = dyn Fn(&Listing, usize) -> bool;
@@ -211,6 +213,29 @@ impl Answer {
         self.push_kept("unknown", entry);
     }
 
+    /// Cite a place to open: the action (model) key and its project-relative file, written with
+    /// `/`. Kept in the answer (one entry survives every cut); a key is cited once and at most
+    /// [`MAX_REFERENCES`] are carried.
+    pub fn reference(&mut self, action: &str, path: Option<String>) {
+        let listing = self
+            .lists
+            .entry("references".to_string())
+            .or_insert_with(|| Listing::new(Vec::<J>::new()).keep(1));
+        let cited = listing
+            .items
+            .iter()
+            .any(|i| i.get("action").and_then(J::as_str) == Some(action));
+        if cited || listing.items.len() >= MAX_REFERENCES {
+            return;
+        }
+        let mut item = J::map().with("action", action);
+        if let Some(path) = path {
+            item.insert("path", path);
+        }
+        listing.items.push(item);
+        listing.total = listing.items.len();
+    }
+
     pub fn next(&mut self, step: impl Into<String>) {
         self.push_kept("next", J::Str(step.into()));
     }
@@ -291,8 +316,28 @@ fn put(out: &mut J, name: &str, listing: &Listing, count: usize) {
     }
 }
 
-fn more(answer: &Answer, shown: &IndexMap<String, usize>, full: usize, max_bytes: usize) -> String {
+/// How an answer goes on: the `more` sentence, whether anything was left out, and the cursor
+/// that asks for the next part.
+struct Tail {
+    more: String,
+    truncated: bool,
+    cursor: Option<String>,
+}
+
+/// The cursor that raises the size bound to `bytes`, when that is more than `max_bytes`.
+fn bytes_cursor(salt: &str, bytes: usize, max_bytes: usize) -> Option<String> {
+    (bytes > max_bytes).then(|| cursor::encode(salt, 'b', bytes))
+}
+
+fn tail(
+    answer: &Answer,
+    shown: &IndexMap<String, usize>,
+    full: usize,
+    max_bytes: usize,
+    salt: &str,
+) -> Tail {
     let mut parts = Vec::new();
+    let mut cursor = None;
     for (name, listing) in &answer.lists {
         let count = shown[name];
         if listing.primary
@@ -303,6 +348,9 @@ fn more(answer: &Answer, shown: &IndexMap<String, usize>, full: usize, max_bytes
                 "offset={} for the next {name}",
                 listing.offset + count
             ));
+            if count > 0 && cursor.is_none() {
+                cursor = Some(cursor::encode(salt, 'o', listing.offset + count));
+            }
         }
     }
     let cut = answer.lists.iter().any(|(name, listing)| {
@@ -310,15 +358,31 @@ fn more(answer: &Answer, shown: &IndexMap<String, usize>, full: usize, max_bytes
         count < listing.items.len() && !(listing.optional && count == 0)
     });
     if cut {
-        parts.push(format!(
-            "max_bytes={} for everything on this page",
-            MAX_BYTES.min((full + 100).max(max_bytes + 1))
-        ));
+        let bytes = MAX_BYTES.min((full + 100).max(max_bytes + 1));
+        parts.push(format!("max_bytes={bytes} for everything on this page"));
+        if cursor.is_none() {
+            cursor = bytes_cursor(salt, bytes, max_bytes);
+        }
     }
     if parts.is_empty() {
-        return String::new();
+        return Tail {
+            more: String::new(),
+            truncated: false,
+            cursor: None,
+        };
     }
-    format!("Ask again with {}.", parts.join(", or "))
+    let more = match &cursor {
+        Some(token) => format!(
+            "Ask again with cursor={token} (or {}).",
+            parts.join(", or ")
+        ),
+        None => format!("Ask again with {}.", parts.join(", or ")),
+    };
+    Tail {
+        more,
+        truncated: true,
+        cursor,
+    }
 }
 
 /// The words of the `incomplete` field for a premise list that is not shown whole.
@@ -335,7 +399,7 @@ fn incomplete_line(name: &str, listing: &Listing, shown: usize) -> String {
     }
 }
 
-fn build(answer: &Answer, shown: &IndexMap<String, usize>, more_text: Option<&str>) -> J {
+fn build(answer: &Answer, shown: &IndexMap<String, usize>, tail: Option<&Tail>) -> J {
     let mut out = J::map().with("answer", answer.summary.as_str());
     for (k, v) in &answer.fields {
         out.insert(k, v.clone());
@@ -362,16 +426,28 @@ fn build(answer: &Answer, shown: &IndexMap<String, usize>, more_text: Option<&st
     if !partial.is_empty() {
         out.insert("incomplete", partial.join("; "));
     }
-    if let Some(text) = more_text {
-        if !text.is_empty() {
-            out.insert("more", text);
+    if let Some(tail) = tail.filter(|t| t.truncated) {
+        out.insert("truncated", true);
+        if let Some(token) = &tail.cursor {
+            out.insert("cursor", token.as_str());
         }
+        out.insert("more", tail.more.as_str());
     }
     out
 }
 
 /// The answer as one JSON object of at most about `max_bytes` bytes, saying what it left out.
 pub fn render(answer: &Answer, max_bytes: usize) -> J {
+    render_for(answer, max_bytes, "")
+}
+
+/// [`render`] for the tool `salt`: the cursor of a cut answer only works for that tool.
+///
+/// A cut answer says `truncated: true` and carries a `cursor` (see [`cursor`]): passing it
+/// back as the `cursor` argument asks for the next page of the main list, or for the same page
+/// with a larger bound when only other lists were cut. The same question always gives the same
+/// cursor. An answer that was not cut has neither field.
+pub fn render_for(answer: &Answer, max_bytes: usize, salt: &str) -> J {
     let mut shown: IndexMap<String, usize> = answer
         .lists
         .iter()
@@ -379,8 +455,8 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
         .collect();
     let full = build(answer, &shown, None).size();
     let with_more = |shown: &IndexMap<String, usize>| {
-        let text = more(answer, shown, full, max_bytes);
-        build(answer, shown, Some(&text))
+        let tail = tail(answer, shown, full, max_bytes, salt);
+        build(answer, shown, Some(&tail))
     };
     while with_more(&shown).size() > max_bytes {
         // cut the plain lists first; unknowns and next steps go only when nothing else is left to cut
@@ -426,7 +502,7 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
     if out.size() > max_bytes {
         out = clip_strings(&out, 100);
     }
-    mark_shortened(answer, &mut out, full, max_bytes);
+    mark_shortened(answer, &mut out, full, max_bytes, salt);
     if out.size() > max_bytes {
         let kept: IndexMap<String, J> = match &out {
             J::Map(map) => map
@@ -434,7 +510,14 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
                 .filter(|(k, _)| {
                     matches!(
                         k.as_str(),
-                        "answer" | "counts" | "unknown" | "next" | "more" | "incomplete"
+                        "answer"
+                            | "counts"
+                            | "unknown"
+                            | "next"
+                            | "more"
+                            | "truncated"
+                            | "cursor"
+                            | "incomplete"
                     ) || k.ends_with("_shown")
                         || (k.as_str() == "assumptions"
                             && answer.lists.get("assumptions").is_some_and(|l| l.keep > 0))
@@ -444,7 +527,7 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
             _ => IndexMap::new(),
         };
         out = clip_strings(&J::Map(kept), 60);
-        mark_shortened(answer, &mut out, full, max_bytes);
+        mark_shortened(answer, &mut out, full, max_bytes, salt);
     }
     out
 }
@@ -452,7 +535,7 @@ pub fn render(answer: &Answer, max_bytes: usize) -> J {
 /// A premise list (`must_show`) that the answer does not carry whole, because of a cut or because
 /// a line of it was shortened, is named in `incomplete`, and `more` says which `max_bytes` shows
 /// it whole. Runs after every step that can lose text, so nothing is lost without a word.
-fn mark_shortened(answer: &Answer, out: &mut J, full: usize, max_bytes: usize) {
+fn mark_shortened(answer: &Answer, out: &mut J, full: usize, max_bytes: usize, salt: &str) {
     let mut lines: Vec<String> = Vec::new();
     for (name, listing) in &answer.lists {
         if listing.must_show.is_none() || listing.items.is_empty() {
@@ -471,10 +554,14 @@ fn mark_shortened(answer: &Answer, out: &mut J, full: usize, max_bytes: usize) {
         return;
     }
     out.insert("incomplete", lines.join("; "));
-    let ask = format!(
-        "Ask again with max_bytes={} for everything on this page.",
-        MAX_BYTES.min((full + 100).max(max_bytes + 1))
-    );
+    let bytes = MAX_BYTES.min((full + 100).max(max_bytes + 1));
+    out.insert("truncated", true);
+    if out.get("cursor").is_none() {
+        if let Some(token) = bytes_cursor(salt, bytes, max_bytes) {
+            out.insert("cursor", token);
+        }
+    }
+    let ask = format!("Ask again with max_bytes={bytes} for everything on this page.");
     let has = out
         .get("more")
         .and_then(J::as_str)
@@ -485,6 +572,65 @@ fn mark_shortened(answer: &Answer, out: &mut J, full: usize, max_bytes: usize) {
             _ => ask,
         };
         out.insert("more", text);
+    }
+}
+
+/// The answer within the hard bound `max_bytes`, whatever the tool built: when even the last cuts of
+/// [`render_for`] (or an error answer) leave it too big, only the headline, the cursor and the next
+/// steps remain, each clipped, and the answer says it was cut.
+pub fn hard_cap(body: J, max_bytes: usize) -> J {
+    if body.size() <= max_bytes {
+        return body;
+    }
+    let J::Map(map) = &body else {
+        return body;
+    };
+    let kept: IndexMap<String, J> = map
+        .iter()
+        .filter(|(k, _)| {
+            matches!(
+                k.as_str(),
+                "answer" | "error" | "truncated" | "cursor" | "more" | "next"
+            )
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let mut out = clip_strings(&J::Map(kept), 120);
+    if out.size() > max_bytes {
+        out = clip_strings(&out, 40);
+    }
+    out.insert("truncated", true);
+    out
+}
+
+/// Opaque, deterministic cursors: `c1.<kind><hex>.<check>`. `o` is the offset of the next item of
+/// the main list, `b` a larger `max_bytes`. The check ties a cursor to the tool that issued it.
+pub mod cursor {
+    fn check(salt: &str, payload: &str) -> u32 {
+        let mut hash: u32 = 0x811c_9dc5;
+        for byte in salt.bytes().chain(*b"|").chain(payload.bytes()) {
+            hash ^= u32::from(byte);
+            hash = hash.wrapping_mul(0x0100_0193);
+        }
+        hash
+    }
+
+    pub fn encode(salt: &str, kind: char, value: usize) -> String {
+        let payload = format!("{kind}{value:x}");
+        format!("c1.{payload}.{:08x}", check(salt, &payload))
+    }
+
+    /// `(kind, value)` of a cursor issued by tool `salt`, or `None` when it is not one.
+    pub fn decode(salt: &str, token: &str) -> Option<(char, usize)> {
+        let rest = token.strip_prefix("c1.")?;
+        let (payload, sum) = rest.rsplit_once('.')?;
+        if format!("{:08x}", check(salt, payload)) != sum {
+            return None;
+        }
+        let mut chars = payload.chars();
+        let kind = chars.next().filter(|k| matches!(k, 'o' | 'b'))?;
+        let value = usize::from_str_radix(chars.as_str(), 16).ok()?;
+        Some((kind, value))
     }
 }
 
@@ -556,6 +702,12 @@ mod tests {
             more.contains("offset=") && more.contains("max_bytes="),
             "{more}"
         );
+        assert_eq!(out.get("truncated"), Some(&J::Bool(true)));
+        let token = out.get("cursor").and_then(J::as_str).unwrap();
+        let (kind, next) = cursor::decode("", token).unwrap();
+        assert_eq!(kind, 'o');
+        assert_eq!(shown, format!("1-{next} of 150"));
+        assert!(cursor::decode("other_tool", token).is_none());
         assert!(out.get("unknown").is_some() && out.get("next").is_some());
     }
 
@@ -565,6 +717,7 @@ mod tests {
         let out = render(&answer, DEFAULT_BYTES);
         assert!(out.get("columns_shown").is_none());
         assert!(out.get("more").is_none());
+        assert!(out.get("truncated").is_none() && out.get("cursor").is_none());
         assert_eq!(out.dump().find("\"answer\""), Some(1));
     }
 
