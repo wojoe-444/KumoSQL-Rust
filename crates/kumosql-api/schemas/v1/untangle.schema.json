@@ -1,19 +1,26 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/untangle.schema.json",
-  "$defs": {
-    "cycleDetail": {
-      "type": "object",
-      "required": [
-        "class",
-        "models",
-        "edges",
-        "edge_count",
-        "edges_truncated",
-        "component"
-      ],
-      "additionalProperties": false,
-      "properties": {
+  "title": "kumosql untangle",
+  "description": "Pipeline untangling score across superlinear complexity, duplication, pure reshape wrappers and DAG tangle, with optional upstream usage rollup and before/after snapshot diff.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "total_score",
+    "components",
+    "weights",
+    "models",
+    "findings",
+    "usage_rollup",
+    "unknown",
+    "compare_report",
+    "diff",
+    "unread",
+    "compare_unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
     "cycles": {
       "description": "Dependency cycles with their edges in order, each edge's origins (file and 1-based line) and a class. Absent when the project has none. Does not affect scores or findings.",
       "type": "object",
@@ -84,6 +91,95 @@
         }
       }
     },
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": ["from_compiled_graph", "from_sqlx"],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
+        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "compare_resolution": {
+      "description": "The same for the --compare project; null without it.",
+      "oneOf": [ { "type": "null" }, {
+        "description": "How many actions of this snapshot came from a compiled graph and how many from raw files.",
+        "type": "object",
+        "required": ["from_compiled_graph", "from_sqlx"],
+        "additionalProperties": false,
+        "properties": {
+          "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
+          "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
+        }
+      } ]
+    },
+    "snapshot": { "$ref": "#/$defs/snapshotSource" },
+    "compare_snapshot": { "description": "The same for the --compare project; null without it.", "oneOf": [ { "type": "null" }, { "$ref": "#/$defs/snapshotSource" } ] },
+    "schema": { "const": "kumosql/untangle/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "total_score": { "type": "number" },
+    "components": { "$ref": "#/$defs/components" },
+    "weights": { "$ref": "#/$defs/weights" },
+    "models": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/model_score" }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "usage_rollup": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/usage_rollup" }
+      ]
+    },
+    "unknown": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unknown_entry" }
+    },
+    "axes": { "description": "The score axes, each with a total and a per-model share.", "type": "array", "items": { "$ref": "#/$defs/axis" } },
+    "groups": { "description": "One entry per --group-by grouping: the score, axes and findings of each group. A model with several tags counts in each tag and once in the totals.", "type": "array", "items": { "$ref": "#/$defs/grouping" } },
+    "findings_summary": { "$ref": "#/$defs/findings_summary" },
+    "suppressions": { "$ref": "#/$defs/suppression_report" },
+    "compare_report": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/report" }
+      ]
+    },
+    "diff": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/diff" }
+      ]
+    },
+    "unread": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unread" }
+    },
+    "compare_unread": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unread" }
+    }
+  },
+  "$defs": {
+    "cycleDetail": {
+      "type": "object",
+      "required": [
+        "class",
+        "models",
+        "edges",
+        "edge_count",
+        "edges_truncated",
+        "component"
+      ],
+      "additionalProperties": false,
+      "properties": {
         "class": {
           "enum": [
             "incremental_self_reference",
@@ -164,105 +260,7 @@
           }
         }
       }
-    }
-  },
-  "title": "kumosql untangle",
-  "description": "Pipeline untangling score across superlinear complexity, duplication, pure reshape wrappers and DAG tangle, with optional upstream usage rollup and before/after snapshot diff.",
-  "type": "object",
-  "required": [
-    "schema",
-    "kumosql_version",
-    "total_score",
-    "components",
-    "weights",
-    "models",
-    "findings",
-    "usage_rollup",
-    "unknown",
-    "compare_report",
-    "diff",
-    "unread",
-    "compare_unread"
-  ],
-  "additionalProperties": false,
-  "properties": {
-    "resolution": {
-      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
-      "type": "object",
-      "required": ["from_compiled_graph", "from_sqlx"],
-      "additionalProperties": false,
-      "properties": {
-        "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
-        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
-      }
     },
-    "compare_resolution": {
-      "description": "The same for the --compare project; null without it.",
-      "oneOf": [ { "type": "null" }, {
-        "description": "How many actions of this snapshot came from a compiled graph and how many from raw files.",
-        "type": "object",
-        "required": ["from_compiled_graph", "from_sqlx"],
-        "additionalProperties": false,
-        "properties": {
-          "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
-          "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
-        }
-      } ]
-    },
-    "snapshot": { "$ref": "#/$defs/snapshotSource" },
-    "compare_snapshot": { "description": "The same for the --compare project; null without it.", "oneOf": [ { "type": "null" }, { "$ref": "#/$defs/snapshotSource" } ] },
-    "schema": { "const": "kumosql/untangle/v1" },
-    "kumosql_version": { "$ref": "#/$defs/version" },
-    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
-    "project": { "$ref": "#/$defs/projectLocation" },
-    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
-    "total_score": { "type": "number" },
-    "components": { "$ref": "#/$defs/components" },
-    "weights": { "$ref": "#/$defs/weights" },
-    "models": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/model_score" }
-    },
-    "findings": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/finding" }
-    },
-    "usage_rollup": {
-      "oneOf": [
-        { "type": "null" },
-        { "$ref": "#/$defs/usage_rollup" }
-      ]
-    },
-    "unknown": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/unknown_entry" }
-    },
-    "axes": { "description": "The score axes, each with a total and a per-model share.", "type": "array", "items": { "$ref": "#/$defs/axis" } },
-    "groups": { "description": "One entry per --group-by grouping: the score, axes and findings of each group. A model with several tags counts in each tag and once in the totals.", "type": "array", "items": { "$ref": "#/$defs/grouping" } },
-    "findings_summary": { "$ref": "#/$defs/findings_summary" },
-    "suppressions": { "$ref": "#/$defs/suppression_report" },
-    "compare_report": {
-      "oneOf": [
-        { "type": "null" },
-        { "$ref": "#/$defs/report" }
-      ]
-    },
-    "diff": {
-      "oneOf": [
-        { "type": "null" },
-        { "$ref": "#/$defs/diff" }
-      ]
-    },
-    "unread": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/unread" }
-    },
-    "compare_unread": {
-      "type": "array",
-      "items": { "$ref": "#/$defs/unread" }
-    }
-  },
-  "$defs": {
     "snapshotSource": {
       "description": "Where one side of a comparison was read from.",
       "type": "object",
