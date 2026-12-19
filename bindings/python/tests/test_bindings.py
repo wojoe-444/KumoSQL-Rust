@@ -46,6 +46,7 @@ PARITY = FIXTURES / "parity_analysis"
 METRICS = FIXTURES / "metrics"
 METRIC_DIFF = FIXTURES / "metric_diff"
 METRIC_CANDIDATES = FIXTURES / "metric_candidates"
+METRIC_PROOF = FIXTURES / "metric_proof"
 DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
@@ -803,6 +804,31 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "metric-proof",
+        lambda: kumosql.metric_proof(
+            METRIC_PROOF / "project",
+            left="units_all.units",
+            right="units_paid.units",
+            top=3,
+            tolerance="abs:0.5",
+            schema=METRIC_PROOF / "schema.json",
+        ),
+        [
+            "metric-proof",
+            METRIC_PROOF / "project",
+            "--left",
+            "units_all.units",
+            "--right",
+            "units_paid.units",
+            "--top",
+            "3",
+            "--tolerance",
+            "abs:0.5",
+            "--schema",
+            METRIC_PROOF / "schema.json",
+        ],
+    ),
+    (
         "duplicate-drift",
         lambda: kumosql.duplicate_drift(
             DUPLICATE_DRIFT / "project",
@@ -1218,6 +1244,7 @@ def test_json_schema_returns_dicts() -> None:
         "metric-definition",
         "metric-diff",
         "metric-candidates",
+        "metric-proof",
         "duplicate-drift",
         "config",
         "assertions",

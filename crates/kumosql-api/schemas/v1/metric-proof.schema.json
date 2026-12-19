@@ -1,0 +1,347 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/metric-proof.schema.json",
+  "title": "kumosql metric-proof",
+  "description": "Whether two output columns hold the same metric. verdict.status is `equivalent` (proven under the listed facts and assumptions, nothing more), `different` (a verified counterexample is in `counterexample`) or `unknown` (not proven and no counterexample found: this is not 'equal'). `gap_sql` and `attribution[].sql` are read-only SQL for the caller to run; KumoSQL never runs them.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "left", "right", "grain", "verdict", "diff", "vacuous", "attribution", "withheld_facts", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/metric-proof/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "left": { "$ref": "#/$defs/column_ref" },
+    "right": { "$ref": "#/$defs/column_ref" },
+    "grain": { "$ref": "#/$defs/grain" },
+    "verdict": { "$ref": "#/$defs/verdict" },
+    "diff": {
+      "description": "The logic diff of the two definitions (as `metric-diff` prints it), with no assumptions about the data.",
+      "type": "object",
+      "required": ["left", "right", "differences", "equal_definitions"],
+      "additionalProperties": false,
+      "properties": {
+        "left": { "$ref": "#/$defs/column_ref" },
+        "right": { "$ref": "#/$defs/column_ref" },
+        "differences": { "type": "array", "items": { "$ref": "#/$defs/difference" } },
+        "equal_definitions": { "type": "boolean" }
+      }
+    },
+    "vacuous": { "description": "Entries of diff.differences that project facts make vacuous, each with the facts used.", "type": "array", "items": { "$ref": "#/$defs/vacuous" } },
+    "counterexample": { "$ref": "#/$defs/counterexample" },
+    "gap_sql": { "$ref": "#/$defs/gap_sql" },
+    "gap_sql_unavailable": { "$ref": "#/$defs/reason" },
+    "attribution": { "description": "One entry per difference that can be turned off alone: SQL that compares the baseline with the adjusted metric, or a typed reason it cannot be.", "type": "array", "items": { "$ref": "#/$defs/attribution" } },
+    "withheld_facts": { "description": "Declared facts the proof could not use, and why. Context, never evidence.", "type": "array", "items": { "type": "string" } },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "location": {
+      "type": ["object", "null"],
+      "required": ["file", "line"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "column_ref": {
+      "type": "object",
+      "required": ["model", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "column": { "type": "string" }
+      }
+    },
+    "side": {
+      "type": ["object", "null"],
+      "required": ["fragment", "location", "origin_model", "clause"],
+      "additionalProperties": false,
+      "properties": {
+        "fragment": { "type": "string" },
+        "location": { "$ref": "#/$defs/location" },
+        "origin_model": { "type": ["string", "null"] },
+        "clause": {
+          "oneOf": [
+            { "enum": ["where", "join_on", "inner_join", "qualify", "having", "aggregate"] },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "difference": {
+      "type": "object",
+      "required": ["kind", "severity", "left", "right", "explanation", "relation", "nested", "grain_rollup"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "distinct_vs_rows",
+            "aggregate_function",
+            "measure_expression",
+            "row_scope_extra",
+            "row_scope_missing",
+            "row_scope_conflict",
+            "ratio_numerator",
+            "ratio_denominator",
+            "zero_denominator",
+            "scale",
+            "null_handling",
+            "grain",
+            "time_window",
+            "fanout",
+            "unresolved"
+          ]
+        },
+        "severity": { "enum": ["low", "medium", "high"] },
+        "left": { "$ref": "#/$defs/side" },
+        "right": { "$ref": "#/$defs/side" },
+        "explanation": { "type": "string", "minLength": 1 },
+        "relation": {
+          "oneOf": [
+            { "enum": ["subset", "superset", "overlapping", "disjoint", "unknown"] },
+            { "type": "null" }
+          ]
+        },
+        "nested": { "type": "array", "items": { "$ref": "#/$defs/difference" } },
+        "grain_rollup": {
+          "oneOf": [
+            { "enum": ["left_finer", "right_finer", "incomparable"] },
+            { "type": "null" }
+          ]
+        }
+      }
+    }
+,
+    "reason": {
+      "type": "object",
+      "description": "A typed reason (the codes and resolution kinds of `unknown_reason` in the prove document).",
+      "required": ["code", "location", "resolution"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "enum": ["missing_rule", "masked_template", "missing_schema", "missing_declaration", "nondeterministic", "unsupported_syntax", "parse_error", "statement_mismatch", "timeout", "size_limit", "budget", "invalid_request", "backend_unavailable"] },
+        "location": {
+          "type": "object",
+          "required": ["scope"],
+          "additionalProperties": false,
+          "properties": {
+            "scope": { "type": "string", "minLength": 1 },
+            "left_fragment": { "type": "string" },
+            "right_fragment": { "type": "string" }
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": ["kind", "detail"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["declaration", "schema_column", "compiled_graph", "prover_rule", "raise_limit", "revise_input"] },
+            "detail": { "type": "string", "minLength": 1 },
+            "rule_family": { "type": "string" }
+          }
+        }
+      }
+    },
+    "grain_key": {
+      "type": "object",
+      "required": ["name", "meaning", "left_column", "right_column"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "meaning": { "type": "string" },
+        "left_column": { "type": "string" },
+        "right_column": { "type": "string" }
+      }
+    },
+    "grain": {
+      "description": "The grain the two metrics are compared at. A finer side is summed (or minimized, maximized) up to the coarser side's keys; `not_comparable` compares nothing.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["relation", "keys"],
+          "additionalProperties": false,
+          "properties": {
+            "relation": { "enum": ["same", "left_rolls_up_to_right", "right_rolls_up_to_left"] },
+            "keys": { "type": "array", "items": { "$ref": "#/$defs/grain_key" } }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["relation", "kind", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "relation": { "const": "not_comparable" },
+            "kind": { "enum": ["unresolved_definition", "key_not_in_output", "incomparable_keys", "not_additive"] },
+            "reason": { "$ref": "#/$defs/reason" }
+          }
+        }
+      ]
+    },
+    "used_fact": {
+      "type": "object",
+      "required": ["statement", "origins"],
+      "additionalProperties": false,
+      "properties": {
+        "statement": { "type": "string", "minLength": 1 },
+        "origins": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "verdict": {
+      "oneOf": [
+        {
+          "description": "Proven under the listed facts and assumptions. Nothing else is claimed: not that the facts hold in the data.",
+          "type": "object",
+          "required": ["status", "facts", "assumptions", "method"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "equivalent" },
+            "facts": { "type": "array", "items": { "$ref": "#/$defs/used_fact" } },
+            "assumptions": { "type": "array", "items": { "type": "string" } },
+            "method": { "type": ["string", "null"] }
+          }
+        },
+        {
+          "description": "A verified counterexample is in `counterexample`.",
+          "type": "object",
+          "required": ["status", "summary"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "different" },
+            "summary": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "description": "Not proven equal and no counterexample found. Not 'equal'.",
+          "type": "object",
+          "required": ["status", "reason", "detail"],
+          "additionalProperties": false,
+          "properties": {
+            "status": { "const": "unknown" },
+            "reason": { "$ref": "#/$defs/reason" },
+            "detail": { "type": "string" },
+            "no_counterexample": { "$ref": "#/$defs/reason" }
+          }
+        }
+      ]
+    },
+    "vacuous": {
+      "type": "object",
+      "required": ["difference", "kind", "facts", "explanation"],
+      "additionalProperties": false,
+      "properties": {
+        "difference": { "description": "Index into diff.differences.", "type": "integer", "minimum": 0 },
+        "kind": { "type": "string", "minLength": 1 },
+        "facts": { "type": "array", "items": { "$ref": "#/$defs/used_fact" } },
+        "explanation": { "type": "string", "minLength": 1 }
+      }
+    },
+    "counterexample": {
+      "description": "Source rows within the declared constraints on which the two metrics differ; both queries were evaluated on exactly these rows.",
+      "type": "object",
+      "required": ["tables", "values", "inferred_columns", "checked"],
+      "additionalProperties": false,
+      "properties": {
+        "tables": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["columns", "rows"],
+            "additionalProperties": false,
+            "properties": {
+              "columns": { "type": "array", "items": { "type": "string" } },
+              "rows": { "type": "array", "items": { "type": "array" } }
+            }
+          }
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "differs"],
+            "additionalProperties": false,
+            "properties": {
+              "key": { "type": "array" },
+              "left": {},
+              "right": {},
+              "differs": { "type": "boolean" }
+            }
+          }
+        },
+        "inferred_columns": { "type": "boolean" },
+        "checked": { "type": "string", "minLength": 1 }
+      }
+    },
+    "gap_sql": {
+      "type": "object",
+      "required": ["summary", "top_keys", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "summary": { "description": "Read-only SQL: one row of counts and sizes of the gap.", "type": "string", "minLength": 1 },
+        "top_keys": { "description": "Read-only SQL: the keys with the largest differences.", "type": "string", "minLength": 1 },
+        "notes": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "attribution": {
+      "type": "object",
+      "required": ["difference", "kind", "neutralizes", "adjustment"],
+      "additionalProperties": false,
+      "properties": {
+        "difference": { "description": "Index into diff.differences.", "type": "integer", "minimum": 0 },
+        "kind": { "type": "string", "minLength": 1 },
+        "neutralizes": { "type": "string" },
+        "adjusted_side": { "enum": ["left", "right"] },
+        "adjustment": { "type": "string" },
+        "sql": { "description": "Read-only SQL with two rows: the baseline comparison and the one with this difference turned off.", "type": "string" },
+        "blocked": {
+          "type": "object",
+          "required": ["kind", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "enum": ["ratio", "not_one_table", "unresolved", "not_plain_columns", "not_neutralizable", "no_shared_grain", "sql_refused"] },
+            "reason": { "$ref": "#/$defs/reason" }
+          }
+        }
+      }
+    }
+  }
+}

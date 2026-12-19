@@ -202,6 +202,7 @@ pub enum Command {
     MetricDefinition,
     MetricDiff,
     MetricCandidates,
+    MetricProof,
     DuplicateDrift,
     Config,
     Assertions,
@@ -213,7 +214,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 68] = [
+    pub const ALL: [Command; 69] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -275,6 +276,7 @@ impl Command {
         Command::MetricDefinition,
         Command::MetricDiff,
         Command::MetricCandidates,
+        Command::MetricProof,
         Command::DuplicateDrift,
         Command::Config,
         Command::Assertions,
@@ -348,6 +350,7 @@ impl Command {
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
             Command::MetricCandidates => "metric-candidates",
+            Command::MetricProof => "metric-proof",
             Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
             Command::Assertions => "assertions",
@@ -427,6 +430,7 @@ impl Command {
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
             Command::MetricCandidates => "kumosql/metric-candidates/v1",
+            Command::MetricProof => "kumosql/metric-proof/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
@@ -509,6 +513,7 @@ impl Command {
             Command::MetricCandidates => {
                 include_str!("../schemas/v1/metric-candidates.schema.json")
             }
+            Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
             }
@@ -1755,6 +1760,20 @@ pub enum Request {
         config: Option<LoadedConfig>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metric-proof`: whether two output columns hold the same metric, proven under
+    /// listed facts or refuted with source rows, with the SQL that sizes the gap (never run).
+    /// `left` and `right` are `model.column`; `tolerance` is `abs:V`, `rel:V` or a number;
+    /// `snapshot` pins both sides to one timestamp.
+    MetricProof {
+        project_dir: PathBuf,
+        left: String,
+        right: String,
+        assume_grain: Vec<String>,
+        top: Option<usize>,
+        tolerance: Option<String>,
+        snapshot: Option<String>,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
     /// compare (identical, equivalent or drifted, with a diff). `timeout_seconds` limits each
     /// prover call.
@@ -1910,6 +1929,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricDefinition { schema, .. }
         | Request::MetricDiff { schema, .. }
         | Request::MetricCandidates { schema, .. }
+        | Request::MetricProof { schema, .. }
         | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
@@ -2701,6 +2721,28 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     assume_grain: assume_grain.clone(),
                     config: config.as_ref().map(|c| c.settings.metrics.clone()),
                 },
+                schema,
+            ),
+            pretty,
+        ),
+        Request::MetricProof {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            top,
+            tolerance,
+            snapshot,
+            ..
+        } => Output::document(
+            parity_analysis::metric_proof_with_schema(
+                project_dir,
+                left,
+                right,
+                assume_grain,
+                *top,
+                tolerance.as_deref(),
+                snapshot.as_deref(),
                 schema,
             ),
             pretty,
