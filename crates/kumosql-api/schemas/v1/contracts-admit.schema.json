@@ -51,6 +51,7 @@
               "sql_matching_unique",
               "functional_dependency",
               "row_predicate",
+              "column_agreement",
               "custom",
               "other"
             ]

@@ -1113,6 +1113,7 @@ fn carry_reason_label(reason: CarryReason) -> &'static str {
         CarryReason::SqlMatchingUnique => "sql_matching_unique",
         CarryReason::FunctionalDependency => "functional_dependency",
         CarryReason::RowPredicate => "row_predicate",
+        CarryReason::ColumnAgreement => "column_agreement",
         CarryReason::Custom => "custom",
         CarryReason::Other => "other",
     }
