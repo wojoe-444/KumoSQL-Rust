@@ -315,6 +315,36 @@ fn row_scope_is_in_conjunctive_normal_form_sorted_and_deduplicated() {
 }
 
 #[test]
+fn a_filter_in_where_or_in_an_inner_join_on_is_one_metric() {
+    // Customers are unique by id, so neither join repeats rows: only the clause differs.
+    let mut declared = DeclaredGrains::new();
+    declared.insert(
+        "proj.raw.customers".into(),
+        DeclaredGrain::new(vec!["id".into()], "test"),
+    );
+    let keyed = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let def = |sql: &str| metric_definition(&pipeline(&[("m", sql)]), "m", "n", &keyed);
+    let in_on = def("SELECT SUM(o.amount) AS n FROM proj.raw.orders AS o \
+         JOIN proj.raw.customers AS c ON o.customer_id = c.id AND c.region = 'eu'");
+    let in_where = def("SELECT SUM(o.amount) AS n FROM proj.raw.orders AS o \
+         JOIN proj.raw.customers AS c ON o.customer_id = c.id WHERE c.region = 'eu'");
+    assert!(in_on.fanout_risk.is_empty() && in_where.fanout_risk.is_empty());
+    let origins = |d: &MetricDefinition| -> Vec<PredicateOrigin> {
+        d.row_scope.iter().map(|p| p.origin).collect()
+    };
+    // The clause is still reported ...
+    assert_ne!(origins(&in_on), origins(&in_where));
+    // ... but it does not make two metrics.
+    assert!(in_on.semantic_eq(&in_where), "{in_on:#?}\n{in_where:#?}");
+    // A left join's ON does not filter the preserved side: not the same metric.
+    let left = def("SELECT SUM(o.amount) AS n FROM proj.raw.orders AS o \
+         LEFT JOIN proj.raw.customers AS c ON o.customer_id = c.id AND c.region = 'eu'");
+    assert!(!left.semantic_eq(&in_where));
+}
+
+#[test]
 fn joins_filter_rows_only_when_they_are_inner() {
     let d = one(
         "SELECT SUM(o.amount) AS n FROM proj.raw.orders AS o \
