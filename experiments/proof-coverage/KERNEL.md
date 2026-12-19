@@ -238,3 +238,59 @@ Open correspondence items, stated rather than hidden:
   tests.
 * No theorem yet relates the kernel to a BigQuery specification. That is the
   refinement proof against `BqClosed`, which is separate work.
+
+## The nondeterminism gate (VP-03.O1, VP-06.O1)
+
+| | |
+|---|---|
+| Kernel module | `crates/kumosql-prover/src/gate_kernel.rs` → `experiments/sql-foundations/kernel/GateKernel.lean` |
+| Lowering (not kernel Rust) | `crates/kumosql-prover/src/gate_lower.rs`, and `lower_gate`, `lower_header`, `lower_defaults` and `lower_views` in `statement_premises.rs` |
+| Production | `smt::nondeterminism_with_keys` (the query gate), `statement_premises::statement_nondeterminism` and `header_nondeterminism` (the statement gate) |
+| Specification | `experiments/sql-foundations/bigquery/BqNondet*.lean` ([NONDET.md](../sql-foundations/bigquery/NONDET.md)) |
+
+The kernel decides on a summary of what a query or statement runs. The summary keeps
+every source of nondeterminism the gate reads as an explicit item:
+
+* each function call (`Site::Call`), by upper-case name, with its SQL text, its window
+  (`Over`) and whether its `ORDER BY` decides an order-dependent aggregate;
+* system variables and `TABLESAMPLE` clauses;
+* the table functions a statement calls;
+* for each query, the tie analysis's report where the gate reads it (`QueryFacts`), and
+  for statements, the row pick at the top of each query (`TopLimit`) and the row orders a
+  statement keeps (`RowOrder`);
+* the column defaults a statement writes (`DefaultUse`);
+* the relations it reads (`ViewRead`), with the body of each view the schema records,
+  summarized in turn;
+* the statements nested in it (`Gate.runs`), each summarized with the facts that hold
+  before it runs.
+
+The kernel's parts:
+
+* the volatility catalog: `per_row`, `stable`, `order_dependent`, `approximate`,
+  `positional_windows`, `aggregates`, `deterministic_builtins`, `base_name` and
+  `classify`. A unit test in `volatile.rs` checks that they equal the lists and the
+  classification of `volatile.rs`;
+* the classification of sites: `call_kind`, `classify_site`, `scan`;
+* the decisions: `query_gate`, `gate` and `header_gate`. Each returns a `Verdict`, the
+  `Note`s that block and the `Note`s that are assumed, in the order production reports
+  them.
+
+`gate_lower::render` turns each note into the message production has always reported.
+
+Each production entry builds the summary, renders the kernel's verdict and also runs the
+earlier implementation: `legacy_nondeterminism_with_keys` (which the `--volatility`
+projection reads), `legacy_header_nondeterminism` and `gate`. Debug builds assert that the
+two agree. `gate_lower::agreed` returns the kernel's verdict when they agree. Otherwise it
+returns a verdict blocked by what blocks either and assuming what either assumes, so the
+gate never admits what the kernel does not. `crates/kumosql-prover/tests/gate_kernel.rs`
+reaches every source, with and without `same_tie_breaking`.
+
+Open correspondence items, stated rather than hidden:
+
+* **Lowering is trusted.** The AST walk that records sites uses the same `Visitor` hooks as
+  `volatile::Scanner` and `scan_shallow`, and the translator refuses traits. The agreement
+  assertion checks the walk against the earlier scan. It does not prove it.
+* **The tie analysis is an input.** `tie_determinism` decides whether a row pick, an array
+  order or a window depends on ties, and which keys that verdict rests on. The kernel
+  decides only what its reports block or assume.
+* `to_lowercase` is not used. Names are compared as the parser upper-cases them.

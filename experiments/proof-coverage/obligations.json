@@ -154,6 +154,7 @@
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor",
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_query",
         "prover/smt:nondeterminism_with_keys",
+        "prover/smt:legacy_nondeterminism_with_keys",
         "prover/volatile:count_inner_limits",
         "prover/volatile:order_decides",
         "prover/tie_determinism:check_query_ties_with_keys"
@@ -187,13 +188,13 @@
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr",
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor",
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_query",
-        "prover/smt:nondeterminism_with_keys"
+        "prover/smt:legacy_nondeterminism_with_keys"
       ],
       "reviewed_dispatch": [
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_expr",
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_table_factor",
         "prover/volatile:<Scanner < '_ > as Visitor>::visit_query",
-        "prover/smt:nondeterminism_with_keys"
+        "prover/smt:legacy_nondeterminism_with_keys"
       ]
     },
     {
@@ -205,6 +206,7 @@
         "prover/volatile:count_inner_limits",
         "prover/volatile:classify",
         "prover/smt:nondeterminism_with_keys",
+        "prover/smt:legacy_nondeterminism_with_keys",
         "prover/smt:checked_forms",
         "prover/smt:dynamic_identity",
         "prover/smt:dynamic_identity_within",
@@ -253,7 +255,7 @@
         "prover/smt:<ArrayUse as Visitor>::visit_expr",
         "prover/volatile:count_inner_limits",
         "prover/volatile:classify",
-        "prover/smt:nondeterminism_with_keys"
+        "prover/smt:legacy_nondeterminism_with_keys"
       ],
       "reviewed_dispatch": [
         "prover/volatile:order_decides",

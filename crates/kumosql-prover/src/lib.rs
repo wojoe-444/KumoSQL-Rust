@@ -74,6 +74,11 @@ pub mod eval;
 pub mod exact;
 pub mod fd;
 pub mod fd_rewrite;
+// Kernel Rust is translated with --kernel, which refuses array literals, so it joins lists
+// with `vec![..].concat()`.
+#[allow(clippy::useless_vec)]
+mod gate_kernel;
+mod gate_lower;
 mod input_checks;
 pub mod lift_subqueries;
 pub mod logic;
