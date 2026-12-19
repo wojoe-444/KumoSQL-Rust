@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 18] = [
+pub const INPUT_FORMATS: [InputFormat; 19] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -92,6 +92,10 @@ pub const INPUT_FORMATS: [InputFormat; 18] = [
     InputFormat {
         id: "git-revision",
         description: "A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder",
+    },
+    InputFormat {
+        id: "known-differences",
+        description: "A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner)",
     },
 ];
 
@@ -261,6 +265,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "tableau-workbook",
                 "contracts",
                 "table-schema",
+                "known-differences",
             ],
         ),
         Command::SqlComplexity => e(
@@ -389,7 +394,7 @@ fn entry(command: Command) -> Option<Entry> {
             "reconcile-sql",
             "reconcile_sql",
             "kumosql_analysis::reconcile",
-            &["sql", "table-schema"],
+            &["sql", "table-schema", "known-differences"],
         ),
         Command::FingerprintSql => e(
             "fingerprint-sql",

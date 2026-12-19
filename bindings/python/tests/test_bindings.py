@@ -48,6 +48,7 @@ METRIC_DIFF = FIXTURES / "metric_diff"
 DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
+PARITY_KNOWN = PARITY / "known_differences.yaml"
 PARITY_WORKLOAD = PARITY / "workload.json"
 PARITY_STATS = PARITY / "stats.json"
 PARITY_TABLES = PARITY / "tables.json"
@@ -431,6 +432,24 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "SELECT order_id, amount, note FROM orders",
             "--columns",
             "order_id,amount",
+        ],
+    ),
+    (
+        "semantic-parity-known-differences",
+        lambda: kumosql.semantic_parity(
+            "SELECT id, amount, status FROM proj.raw.orders",
+            "SELECT id, amount FROM proj.raw.orders",
+            schema=PARITY_SCHEMA,
+            known_differences=PARITY_KNOWN,
+        ),
+        [
+            "semantic-parity",
+            "SELECT id, amount, status FROM proj.raw.orders",
+            "SELECT id, amount FROM proj.raw.orders",
+            "--schema",
+            PARITY_SCHEMA,
+            "--known-differences",
+            PARITY_KNOWN,
         ],
     ),
     (

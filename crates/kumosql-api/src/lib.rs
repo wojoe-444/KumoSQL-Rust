@@ -1548,6 +1548,13 @@ pub enum Request {
         /// `--as-of`: read every base table `FOR SYSTEM_TIME AS OF` one timestamp (`auto`, `@as_of` or a
         /// timestamp).
         as_of: Option<String>,
+        /// `--known-differences`: a YAML or JSON file of accepted differences. Rows its entries
+        /// account for count as explained; an entry with an expected size gets a check column.
+        known_differences: Option<PathBuf>,
+        /// `--old-model` and `--new-model`: the names the entries' `models` are matched against
+        /// (default: the table names of `left` and `right`).
+        old_model: Option<String>,
+        new_model: Option<String>,
         schema: Option<PathBuf>,
     },
     FingerprintSql {
@@ -2285,22 +2292,34 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             float_relative,
             tolerance,
             as_of,
+            known_differences,
+            old_model,
+            new_model,
             ..
         } => Output::document(
-            parity_analysis::reconcile_sql_with_schema(
-                left,
-                right,
-                keys,
-                ignore,
-                *include_samples,
-                *sample_limit,
-                *standalone,
-                *float_tolerance,
-                *float_relative,
-                tolerance.as_deref(),
-                as_of.as_deref(),
-                schema,
-            ),
+            known_differences
+                .as_deref()
+                .map(|path| {
+                    semantic_parity::load_known(path, old_model.as_deref(), new_model.as_deref())
+                })
+                .transpose()
+                .and_then(|known| {
+                    parity_analysis::reconcile_sql_with_schema(
+                        left,
+                        right,
+                        keys,
+                        ignore,
+                        *include_samples,
+                        *sample_limit,
+                        *standalone,
+                        *float_tolerance,
+                        *float_relative,
+                        tolerance.as_deref(),
+                        as_of.as_deref(),
+                        known,
+                        schema,
+                    )
+                }),
             pretty,
         ),
         Request::FingerprintSql {

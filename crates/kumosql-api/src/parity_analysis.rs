@@ -1002,6 +1002,10 @@ pub struct ReconcileSqlOutput {
     pub differs: Vec<String>,
     pub comparisons: Vec<Value>,
     pub float_tolerance: (f64, f64),
+    /// What a `--known-differences` file did to the query: the entries written into it, the ones
+    /// that can match nothing here, and where each expected-size check is in the SQL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_differences: Option<kumosql_analysis::known_differences::KnownDifferenceReport>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1017,6 +1021,7 @@ pub fn reconcile_sql(
     float_relative: f64,
     tolerance: Option<&str>,
     as_of: Option<&str>,
+    known: Option<kumosql_analysis::known_differences::KnownSet>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     reconcile_sql_with_schema(
@@ -1031,6 +1036,7 @@ pub fn reconcile_sql(
         FloatArg::from_f64(float_relative)?,
         tolerance,
         as_of,
+        known,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1048,6 +1054,7 @@ pub(crate) fn reconcile_sql_with_schema(
     float_relative: FloatArg,
     tolerance: Option<&str>,
     as_of: Option<&str>,
+    known: Option<kumosql_analysis::known_differences::KnownSet>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     let schema = schema.ok_or_else(|| {
@@ -1071,6 +1078,7 @@ pub(crate) fn reconcile_sql_with_schema(
             .map(kumosql_prover::SnapshotPin::parse)
             .transpose()
             .map_err(|e| bad_args(e.to_string()))?,
+        known,
         ..ReconcileOptions::default()
     };
     let mut executor = SchemaExecutor::new(schema);
@@ -1098,6 +1106,7 @@ pub(crate) fn reconcile_sql_with_schema(
             differs: plan.differs,
             comparisons: plan.comparisons,
             float_tolerance: plan.float_tolerance,
+            known_differences: plan.known_report,
         },
     ))
 }
