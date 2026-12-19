@@ -20,6 +20,12 @@ KumoSQL is a library-first Rust workspace. Expose reusable operations through Ru
 - Keep external connections deliberate. Callers may configure and explicitly use their own BigQuery project or select a Git remote. Document where data goes and keep the default `kumosql` feature set free of the built-in HTTPS transport.
 - Keep credentials and sensitive SQL or data out of diagnostics. Preserve existing read-only, billing, and file-write safeguards around the operations they protect.
 
+## Keeping worktrees small
+
+The root `Cargo.toml` sets `[profile.dev] debug = 0` (matching CI). In short-lived agent worktrees,
+prefer `CARGO_INCREMENTAL=0` and run targeted crate commands (for example `cargo test -p <crate>`)
+instead of `--workspace --all-features`; let CI run the full workspace matrix.
+
 ## Before pushing
 
 Check both workspaces with `cargo metadata --locked --format-version 1` and
