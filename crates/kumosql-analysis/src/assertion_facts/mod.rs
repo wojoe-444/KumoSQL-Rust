@@ -24,6 +24,7 @@
 //! | `SELECT k FROM c EXCEPT DISTINCT SELECT k FROM p` | child tuples with no null-safe equal | inclusion ([`Matching::NullSafe`]) |
 //! | `.. EXCEPT ALL ..` | tuples the child has more often than the parent | bag inclusion, [`Matching::NullSafe`] |
 //! | `FROM child WHERE NOT EXISTS (.. WHERE p.k IS NOT DISTINCT FROM c.k)` | child rows with no null-safe equal | inclusion ([`Matching::NullSafe`]), no `NOT NULL` |
+//! | `s [INNER] JOIN r ON s.k = r.k WHERE (s.c IS DISTINCT FROM r.c [OR ...])` | matched rows where any paired column disagrees null-safely (plus guarded `!=`/`<>` and scope filters) | column agreement |
 //! | any of the above under `SELECT k, COUNT(*) .. GROUP BY k [HAVING COUNT(*) > 0]` or `SELECT COUNT(*) .. HAVING COUNT(*) > 0` | a row exactly when the plain query lists one | the plain query's facts |
 //!
 //! Three details carry the soundness of that table:
@@ -108,6 +109,8 @@ pub enum Shape {
     ExceptDistinct,
     /// `.. EXCEPT ALL ..`.
     ExceptAll,
+    /// `src [INNER] JOIN ref ON s.k = r.k WHERE (s.c IS DISTINCT FROM r.c [OR ...])`.
+    ColumnAgreement,
 }
 
 impl Shape {
@@ -124,6 +127,7 @@ impl Shape {
             Shape::NotExists => "not-exists",
             Shape::ExceptDistinct => "except-distinct",
             Shape::ExceptAll => "except-all",
+            Shape::ColumnAgreement => "column-agreement",
         }
     }
 }

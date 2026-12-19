@@ -377,6 +377,11 @@ impl Carry<'_> {
             {
                 self.disjoint(id, f, out)
             }
+            Fact::ColumnAgreement(_) => Err(Miss {
+                reason: DropReason::NotCarriedByStep,
+                detail: "column agreement is not propagated across single-relation steps"
+                    .to_owned(),
+            }),
             Fact::Custom(_) => Err(Miss {
                 reason: DropReason::UnknownFactKind,
                 detail: "custom facts have no propagation semantics".to_owned(),

@@ -19,6 +19,7 @@
 pub mod attribution;
 pub mod authorization;
 pub mod bridge;
+pub mod join_shortcut;
 pub mod manifest;
 pub mod withdrawal;
 
@@ -29,6 +30,9 @@ pub use authorization::{
 pub use bridge::{
     AppliedFact, ApplyReport, CarriedFact, CarryReason, ContractNotes, ConvertedFact, ExcludedFact,
     ProverBridge, ProverFact, Support, UnresolvedFact,
+};
+pub use join_shortcut::{
+    prove_equivalent_with_bridge, AppliedShortcut, ShortcutProofResult, SkippedShortcut,
 };
 pub use manifest::{
     Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,

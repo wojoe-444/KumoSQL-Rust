@@ -15,6 +15,7 @@
 //! | [`InclusionFact`] | every in-scope child key tuple occurs among the in-scope parent key tuples |
 //! | [`FunctionalDependencyFact`] | in-scope rows that agree on the determinant agree on the dependent columns |
 //! | [`DisjointKeysFact`] | no in-scope left key tuple agrees with an in-scope right key tuple under the fact's [`Matching`] |
+//! | [`ColumnAgreementFact`] | for every pair of in-scope source and reference rows whose join keys match under `key_matching`, every paired value column agrees null-safely |
 //!
 //! Duplicate rows are legal everywhere unless a [`UniqueFact`] forbids them: a functional
 //! dependency can hold on a bag with identical duplicate rows, and a set inclusion says nothing
@@ -251,6 +252,31 @@ pub struct DisjointKeysFact {
     pub matching: Matching,
 }
 
+/// Every pair of in-scope `source` and `reference` rows whose join keys match under `key_matching`
+/// agrees null-safely (`IS NOT DISTINCT FROM`) on every paired value column.
+///
+/// Key matching follows `key_matching`: under [`Matching::Sql`] a key tuple containing any `NULL`
+/// matches nothing (matching SQL `=` join semantics); under [`Matching::NullSafe`] `NULL` matches
+/// `NULL` (`IS NOT DISTINCT FROM`). Value-column agreement is always null-safe: `NULL` agrees with
+/// `NULL` and differs from every non-`NULL` value.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnAgreementFact {
+    /// The source (left / referencing) rows.
+    pub source: Scope,
+    /// The source join key columns, matched positionally with `reference_keys`.
+    pub source_keys: Vec<Column>,
+    /// The source value columns, matched positionally with `reference_columns`.
+    pub source_columns: Vec<Column>,
+    /// The reference (right / lookup) rows.
+    pub reference: Scope,
+    /// The reference join key columns, matched positionally with `source_keys`.
+    pub reference_keys: Vec<Column>,
+    /// The reference value columns, matched positionally with `source_columns`.
+    pub reference_columns: Vec<Column>,
+    /// How join key tuples with `NULL` compare.
+    pub key_matching: Matching,
+}
+
 /// An extension fact whose meaning is owned by the crate that defines `kind`.
 ///
 /// The facts crate stores, identifies, serializes and explains custom facts but gives them no
@@ -288,6 +314,8 @@ pub enum Fact {
     FunctionalDependency(FunctionalDependencyFact),
     /// See [`DisjointKeysFact`].
     DisjointKeys(DisjointKeysFact),
+    /// See [`ColumnAgreementFact`].
+    ColumnAgreement(ColumnAgreementFact),
     /// See [`CustomFact`].
     Custom(CustomFact),
 }
@@ -337,6 +365,24 @@ pub enum FactError {
         left: usize,
         /// Number of right columns.
         right: usize,
+    },
+    /// Source and reference key column lists of a column-agreement fact differ in length.
+    #[error(
+        "column agreement has {source_count} source keys but {reference_count} reference keys"
+    )]
+    ColumnAgreementKeyArityMismatch {
+        /// Number of source key columns.
+        source_count: usize,
+        /// Number of reference key columns.
+        reference_count: usize,
+    },
+    /// Source and reference value column lists of a column-agreement fact differ in length.
+    #[error("column agreement has {source_count} source columns but {reference_count} reference columns")]
+    ColumnAgreementColumnArityMismatch {
+        /// Number of source value columns.
+        source_count: usize,
+        /// Number of reference value columns.
+        reference_count: usize,
     },
 }
 
@@ -465,6 +511,33 @@ impl Fact {
                 }
                 Ok(())
             }
+            Fact::ColumnAgreement(f) => {
+                f.source.validate()?;
+                f.reference.validate()?;
+                validate_columns(&f.source_keys, "source key columns", false)?;
+                validate_columns(&f.reference_keys, "reference key columns", false)?;
+                if f.source_keys.len() != f.reference_keys.len() {
+                    return Err(FactError::ColumnAgreementKeyArityMismatch {
+                        source_count: f.source_keys.len(),
+                        reference_count: f.reference_keys.len(),
+                    });
+                }
+                if f.source_columns.is_empty() || f.reference_columns.is_empty() {
+                    return Err(FactError::EmptyColumns {
+                        what: "column agreement columns",
+                    });
+                }
+                if f.source_columns.len() != f.reference_columns.len() {
+                    return Err(FactError::ColumnAgreementColumnArityMismatch {
+                        source_count: f.source_columns.len(),
+                        reference_count: f.reference_columns.len(),
+                    });
+                }
+                for c in f.source_columns.iter().chain(&f.reference_columns) {
+                    check_name(c.as_str(), "column")?;
+                }
+                Ok(())
+            }
             Fact::FunctionalDependency(f) => {
                 f.scope.validate()?;
                 validate_columns(&f.determinant, "determinant", true)?;
@@ -530,6 +603,35 @@ impl Fact {
                 })
             }
             Fact::DisjointKeys(f) => Fact::DisjointKeys(normalized_disjoint(f)),
+            Fact::ColumnAgreement(f) => {
+                let mut key_pairs: Vec<(Column, Column)> = f
+                    .source_keys
+                    .iter()
+                    .cloned()
+                    .zip(f.reference_keys.iter().cloned())
+                    .collect();
+                key_pairs.sort();
+                key_pairs.dedup();
+                let (source_keys, reference_keys) = key_pairs.into_iter().unzip();
+                let mut col_pairs: Vec<(Column, Column)> = f
+                    .source_columns
+                    .iter()
+                    .cloned()
+                    .zip(f.reference_columns.iter().cloned())
+                    .collect();
+                col_pairs.sort();
+                col_pairs.dedup();
+                let (source_columns, reference_columns) = col_pairs.into_iter().unzip();
+                Fact::ColumnAgreement(ColumnAgreementFact {
+                    source: f.source.normalized(),
+                    source_keys,
+                    source_columns,
+                    reference: f.reference.normalized(),
+                    reference_keys,
+                    reference_columns,
+                    key_matching: f.key_matching,
+                })
+            }
             Fact::FunctionalDependency(f) => {
                 let determinant = sorted_unique(&f.determinant);
                 let dependent: Vec<Column> = sorted_unique(&f.dependent)
@@ -598,6 +700,16 @@ impl Fact {
                 quoted_list(&f.right_columns),
                 f.matching.name()
             ),
+            Fact::ColumnAgreement(f) => format!(
+                "column_agreement({},{},{},{},{},{},{})",
+                f.source.canonical(),
+                quoted_list(&f.source_keys),
+                quoted_list(&f.source_columns),
+                f.reference.canonical(),
+                quoted_list(&f.reference_keys),
+                quoted_list(&f.reference_columns),
+                f.key_matching.name()
+            ),
             Fact::FunctionalDependency(f) => format!(
                 "functional_dependency({},{},{},{})",
                 f.scope.canonical(),
@@ -637,12 +749,13 @@ impl Fact {
             Fact::Inclusion(_) => "inclusion",
             Fact::FunctionalDependency(_) => "functional_dependency",
             Fact::DisjointKeys(_) => "disjoint_keys",
+            Fact::ColumnAgreement(_) => "column_agreement",
             Fact::Custom(f) => &f.kind,
         }
     }
 
     /// Every scope the fact mentions (child before parent for inclusions, left before right for
-    /// disjoint keys).
+    /// disjoint keys, source before reference for column agreements).
     pub fn scopes(&self) -> Vec<&Scope> {
         match self {
             Fact::RowPredicate(f) => vec![&f.scope],
@@ -651,6 +764,7 @@ impl Fact {
             Fact::Inclusion(f) => vec![&f.child, &f.parent],
             Fact::FunctionalDependency(f) => vec![&f.scope],
             Fact::DisjointKeys(f) => vec![&f.left, &f.right],
+            Fact::ColumnAgreement(f) => vec![&f.source, &f.reference],
             Fact::Custom(f) => f.scopes.iter().collect(),
         }
     }
@@ -774,6 +888,17 @@ impl fmt::Display for Fact {
                 write!(f, ") and {} (", x.right)?;
                 write_columns(f, &x.right_columns)?;
                 write!(f, ") [{} matching]", x.matching.name())
+            }
+            Fact::ColumnAgreement(x) => {
+                write!(f, "column agreement {} (", x.source)?;
+                write_columns(f, &x.source_columns)?;
+                write!(f, ") with {} (", x.reference)?;
+                write_columns(f, &x.reference_columns)?;
+                f.write_str(") on (")?;
+                write_columns(f, &x.source_keys)?;
+                f.write_str(") = (")?;
+                write_columns(f, &x.reference_keys)?;
+                write!(f, ") [{} key matching]", x.key_matching.name())
             }
             Fact::Custom(x) => {
                 write!(f, "custom {}", x.kind)?;

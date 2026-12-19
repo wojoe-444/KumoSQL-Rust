@@ -12,6 +12,7 @@
 //! | row predicate | likewise, for rows whose predicate is not `TRUE` (or is `FALSE`, when `UNKNOWN` is permitted) |
 //! | inclusion | child key tuples without an in-scope parent tuple; bag containment also reports excess multiplicity |
 //! | functional dependency | determinant groups whose dependents are not null-safe constant |
+//! | column agreement | key groups where matched source and reference rows disagree null-safely on any paired column |
 //!
 //! ```
 //! use kumosql_checks::{violation_sql, CheckOptions};
