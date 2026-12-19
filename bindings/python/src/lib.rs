@@ -133,6 +133,34 @@ fn transforms(
     )
 }
 
+/// `kumosql untangle`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn untangle(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    compare: Option<PathBuf>,
+    usage: Option<PathBuf>,
+    generated_tags: Option<Vec<String>>,
+    generated_paths: Option<Vec<String>>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Untangle {
+            project_dir,
+            compare_dir: compare,
+            usage,
+            generated_tags: generated_tags.unwrap_or_default(),
+            generated_paths: generated_paths.unwrap_or_default(),
+            schema,
+        },
+        schema_text,
+    )
+}
+
 /// `kumosql serve`: `(exit_status, json_text)`.
 #[pyfunction]
 #[pyo3(signature = (run_file, target, project=None, equivalence=false, synthetic=false, schema=None, schema_text=None, target_sql=None))]
@@ -447,6 +475,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(transforms, m)?)?;
+    m.add_function(wrap_pyfunction!(untangle, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(containment, m)?)?;
     m.add_function(wrap_pyfunction!(to_sqlx, m)?)?;

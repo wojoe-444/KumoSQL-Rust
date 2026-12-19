@@ -55,6 +55,7 @@ __all__ = [
     "to_sqlx",
     "serve_text",
     "transforms",
+    "untangle",
 ]
 
 __version__: str = _native.VERSION
@@ -531,6 +532,37 @@ def change_report(
 ) -> dict[str, Any]:
     """Compare two local Dataform folders, optionally using the same schema for both."""
     return _document(_native.change_report(base, head, *_schema_args(schema, schema_text)))
+
+
+def untangle(
+    project_dir: StrPath,
+    *,
+    compare: StrPath | None = None,
+    usage: StrPath | None = None,
+    generated_tags: Sequence[str] = (),
+    generated_paths: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
+    (``kumosql untangle``).
+
+    Returns a ``kumosql/untangle/v1`` document.
+    """
+    if isinstance(generated_tags, str):
+        raise TypeError("generated_tags must be a sequence of strings, not a single string")
+    if isinstance(generated_paths, str):
+        raise TypeError("generated_paths must be a sequence of strings, not a single string")
+    return _document(
+        _native.untangle(
+            project_dir,
+            compare,
+            usage,
+            list(generated_tags) if generated_tags else None,
+            list(generated_paths) if generated_paths else None,
+            *_schema_args(schema, schema_text),
+        )
+    )
 
 
 def mcp_tools() -> dict[str, Any]:
