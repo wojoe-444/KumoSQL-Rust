@@ -10,8 +10,9 @@ use std::collections::BTreeSet;
 
 use kumosql_facts::{CmpOp, Term};
 use kumosql_facts::{
-    Column, Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, Matching,
-    NotNullFact, Predicate, Relation, RowPredicateFact, Scope, UniqueFact, UnknownHandling, Value,
+    Column, ColumnAgreementFact, Fact, FunctionalDependencyFact, InclusionFact,
+    InclusionMultiplicity, Matching, NotNullFact, Predicate, Relation, RowPredicateFact, Scope,
+    UniqueFact, UnknownHandling, Value,
 };
 
 use crate::error::{CheckError, Unsupported};
@@ -97,6 +98,14 @@ fn column_names(fact: &Fact) -> BTreeSet<String> {
                 .chain(&f.right_columns)
                 .map(|c| c.as_str().to_owned()),
         ),
+        Fact::ColumnAgreement(f) => out.extend(
+            f.source_keys
+                .iter()
+                .chain(&f.source_columns)
+                .chain(&f.reference_keys)
+                .chain(&f.reference_columns)
+                .map(|c| c.as_str().to_owned()),
+        ),
         _ => {}
     }
     out
@@ -136,6 +145,7 @@ impl<'a> Gen<'a> {
                 f.matching,
                 &taken,
             )?,
+            Fact::ColumnAgreement(f) => self.column_agreement(f, &taken)?,
             Fact::Custom(f) => {
                 return Err(Unsupported::CustomFact {
                     kind: f.kind.clone(),
@@ -638,6 +648,54 @@ impl<'a> Gen<'a> {
             on.join(&format!("\n{INDENT}{INDENT}AND ")),
         );
         Ok((sql, names))
+    }
+
+    fn column_agreement(
+        &self,
+        f: &ColumnAgreementFact,
+        taken: &BTreeSet<String>,
+    ) -> Result<(String, Vec<String>), CheckError> {
+        let s = fresh("_s", taken);
+        let r = fresh("_r", taken);
+        let keys = distinct_columns(&f.source_keys);
+        let count = fresh("violating_rows", &key_names(&keys));
+        let on: Vec<String> = f
+            .source_keys
+            .iter()
+            .zip(&f.reference_keys)
+            .map(|(sk, rk)| {
+                self.match_condition(f.key_matching, &self.column(&s, sk), &self.column(&r, rk))
+            })
+            .collect();
+        let from = format!(
+            "{} AS {s}\nINNER JOIN {} AS {r}\n{INDENT}ON {}",
+            self.table(&f.source.relation)?,
+            self.table(&f.reference.relation)?,
+            on.join(&format!("\n{INDENT}{INDENT}AND "))
+        );
+        let mut conds = self.scope_conditions(&f.source, &s);
+        conds.extend(self.scope_conditions(&f.reference, &r));
+        let diffs: Vec<String> = f
+            .source_columns
+            .iter()
+            .zip(&f.reference_columns)
+            .map(|(sc, rc)| {
+                format!(
+                    "{} IS DISTINCT FROM {}",
+                    self.column(&s, sc),
+                    self.column(&r, rc)
+                )
+            })
+            .collect();
+        let diff = if diffs.len() == 1 {
+            diffs[0].clone()
+        } else {
+            format!("({})", diffs.join(" OR "))
+        };
+        conds.push(diff);
+        let (select, names) = self.keyed_select(&s, &keys, &count);
+        let group: Vec<String> = keys.iter().map(|c| self.column(&s, c)).collect();
+        Ok((Self::assemble(&select, &from, &conds, &group, None), names))
     }
 }
 

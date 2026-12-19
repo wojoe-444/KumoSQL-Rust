@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::fact::{
-    DisjointKeysFact, Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity,
-    Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact, UnknownHandling,
+    ColumnAgreementFact, DisjointKeysFact, Fact, FunctionalDependencyFact, InclusionFact,
+    InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact,
+    UnknownHandling,
 };
 use crate::ident::{Column, FactId, Relation};
 use crate::value::{EvalError, Row, Truth, Value};
@@ -66,6 +67,8 @@ pub enum ViolationReason {
     ExcessMultiplicity,
     /// A key tuple occurs on both sides of a disjoint-keys fact.
     SharedKey,
+    /// A source row and matching reference row disagree on a paired value column.
+    ColumnDisagreement,
 }
 
 /// Rows of one relation that break a fact. Carries indexes, never values.
@@ -96,6 +99,7 @@ impl Fact {
             Fact::Inclusion(f) => check_inclusion(&id, f, instance),
             Fact::FunctionalDependency(f) => check_fd(&id, f, instance),
             Fact::DisjointKeys(f) => check_disjoint(&id, f, instance),
+            Fact::ColumnAgreement(f) => check_column_agreement(&id, f, instance),
             Fact::Custom(f) => Err(EvalError::UnsupportedKind(f.kind.clone())),
         }
     }
@@ -358,6 +362,51 @@ fn check_inclusion(
         if !rows.is_empty() {
             rows.sort_unstable();
             out.push(violation(id, &f.child.relation, rows, reason));
+        }
+    }
+    Ok(out)
+}
+
+fn check_column_agreement(
+    id: &FactId,
+    f: &ColumnAgreementFact,
+    instance: &Instance,
+) -> Result<Vec<Violation>, EvalError> {
+    let mut ref_groups: BTreeMap<Vec<Value>, Vec<(usize, Vec<Value>)>> = BTreeMap::new();
+    for (i, r) in in_scope(instance, &f.reference)? {
+        let key = project(r, &f.reference_keys)?;
+        let vals = project(r, &f.reference_columns)?;
+        if participates(&key, f.key_matching) {
+            ref_groups.entry(key).or_default().push((i, vals));
+        }
+    }
+    let mut bad_source = std::collections::BTreeSet::new();
+    let mut bad_reference = std::collections::BTreeSet::new();
+    for (i, r) in in_scope(instance, &f.source)? {
+        let key = project(r, &f.source_keys)?;
+        let vals = project(r, &f.source_columns)?;
+        if !participates(&key, f.key_matching) {
+            continue;
+        }
+        if let Some(matches) = ref_groups.get(&key) {
+            for (ri, rvals) in matches {
+                // Value-column agreement is always null-safe: structural equality of `Value`.
+                if vals != *rvals {
+                    bad_source.insert(i);
+                    bad_reference.insert(*ri);
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for (rows, scope) in [(bad_source, &f.source), (bad_reference, &f.reference)] {
+        if !rows.is_empty() {
+            out.push(violation(
+                id,
+                &scope.relation,
+                rows.into_iter().collect(),
+                ViolationReason::ColumnDisagreement,
+            ));
         }
     }
     Ok(out)
