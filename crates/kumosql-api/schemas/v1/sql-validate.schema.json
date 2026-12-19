@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/sql-validate.schema.json",
+  "title": "kumosql sql-validate",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "valid", "max_chars", "reasons"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/sql-validate/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "valid": {"type": "boolean"},
+    "max_chars": {"type": "integer", "minimum": 1},
+    "reasons": {"type": "array", "items": {"type": "string"}}
+  }
+}

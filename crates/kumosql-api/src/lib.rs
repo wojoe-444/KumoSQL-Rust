@@ -73,6 +73,8 @@ mod local;
 pub use local::*;
 mod semantic_parity;
 pub use semantic_parity::{extract_workbook_columns, semantic_parity, MAX_STAR_BYTES};
+mod parity_core;
+pub use parity_core::*;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -115,12 +117,28 @@ pub enum Command {
     BusinessChecks,
     CubePlan,
     SemanticParity,
+    SqlComplexity,
+    SqlValidate,
+    SqlScript,
+    TranslateDuckdb,
+    Eval,
+    FactsPropagate,
+    ContractsAdmit,
+    SimplifyFd,
+    Ties,
+    PipelineGraph,
+    Impact,
+    SchemaChange,
+    ProjectChecks,
+    ColumnDocs,
+    Coverage,
+    WarehouseLineage,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 25] = [
+    pub const ALL: [Command; 41] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -145,6 +163,22 @@ impl Command {
         Command::BusinessChecks,
         Command::CubePlan,
         Command::SemanticParity,
+        Command::SqlComplexity,
+        Command::SqlValidate,
+        Command::SqlScript,
+        Command::TranslateDuckdb,
+        Command::Eval,
+        Command::FactsPropagate,
+        Command::ContractsAdmit,
+        Command::SimplifyFd,
+        Command::Ties,
+        Command::PipelineGraph,
+        Command::Impact,
+        Command::SchemaChange,
+        Command::ProjectChecks,
+        Command::ColumnDocs,
+        Command::Coverage,
+        Command::WarehouseLineage,
         Command::Error,
     ];
 
@@ -175,6 +209,22 @@ impl Command {
             Command::BusinessChecks => "business-checks",
             Command::CubePlan => "cube-plan",
             Command::SemanticParity => "semantic-parity",
+            Command::SqlComplexity => "sql-complexity",
+            Command::SqlValidate => "sql-validate",
+            Command::SqlScript => "sql-script",
+            Command::TranslateDuckdb => "translate-duckdb",
+            Command::Eval => "eval",
+            Command::FactsPropagate => "facts-propagate",
+            Command::ContractsAdmit => "contracts-admit",
+            Command::SimplifyFd => "simplify-fd",
+            Command::Ties => "ties",
+            Command::PipelineGraph => "pipeline-graph",
+            Command::Impact => "impact",
+            Command::SchemaChange => "schema-change",
+            Command::ProjectChecks => "project-checks",
+            Command::ColumnDocs => "column-docs",
+            Command::Coverage => "coverage",
+            Command::WarehouseLineage => "warehouse-lineage",
             Command::Error => "error",
         }
     }
@@ -211,6 +261,22 @@ impl Command {
             Command::BusinessChecks => "kumosql/business-checks/v1",
             Command::CubePlan => "kumosql/cube-plan/v1",
             Command::SemanticParity => "kumosql/semantic-parity/v1",
+            Command::SqlComplexity => "kumosql/sql-complexity/v1",
+            Command::SqlValidate => "kumosql/sql-validate/v1",
+            Command::SqlScript => "kumosql/sql-script/v1",
+            Command::TranslateDuckdb => "kumosql/translate-duckdb/v1",
+            Command::Eval => "kumosql/eval/v1",
+            Command::FactsPropagate => "kumosql/facts-propagate/v1",
+            Command::ContractsAdmit => "kumosql/contracts-admit/v1",
+            Command::SimplifyFd => "kumosql/simplify-fd/v1",
+            Command::Ties => "kumosql/ties/v1",
+            Command::PipelineGraph => "kumosql/pipeline-graph/v1",
+            Command::Impact => "kumosql/impact/v1",
+            Command::SchemaChange => "kumosql/schema-change/v1",
+            Command::ProjectChecks => "kumosql/project-checks/v1",
+            Command::ColumnDocs => "kumosql/column-docs/v1",
+            Command::Coverage => "kumosql/coverage/v1",
+            Command::WarehouseLineage => "kumosql/warehouse-lineage/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -244,6 +310,24 @@ impl Command {
             Command::BusinessChecks => include_str!("../schemas/v1/business-checks.schema.json"),
             Command::CubePlan => include_str!("../schemas/v1/cube-plan.schema.json"),
             Command::SemanticParity => include_str!("../schemas/v1/semantic-parity.schema.json"),
+            Command::SqlComplexity => include_str!("../schemas/v1/sql-complexity.schema.json"),
+            Command::SqlValidate => include_str!("../schemas/v1/sql-validate.schema.json"),
+            Command::SqlScript => include_str!("../schemas/v1/sql-script.schema.json"),
+            Command::TranslateDuckdb => include_str!("../schemas/v1/translate-duckdb.schema.json"),
+            Command::Eval => include_str!("../schemas/v1/eval.schema.json"),
+            Command::FactsPropagate => include_str!("../schemas/v1/facts-propagate.schema.json"),
+            Command::ContractsAdmit => include_str!("../schemas/v1/contracts-admit.schema.json"),
+            Command::SimplifyFd => include_str!("../schemas/v1/simplify-fd.schema.json"),
+            Command::Ties => include_str!("../schemas/v1/ties.schema.json"),
+            Command::PipelineGraph => include_str!("../schemas/v1/pipeline-graph.schema.json"),
+            Command::Impact => include_str!("../schemas/v1/impact.schema.json"),
+            Command::SchemaChange => include_str!("../schemas/v1/schema-change.schema.json"),
+            Command::ProjectChecks => include_str!("../schemas/v1/project-checks.schema.json"),
+            Command::ColumnDocs => include_str!("../schemas/v1/column-docs.schema.json"),
+            Command::Coverage => include_str!("../schemas/v1/coverage.schema.json"),
+            Command::WarehouseLineage => {
+                include_str!("../schemas/v1/warehouse-lineage.schema.json")
+            }
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -1108,6 +1192,8 @@ pub enum Request {
         schema: Option<PathBuf>,
         same_tie_breaking: bool,
     },
+    /// Offline parity batch A requests.
+    ParityCore(ParityCoreRequest),
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1205,6 +1291,19 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Checks { schema, .. }
         | Request::ChangeReport { schema, .. }
         | Request::McpCall { schema, .. } => schema.as_deref(),
+        Request::ParityCore(inner) => {
+            let (schema, accepts) = inner.schema_path();
+            if !accepts && text.is_some() {
+                return Output::error(
+                    &CliError::new(
+                        ErrorKind::BadArguments,
+                        "this command takes no input schema",
+                    ),
+                    pretty,
+                );
+            }
+            schema
+        }
         Request::Schema { .. } if text.is_some() => {
             return Output::error(
                 &CliError::new(
@@ -1458,6 +1557,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::ParityCore(inner) => inner.run(schema, pretty),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/project-checks.schema.json",
+  "title": "kumosql project-checks",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "findings", "summary", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/project-checks/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["check", "table", "line", "related"],
+        "additionalProperties": false,
+        "properties": {
+          "check": {"type": "string"},
+          "table": {"type": "string"},
+          "line": {"type": "string"},
+          "related": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "summary": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["check", "count", "what", "examples", "fix"],
+        "additionalProperties": false,
+        "properties": {
+          "check": {"type": "string"},
+          "count": {"type": "integer", "minimum": 0},
+          "what": {"type": "string"},
+          "examples": {"type": "array", "items": {"type": "string"}},
+          "fix": {"type": "string"}
+        }
+      }
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  }
+}

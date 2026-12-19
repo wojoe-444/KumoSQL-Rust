@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/sql-script.schema.json",
+  "title": "kumosql sql-script",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "leaf_statements",
+    "counts",
+    "by_kind",
+    "unknown_count",
+    "writes_count",
+    "temp_tables_count",
+    "untraced_temp_tables_count",
+    "variable_dependencies_count",
+    "statements"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/sql-script/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "leaf_statements": {"type": "integer", "minimum": 0},
+    "counts": {
+      "type": "object",
+      "required": ["kept", "ignored", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "kept": {"type": "integer", "minimum": 0},
+        "ignored": {"type": "integer", "minimum": 0},
+        "unknown": {"type": "integer", "minimum": 0}
+      }
+    },
+    "by_kind": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {"type": "integer", "minimum": 0}
+      }
+    },
+    "unknown_count": {"type": "integer", "minimum": 0},
+    "writes_count": {"type": "integer", "minimum": 0},
+    "temp_tables_count": {"type": "integer", "minimum": 0},
+    "untraced_temp_tables_count": {"type": "integer", "minimum": 0},
+    "variable_dependencies_count": {"type": "integer", "minimum": 0},
+    "statements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "index",
+          "line",
+          "kind",
+          "disposition",
+          "reason",
+          "conditional",
+          "nested",
+          "traced",
+          "definition",
+          "complete",
+          "degraded",
+          "error"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "index": {"type": "integer", "minimum": 0},
+          "line": {"type": "integer", "minimum": 1},
+          "kind": {"type": "string"},
+          "disposition": {"enum": ["kept", "ignored", "unknown"]},
+          "reason": {"type": "string"},
+          "conditional": {"type": "boolean"},
+          "nested": {"type": "string"},
+          "traced": {"type": "boolean"},
+          "definition": {"type": "boolean"},
+          "complete": {"type": "boolean"},
+          "degraded": {"type": "boolean"},
+          "error": {"type": "string"}
+        }
+      }
+    }
+  }
+}

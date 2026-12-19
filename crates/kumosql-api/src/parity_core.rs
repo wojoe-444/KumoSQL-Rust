@@ -1,0 +1,2319 @@
+//! Offline API parity batch A: SQL utilities, in-memory evaluation, fact propagation,
+//! contract admission, FD simplification, tie determinism, pipeline diagnostics, and
+//! warehouse column lineage.
+//!
+//! Nothing here connects to a warehouse, spawns a subprocess, writes a file, or leaks
+//! raw SQL literals, identifiers, table values, or full machine paths in error messages.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+
+use kumosql_contracts::{CarryReason, ContractSet, ProverBridge, Support};
+use kumosql_duckdb::{translate_sql, SqlxBindings};
+use kumosql_eval::datetime::{parse_date, parse_datetime, parse_time, parse_timestamp, zone};
+use kumosql_eval::numeric::{BigNumeric, Numeric};
+use kumosql_eval::{evaluate, Database, EvalFailure, EvalOptions, EvalType, Table, Value};
+use kumosql_facts::propagation::{Propagator, SkippedStep, StepReport};
+use kumosql_facts::{AdmissionContext, FactGraph, PolicyKind, SelectionPolicy, Status, Timestamp};
+use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
+use kumosql_pipeline::coverage::{Coverage, Thresholds};
+use kumosql_pipeline::fact_propagation::propagate_pipeline;
+use kumosql_pipeline::graph::{build_query_graph, GraphEdge, GraphNode, GraphOptions};
+use kumosql_pipeline::impact::{assess_change, ChangeImpact, ChangeKind};
+use kumosql_pipeline::lineage_table::{
+    build_lineage_table, HistoryWindow, LineageTable, LineageTableInputs, LineageTableOptions,
+    RowView, TableFilter,
+};
+use kumosql_pipeline::project_checks::{
+    findings as project_findings, summarize_findings, CheckSummary, Finding,
+};
+use kumosql_pipeline::schema_change::{
+    assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
+};
+use kumosql_pipeline::{job_sql, ReportOptions, RootSet, SchemaFile, WarehouseSchema};
+use kumosql_prover::fd_rewrite::{
+    simplify_sql, AppliedRewrite, Declined, Representative, RewriteKind, SimplifyOptions,
+};
+use kumosql_prover::schema::{FunctionalDependency, ProverSchema, TableSchema};
+use kumosql_prover::tie_determinism::{check_tie_determinism_with, TieFacts, TieFinding};
+use kumosql_sql::formatting::ComplexityMetrics;
+use kumosql_sql::parser::parse_statements_strict;
+use kumosql_sql::scripts::{analyse_script, split_script, Disposition};
+use kumosql_sql::sqlx::RefTarget;
+use kumosql_sql::validation::{validate_readonly_query_with_max, MAX_READONLY_QUERY_CHARS};
+use kumosql_sql::{Query, SetExpr, Statement};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as JsonValue};
+
+use crate::{
+    display_name, load_project, load_schema, require_dir, require_file, CliError, Command,
+    Envelope, ErrorKind,
+};
+
+/// Maximum JSON input payload accepted by `eval`, `simplify-fd`, `ties`, `translate-duckdb`, and
+/// `coverage` thresholds (8 MiB).
+pub const MAX_PARITY_JSON_BYTES: usize = 8 * 1024 * 1024;
+
+// ================================================================================ shared enums
+
+/// Contract admission policy selector shared by `contracts-admit` and `facts-propagate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum AdmitPolicy {
+    Strict,
+    #[default]
+    Analysis,
+    Contractual,
+    Exploratory,
+}
+
+impl AdmitPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AdmitPolicy::Strict => "strict",
+            AdmitPolicy::Analysis => "analysis",
+            AdmitPolicy::Contractual => "contractual",
+            AdmitPolicy::Exploratory => "exploratory",
+        }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, CliError> {
+        match text.trim() {
+            "strict" => Ok(AdmitPolicy::Strict),
+            "analysis" => Ok(AdmitPolicy::Analysis),
+            "contractual" => Ok(AdmitPolicy::Contractual),
+            "exploratory" => Ok(AdmitPolicy::Exploratory),
+            _ => Err(CliError::new(
+                ErrorKind::BadArguments,
+                "expected policy to be strict, analysis, contractual, or exploratory",
+            )),
+        }
+    }
+
+    fn to_selection_policy(
+        self,
+        max_age_seconds: Option<i64>,
+    ) -> Result<SelectionPolicy, CliError> {
+        let mut policy = match self {
+            AdmitPolicy::Strict => SelectionPolicy::strict(),
+            AdmitPolicy::Analysis => SelectionPolicy::analysis(),
+            AdmitPolicy::Contractual => SelectionPolicy::contractual(),
+            AdmitPolicy::Exploratory => SelectionPolicy::exploratory(),
+        };
+        if let Some(seconds) = max_age_seconds {
+            if seconds < 0 {
+                return Err(CliError::new(
+                    ErrorKind::BadArguments,
+                    "max_age_seconds must be non-negative",
+                ));
+            }
+            policy = policy.with_max_observation_age(seconds);
+        }
+        Ok(policy)
+    }
+}
+
+/// Representative aggregate choice for `simplify-fd`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum RepresentativeKind {
+    #[default]
+    Auto,
+    Max,
+    AnyValue,
+}
+
+impl RepresentativeKind {
+    pub fn parse(text: &str) -> Result<Self, CliError> {
+        match text.trim() {
+            "auto" => Ok(RepresentativeKind::Auto),
+            "max" => Ok(RepresentativeKind::Max),
+            "any_value" | "any-value" => Ok(RepresentativeKind::AnyValue),
+            _ => Err(CliError::new(
+                ErrorKind::BadArguments,
+                "expected representative to be auto, max, or any_value",
+            )),
+        }
+    }
+
+    fn to_prover(self) -> Representative {
+        match self {
+            RepresentativeKind::Auto => Representative::Auto,
+            RepresentativeKind::Max => Representative::Max,
+            RepresentativeKind::AnyValue => Representative::AnyValue,
+        }
+    }
+}
+
+/// Impact change kind accepted by `impact`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum ImpactKind {
+    DropColumn,
+    RenameColumn,
+    ChangeExpression,
+    DropTable,
+}
+
+impl ImpactKind {
+    pub fn parse(text: &str) -> Result<Self, CliError> {
+        match text.trim() {
+            "drop_column" | "drop-column" => Ok(ImpactKind::DropColumn),
+            "rename_column" | "rename-column" => Ok(ImpactKind::RenameColumn),
+            "change_expression" | "change-expression" => Ok(ImpactKind::ChangeExpression),
+            "drop_table" | "drop-table" => Ok(ImpactKind::DropTable),
+            _ => Err(CliError::new(
+                ErrorKind::BadArguments,
+                "expected impact kind to be drop_column, rename_column, change_expression, or drop_table",
+            )),
+        }
+    }
+
+    fn to_pipeline(self) -> ChangeKind {
+        match self {
+            ImpactKind::DropColumn => ChangeKind::DropColumn,
+            ImpactKind::RenameColumn => ChangeKind::RenameColumn,
+            ImpactKind::ChangeExpression => ChangeKind::ChangeExpression,
+            ImpactKind::DropTable => ChangeKind::DropTable,
+        }
+    }
+}
+
+/// Row view mode for `warehouse-lineage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum WarehouseRowView {
+    #[default]
+    PerWriter,
+    Union,
+    Both,
+}
+
+impl WarehouseRowView {
+    pub fn parse(text: &str) -> Result<Self, CliError> {
+        match text.trim() {
+            "per_writer" | "per-writer" => Ok(WarehouseRowView::PerWriter),
+            "union" => Ok(WarehouseRowView::Union),
+            "both" => Ok(WarehouseRowView::Both),
+            _ => Err(CliError::new(
+                ErrorKind::BadArguments,
+                "expected rows to be per_writer, union, or both",
+            )),
+        }
+    }
+
+    fn to_pipeline(self) -> RowView {
+        match self {
+            WarehouseRowView::PerWriter => RowView::PerWriter,
+            WarehouseRowView::Union => RowView::Union,
+            WarehouseRowView::Both => RowView::Both,
+        }
+    }
+}
+
+/// Source for bounded JSON payloads (inline text or a local file path).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonInput {
+    File(PathBuf),
+    Text(String),
+}
+
+/// Read bounded UTF-8 JSON text from a reader without quoting input contents on error.
+pub fn read_bounded_json(reader: impl Read, role: &str) -> Result<String, CliError> {
+    let limit = MAX_PARITY_JSON_BYTES as u64;
+    let mut text = String::new();
+    reader
+        .take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| {
+            CliError::new(
+                ErrorKind::NotReadable,
+                format!("cannot read {role} as UTF-8"),
+            )
+        })?;
+    if text.len() as u64 > limit {
+        return Err(CliError::new(
+            ErrorKind::BadInput,
+            format!("{role} exceeds the {limit}-byte limit"),
+        ));
+    }
+    Ok(text)
+}
+
+fn load_json_input(input: &JsonInput, role: &str) -> Result<String, CliError> {
+    match input {
+        JsonInput::Text(text) => {
+            if text.len() > MAX_PARITY_JSON_BYTES {
+                return Err(CliError::new(
+                    ErrorKind::BadInput,
+                    format!("{role} exceeds the {MAX_PARITY_JSON_BYTES}-byte limit"),
+                ));
+            }
+            Ok(text.clone())
+        }
+        JsonInput::File(path) => {
+            require_file(path, role)?;
+            let file = std::fs::File::open(path).map_err(|_| {
+                CliError::new(
+                    ErrorKind::NotReadable,
+                    format!("the {role} {} could not be read", display_name(path)),
+                )
+            })?;
+            read_bounded_json(file, role)
+        }
+    }
+}
+
+// ================================================================================ 1. sql-complexity
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SqlComplexityOutput {
+    pub score: f64,
+    pub band: &'static str,
+    pub metrics: ComplexityMetrics,
+}
+
+/// Structural complexity score and breakdown for SQL or SQLX.
+pub fn sql_complexity(sql: &str) -> Result<Envelope<SqlComplexityOutput>, CliError> {
+    let result = kumosql_sql::complexity(sql).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            "expected parseable SQL or SQLX for complexity analysis",
+        )
+    })?;
+    Ok(Envelope::new(
+        Command::SqlComplexity,
+        SqlComplexityOutput {
+            score: result.score,
+            band: result.band.label(),
+            metrics: result.metrics,
+        },
+    ))
+}
+
+// ================================================================================ 2. sql-validate
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SqlValidateOutput {
+    pub valid: bool,
+    pub max_chars: usize,
+    pub reasons: Vec<String>,
+}
+
+fn is_query_shaped(query: &Query) -> bool {
+    fn body(set: &SetExpr) -> bool {
+        match set {
+            SetExpr::Select(_) | SetExpr::From(_) => true,
+            SetExpr::Query(q) => is_query_shaped(q),
+            SetExpr::SetOperation { left, right, .. } => body(left) && body(right),
+        }
+    }
+    body(&query.body)
+        && query
+            .with
+            .as_ref()
+            .is_none_or(|w| w.ctes.iter().all(|c| is_query_shaped(&c.query)))
+}
+
+/// Validate that `sql` is a single read-only SELECT statement within `max_chars`.
+pub fn sql_validate(
+    sql: &str,
+    max_chars: Option<usize>,
+) -> Result<Envelope<SqlValidateOutput>, CliError> {
+    let max_chars = max_chars.unwrap_or(MAX_READONLY_QUERY_CHARS);
+    if max_chars == 0 {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "max_chars must be positive",
+        ));
+    }
+    if validate_readonly_query_with_max(sql, max_chars).is_ok() {
+        return Ok(Envelope::new(
+            Command::SqlValidate,
+            SqlValidateOutput {
+                valid: true,
+                max_chars,
+                reasons: Vec::new(),
+            },
+        ));
+    }
+    let mut reasons = Vec::new();
+    if sql.trim().is_empty() {
+        reasons.push("query is empty".to_string());
+    }
+    if sql.chars().count() > max_chars {
+        reasons.push(format!("query exceeds the {max_chars}-character limit"));
+    }
+    if reasons.is_empty() {
+        match parse_statements_strict(sql) {
+            Err(_) => reasons.push("query could not be parsed strictly".to_string()),
+            Ok(stmts) if stmts.len() != 1 => {
+                reasons.push("expected exactly one statement".to_string());
+            }
+            Ok(stmts) => match &stmts[0] {
+                Statement::Query(query) => {
+                    if !is_query_shaped(query) || stmts[0].contains_dml_or_ddl() {
+                        reasons.push("query contains DML, DDL, or non-query branches".to_string());
+                    } else {
+                        reasons.push(
+                            "the query must be exactly one read-only SELECT statement".to_string(),
+                        );
+                    }
+                }
+                _ => reasons.push("statement is not a read-only SELECT query".to_string()),
+            },
+        }
+    }
+    Ok(Envelope::new(
+        Command::SqlValidate,
+        SqlValidateOutput {
+            valid: false,
+            max_chars,
+            reasons,
+        },
+    ))
+}
+
+// ================================================================================ 3. sql-script
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScriptStmtOutput {
+    pub index: usize,
+    pub line: usize,
+    pub kind: String,
+    pub disposition: Disposition,
+    pub reason: String,
+    pub conditional: bool,
+    pub nested: String,
+    pub traced: bool,
+    pub definition: bool,
+    pub complete: bool,
+    pub degraded: bool,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SqlScriptOutput {
+    pub leaf_statements: usize,
+    pub counts: BTreeMap<String, usize>,
+    pub by_kind: BTreeMap<String, BTreeMap<String, usize>>,
+    pub unknown_count: usize,
+    pub writes_count: usize,
+    pub temp_tables_count: usize,
+    pub untraced_temp_tables_count: usize,
+    pub variable_dependencies_count: usize,
+    pub statements: Vec<ScriptStmtOutput>,
+}
+
+fn disposition_label(disposition: Disposition) -> &'static str {
+    match disposition {
+        Disposition::Kept => "kept",
+        Disposition::Ignored => "ignored",
+        Disposition::Unknown => "unknown",
+    }
+}
+
+/// Split and classify GoogleSQL script statements without echoing raw SQL text or names.
+pub fn sql_script(sql: &str) -> Result<Envelope<SqlScriptOutput>, CliError> {
+    let leaf_statements = split_script(sql).len();
+    let analysis = analyse_script(sql);
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    counts.insert("kept".to_string(), 0);
+    counts.insert("ignored".to_string(), 0);
+    counts.insert("unknown".to_string(), 0);
+    for (disposition, count) in analysis.counts() {
+        counts.insert(disposition_label(disposition).to_string(), count);
+    }
+    let mut by_kind: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
+    for s in analysis.statements.iter().filter(|s| s.nested.is_empty()) {
+        *by_kind
+            .entry(disposition_label(s.disposition).to_string())
+            .or_default()
+            .entry(s.kind.clone())
+            .or_insert(0) += 1;
+    }
+    for s in analysis
+        .unknown()
+        .into_iter()
+        .filter(|s| !s.nested.is_empty())
+    {
+        *by_kind
+            .entry("unknown".to_string())
+            .or_default()
+            .entry(s.kind.clone())
+            .or_insert(0) += 1;
+    }
+    let statements = analysis
+        .statements
+        .iter()
+        .map(|s| ScriptStmtOutput {
+            index: s.index,
+            line: s.line,
+            kind: s.kind.clone(),
+            disposition: s.disposition,
+            reason: s.reason.clone(),
+            conditional: s.conditional,
+            nested: s.nested.clone(),
+            traced: s.traced,
+            definition: s.definition,
+            complete: s.complete,
+            degraded: s.degraded,
+            error: s.error.clone(),
+        })
+        .collect();
+    Ok(Envelope::new(
+        Command::SqlScript,
+        SqlScriptOutput {
+            leaf_statements,
+            counts,
+            by_kind,
+            unknown_count: analysis.unknown().len(),
+            writes_count: analysis.writes.len(),
+            temp_tables_count: analysis.temp_names.len(),
+            untraced_temp_tables_count: analysis.opaque_temps.len(),
+            variable_dependencies_count: analysis.variable_reads.len(),
+            statements,
+        },
+    ))
+}
+
+// ================================================================================ 4. translate-duckdb
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DuckDbBindingsSpec {
+    #[serde(default)]
+    relations: BTreeMap<String, String>,
+    #[serde(default)]
+    self_table: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TranslateDuckdbOutput {
+    pub dialect: &'static str,
+    pub supported: bool,
+    pub sql: Option<String>,
+    pub unsupported_reason: Option<String>,
+}
+
+fn parse_ref_target(key: &str) -> Result<RefTarget, CliError> {
+    let parts: Vec<&str> = key
+        .split('.')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [name] => Ok(RefTarget {
+            database: None,
+            schema: None,
+            name: (*name).to_string(),
+        }),
+        [schema, name] => Ok(RefTarget {
+            database: None,
+            schema: Some((*schema).to_string()),
+            name: (*name).to_string(),
+        }),
+        [database, schema, name] => Ok(RefTarget {
+            database: Some((*database).to_string()),
+            schema: Some((*schema).to_string()),
+            name: (*name).to_string(),
+        }),
+        _ => Err(CliError::new(
+            ErrorKind::BadArguments,
+            "SQLX relation keys must have 1 to 3 dot-separated identifier parts",
+        )),
+    }
+}
+
+fn sanitize_duckdb_reason(reason: &str) -> String {
+    let trimmed = reason.trim();
+    if trimmed.starts_with("the name ") {
+        "an unsupported identifier name".to_string()
+    } else if trimmed.starts_with("the table function ") {
+        "an unsupported table function".to_string()
+    } else if trimmed.starts_with("the function ") {
+        "an unsupported function".to_string()
+    } else if trimmed.starts_with("the type ") || trimmed.starts_with("CAST to ") {
+        "an unsupported type or cast".to_string()
+    } else if trimmed.contains(['"', '\'', '`', '\n', '\r']) {
+        "unsupported construct for offline DuckDB translation".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Pure offline AST translation from GoogleSQL / static SQLX to DuckDB SQL. Never runs DuckDB.
+pub fn translate_duckdb(
+    sql: &str,
+    bindings: Option<&JsonInput>,
+) -> Result<Envelope<TranslateDuckdbOutput>, CliError> {
+    let translated = match bindings {
+        None => translate_sql(sql),
+        Some(input) => {
+            let text = load_json_input(input, "bindings JSON")?;
+            let spec: DuckDbBindingsSpec = serde_json::from_str(&text).map_err(|_| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    "expected bindings JSON object with optional relations map and self_table",
+                )
+            })?;
+            let mut bound = SqlxBindings {
+                relations: HashMap::new(),
+                self_table: spec.self_table,
+            };
+            for (k, v) in spec.relations {
+                bound.relations.insert(parse_ref_target(&k)?, v);
+            }
+            bound.translate(sql)
+        }
+    };
+    let output = match translated {
+        Ok(duck_sql) => TranslateDuckdbOutput {
+            dialect: "duckdb",
+            supported: true,
+            sql: Some(duck_sql),
+            unsupported_reason: None,
+        },
+        Err(reason) => TranslateDuckdbOutput {
+            dialect: "duckdb",
+            supported: false,
+            sql: None,
+            unsupported_reason: Some(sanitize_duckdb_reason(&reason)),
+        },
+    };
+    Ok(Envelope::new(Command::TranslateDuckdb, output))
+}
+
+// ================================================================================ 5. eval
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvalColumnSpec {
+    name: String,
+    #[serde(rename = "type")]
+    data_type: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvalTableSpec {
+    columns: Vec<EvalColumnSpec>,
+    #[serde(default)]
+    rows: Vec<Vec<JsonValue>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvalParamSpec {
+    #[serde(rename = "type")]
+    data_type: String,
+    value: JsonValue,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EvalSpec {
+    #[serde(default)]
+    tables: BTreeMap<String, EvalTableSpec>,
+    #[serde(default)]
+    params: BTreeMap<String, EvalParamSpec>,
+    #[serde(default)]
+    time_zone: Option<String>,
+    #[serde(default)]
+    now_micros: Option<i64>,
+    #[serde(default)]
+    max_recursion: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvalColumnOutput {
+    pub name: Option<String>,
+    #[serde(rename = "type")]
+    pub data_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct EvalOutput {
+    pub columns: Vec<EvalColumnOutput>,
+    pub rows: Vec<Vec<JsonValue>>,
+    pub ordered: bool,
+    pub deterministic: bool,
+    pub inexact: bool,
+    pub value_table: bool,
+    pub reasons: Vec<String>,
+}
+
+fn bad_eval_data() -> CliError {
+    CliError::new(
+        ErrorKind::BadInput,
+        "table or parameter data does not match its declared GoogleSQL type",
+    )
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const ALPHA: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHA[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHA[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHA[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHA[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    if bytes.is_empty() {
+        return Some(Vec::new());
+    }
+    if !bytes.len().is_multiple_of(4) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (idx, chunk) in bytes.chunks(4).enumerate() {
+        let last = idx == bytes.len() / 4 - 1;
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        match (chunk[2], chunk[3]) {
+            (b'=', b'=') if last => out.push((a << 2) | (b >> 4)),
+            (c, b'=') if last => {
+                let c = val(c)?;
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+            }
+            (c, d) => {
+                let c = val(c)?;
+                let d = val(d)?;
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn json_to_eval_value(v: &JsonValue, ty: &EvalType, tz: &str) -> Result<Value, CliError> {
+    if v.is_null() {
+        return Ok(Value::Null);
+    }
+    let default_zone = zone(tz)
+        .map_err(|_| CliError::new(ErrorKind::BadArguments, "invalid time_zone for eval"))?;
+    match ty {
+        EvalType::Bool => v.as_bool().map(Value::Bool).ok_or_else(bad_eval_data),
+        EvalType::Int64 => v
+            .as_i64()
+            .or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+            .map(Value::Int64)
+            .ok_or_else(bad_eval_data),
+        EvalType::Float64 => match v {
+            JsonValue::Number(n) => n.as_f64().map(Value::Float64).ok_or_else(bad_eval_data),
+            JsonValue::String(s) => match s.as_str() {
+                "NaN" => Ok(Value::Float64(f64::NAN)),
+                "Infinity" => Ok(Value::Float64(f64::INFINITY)),
+                "-Infinity" => Ok(Value::Float64(f64::NEG_INFINITY)),
+                _ => s
+                    .parse::<f64>()
+                    .map(Value::Float64)
+                    .map_err(|_| bad_eval_data()),
+            },
+            _ => Err(bad_eval_data()),
+        },
+        EvalType::Numeric => {
+            let text = match v {
+                JsonValue::String(s) => s.clone(),
+                JsonValue::Number(n) => n.to_string(),
+                _ => return Err(bad_eval_data()),
+            };
+            Numeric::from_str(&text)
+                .map(Value::Numeric)
+                .map_err(|_| bad_eval_data())
+        }
+        EvalType::BigNumeric => {
+            let text = match v {
+                JsonValue::String(s) => s.clone(),
+                JsonValue::Number(n) => n.to_string(),
+                _ => return Err(bad_eval_data()),
+            };
+            BigNumeric::from_str(&text)
+                .map(Value::BigNumeric)
+                .map_err(|_| bad_eval_data())
+        }
+        EvalType::String => v
+            .as_str()
+            .map(|s| Value::String(s.to_string()))
+            .ok_or_else(bad_eval_data),
+        EvalType::Bytes => v
+            .as_str()
+            .and_then(base64_decode)
+            .map(Value::Bytes)
+            .ok_or_else(bad_eval_data),
+        EvalType::Date => v
+            .as_str()
+            .ok_or_else(bad_eval_data)
+            .and_then(|s| parse_date(s).map(Value::Date).map_err(|_| bad_eval_data())),
+        EvalType::Datetime => v.as_str().ok_or_else(bad_eval_data).and_then(|s| {
+            parse_datetime(s)
+                .map(Value::Datetime)
+                .map_err(|_| bad_eval_data())
+        }),
+        EvalType::Time => v
+            .as_str()
+            .ok_or_else(bad_eval_data)
+            .and_then(|s| parse_time(s).map(Value::Time).map_err(|_| bad_eval_data())),
+        EvalType::Timestamp => v.as_str().ok_or_else(bad_eval_data).and_then(|s| {
+            parse_timestamp(s, default_zone)
+                .map(Value::Timestamp)
+                .map_err(|_| bad_eval_data())
+        }),
+        EvalType::Json => Ok(Value::Json(v.clone())),
+        EvalType::Array(elem_ty) => {
+            let items = v.as_array().ok_or_else(bad_eval_data)?;
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                out.push(json_to_eval_value(item, elem_ty, tz)?);
+            }
+            Ok(Value::Array(out))
+        }
+        EvalType::Struct(fields) => match v {
+            JsonValue::Object(map) => {
+                let mut out = Vec::with_capacity(fields.len());
+                for (name_opt, fty) in fields {
+                    let name = name_opt.as_deref().ok_or_else(bad_eval_data)?;
+                    let fv = map.get(name).unwrap_or(&JsonValue::Null);
+                    out.push((name_opt.clone(), json_to_eval_value(fv, fty, tz)?));
+                }
+                Ok(Value::Struct(out))
+            }
+            JsonValue::Array(items) if items.len() == fields.len() => {
+                let mut out = Vec::with_capacity(fields.len());
+                for (item, (name_opt, fty)) in items.iter().zip(fields) {
+                    out.push((name_opt.clone(), json_to_eval_value(item, fty, tz)?));
+                }
+                Ok(Value::Struct(out))
+            }
+            _ => Err(bad_eval_data()),
+        },
+        EvalType::Interval | EvalType::Other(_) => Err(CliError::new(
+            ErrorKind::BadInput,
+            "unsupported input column or parameter type for offline eval",
+        )),
+    }
+}
+
+fn eval_value_to_json(v: &Value) -> JsonValue {
+    match v {
+        Value::Null => JsonValue::Null,
+        Value::Bool(b) => JsonValue::Bool(*b),
+        Value::Int64(i) => JsonValue::from(*i),
+        Value::Float64(f) => {
+            if f.is_nan() {
+                JsonValue::String("NaN".to_string())
+            } else if f.is_infinite() {
+                JsonValue::String(if f.is_sign_positive() {
+                    "Infinity".to_string()
+                } else {
+                    "-Infinity".to_string()
+                })
+            } else {
+                serde_json::Number::from_f64(*f).map_or(JsonValue::Null, JsonValue::Number)
+            }
+        }
+        Value::Numeric(n) => JsonValue::String(n.to_string()),
+        Value::BigNumeric(n) => JsonValue::String(n.to_string()),
+        Value::String(s) => JsonValue::String(s.clone()),
+        Value::Bytes(b) => JsonValue::String(base64_encode(b)),
+        Value::Date(_)
+        | Value::Datetime(_)
+        | Value::Time(_)
+        | Value::Timestamp(_)
+        | Value::Interval(_) => JsonValue::String(v.to_string()),
+        Value::Json(j) => j.clone(),
+        Value::Array(items) => JsonValue::Array(items.iter().map(eval_value_to_json).collect()),
+        Value::Struct(fields) => {
+            if fields.iter().all(|(n, _)| n.is_some()) {
+                let mut map = Map::new();
+                for (n, fv) in fields {
+                    if let Some(name) = n {
+                        map.insert(name.clone(), eval_value_to_json(fv));
+                    }
+                }
+                JsonValue::Object(map)
+            } else {
+                JsonValue::Array(
+                    fields
+                        .iter()
+                        .map(|(_, fv)| eval_value_to_json(fv))
+                        .collect(),
+                )
+            }
+        }
+    }
+}
+
+/// Evaluate GoogleSQL (or static SQLX) over in-memory JSON table rows using `kumosql-eval`.
+pub fn eval_sql(
+    sql: &str,
+    tables: Option<&JsonInput>,
+    time_zone: Option<&str>,
+    now_micros: Option<i64>,
+) -> Result<Envelope<EvalOutput>, CliError> {
+    let spec: EvalSpec = match tables {
+        None => EvalSpec::default(),
+        Some(input) => {
+            let text = load_json_input(input, "tables JSON")?;
+            serde_json::from_str(&text).map_err(|_| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    "expected tables JSON object with tables/params/time_zone/now_micros/max_recursion",
+                )
+            })?
+        }
+    };
+    let tz = time_zone
+        .or(spec.time_zone.as_deref())
+        .unwrap_or("UTC")
+        .to_string();
+    zone(&tz).map_err(|_| CliError::new(ErrorKind::BadArguments, "invalid time_zone for eval"))?;
+    let mut db = Database::new();
+    for (name, table_spec) in spec.tables {
+        let mut columns = Vec::with_capacity(table_spec.columns.len());
+        for col in table_spec.columns {
+            let ty = EvalType::parse(&col.data_type).ok_or_else(|| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    "unknown GoogleSQL column type in tables JSON",
+                )
+            })?;
+            columns.push((col.name, ty));
+        }
+        let mut rows = Vec::with_capacity(table_spec.rows.len());
+        for raw_row in table_spec.rows {
+            if raw_row.len() != columns.len() {
+                return Err(CliError::new(
+                    ErrorKind::BadInput,
+                    "table row length does not match declared column count",
+                ));
+            }
+            let mut row = Vec::with_capacity(columns.len());
+            for (cell, (_, ty)) in raw_row.iter().zip(&columns) {
+                row.push(json_to_eval_value(cell, ty, &tz)?);
+            }
+            rows.push(row);
+        }
+        let table = Table::new(columns, rows);
+        table.validate().map_err(|_| bad_eval_data())?;
+        db.add(&name, table);
+    }
+    let mut options = EvalOptions {
+        time_zone: tz.clone(),
+        now_micros: now_micros.or(spec.now_micros),
+        max_recursion: spec.max_recursion.unwrap_or(500),
+        ..EvalOptions::default()
+    };
+    for (param_name, param_spec) in spec.params {
+        let ty = EvalType::parse(&param_spec.data_type).ok_or_else(|| {
+            CliError::new(
+                ErrorKind::BadInput,
+                "unknown GoogleSQL parameter type in tables JSON",
+            )
+        })?;
+        let val = json_to_eval_value(&param_spec.value, &ty, &tz)?;
+        options = options.with_param(&param_name, ty, val);
+    }
+    let result = evaluate(sql, &db, &options).map_err(|err| match err {
+        EvalFailure::Unsupported(_) => CliError::new(
+            ErrorKind::BadInput,
+            "query uses a construct not supported by the offline evaluator",
+        ),
+        EvalFailure::AnalysisError(_) => CliError::new(
+            ErrorKind::BadInput,
+            "query analysis failed in the offline evaluator",
+        ),
+        EvalFailure::RuntimeError(_) => {
+            CliError::new(ErrorKind::BadInput, "query evaluation failed at runtime")
+        }
+    })?;
+    Ok(Envelope::new(
+        Command::Eval,
+        EvalOutput {
+            columns: result
+                .columns
+                .into_iter()
+                .map(|(name, ty)| EvalColumnOutput {
+                    name,
+                    data_type: ty.to_string(),
+                })
+                .collect(),
+            rows: result
+                .rows
+                .iter()
+                .map(|row| row.iter().map(eval_value_to_json).collect())
+                .collect(),
+            ordered: result.ordered,
+            deterministic: result.deterministic,
+            inexact: result.inexact,
+            value_table: result.value_table,
+            reasons: result.reasons,
+        },
+    ))
+}
+
+// ================================================================================ 6. facts-propagate
+
+fn admission_ctx(now: Option<i64>) -> AdmissionContext {
+    let ctx = AdmissionContext::new();
+    match now {
+        Some(secs) => ctx.at(Timestamp::from_unix_seconds(secs)),
+        None => ctx,
+    }
+}
+
+fn excluded_contract_lines(bridge: &ProverBridge) -> Vec<String> {
+    bridge
+        .excluded()
+        .iter()
+        .map(|fact| {
+            let codes: Vec<_> = fact.reasons.iter().map(|r| r.code.as_str()).collect();
+            format!("{} ({})", fact.fact, codes.join(", "))
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FactsPropagateOutput {
+    pub policy: &'static str,
+    pub assumed_facts: Vec<String>,
+    pub excluded_contracts: Vec<String>,
+    pub plan_fingerprint: Option<String>,
+    pub steps: Vec<StepReport>,
+    pub skipped: Vec<SkippedStep>,
+    pub notes: BTreeMap<String, Vec<String>>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Propagate admitted contract facts through a Dataform project pipeline.
+pub fn facts_propagate(
+    project_dir: &Path,
+    contracts: Option<&Path>,
+    policy: AdmitPolicy,
+    now: Option<i64>,
+    max_age_seconds: Option<i64>,
+    schema: Option<&Path>,
+) -> Result<Envelope<FactsPropagateOutput>, CliError> {
+    facts_propagate_with_schema(
+        project_dir,
+        contracts,
+        policy,
+        now,
+        max_age_seconds,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn facts_propagate_with_schema(
+    project_dir: &Path,
+    contracts: Option<&Path>,
+    policy: AdmitPolicy,
+    now: Option<i64>,
+    max_age_seconds: Option<i64>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<FactsPropagateOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let set = contracts
+        .map(crate::proofs::load_contracts)
+        .transpose()?
+        .unwrap_or_default();
+    let sel_policy = policy.to_selection_policy(max_age_seconds)?;
+    let bridge = ProverBridge::from_contracts(&set, sel_policy, &admission_ctx(now));
+    let mut graph = FactGraph::new();
+    let mut assumed_facts = BTreeSet::new();
+    let mut excluded_contracts = excluded_contract_lines(&bridge);
+    if sel_policy.kind == PolicyKind::Exploratory {
+        for c in bridge.converted() {
+            excluded_contracts.push(format!("{} (exploratory_policy)", c.fact));
+        }
+        for c in bridge.carried() {
+            excluded_contracts.push(format!("{} (exploratory_policy)", c.id));
+        }
+    } else {
+        for c in bridge.converted() {
+            if let Some(fact) = set.graph().fact(&c.fact) {
+                let _ = graph.assume(fact.clone());
+                assumed_facts.insert(c.fact.to_string());
+            }
+        }
+        for c in bridge.carried() {
+            if let Some(fact) = set.graph().fact(&c.id) {
+                let _ = graph.assume(fact.clone());
+                assumed_facts.insert(c.id.to_string());
+            }
+        }
+    }
+    excluded_contracts.sort();
+    let (plan, report) = propagate_pipeline(&pipeline, &mut graph, &Propagator::new());
+    Ok(Envelope::new(
+        Command::FactsPropagate,
+        FactsPropagateOutput {
+            policy: policy.as_str(),
+            assumed_facts: assumed_facts.into_iter().collect(),
+            excluded_contracts,
+            plan_fingerprint: report.plan_fingerprint,
+            steps: report.steps,
+            skipped: report.skipped,
+            notes: plan.notes,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 7. contracts-admit
+
+fn support_label(support: Support) -> &'static str {
+    match support {
+        Support::Enforced => "enforced",
+        Support::Verified => "verified",
+        Support::Contract => "contract",
+        Support::Derived => "derived",
+    }
+}
+
+fn carry_reason_label(reason: CarryReason) -> &'static str {
+    match reason {
+        CarryReason::Scoped => "scoped",
+        CarryReason::SqlMatchingUnique => "sql_matching_unique",
+        CarryReason::FunctionalDependency => "functional_dependency",
+        CarryReason::RowPredicate => "row_predicate",
+        CarryReason::Custom => "custom",
+        CarryReason::Other => "other",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConvertedFactOutput {
+    pub fact: String,
+    pub support: &'static str,
+    pub authorized: bool,
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CarriedFactOutput {
+    pub fact: String,
+    pub support: &'static str,
+    pub authorized: bool,
+    pub reason: &'static str,
+    pub labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ExcludedFactOutput {
+    pub fact: String,
+    pub status: Status,
+    pub reason_codes: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ContractsAdmitOutput {
+    pub policy: &'static str,
+    pub now: Option<i64>,
+    pub max_age_seconds: Option<i64>,
+    pub converted: Vec<ConvertedFactOutput>,
+    pub carried: Vec<CarriedFactOutput>,
+    pub excluded: Vec<ExcludedFactOutput>,
+    pub claims: Vec<String>,
+}
+
+/// Admit a JSON/YAML contract manifest (or saved facts report) under the chosen policy.
+pub fn contracts_admit(
+    contracts: &Path,
+    policy: AdmitPolicy,
+    now: Option<i64>,
+    max_age_seconds: Option<i64>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
+    load_schema(schema)?;
+    contracts_admit_loaded(
+        &crate::proofs::load_contracts(contracts)?,
+        policy,
+        now,
+        max_age_seconds,
+    )
+}
+
+pub(crate) fn contracts_admit_loaded(
+    set: &ContractSet,
+    policy: AdmitPolicy,
+    now: Option<i64>,
+    max_age_seconds: Option<i64>,
+) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
+    let sel_policy = policy.to_selection_policy(max_age_seconds)?;
+    let bridge = ProverBridge::from_contracts(set, sel_policy, &admission_ctx(now));
+    let converted = bridge
+        .converted()
+        .iter()
+        .map(|f| ConvertedFactOutput {
+            fact: f.fact.to_string(),
+            support: support_label(f.support),
+            authorized: f.authorized,
+            labels: f.labels.clone(),
+        })
+        .collect();
+    let carried = bridge
+        .carried()
+        .iter()
+        .map(|f| CarriedFactOutput {
+            fact: f.id.to_string(),
+            support: support_label(f.support),
+            authorized: f.authorized,
+            reason: carry_reason_label(f.reason),
+            labels: f.labels.clone(),
+        })
+        .collect();
+    let excluded = bridge
+        .excluded()
+        .iter()
+        .map(|f| ExcludedFactOutput {
+            fact: f.fact.to_string(),
+            status: f.status,
+            reason_codes: f.reasons.iter().map(|r| r.code.as_str()).collect(),
+        })
+        .collect();
+    let claims = set.claims().iter().map(|c| c.summary()).collect();
+    Ok(Envelope::new(
+        Command::ContractsAdmit,
+        ContractsAdmitOutput {
+            policy: policy.as_str(),
+            now,
+            max_age_seconds: sel_policy.max_observation_age_seconds,
+            converted,
+            carried,
+            excluded,
+            claims,
+        },
+    ))
+}
+
+// ================================================================================ 8. simplify-fd & 9. ties
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TableFactsSpec {
+    #[serde(default)]
+    unique_keys: Vec<Vec<String>>,
+    #[serde(default)]
+    not_null: Vec<String>,
+    #[serde(default)]
+    functional_dependencies: Vec<FunctionalDependency>,
+}
+
+fn parse_table_facts(
+    input: Option<&JsonInput>,
+) -> Result<BTreeMap<String, TableFactsSpec>, CliError> {
+    let Some(input) = input else {
+        return Ok(BTreeMap::new());
+    };
+    let text = load_json_input(input, "table facts JSON")?;
+    let map: BTreeMap<String, TableFactsSpec> = serde_json::from_str(&text).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            "expected JSON object mapping table names to {unique_keys, not_null, functional_dependencies}",
+        )
+    })?;
+    Ok(map)
+}
+
+fn build_prover_schema(
+    schema: Option<&SchemaFile>,
+    facts: &BTreeMap<String, TableFactsSpec>,
+) -> ProverSchema {
+    let mut out = ProverSchema::new();
+    let mut tables: BTreeMap<String, TableSchema> = BTreeMap::new();
+    if let Some(catalog) = schema {
+        for (name, fields) in &catalog.tables {
+            let types = fields.iter().filter_map(|f| {
+                let t = f.field_type.as_ref()?;
+                let t = if f.is_repeated() {
+                    format!("ARRAY<{t}>")
+                } else {
+                    t.clone()
+                };
+                Some((&f.name, t))
+            });
+            tables.insert(
+                name.clone(),
+                TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
+            );
+        }
+    }
+    for (name, spec) in facts {
+        let entry = tables
+            .entry(name.clone())
+            .or_insert_with(|| TableSchema::new(Vec::<String>::new()));
+        for key in &spec.unique_keys {
+            entry.unique_keys.push(key.clone());
+        }
+        for col in &spec.not_null {
+            let lower = col.to_lowercase();
+            if !entry.not_null.contains(&lower) {
+                entry.not_null.push(lower);
+            }
+        }
+        for fd in &spec.functional_dependencies {
+            entry.functional_dependencies.push(fd.clone());
+        }
+    }
+    for (name, table) in tables {
+        out.add_table(&name, table);
+    }
+    out
+}
+
+fn rewrite_kind_label(kind: RewriteKind) -> &'static str {
+    match kind {
+        RewriteKind::GroupByDependentsRemoved => "group_by_dependents_removed",
+        RewriteKind::PartitionByDependentsRemoved => "partition_by_dependents_removed",
+        RewriteKind::DistinctToGroupBy => "distinct_to_group_by",
+        RewriteKind::DistinctRemovedByKey => "distinct_removed_by_key",
+        RewriteKind::AggregateOverDetermined => "aggregate_over_determined",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppliedRewriteOutput {
+    pub kind: &'static str,
+    pub location: String,
+    pub detail: String,
+    pub premises: Vec<String>,
+}
+
+impl From<AppliedRewrite> for AppliedRewriteOutput {
+    fn from(r: AppliedRewrite) -> Self {
+        Self {
+            kind: rewrite_kind_label(r.kind),
+            location: r.location,
+            detail: r.detail,
+            premises: r.premises,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeclinedOutput {
+    pub location: String,
+    pub reason: String,
+}
+
+impl From<Declined> for DeclinedOutput {
+    fn from(d: Declined) -> Self {
+        Self {
+            location: d.location,
+            reason: d.reason,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SimplifyFdOutput {
+    pub sql: String,
+    pub changed: bool,
+    pub applied: Vec<AppliedRewriteOutput>,
+    pub declined: Vec<DeclinedOutput>,
+    pub assumptions: Vec<String>,
+}
+
+/// Functional-dependency-driven query simplification (`kumosql_prover::fd_rewrite`).
+pub fn simplify_fd(
+    sql: &str,
+    fds: Option<&JsonInput>,
+    representative: RepresentativeKind,
+    distinct: bool,
+    partition_by: bool,
+    schema: Option<&Path>,
+) -> Result<Envelope<SimplifyFdOutput>, CliError> {
+    simplify_fd_with_schema(
+        sql,
+        fds,
+        representative,
+        distinct,
+        partition_by,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn simplify_fd_with_schema(
+    sql: &str,
+    fds: Option<&JsonInput>,
+    representative: RepresentativeKind,
+    distinct: bool,
+    partition_by: bool,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<SimplifyFdOutput>, CliError> {
+    let facts = parse_table_facts(fds)?;
+    let prover_schema = build_prover_schema(schema, &facts);
+    let opts = SimplifyOptions {
+        representative: representative.to_prover(),
+        distinct,
+        partition_by,
+        ..SimplifyOptions::default()
+    };
+    let result = simplify_sql(sql, &prover_schema, &opts).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadInput,
+            "expected one parseable SQL or SQLX query",
+        )
+    })?;
+    Ok(Envelope::new(
+        Command::SimplifyFd,
+        SimplifyFdOutput {
+            changed: result.changed(),
+            sql: result.sql(),
+            applied: result.applied.into_iter().map(Into::into).collect(),
+            declined: result.declined.into_iter().map(Into::into).collect(),
+            assumptions: result.assumptions,
+        },
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TiesOutput {
+    pub deterministic: bool,
+    pub findings: Vec<TieFinding>,
+    pub sites_checked: usize,
+    pub judged_assuming: Vec<String>,
+    pub unsupported: Option<String>,
+}
+
+/// Tie-determinism inspection (`kumosql_prover::tie_determinism`).
+pub fn ties(
+    sql: &str,
+    facts_input: Option<&JsonInput>,
+    schema: Option<&Path>,
+) -> Result<Envelope<TiesOutput>, CliError> {
+    ties_with_schema(sql, facts_input, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn ties_with_schema(
+    sql: &str,
+    facts_input: Option<&JsonInput>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<TiesOutput>, CliError> {
+    let parsed_facts = parse_table_facts(facts_input)?;
+    let mut facts = TieFacts::default();
+    if let Some(catalog) = schema {
+        for (table, fields) in &catalog.tables {
+            let types = fields
+                .iter()
+                .filter_map(|f| {
+                    let t = f.field_type.as_ref()?;
+                    let t = if f.is_repeated() {
+                        format!("ARRAY<{t}>")
+                    } else {
+                        t.clone()
+                    };
+                    Some((f.name.clone(), t))
+                })
+                .collect::<HashMap<_, _>>();
+            facts.types.insert(table.clone(), types);
+        }
+    }
+    for (table, spec) in parsed_facts {
+        if !spec.unique_keys.is_empty() {
+            facts.unique_keys.insert(table.clone(), spec.unique_keys);
+        }
+        if !spec.not_null.is_empty() {
+            facts.not_null.insert(table.clone(), spec.not_null);
+        }
+        if !spec.functional_dependencies.is_empty() {
+            facts
+                .functional_dependencies
+                .insert(table, spec.functional_dependencies);
+        }
+    }
+    let report = check_tie_determinism_with(sql, &facts);
+    let unsupported = report.unsupported.as_deref().map(|msg| {
+        if msg.starts_with("parse error:") {
+            "expected one parseable SQL or SQLX query".to_string()
+        } else {
+            "unsupported SQL or SQLX construct for tie analysis".to_string()
+        }
+    });
+    let deterministic = unsupported.is_none() && report.findings.is_empty();
+    Ok(Envelope::new(
+        Command::Ties,
+        TiesOutput {
+            deterministic,
+            findings: report.findings,
+            sites_checked: report.sites_checked,
+            judged_assuming: report.judged_assuming,
+            unsupported,
+        },
+    ))
+}
+
+// ================================================================================ 10. pipeline-graph
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PipelineGraphOutput {
+    pub nodes: Vec<GraphNode>,
+    pub edges: Vec<GraphEdge>,
+    pub order: Vec<String>,
+    pub layers: Vec<Vec<String>>,
+    pub roots: Vec<String>,
+    pub leaves: Vec<String>,
+    pub cycles: Vec<Vec<String>>,
+    pub datasets: BTreeMap<String, Vec<String>>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Dataform project DAG nodes, edges, topological layers, roots, leaves, and cycles.
+pub fn pipeline_graph(
+    project_dir: &Path,
+    schema: Option<&Path>,
+) -> Result<Envelope<PipelineGraphOutput>, CliError> {
+    pipeline_graph_with_schema(project_dir, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn pipeline_graph_with_schema(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<PipelineGraphOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let graph = build_query_graph(&pipeline, &[], &GraphOptions::default());
+    let mut layer_map: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
+    let mut incoming: BTreeSet<&str> = BTreeSet::new();
+    let mut outgoing: BTreeSet<&str> = BTreeSet::new();
+    for edge in &graph.edges {
+        outgoing.insert(edge.upstream.as_str());
+        incoming.insert(edge.downstream.as_str());
+    }
+    let mut roots = BTreeSet::new();
+    let mut leaves = BTreeSet::new();
+    for node in &graph.nodes {
+        layer_map
+            .entry(node.depth)
+            .or_default()
+            .insert(node.id.clone());
+        if !incoming.contains(node.id.as_str()) {
+            roots.insert(node.id.clone());
+        }
+        if !outgoing.contains(node.id.as_str()) {
+            leaves.insert(node.id.clone());
+        }
+    }
+    let layers = layer_map
+        .into_values()
+        .map(|s| s.into_iter().collect())
+        .collect();
+    Ok(Envelope::new(
+        Command::PipelineGraph,
+        PipelineGraphOutput {
+            nodes: graph.nodes,
+            edges: graph.edges,
+            order: graph.order,
+            layers,
+            roots: roots.into_iter().collect(),
+            leaves: leaves.into_iter().collect(),
+            cycles: graph.cycles,
+            datasets: graph.datasets,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 11. impact
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImpactOutput {
+    #[serde(flatten)]
+    pub impact: ChangeImpact,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Downstream blast radius for changing a table or column in a Dataform project.
+pub fn impact(
+    project_dir: &Path,
+    table: &str,
+    column: Option<&str>,
+    kind: Option<ImpactKind>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ImpactOutput>, CliError> {
+    impact_with_schema(
+        project_dir,
+        table,
+        column,
+        kind,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn impact_with_schema(
+    project_dir: &Path,
+    table: &str,
+    column: Option<&str>,
+    kind: Option<ImpactKind>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ImpactOutput>, CliError> {
+    let resolved_kind = kind.unwrap_or(if column.is_some() {
+        ImpactKind::DropColumn
+    } else {
+        ImpactKind::DropTable
+    });
+    let change_kind = resolved_kind.to_pipeline();
+    if change_kind.needs_column() && column.is_none_or(|c| c.trim().is_empty()) {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "this change kind requires a column name",
+        ));
+    }
+    let pipeline = load_project(project_dir, schema)?;
+    let result = assess_change(&pipeline, change_kind, table, column, &[]).map_err(|_| {
+        CliError::new(
+            ErrorKind::BadArguments,
+            "impact could not be assessed for the requested target and change kind",
+        )
+    })?;
+    Ok(Envelope::new(
+        Command::Impact,
+        ImpactOutput {
+            impact: result,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 12. schema-change
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedSchemaChange {
+    pub table: String,
+    pub change: SchemaChange,
+    pub reason: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SchemaChangeOutput {
+    pub diff: PipelineDiff,
+    pub effects: Vec<SchemaChangeReport>,
+    pub skipped: Vec<SkippedSchemaChange>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+fn infer_schema_changes(before: &SchemaFile, after: &SchemaFile) -> Vec<(String, SchemaChange)> {
+    let mut changes = Vec::new();
+    let all_tables: BTreeSet<&String> = before.tables.keys().chain(after.tables.keys()).collect();
+    for table in all_tables {
+        let (Some(b_fields), Some(a_fields)) = (before.tables.get(table), after.tables.get(table))
+        else {
+            continue;
+        };
+        let b_map: BTreeMap<String, Option<String>> = b_fields
+            .iter()
+            .map(|f| (f.name.to_lowercase(), f.field_type.clone()))
+            .collect();
+        let a_map: BTreeMap<String, Option<String>> = a_fields
+            .iter()
+            .map(|f| (f.name.to_lowercase(), f.field_type.clone()))
+            .collect();
+        for col in b_map.keys() {
+            if !a_map.contains_key(col) {
+                changes.push((
+                    table.clone(),
+                    SchemaChange::DropColumn {
+                        column: col.clone(),
+                    },
+                ));
+            }
+        }
+        for col in a_map.keys() {
+            if !b_map.contains_key(col) {
+                changes.push((
+                    table.clone(),
+                    SchemaChange::AddColumn {
+                        column: col.clone(),
+                    },
+                ));
+            }
+        }
+        for (col, b_type) in &b_map {
+            if let Some(a_type) = a_map.get(col) {
+                if b_type != a_type {
+                    if let Some(new_type) = a_type {
+                        changes.push((
+                            table.clone(),
+                            SchemaChange::RetypeColumn {
+                                column: col.clone(),
+                                to: new_type.clone(),
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    changes
+}
+
+/// Compare two schema snapshots against a Dataform project: pipeline diff plus downstream effects.
+pub fn schema_change(
+    project_dir: &Path,
+    before_schema: &Path,
+    after_schema: &Path,
+) -> Result<Envelope<SchemaChangeOutput>, CliError> {
+    let before = load_schema(Some(before_schema))?.ok_or_else(|| {
+        CliError::new(ErrorKind::BadArguments, "a before schema file is required")
+    })?;
+    let after = load_schema(Some(after_schema))?.ok_or_else(|| {
+        CliError::new(ErrorKind::BadArguments, "an after schema file is required")
+    })?;
+    let before_pipeline = load_project(project_dir, Some(&before))?;
+    let after_pipeline = load_project(project_dir, Some(&after))?;
+    let diff = diff_pipelines(&before_pipeline, &after_pipeline);
+    let mut effects = Vec::new();
+    let mut skipped = Vec::new();
+    for (table, change) in infer_schema_changes(&before, &after) {
+        match assess_schema_change(&before_pipeline, &table, &change) {
+            Ok(report) => effects.push(report),
+            Err(_) => skipped.push(SkippedSchemaChange {
+                table,
+                change,
+                reason: "table columns unavailable for downstream schema-change assessment",
+            }),
+        }
+    }
+    Ok(Envelope::new(
+        Command::SchemaChange,
+        SchemaChangeOutput {
+            diff,
+            effects,
+            skipped,
+            unread: read_gaps(&before_pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 13. project-checks
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectChecksOutput {
+    pub findings: Vec<Finding>,
+    pub summary: Vec<CheckSummary>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Static repository checks for a Dataform project.
+pub fn project_checks(
+    project_dir: &Path,
+    check: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ProjectChecksOutput>, CliError> {
+    project_checks_with_schema(project_dir, check, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn project_checks_with_schema(
+    project_dir: &Path,
+    check: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ProjectChecksOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let all = project_findings(&pipeline);
+    let summary = summarize_findings(&all, check);
+    let findings = match check {
+        Some(wanted) => all.into_iter().filter(|f| f.check == wanted).collect(),
+        None => all,
+    };
+    Ok(Envelope::new(
+        Command::ProjectChecks,
+        ProjectChecksOutput {
+            findings,
+            summary,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 14. column-docs
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ColumnDocEntry {
+    pub column: String,
+    pub attributes: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TableColumnDocs {
+    pub table: String,
+    pub columns_total: usize,
+    pub columns_documented: usize,
+    pub coverage_ratio: Option<f64>,
+    pub columns: Vec<ColumnDocEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ColumnDocsOutput {
+    pub columns_total: usize,
+    pub columns_documented: usize,
+    pub coverage_ratio: Option<f64>,
+    pub tables: Vec<TableColumnDocs>,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Extract column documentation and coverage metrics from a Dataform project.
+pub fn column_docs(
+    project_dir: &Path,
+    table: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ColumnDocsOutput>, CliError> {
+    column_docs_with_schema(project_dir, table, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn column_docs_with_schema(
+    project_dir: &Path,
+    table: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ColumnDocsOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let selected_key = table
+        .and_then(|t| pipeline.resolve(t))
+        .map(|s| s.to_string());
+    if table.is_some() && selected_key.is_none() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "the requested table was not found in the project",
+        ));
+    }
+    let mut keys: BTreeSet<String> = pipeline.models.keys().cloned().collect();
+    keys.extend(pipeline.column_docs.keys().cloned());
+    if let Some(ref wanted) = selected_key {
+        keys.retain(|k| k == wanted);
+    }
+    let mut total_all = 0usize;
+    let mut doc_all = 0usize;
+    let mut tables = Vec::new();
+    for key in keys {
+        let mut cols: BTreeSet<String> = pipeline.output_columns(&key).into_iter().collect();
+        let doc_map = pipeline.column_docs.get(&key);
+        if let Some(docs) = doc_map {
+            cols.extend(docs.keys().cloned());
+        }
+        let mut entries = Vec::new();
+        let mut documented = 0usize;
+        for col in cols {
+            let attributes: BTreeMap<String, String> = doc_map
+                .and_then(|d| {
+                    d.iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(&col))
+                        .map(|(_, attrs)| {
+                            attrs
+                                .iter()
+                                .map(|(ak, av)| (ak.clone(), av.clone()))
+                                .collect()
+                        })
+                })
+                .unwrap_or_default();
+            if !attributes.is_empty() {
+                documented += 1;
+            }
+            entries.push(ColumnDocEntry {
+                column: col,
+                attributes,
+            });
+        }
+        let table_total = entries.len();
+        total_all += table_total;
+        doc_all += documented;
+        let ratio = (table_total > 0).then(|| documented as f64 / table_total as f64);
+        tables.push(TableColumnDocs {
+            table: key,
+            columns_total: table_total,
+            columns_documented: documented,
+            coverage_ratio: ratio,
+            columns: entries,
+        });
+    }
+    let coverage_ratio = (total_all > 0).then(|| doc_all as f64 / total_all as f64);
+    Ok(Envelope::new(
+        Command::ColumnDocs,
+        ColumnDocsOutput {
+            columns_total: total_all,
+            columns_documented: doc_all,
+            coverage_ratio,
+            tables,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 15. coverage
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CoverageOutput {
+    #[serde(flatten)]
+    pub coverage: Coverage,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Pipeline coverage metrics and optional release-gate evaluation.
+pub fn coverage(
+    project_dir: &Path,
+    thresholds: Option<&JsonInput>,
+    schema: Option<&Path>,
+) -> Result<Envelope<CoverageOutput>, CliError> {
+    coverage_with_schema(project_dir, thresholds, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn coverage_with_schema(
+    project_dir: &Path,
+    thresholds: Option<&JsonInput>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<CoverageOutput>, CliError> {
+    let parsed_thresholds = match thresholds {
+        None => None,
+        Some(input) => {
+            let text = load_json_input(input, "thresholds JSON")?;
+            let val: JsonValue = serde_json::from_str(&text).map_err(|_| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    "expected thresholds JSON object with optional coverage ratio bounds",
+                )
+            })?;
+            Some(Thresholds::from_json(&val).map_err(|_| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    "invalid coverage thresholds (ratios must be between 0 and 1, unknown fields forbidden)",
+                )
+            })?)
+        }
+    };
+    let pipeline = load_project(project_dir, schema)?;
+    let report = pipeline.report(&ReportOptions {
+        thresholds: parsed_thresholds,
+        ..ReportOptions::default()
+    });
+    let coverage: Coverage = serde_json::from_value(report["coverage"].clone())
+        .map_err(|_| CliError::internal("could not build coverage report"))?;
+    Ok(Envelope::new(
+        Command::Coverage,
+        CoverageOutput {
+            coverage,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================================ 16. warehouse-lineage
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WarehouseLineageOutput {
+    #[serde(flatten)]
+    pub table: LineageTable,
+}
+
+/// Build a warehouse column-lineage table from local BigQuery job-history exports (JSON/JSONL/CSV)
+/// and optional Dataform project and schema snapshots.
+#[allow(clippy::too_many_arguments)]
+pub fn warehouse_lineage(
+    jobs: &[PathBuf],
+    project: Option<&Path>,
+    columns: Option<&Path>,
+    roots: &[String],
+    targets: &[String],
+    rows: WarehouseRowView,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<WarehouseLineageOutput>, CliError> {
+    warehouse_lineage_with_schema(
+        jobs,
+        project,
+        columns,
+        roots,
+        targets,
+        rows,
+        window_start,
+        window_end,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn warehouse_lineage_with_schema(
+    jobs: &[PathBuf],
+    project: Option<&Path>,
+    columns: Option<&Path>,
+    roots: &[String],
+    targets: &[String],
+    rows: WarehouseRowView,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<WarehouseLineageOutput>, CliError> {
+    if jobs.is_empty() && project.is_none() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "give at least one --jobs export or --project folder",
+        ));
+    }
+    let mut inputs = LineageTableInputs::new();
+    for path in jobs {
+        if path.is_dir() {
+            require_dir(path, "jobs folder")?;
+            let loaded = job_sql::load_job_sql(path).map_err(|_| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    format!("the jobs folder {} could not be read", display_name(path)),
+                )
+            })?;
+            inputs = inputs.with_job_history(loaded);
+        } else {
+            require_file(path, "job history file")?;
+            inputs = inputs.read_job_history(path).map_err(|_| {
+                CliError::new(
+                    ErrorKind::BadInput,
+                    format!(
+                        "the job history file {} could not be read as JSON, JSONL, or CSV",
+                        display_name(path)
+                    ),
+                )
+            })?;
+        }
+    }
+    if let Some(project_dir) = project {
+        let pipeline = load_project(project_dir, schema)?;
+        inputs = inputs.with_project(pipeline);
+    }
+    if let Some(columns_path) = columns {
+        require_file(columns_path, "columns snapshot file")?;
+        inputs = inputs.read_warehouse_schema(columns_path).map_err(|_| {
+            CliError::new(
+                ErrorKind::BadSchemaFile,
+                format!(
+                    "the columns snapshot {} could not be read as INFORMATION_SCHEMA.COLUMNS",
+                    display_name(columns_path)
+                ),
+            )
+        })?;
+    } else if let Some(schema_file) = schema {
+        let ws = WarehouseSchema::from_source_schema(schema_file.to_source_schema())
+            .with_source("schema");
+        inputs = inputs.with_warehouse_schema(ws);
+    }
+    let mut window = HistoryWindow::unbounded();
+    if let Some(start) = window_start {
+        window = window.with_start(start);
+    }
+    if let Some(end) = window_end {
+        window = window.with_end(end);
+    }
+    let options = LineageTableOptions::new()
+        .with_roots(RootSet::from_patterns(roots))
+        .with_targets(if targets.is_empty() {
+            TableFilter::all()
+        } else {
+            TableFilter::matching(targets)
+        })
+        .with_window(window)
+        .with_rows(rows.to_pipeline());
+    inputs = inputs.with_options(options);
+    let mut table = build_lineage_table(&inputs);
+    // Keep reports portable across machines by replacing full paths with file names only.
+    table.inputs.job_sources = table
+        .inputs
+        .job_sources
+        .into_iter()
+        .map(|s| display_name(Path::new(&s)))
+        .collect();
+    if let Some(source) = table.inputs.snapshot_source.take() {
+        table.inputs.snapshot_source = Some(display_name(Path::new(&source)));
+    }
+    Ok(Envelope::new(
+        Command::WarehouseLineage,
+        WarehouseLineageOutput { table },
+    ))
+}
+
+// ================================================================================ request dispatch
+
+/// Offline request variants added in parity batch A.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParityCoreRequest {
+    SqlComplexity {
+        sql: String,
+    },
+    SqlValidate {
+        sql: String,
+        max_chars: Option<usize>,
+    },
+    SqlScript {
+        sql: String,
+    },
+    TranslateDuckdb {
+        sql: String,
+        bindings: Option<JsonInput>,
+    },
+    Eval {
+        sql: String,
+        tables: Option<JsonInput>,
+        time_zone: Option<String>,
+        now_micros: Option<i64>,
+    },
+    FactsPropagate {
+        project_dir: PathBuf,
+        contracts: Option<PathBuf>,
+        policy: AdmitPolicy,
+        now: Option<i64>,
+        max_age_seconds: Option<i64>,
+        schema: Option<PathBuf>,
+    },
+    ContractsAdmit {
+        contracts: PathBuf,
+        policy: AdmitPolicy,
+        now: Option<i64>,
+        max_age_seconds: Option<i64>,
+        schema: Option<PathBuf>,
+    },
+    SimplifyFd {
+        sql: String,
+        fds: Option<JsonInput>,
+        representative: RepresentativeKind,
+        distinct: bool,
+        partition_by: bool,
+        schema: Option<PathBuf>,
+    },
+    Ties {
+        sql: String,
+        facts: Option<JsonInput>,
+        schema: Option<PathBuf>,
+    },
+    PipelineGraph {
+        project_dir: PathBuf,
+        schema: Option<PathBuf>,
+    },
+    Impact {
+        project_dir: PathBuf,
+        table: String,
+        column: Option<String>,
+        kind: Option<ImpactKind>,
+        schema: Option<PathBuf>,
+    },
+    SchemaChange {
+        project_dir: PathBuf,
+        before: PathBuf,
+        after: PathBuf,
+    },
+    ProjectChecks {
+        project_dir: PathBuf,
+        check: Option<String>,
+        schema: Option<PathBuf>,
+    },
+    ColumnDocs {
+        project_dir: PathBuf,
+        table: Option<String>,
+        schema: Option<PathBuf>,
+    },
+    Coverage {
+        project_dir: PathBuf,
+        thresholds: Option<JsonInput>,
+        schema: Option<PathBuf>,
+    },
+    WarehouseLineage {
+        jobs: Vec<PathBuf>,
+        project: Option<PathBuf>,
+        columns: Option<PathBuf>,
+        roots: Vec<String>,
+        targets: Vec<String>,
+        rows: WarehouseRowView,
+        window_start: Option<String>,
+        window_end: Option<String>,
+        schema: Option<PathBuf>,
+    },
+}
+
+impl ParityCoreRequest {
+    pub(crate) fn schema_path(&self) -> (Option<&Path>, bool) {
+        match self {
+            ParityCoreRequest::FactsPropagate { schema, .. }
+            | ParityCoreRequest::ContractsAdmit { schema, .. }
+            | ParityCoreRequest::SimplifyFd { schema, .. }
+            | ParityCoreRequest::Ties { schema, .. }
+            | ParityCoreRequest::PipelineGraph { schema, .. }
+            | ParityCoreRequest::Impact { schema, .. }
+            | ParityCoreRequest::ProjectChecks { schema, .. }
+            | ParityCoreRequest::ColumnDocs { schema, .. }
+            | ParityCoreRequest::Coverage { schema, .. }
+            | ParityCoreRequest::WarehouseLineage { schema, .. } => (schema.as_deref(), true),
+            ParityCoreRequest::SqlComplexity { .. }
+            | ParityCoreRequest::SqlValidate { .. }
+            | ParityCoreRequest::SqlScript { .. }
+            | ParityCoreRequest::TranslateDuckdb { .. }
+            | ParityCoreRequest::Eval { .. }
+            | ParityCoreRequest::SchemaChange { .. } => (None, false),
+        }
+    }
+
+    pub(crate) fn run(&self, schema: Option<&SchemaFile>, pretty: bool) -> crate::Output {
+        use crate::Output;
+        match self {
+            ParityCoreRequest::SqlComplexity { sql } => {
+                Output::document(sql_complexity(sql), pretty)
+            }
+            ParityCoreRequest::SqlValidate { sql, max_chars } => {
+                Output::document(sql_validate(sql, *max_chars), pretty)
+            }
+            ParityCoreRequest::SqlScript { sql } => Output::document(sql_script(sql), pretty),
+            ParityCoreRequest::TranslateDuckdb { sql, bindings } => {
+                Output::document(translate_duckdb(sql, bindings.as_ref()), pretty)
+            }
+            ParityCoreRequest::Eval {
+                sql,
+                tables,
+                time_zone,
+                now_micros,
+            } => Output::document(
+                eval_sql(sql, tables.as_ref(), time_zone.as_deref(), *now_micros),
+                pretty,
+            ),
+            ParityCoreRequest::FactsPropagate {
+                project_dir,
+                contracts,
+                policy,
+                now,
+                max_age_seconds,
+                ..
+            } => Output::document(
+                facts_propagate_with_schema(
+                    project_dir,
+                    contracts.as_deref(),
+                    *policy,
+                    *now,
+                    *max_age_seconds,
+                    schema,
+                ),
+                pretty,
+            ),
+            ParityCoreRequest::ContractsAdmit {
+                contracts,
+                policy,
+                now,
+                max_age_seconds,
+                ..
+            } => Output::document(
+                crate::proofs::load_contracts(contracts)
+                    .and_then(|set| contracts_admit_loaded(&set, *policy, *now, *max_age_seconds)),
+                pretty,
+            ),
+            ParityCoreRequest::SimplifyFd {
+                sql,
+                fds,
+                representative,
+                distinct,
+                partition_by,
+                ..
+            } => Output::document(
+                simplify_fd_with_schema(
+                    sql,
+                    fds.as_ref(),
+                    *representative,
+                    *distinct,
+                    *partition_by,
+                    schema,
+                ),
+                pretty,
+            ),
+            ParityCoreRequest::Ties { sql, facts, .. } => {
+                Output::document(ties_with_schema(sql, facts.as_ref(), schema), pretty)
+            }
+            ParityCoreRequest::PipelineGraph { project_dir, .. } => {
+                Output::document(pipeline_graph_with_schema(project_dir, schema), pretty)
+            }
+            ParityCoreRequest::Impact {
+                project_dir,
+                table,
+                column,
+                kind,
+                ..
+            } => Output::document(
+                impact_with_schema(project_dir, table, column.as_deref(), *kind, schema),
+                pretty,
+            ),
+            ParityCoreRequest::SchemaChange {
+                project_dir,
+                before,
+                after,
+            } => Output::document(schema_change(project_dir, before, after), pretty),
+            ParityCoreRequest::ProjectChecks {
+                project_dir, check, ..
+            } => Output::document(
+                project_checks_with_schema(project_dir, check.as_deref(), schema),
+                pretty,
+            ),
+            ParityCoreRequest::ColumnDocs {
+                project_dir, table, ..
+            } => Output::document(
+                column_docs_with_schema(project_dir, table.as_deref(), schema),
+                pretty,
+            ),
+            ParityCoreRequest::Coverage {
+                project_dir,
+                thresholds,
+                ..
+            } => Output::document(
+                coverage_with_schema(project_dir, thresholds.as_ref(), schema),
+                pretty,
+            ),
+            ParityCoreRequest::WarehouseLineage {
+                jobs,
+                project,
+                columns,
+                roots,
+                targets,
+                rows,
+                window_start,
+                window_end,
+                ..
+            } => Output::document(
+                warehouse_lineage_with_schema(
+                    jobs,
+                    project.as_deref(),
+                    columns.as_deref(),
+                    roots,
+                    targets,
+                    *rows,
+                    window_start.as_deref(),
+                    window_end.as_deref(),
+                    schema,
+                ),
+                pretty,
+            ),
+        }
+    }
+}
