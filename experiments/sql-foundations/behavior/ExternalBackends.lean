@@ -202,9 +202,29 @@ theorem nan_breaks :
   intro r _
   cases cell r 0 <;> simp
 
+/-- `WHERE c > 1 AND c < 2` over a column of fixed-point values with `k` units
+    per 1: `k = 1` for INT64, `k = 10` for a column holding tenths (a NUMERIC
+    or FLOAT64 like 1.5). SQLSolver's linear integer arithmetic reads
+    every column with `k = 1`. -/
+def openUnit (k : Int) (t : List Int) : List Int := t.filter fun v => decide (k < v ∧ v < 2 * k)
+
+/-- VP-08.O1 for an INT64 column: the integer reading is exact, and the filter
+    keeps no row of any table, so SQLSolver's EQ against `WHERE FALSE` is right
+    (the INT64 half of a_fractional_pair_never_reaches_sqlsolver). -/
+theorem int_open_unit (t : List Int) : openUnit 1 t = [] :=
+  List.filter_eq_nil_iff.mpr fun v _ => by simp only [decide_eq_true_eq]; omega
+
+/-- VP-08.O1 negative control: over tenths the same filter keeps 1.5, so that
+    EQ is wrong for a fractional column. translate_query refuses FLOAT64,
+    NUMERIC and BIGNUMERIC values rather than hand them to SQLSolver
+    (fractional_values_are_refused, a_fractional_pair_never_reaches_sqlsolver). -/
+theorem fraction_gap : openUnit 10 [15] = [15] := by decide
+
 #print axioms natural
 #print axioms int_transfer
 #print axioms nan_breaks
+#print axioms int_open_unit
+#print axioms fraction_gap
 
 /-! Part 3: table names in the translation. -/
 
