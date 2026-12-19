@@ -8,6 +8,7 @@
   "properties": {
     "schema": { "const": "kumosql/mcp-call/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "tool": { "type": "string", "minLength": 1 },
     "result": {
       "description": "A bounded MCP answer. Each tool supplies its own additional fields.",
