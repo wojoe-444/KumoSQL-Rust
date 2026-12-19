@@ -17,6 +17,7 @@
 //!   [`expression_search`] (a normalized index of every computation, CASE ladders as mappings).
 //! * **Existing tables that already answer**: [`overlap`] (same meaning, contains, partial),
 //!   [`rollups`] (finer-grain sources and whether the coarser result derives from them),
+//!   [`cube_plan`] (shared intermediate cubes for a set of aggregate outputs, with roll-up proofs),
 //!   [`model_reuse`] (a replacement query over a model, returned only when proven) and
 //!   [`view_candidates`] (join shapes a workload shares).
 //! * **Incremental models**: [`incremental`] (SQLX reading, an evaluator-backed simulator of
@@ -50,6 +51,7 @@
 pub mod assertion_facts;
 pub mod audit_columns;
 pub mod crosswalk;
+pub mod cube_plan;
 pub mod data_profile;
 pub mod duckdb_executor;
 pub mod duplicates;
@@ -67,9 +69,11 @@ pub mod reconcile;
 pub mod reconcile_rules;
 pub mod repeated_work;
 pub mod rollups;
+pub mod semantic_parity;
 pub mod shared_logic;
 pub mod source_grain;
 pub mod table_roles;
+pub mod untangle;
 pub mod value_containment;
 pub mod view_candidates;
 

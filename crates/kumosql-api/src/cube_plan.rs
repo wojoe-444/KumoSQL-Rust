@@ -1,0 +1,579 @@
+//! `kumosql cube-plan`: [`kumosql_analysis::cube_plan`] behind one versioned JSON request.
+//!
+//! The request lists output cubes (fact table, joins, group-by columns, filters, measures) and
+//! optional pinned and existing cubes, table statistics and cost overrides. Optional `--contracts`
+//! supplies a JSON or YAML `kumosql/contracts/v1` manifest (or saved `kumosql/facts/v1` report)
+//! whose admitted `column_agreement` facts can eliminate redundant dimension joins under the
+//! chosen [`ContractPolicy`] (never under `exploratory`). The answer proposes shared intermediate
+//! cubes, says which output is rolled up from which cube with a SQL sketch for each, compares the
+//! total cost with computing every output from its base tables, and lists why roll-ups were
+//! refused. Nothing is run (`"executed": false`).
+//!
+//! Errors name the field by position and never repeat a value from the request or manifest.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
+use std::path::Path;
+
+use kumosql_analysis::cube_plan::{
+    plan_cubes_with_shortcuts, CubePlan, CubePlanRequest, JoinKey, JoinShortcut,
+    ShortcutKeyMatching, SkippedJoinShortcut,
+};
+use kumosql_contracts::{ContractSet, ProverBridge, ProverFact, Support};
+use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind, SelectionPolicy};
+
+use crate::proofs::load_contracts;
+use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind};
+
+pub use kumosql_analysis::cube_plan::CUBE_PLAN_REQUEST;
+
+/// The JSON Schema (draft 2020-12) of a v1 request, as shipped in
+/// `schemas/v1/requests/cube-plan.schema.json`.
+pub const CUBE_PLAN_REQUEST_SCHEMA: &str =
+    include_str!("../schemas/v1/requests/cube-plan.schema.json");
+
+/// The largest request, in UTF-8 bytes.
+pub const MAX_CUBE_PLAN_BYTES: usize = 1024 * 1024;
+
+/// Admission policy for `kumosql cube-plan --contracts`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum ContractPolicy {
+    /// Only enforced or freshly verified facts (self-claimed manifests carry no authorization).
+    Strict,
+    /// As strict, allowing stale passing observations as conditional assumptions.
+    Analysis,
+    /// Default (matches `kumosql prove --contracts`): also admit live declarations as assumptions.
+    #[default]
+    Contractual,
+    /// Inspect only: never apply join shortcuts or rewrite cubes.
+    Exploratory,
+}
+
+impl ContractPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ContractPolicy::Strict => "strict",
+            ContractPolicy::Analysis => "analysis",
+            ContractPolicy::Contractual => "contractual",
+            ContractPolicy::Exploratory => "exploratory",
+        }
+    }
+
+    pub fn to_selection_policy(self) -> SelectionPolicy {
+        match self {
+            ContractPolicy::Strict => SelectionPolicy::strict(),
+            ContractPolicy::Analysis => SelectionPolicy::analysis(),
+            ContractPolicy::Contractual => SelectionPolicy::contractual(),
+            ContractPolicy::Exploratory => SelectionPolicy::exploratory(),
+        }
+    }
+}
+
+impl std::str::FromStr for ContractPolicy {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "strict" => Ok(ContractPolicy::Strict),
+            "analysis" => Ok(ContractPolicy::Analysis),
+            "contractual" => Ok(ContractPolicy::Contractual),
+            "exploratory" => Ok(ContractPolicy::Exploratory),
+            _ => Err(()),
+        }
+    }
+}
+
+fn bad_input(message: impl Into<String>) -> CliError {
+    CliError::new(ErrorKind::BadInput, message)
+}
+
+fn strip_backticks(s: &str) -> String {
+    s.replace('`', "")
+}
+
+fn norm_ident(s: &str) -> String {
+    strip_backticks(s).to_lowercase()
+}
+
+fn normalized_key_pairs(keys: &[JoinKey]) -> Vec<(String, String)> {
+    let mut pairs: Vec<(String, String)> = keys
+        .iter()
+        .map(|k| (norm_ident(&k.fact), norm_ident(&k.dim)))
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs
+}
+
+fn assumption_note(
+    kind: &str,
+    id: &FactId,
+    labels: &[String],
+    support: Support,
+    unconditional: bool,
+    policy: ContractPolicy,
+) -> String {
+    let label_suffix = if labels.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", labels.join(", "))
+    };
+    let support_name = match support {
+        Support::Enforced => "enforced",
+        Support::Verified => "verified",
+        Support::Contract => "contract",
+        Support::Derived => "derived",
+    };
+    if unconditional {
+        format!(
+            "{kind} fact {id}{label_suffix} admitted unconditionally ({support_name}, {} policy)",
+            policy.as_str()
+        )
+    } else {
+        format!(
+            "{kind} fact {id}{label_suffix} is assumed, not established ({support_name}, {} policy)",
+            policy.as_str()
+        )
+    }
+}
+
+struct UniqueEntry {
+    table: String,
+    columns: BTreeSet<String>,
+    null_safe: bool,
+    id: FactId,
+    assumption: String,
+}
+
+struct InclusionEntry {
+    child: String,
+    parent: String,
+    pairs: Vec<(String, String)>,
+    null_safe: bool,
+    id: FactId,
+    assumption: String,
+}
+
+struct NotNullEntry {
+    id: FactId,
+    assumption: String,
+}
+
+/// Build `JoinShortcut` candidates (and pre-skipped records) from a `ContractSet` using
+/// `ProverBridge::from_contracts`. Only unscoped facts are emitted; `exploratory` never authorizes
+/// shortcuts.
+fn extract_shortcuts(
+    set: &ContractSet,
+    policy: ContractPolicy,
+) -> (Vec<JoinShortcut>, Vec<SkippedJoinShortcut>) {
+    let bridge =
+        ProverBridge::from_contracts(set, policy.to_selection_policy(), &AdmissionContext::new());
+    let authorized = bridge.policy().kind != PolicyKind::Exploratory;
+
+    let mut labels_by_fact: BTreeMap<FactId, Vec<String>> = BTreeMap::new();
+    for c in set.contracts() {
+        if let Some(label) = &c.label {
+            labels_by_fact
+                .entry(c.fact.id())
+                .or_default()
+                .push(label.clone());
+        }
+    }
+
+    let mut uniques: Vec<UniqueEntry> = Vec::new();
+    let mut inclusions: Vec<InclusionEntry> = Vec::new();
+    let mut not_nulls: BTreeMap<(String, String), NotNullEntry> = BTreeMap::new();
+
+    // Collect admitted unscoped supporting premises from converted facts.
+    for c in bridge.converted() {
+        match &c.target {
+            ProverFact::UniqueKey { table, columns } => {
+                uniques.push(UniqueEntry {
+                    table: norm_ident(table),
+                    columns: columns.iter().map(|col| norm_ident(col)).collect(),
+                    null_safe: true,
+                    id: c.fact.clone(),
+                    assumption: assumption_note(
+                        "unique",
+                        &c.fact,
+                        &c.labels,
+                        c.support,
+                        c.authorized,
+                        policy,
+                    ),
+                });
+            }
+            ProverFact::ForeignKey {
+                table,
+                columns,
+                parent,
+                parent_columns,
+            } => {
+                let null_safe = matches!(
+                    set.graph().fact(&c.fact),
+                    Some(Fact::Inclusion(inc)) if inc.matching == Matching::NullSafe
+                );
+                let mut pairs: Vec<(String, String)> = columns
+                    .iter()
+                    .map(|col| norm_ident(col))
+                    .zip(parent_columns.iter().map(|col| norm_ident(col)))
+                    .collect();
+                pairs.sort();
+                pairs.dedup();
+                inclusions.push(InclusionEntry {
+                    child: norm_ident(table),
+                    parent: norm_ident(parent),
+                    pairs,
+                    null_safe,
+                    id: c.fact.clone(),
+                    assumption: assumption_note(
+                        "inclusion",
+                        &c.fact,
+                        &c.labels,
+                        c.support,
+                        c.authorized,
+                        policy,
+                    ),
+                });
+            }
+            ProverFact::NotNull { table, column } => {
+                not_nulls
+                    .entry((norm_ident(table), norm_ident(column)))
+                    .or_insert_with(|| NotNullEntry {
+                        id: c.fact.clone(),
+                        assumption: assumption_note(
+                            "not_null",
+                            &c.fact,
+                            &c.labels,
+                            c.support,
+                            c.authorized,
+                            policy,
+                        ),
+                    });
+            }
+            _ => {}
+        }
+    }
+
+    // Collect admitted unscoped supporting premises from carried facts (e.g., Sql-matching Unique).
+    for c in bridge.carried() {
+        match &c.fact {
+            Fact::Unique(u) if u.scope.filter.is_always() => {
+                uniques.push(UniqueEntry {
+                    table: norm_ident(u.scope.relation.as_str()),
+                    columns: u
+                        .columns
+                        .iter()
+                        .map(|col| norm_ident(col.as_str()))
+                        .collect(),
+                    null_safe: u.matching == Matching::NullSafe,
+                    id: c.id.clone(),
+                    assumption: assumption_note(
+                        "unique",
+                        &c.id,
+                        &c.labels,
+                        c.support,
+                        c.authorized,
+                        policy,
+                    ),
+                });
+            }
+            Fact::Inclusion(inc)
+                if inc.child.filter.is_always() && inc.parent.filter.is_always() =>
+            {
+                let mut pairs: Vec<(String, String)> = inc
+                    .child_columns
+                    .iter()
+                    .map(|col| norm_ident(col.as_str()))
+                    .zip(
+                        inc.parent_columns
+                            .iter()
+                            .map(|col| norm_ident(col.as_str())),
+                    )
+                    .collect();
+                pairs.sort();
+                pairs.dedup();
+                inclusions.push(InclusionEntry {
+                    child: norm_ident(inc.child.relation.as_str()),
+                    parent: norm_ident(inc.parent.relation.as_str()),
+                    pairs,
+                    null_safe: inc.matching == Matching::NullSafe,
+                    id: c.id.clone(),
+                    assumption: assumption_note(
+                        "inclusion",
+                        &c.id,
+                        &c.labels,
+                        c.support,
+                        c.authorized,
+                        policy,
+                    ),
+                });
+            }
+            Fact::NotNull(nn) if nn.scope.filter.is_always() => {
+                not_nulls
+                    .entry((
+                        norm_ident(nn.scope.relation.as_str()),
+                        norm_ident(nn.column.as_str()),
+                    ))
+                    .or_insert_with(|| NotNullEntry {
+                        id: c.id.clone(),
+                        assumption: assumption_note(
+                            "not_null",
+                            &c.id,
+                            &c.labels,
+                            c.support,
+                            c.authorized,
+                            policy,
+                        ),
+                    });
+            }
+            _ => {}
+        }
+    }
+
+    // Prefer null-safe premises first, then deterministic fact_id order.
+    uniques.sort_by(|a, b| (!a.null_safe).cmp(&(!b.null_safe)).then(a.id.cmp(&b.id)));
+    inclusions.sort_by(|a, b| (!a.null_safe).cmp(&(!b.null_safe)).then(a.id.cmp(&b.id)));
+
+    let mut shortcuts = Vec::new();
+    let mut skipped = Vec::new();
+
+    for ex in bridge.excluded() {
+        if let Some(Fact::ColumnAgreement(ca)) = set.graph().fact(&ex.fact) {
+            let codes: Vec<&str> = ex.reasons.iter().map(|r| r.code.as_str()).collect();
+            let contract_id = labels_by_fact
+                .get(&ex.fact)
+                .and_then(|v| v.first().cloned());
+            skipped.push(SkippedJoinShortcut {
+                cube: None,
+                dim: strip_backticks(ca.reference.relation.as_str()),
+                contract_id,
+                fact_id: Some(ex.fact.as_str().to_owned()),
+                reason: format!("column_agreement was not admitted ({})", codes.join(", ")),
+            });
+        }
+    }
+
+    for c in bridge.carried() {
+        let Fact::ColumnAgreement(ca) = &c.fact else {
+            continue;
+        };
+        let contract_id = c.labels.first().cloned();
+        let dim_table = strip_backticks(ca.reference.relation.as_str());
+        if !authorized {
+            skipped.push(SkippedJoinShortcut {
+                cube: None,
+                dim: dim_table,
+                contract_id,
+                fact_id: Some(c.id.as_str().to_owned()),
+                reason: "exploratory policy does not authorize join shortcuts".to_owned(),
+            });
+            continue;
+        }
+        if !ca.source.filter.is_always() || !ca.reference.filter.is_always() {
+            skipped.push(SkippedJoinShortcut {
+                cube: None,
+                dim: dim_table,
+                contract_id,
+                fact_id: Some(c.id.as_str().to_owned()),
+                reason: "scoped column_agreement contracts are not supported in cube-plan"
+                    .to_owned(),
+            });
+            continue;
+        }
+
+        let source_table = strip_backticks(ca.source.relation.as_str());
+        let src_norm = norm_ident(&source_table);
+        let dim_norm = norm_ident(&dim_table);
+        let on: Vec<JoinKey> = ca
+            .source_keys
+            .iter()
+            .zip(&ca.reference_keys)
+            .map(|(s, r)| JoinKey {
+                fact: strip_backticks(s.as_str()),
+                dim: strip_backticks(r.as_str()),
+            })
+            .collect();
+        let column_map: BTreeMap<String, String> = ca
+            .reference_columns
+            .iter()
+            .zip(&ca.source_columns)
+            .map(|(r, s)| (norm_ident(r.as_str()), strip_backticks(s.as_str())))
+            .collect();
+        let dim_key_cols: BTreeSet<String> = on.iter().map(|k| norm_ident(&k.dim)).collect();
+        let key_pairs = normalized_key_pairs(&on);
+
+        let mut assumptions = vec![assumption_note(
+            "column_agreement",
+            &c.id,
+            &c.labels,
+            c.support,
+            c.authorized,
+            policy,
+        )];
+
+        let (unique_fact_id, unique_null_safe) = match uniques
+            .iter()
+            .find(|u| u.table == dim_norm && u.columns.is_subset(&dim_key_cols))
+        {
+            Some(u) => {
+                assumptions.push(u.assumption.clone());
+                (Some(u.id.as_str().to_owned()), Some(u.null_safe))
+            }
+            None => (None, None),
+        };
+
+        let (inclusion_fact_id, inclusion_null_safe) = match inclusions
+            .iter()
+            .find(|i| i.child == src_norm && i.parent == dim_norm && i.pairs == key_pairs)
+        {
+            Some(i) => {
+                assumptions.push(i.assumption.clone());
+                (Some(i.id.as_str().to_owned()), Some(i.null_safe))
+            }
+            None => (None, None),
+        };
+
+        let mut not_null_fact_ids = BTreeMap::new();
+        for k in &on {
+            let fk_norm = norm_ident(&k.fact);
+            if let Some(nn) = not_nulls.get(&(src_norm.clone(), fk_norm.clone())) {
+                not_null_fact_ids.insert(fk_norm, nn.id.as_str().to_owned());
+                assumptions.push(nn.assumption.clone());
+            }
+        }
+
+        let key_matching = match ca.key_matching {
+            Matching::NullSafe => ShortcutKeyMatching::NullSafe,
+            Matching::Sql => ShortcutKeyMatching::Sql,
+        };
+
+        shortcuts.push(JoinShortcut {
+            contract_id,
+            fact_id: c.id.as_str().to_owned(),
+            source_table,
+            dim_table,
+            on,
+            column_map,
+            key_matching,
+            scoped: false,
+            unique_fact_id,
+            unique_null_safe,
+            inclusion_fact_id,
+            inclusion_null_safe,
+            not_null_fact_ids,
+            authorized: true,
+            assumptions,
+        });
+    }
+
+    (shortcuts, skipped)
+}
+
+/// Read a request from a stream, at most one byte beyond the limit.
+pub fn read_cube_plan_json(reader: impl Read) -> Result<String, CliError> {
+    let mut text = String::new();
+    reader
+        .take(MAX_CUBE_PLAN_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| bad_input("expected a UTF-8 cube plan request"))?;
+    if text.len() > MAX_CUBE_PLAN_BYTES {
+        return Err(bad_input(format!(
+            "the cube plan request exceeds the {MAX_CUBE_PLAN_BYTES}-byte limit"
+        )));
+    }
+    Ok(text)
+}
+
+/// Parse a v1 request. A syntax or shape error reports its line and column only.
+pub fn parse_cube_plan_request(json: &str) -> Result<CubePlanRequest, CliError> {
+    if json.len() > MAX_CUBE_PLAN_BYTES {
+        return Err(bad_input(format!(
+            "the cube plan request exceeds the {MAX_CUBE_PLAN_BYTES}-byte limit"
+        )));
+    }
+    let json = json.strip_prefix('\u{feff}').unwrap_or(json);
+    serde_json::from_str(json).map_err(|e| {
+        bad_input(format!(
+            "not a {CUBE_PLAN_REQUEST} request (line {}, column {})",
+            e.line(),
+            e.column()
+        ))
+    })
+}
+
+/// Plan a parsed request without external contracts.
+pub fn plan_cube_request(request: &CubePlanRequest) -> Result<Envelope<CubePlan>, CliError> {
+    plan_cube_request_with_contracts(request, None, None)
+}
+
+/// Plan a parsed request with optional JSON/YAML contracts (or saved facts report) and admission
+/// policy (defaults to [`ContractPolicy::Contractual`]).
+pub fn plan_cube_request_with_contracts(
+    request: &CubePlanRequest,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+) -> Result<Envelope<CubePlan>, CliError> {
+    let eff_policy = policy.unwrap_or_default();
+    let (shortcuts, pre_skipped) = match contracts {
+        Some(path) => {
+            let set = load_contracts(path)?;
+            extract_shortcuts(&set, eff_policy)
+        }
+        None => (Vec::new(), Vec::new()),
+    };
+    let mut plan = if eff_policy == ContractPolicy::Exploratory && !request.shortcuts.is_empty() {
+        let mut req = request.clone();
+        for sc in &mut req.shortcuts {
+            sc.authorized = false;
+        }
+        plan_cubes_with_shortcuts(&req, &shortcuts)
+    } else {
+        plan_cubes_with_shortcuts(request, &shortcuts)
+    }
+    .map_err(|e| bad_input(e.0))?;
+
+    if !pre_skipped.is_empty() {
+        plan.shortcuts_skipped.extend(pre_skipped);
+    }
+    if contracts.is_some() && plan.shortcut_savings.is_none() {
+        plan.shortcut_savings = Some(0.0);
+    }
+    Ok(Envelope::new(Command::CubePlan, plan))
+}
+
+/// `kumosql cube-plan -`: plan a v1 request given as JSON text.
+pub fn cube_plan_json(json: &str) -> Result<Envelope<CubePlan>, CliError> {
+    cube_plan_json_with_contracts(json, None, None)
+}
+
+/// `kumosql cube-plan - --contracts ... --policy ...`: plan a v1 JSON request with contracts.
+pub fn cube_plan_json_with_contracts(
+    json: &str,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+) -> Result<Envelope<CubePlan>, CliError> {
+    plan_cube_request_with_contracts(&parse_cube_plan_request(json)?, contracts, policy)
+}
+
+/// `kumosql cube-plan <request>`: plan a v1 request file.
+pub fn cube_plan(request: &Path) -> Result<Envelope<CubePlan>, CliError> {
+    cube_plan_with_contracts(request, None, None)
+}
+
+/// `kumosql cube-plan <request> --contracts ... --policy ...`: plan a v1 request file with contracts.
+pub fn cube_plan_with_contracts(
+    request: &Path,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+) -> Result<Envelope<CubePlan>, CliError> {
+    require_file(request, "request file")?;
+    let file = std::fs::File::open(request).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the request file {} cannot be read", display_name(request)),
+        )
+    })?;
+    cube_plan_json_with_contracts(&read_cube_plan_json(file)?, contracts, policy)
+}

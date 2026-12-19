@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/translate-duckdb.schema.json",
+  "title": "kumosql translate-duckdb",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "dialect", "supported", "sql", "unsupported_reason"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/translate-duckdb/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "dialect": {"const": "duckdb"},
+    "supported": {"type": "boolean"},
+    "sql": {"type": ["string", "null"]},
+    "unsupported_reason": {"type": ["string", "null"]}
+  }
+}

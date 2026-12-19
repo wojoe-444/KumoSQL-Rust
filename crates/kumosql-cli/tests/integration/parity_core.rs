@@ -1,0 +1,524 @@
+//! Integration tests for offline parity batch A commands:
+//! strict draft 2020-12 JSON Schema validation, CLI/API parity, functional checks,
+//! and non-leaking error redaction.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command as Process, Stdio};
+
+use kumosql_cli::{run, Command, JsonInput, ParityCoreRequest, Request};
+use serde_json::{json, Value};
+
+const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn cli(args: &[&str], stdin: &[u8]) -> (String, String, Option<i32>) {
+    let mut child = Process::new(BIN)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin).unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+        out.status.code(),
+    )
+}
+
+fn validate(command: Command, stdout: &str) -> Value {
+    let schema: Value = serde_json::from_str(command.json_schema()).unwrap();
+    jsonschema::meta::validate(&schema)
+        .unwrap_or_else(|e| panic!("{} meta schema invalid: {e}", command.name()));
+    let validator = jsonschema::validator_for(&schema)
+        .unwrap_or_else(|e| panic!("{} schema failed to compile: {e}", command.name()));
+    let doc: Value = serde_json::from_str(stdout)
+        .unwrap_or_else(|e| panic!("{} output not JSON: {e}\n{stdout}", command.name()));
+    if !validator.is_valid(&doc) {
+        let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+        panic!(
+            "{} output failed schema validation:\n{}\nDocument:\n{doc:#}",
+            command.name(),
+            errors.join("\n")
+        );
+    }
+    assert_eq!(doc["schema"], command.schema_id());
+    doc
+}
+
+fn make_temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "kumosql-parity-core-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn sql_complexity_validate_script_and_duckdb() {
+    // 1. sql-complexity
+    let q = "WITH recent AS (SELECT id, customer_id FROM orders WHERE amount > 10 AND status = 'paid') SELECT r.id, c.region FROM recent r JOIN customers c ON r.customer_id = c.id";
+    let (out, _, code) = cli(&["sql-complexity", q, "--offline"], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SqlComplexity, &out);
+    assert!(doc["score"].as_f64().unwrap() > 0.0);
+    assert_eq!(doc["metrics"]["joins"], 1);
+    assert_eq!(doc["metrics"]["ctes"], 1);
+    assert_eq!(
+        out,
+        run(
+            &Request::ParityCore(ParityCoreRequest::SqlComplexity { sql: q.into() }),
+            false
+        )
+        .stdout
+    );
+
+    let (bad, err, code) = cli(&["sql-complexity", "SELECT 'private_cx_marker"], b"");
+    assert_eq!(code, Some(2));
+    assert!(!bad.contains("private_cx_marker") && !err.contains("private_cx_marker"));
+
+    // 2. sql-validate
+    let (out, _, code) = cli(&["sql-validate", "SELECT id FROM orders"], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SqlValidate, &out);
+    assert_eq!(doc["valid"], true);
+    assert_eq!(doc["reasons"], json!([]));
+
+    let (out, _, code) = cli(
+        &[
+            "sql-validate",
+            "DELETE FROM orders WHERE note = 'private_val_marker'",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SqlValidate, &out);
+    assert_eq!(doc["valid"], false);
+    assert!(!out.contains("private_val_marker"));
+    assert!(!doc["reasons"].as_array().unwrap().is_empty());
+
+    let (out, _, code) = cli(&["sql-validate", "SELECT 123456", "--max-chars", "5"], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SqlValidate, &out);
+    assert_eq!(doc["valid"], false);
+    assert_eq!(doc["max_chars"], 5);
+
+    // 3. sql-script
+    let script = "DECLARE cutoff INT64 DEFAULT 1;\nIF cutoff > 0 THEN\n  CREATE TEMP TABLE private_script_marker AS SELECT id FROM orders WHERE id > cutoff;\n  SELECT id FROM private_script_marker;\nEND IF;";
+    let (out, _, code) = cli(&["sql-script", script], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SqlScript, &out);
+    assert!(!out.contains("private_script_marker"), "{out}");
+    assert!(doc["leaf_statements"].as_u64().unwrap() >= 3);
+    assert!(doc["statements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["conditional"] == true));
+
+    // 4. translate-duckdb
+    let (out, _, code) = cli(&["translate-duckdb", "SELECT id, amount FROM orders"], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::TranslateDuckdb, &out);
+    assert_eq!(doc["dialect"], "duckdb");
+    assert_eq!(doc["supported"], true);
+    assert!(doc["sql"].as_str().unwrap().contains("orders"));
+
+    let sqlx = "config { type: \"view\" }\nSELECT id FROM ${ref(\"orders\")}";
+    let bindings = r#"{"relations":{"orders":"main.orders"}}"#;
+    let (out, _, code) = cli(
+        &["translate-duckdb", sqlx, "--bindings-json", bindings],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::TranslateDuckdb, &out);
+    assert_eq!(doc["supported"], true);
+    assert!(doc["sql"].as_str().unwrap().contains("\"main\".\"orders\""));
+
+    let (out, _, code) = cli(
+        &["translate-duckdb", "SELECT * FROM private_tvf_marker()"],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::TranslateDuckdb, &out);
+    assert_eq!(doc["supported"], false);
+    assert!(!out.contains("private_tvf_marker"), "{out}");
+}
+
+#[test]
+fn eval_command_evaluates_types_and_redacts_errors() {
+    let tables = json!({
+        "tables": {
+            "shop.orders": {
+                "columns": [
+                    {"name": "id", "type": "INT64"},
+                    {"name": "amount", "type": "FLOAT64"},
+                    {"name": "price", "type": "NUMERIC"},
+                    {"name": "paid", "type": "BOOL"},
+                    {"name": "d", "type": "DATE"},
+                    {"name": "raw", "type": "BYTES"},
+                    {"name": "tags", "type": "ARRAY<STRING>"}
+                ],
+                "rows": [
+                    [1, 2.5, "10.25", true, "2026-01-02", "aGk=", ["a", "b"]],
+                    [2, null, "5.00", false, "2026-01-03", "", []]
+                ]
+            }
+        },
+        "params": {
+            "min_id": {"type": "INT64", "value": 1}
+        }
+    });
+    let sql = "SELECT id, amount, price, paid, d, raw, tags FROM shop.orders WHERE id >= @min_id ORDER BY id";
+    let (out, _, code) = cli(&["eval", sql, "--tables-json", &tables.to_string()], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Eval, &out);
+    assert_eq!(doc["ordered"], true);
+    assert_eq!(doc["deterministic"], true);
+    assert_eq!(doc["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(doc["rows"][0][0], 1);
+    assert_eq!(doc["rows"][0][2], "10.25");
+    assert_eq!(doc["rows"][0][5], "aGk=");
+    assert_eq!(
+        out,
+        run(
+            &Request::ParityCore(ParityCoreRequest::Eval {
+                sql: sql.into(),
+                tables: Some(JsonInput::Text(tables.to_string())),
+                time_zone: None,
+                now_micros: None,
+            }),
+            false
+        )
+        .stdout
+    );
+
+    // Runtime error (division by zero) and bad row value must not leak markers.
+    let (bad, err, code) = cli(
+        &[
+            "eval",
+            "SELECT 1/0 WHERE 'private_eval_marker' = 'private_eval_marker'",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(2));
+    assert!(!bad.contains("private_eval_marker") && !err.contains("private_eval_marker"));
+
+    let bad_tables = r#"{"tables":{"orders":{"columns":[{"name":"id","type":"INT64"}],"rows":[["private_row_marker"]]}}}"#;
+    let (bad, err, code) = cli(
+        &["eval", "SELECT id FROM orders", "--tables-json", bad_tables],
+        b"",
+    );
+    assert_eq!(code, Some(2));
+    assert!(!bad.contains("private_row_marker") && !err.contains("private_row_marker"));
+}
+
+#[test]
+fn facts_propagate_contracts_admit_simplify_fd_and_ties() {
+    let proofs = fixtures().join("proofs");
+    let project = proofs.join("project");
+    let fd_json = proofs.join("fd.json");
+    let fd_yaml = proofs.join("fd.yaml");
+    let schema = proofs.join("schema.json");
+
+    // contracts-admit on JSON and YAML
+    for path in [&fd_json, &fd_yaml] {
+        for policy in ["strict", "analysis", "contractual", "exploratory"] {
+            let (out, _, code) = cli(
+                &[
+                    "contracts-admit",
+                    path.to_str().unwrap(),
+                    "--policy",
+                    policy,
+                    "--now",
+                    "1700000000",
+                    "--max-age-seconds",
+                    "3600",
+                ],
+                b"",
+            );
+            assert_eq!(code, Some(0), "{out}");
+            let doc = validate(Command::ContractsAdmit, &out);
+            assert_eq!(doc["policy"], policy);
+            assert_eq!(doc["now"], 1700000000);
+        }
+    }
+
+    // facts-propagate on JSON and YAML + exploratory exclusion
+    let (out, _, code) = cli(
+        &[
+            "facts-propagate",
+            project.to_str().unwrap(),
+            "--contracts",
+            fd_yaml.to_str().unwrap(),
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::FactsPropagate, &out);
+    assert_eq!(doc["policy"], "contractual");
+    assert_eq!(doc["assumed_facts"].as_array().unwrap().len(), 1);
+
+    let (out_exp, _, code) = cli(
+        &[
+            "facts-propagate",
+            project.to_str().unwrap(),
+            "--contracts",
+            fd_json.to_str().unwrap(),
+            "--policy",
+            "exploratory",
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out_exp}");
+    let doc_exp = validate(Command::FactsPropagate, &out_exp);
+    assert_eq!(doc_exp["assumed_facts"], json!([]));
+    assert!(!doc_exp["excluded_contracts"].as_array().unwrap().is_empty());
+
+    // simplify-fd
+    let grouped = std::fs::read_to_string(proofs.join("grouped.sql")).unwrap();
+    let fds = r#"{"t":{"functional_dependencies":[{"determinant":["a"],"dependent":["b"]}]}}"#;
+    let (out, _, code) = cli(
+        &[
+            "simplify-fd",
+            grouped.trim(),
+            "--fds-json",
+            fds,
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SimplifyFd, &out);
+    assert_eq!(doc["changed"], true);
+    assert!(!doc["applied"].as_array().unwrap().is_empty());
+
+    // ties
+    let tied = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM orders";
+    let (out, _, code) = cli(&["ties", tied], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Ties, &out);
+    assert_eq!(doc["deterministic"], false);
+    assert!(!doc["findings"].as_array().unwrap().is_empty());
+
+    let facts = r#"{"orders":{"unique_keys":[["score"]]}}"#;
+    let (out, _, code) = cli(&["ties", tied, "--facts-json", facts], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Ties, &out);
+    assert_eq!(doc["deterministic"], true);
+}
+
+#[test]
+fn pipeline_commands_and_warehouse_lineage_match_schemas() {
+    let dataform = fixtures().join("dataform");
+    let schema = fixtures().join("schema.json");
+    let history = fixtures().join("lineage/history.json");
+
+    // pipeline-graph
+    let (out, _, code) = cli(
+        &[
+            "pipeline-graph",
+            dataform.to_str().unwrap(),
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::PipelineGraph, &out);
+    assert!(!doc["nodes"].as_array().unwrap().is_empty());
+    assert!(!doc["layers"].as_array().unwrap().is_empty());
+
+    // impact
+    let (out, _, code) = cli(
+        &[
+            "impact",
+            dataform.to_str().unwrap(),
+            "--table",
+            "stg_orders",
+            "--column",
+            "amount",
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Impact, &out);
+    assert_eq!(doc["safe_to_delete"], "unknown");
+    assert_eq!(doc["target_known"], true);
+
+    // project-checks
+    let (out, _, code) = cli(
+        &[
+            "project-checks",
+            dataform.to_str().unwrap(),
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let _doc = validate(Command::ProjectChecks, &out);
+
+    // coverage (plain + passing threshold + failing threshold)
+    let (out, _, code) = cli(
+        &[
+            "coverage",
+            dataform.to_str().unwrap(),
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Coverage, &out);
+    assert!(doc["gate"].is_null());
+
+    let (out, _, code) = cli(
+        &[
+            "coverage",
+            dataform.to_str().unwrap(),
+            "--schema",
+            schema.to_str().unwrap(),
+            "--thresholds-json",
+            r#"{"min_assets_analyzed":1.0,"require_complete":true}"#,
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Coverage, &out);
+    assert_eq!(doc["gate"]["passed"], false);
+
+    // Synthetic Dataform project for schema-change and column-docs
+    let tmp = make_temp_dir("project");
+    let defs = tmp.join("definitions");
+    std::fs::create_dir_all(&defs).unwrap();
+    std::fs::write(
+        tmp.join("workflow_settings.yaml"),
+        "defaultProject: proj\ndefaultDataset: mart\n",
+    )
+    .unwrap();
+    std::fs::write(
+        defs.join("src.sqlx"),
+        "config { type: \"declaration\", schema: \"raw\", name: \"orders\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        defs.join("orders_mart.sqlx"),
+        "config {\n  type: \"table\",\n  columns: { order_id: \"Order identifier\", amount: { description: \"Order total\", unit: \"USD\" } }\n}\nSELECT order_id, amount FROM ${ref(\"raw\", \"orders\")}\n",
+    )
+    .unwrap();
+    let before = tmp.join("before.json");
+    let after = tmp.join("after.json");
+    std::fs::write(
+        &before,
+        r#"{"proj.raw.orders":{"fields":[{"name":"order_id","type":"INT64"},{"name":"amount","type":"FLOAT64"}]}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &after,
+        r#"{"proj.raw.orders":{"fields":[{"name":"order_id","type":"INT64"},{"name":"region","type":"STRING"}]}}"#,
+    )
+    .unwrap();
+
+    // column-docs
+    let (out, _, code) = cli(
+        &[
+            "column-docs",
+            tmp.to_str().unwrap(),
+            "--schema",
+            before.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::ColumnDocs, &out);
+    assert_eq!(doc["columns_documented"], 2);
+    assert_eq!(doc["coverage_ratio"], 1.0);
+
+    // schema-change
+    let (out, _, code) = cli(
+        &[
+            "schema-change",
+            tmp.to_str().unwrap(),
+            "--before",
+            before.to_str().unwrap(),
+            "--after",
+            after.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SchemaChange, &out);
+    assert!(!doc["effects"].as_array().unwrap().is_empty());
+
+    // warehouse-lineage (JSON history)
+    let (out, _, code) = cli(
+        &[
+            "warehouse-lineage",
+            "--jobs",
+            history.to_str().unwrap(),
+            "--schema",
+            schema.to_str().unwrap(),
+            "--root",
+            "proj.raw.*",
+            "--rows",
+            "both",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::WarehouseLineage, &out);
+    assert_eq!(doc["inputs"]["job_sources"], json!(["history.json"]));
+    assert!(!doc["tables"].as_array().unwrap().is_empty());
+
+    // warehouse-lineage (CSV job history + INFORMATION_SCHEMA.COLUMNS CSV)
+    let jobs_csv = tmp.join("jobs.csv");
+    let cols_csv = tmp.join("columns.csv");
+    std::fs::write(
+        &jobs_csv,
+        "job_id,statement_type,destination_table,query\njob_1,CREATE_TABLE_AS_SELECT,proj.mart.sales,\"SELECT o.order_id, o.amount FROM `proj.raw.orders` o\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &cols_csv,
+        "table_catalog,table_schema,table_name,column_name,ordinal_position,data_type\nproj,raw,orders,order_id,1,INT64\nproj,raw,orders,amount,2,FLOAT64\n",
+    )
+    .unwrap();
+    let (out, _, code) = cli(
+        &[
+            "warehouse-lineage",
+            "--jobs",
+            jobs_csv.to_str().unwrap(),
+            "--columns",
+            cols_csv.to_str().unwrap(),
+            "--root",
+            "proj.raw.*",
+            "--target",
+            "proj.mart.sales",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::WarehouseLineage, &out);
+    assert_eq!(doc["inputs"]["job_sources"], json!(["jobs.csv"]));
+    assert_eq!(doc["inputs"]["snapshot_source"], "columns.csv");
+    assert_eq!(doc["summary"]["column_rows"], 2);
+    assert_eq!(doc["summary"]["complete_rows"], 2);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

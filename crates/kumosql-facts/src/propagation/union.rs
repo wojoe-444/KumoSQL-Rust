@@ -895,6 +895,11 @@ impl<'a> Union<'a> {
                     DropReason::NotCarriedByStep,
                     "equal determinants in different branches can have different dependents",
                 ),
+                Fact::ColumnAgreement(_) => self.why(
+                    &f.id,
+                    DropReason::NotCarriedByStep,
+                    "column agreement is not carried across unions",
+                ),
                 Fact::Custom(_) => self.why(
                     &f.id,
                     DropReason::UnknownFactKind,

@@ -42,6 +42,15 @@ LOCAL = FIXTURES / "local"
 PROOFS = FIXTURES / "proofs"
 GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
 REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").strip()
+PARITY = FIXTURES / "parity_analysis"
+PARITY_PROJECT = PARITY / "project"
+PARITY_SCHEMA = PARITY / "schema.json"
+PARITY_WORKLOAD = PARITY / "workload.json"
+PARITY_STATS = PARITY / "stats.json"
+PARITY_TABLES = PARITY / "tables.json"
+PARITY_SIZES = PARITY / "sizes.json"
+PARITY_JOBS = PARITY / "jobs.json"
+INC_PROJECT = FIXTURES / "incremental" / "head"
 VOLATILE = (PROOFS / "volatile.sql").read_text(encoding="utf-8").strip()
 FD = PROOFS / "fd.json"
 BUSINESS = REPO / "docs" / "examples" / "business-checks-request.json"
@@ -152,6 +161,37 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["business-checks", BUSINESS, "--offline"],
     ),
     (
+        "cube-plan-contracts",
+        lambda: kumosql.cube_plan(
+            PROOFS / "cube-plan-request.json",
+            contracts=PROOFS / "cube-plan-contracts.yaml",
+        ),
+        [
+            "cube-plan",
+            PROOFS / "cube-plan-request.json",
+            "--contracts",
+            PROOFS / "cube-plan-contracts.yaml",
+            "--offline",
+        ],
+    ),
+    (
+        "cube-plan-exploratory",
+        lambda: kumosql.cube_plan(
+            PROOFS / "cube-plan-request.json",
+            contracts=PROOFS / "cube-plan-contracts.yaml",
+            policy="exploratory",
+        ),
+        [
+            "cube-plan",
+            PROOFS / "cube-plan-request.json",
+            "--contracts",
+            PROOFS / "cube-plan-contracts.yaml",
+            "--policy",
+            "exploratory",
+            "--offline",
+        ],
+    ),
+    (
         "prove-fd",
         lambda: kumosql.prove(GROUPED, REPRESENTATIVE, contracts=FD, schema=PROOFS / "schema.json"),
         ["prove", GROUPED, REPRESENTATIVE, "--contracts", FD, "--schema", PROOFS / "schema.json"],
@@ -160,6 +200,120 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "prove-unknown",
         lambda: kumosql.prove(VOLATILE, VOLATILE),
         ["prove", VOLATILE, VOLATILE],
+    ),
+    (
+        "sql-complexity",
+        lambda: kumosql.sql_complexity(MODEL),
+        ["sql-complexity", MODEL],
+    ),
+    (
+        "sql-validate",
+        lambda: kumosql.sql_validate("SELECT id FROM orders"),
+        ["sql-validate", "SELECT id FROM orders"],
+    ),
+    (
+        "sql-script",
+        lambda: kumosql.sql_script("DECLARE x INT64; SELECT id FROM orders;"),
+        ["sql-script", "DECLARE x INT64; SELECT id FROM orders;"],
+    ),
+    (
+        "translate-duckdb",
+        lambda: kumosql.translate_duckdb("SELECT id FROM orders"),
+        ["translate-duckdb", "SELECT id FROM orders"],
+    ),
+    (
+        "eval-sql",
+        lambda: kumosql.eval_sql(
+            "SELECT id, amount * 2 AS doubled FROM shop.orders ORDER BY id",
+            tables={
+                "shop.orders": {
+                    "columns": [
+                        {"name": "id", "type": "INT64"},
+                        {"name": "amount", "type": "FLOAT64"},
+                    ],
+                    "rows": [[1, 2.5], [2, 3.0]],
+                }
+            },
+        ),
+        [
+            "eval",
+            "SELECT id, amount * 2 AS doubled FROM shop.orders ORDER BY id",
+            "--tables-json",
+            '{"tables":{"shop.orders":{"columns":[{"name":"id","type":"INT64"},{"name":"amount","type":"FLOAT64"}],"rows":[[1,2.5],[2,3.0]]}}}',
+        ],
+    ),
+    (
+        "facts-propagate",
+        lambda: kumosql.facts_propagate(PROOFS / "project", contracts=FD, schema=PROOFS / "schema.json"),
+        [
+            "facts-propagate",
+            PROOFS / "project",
+            "--contracts",
+            FD,
+            "--schema",
+            PROOFS / "schema.json",
+        ],
+    ),
+    (
+        "contracts-admit",
+        lambda: kumosql.contracts_admit(FD, policy="contractual"),
+        ["contracts-admit", FD, "--policy", "contractual"],
+    ),
+    (
+        "simplify-fd",
+        lambda: kumosql.simplify_fd(
+            GROUPED,
+            fds={"t": {"functional_dependencies": [{"determinant": ["a"], "dependent": ["b"]}]}},
+            schema=PROOFS / "schema.json",
+        ),
+        [
+            "simplify-fd",
+            GROUPED,
+            "--fds-json",
+            '{"t":{"functional_dependencies":[{"determinant":["a"],"dependent":["b"]}]}}',
+            "--schema",
+            PROOFS / "schema.json",
+        ],
+    ),
+    (
+        "ties",
+        lambda: kumosql.ties(TIED),
+        ["ties", TIED],
+    ),
+    (
+        "pipeline-graph",
+        lambda: kumosql.pipeline_graph(DATAFORM, schema=SCHEMA),
+        ["pipeline-graph", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "impact",
+        lambda: kumosql.impact(DATAFORM, "stg_orders", "amount", schema=SCHEMA),
+        ["impact", DATAFORM, "--table", "stg_orders", "--column", "amount", "--schema", SCHEMA],
+    ),
+    (
+        "schema-change",
+        lambda: kumosql.schema_change(DATAFORM, PROOFS / "schema.json", PROOFS / "schema.json"),
+        ["schema-change", DATAFORM, "--before", PROOFS / "schema.json", "--after", PROOFS / "schema.json"],
+    ),
+    (
+        "project-checks",
+        lambda: kumosql.project_checks(DATAFORM, schema=SCHEMA),
+        ["project-checks", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "column-docs",
+        lambda: kumosql.column_docs(DATAFORM, schema=SCHEMA),
+        ["column-docs", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "coverage",
+        lambda: kumosql.coverage(DATAFORM, schema=SCHEMA),
+        ["coverage", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "warehouse-lineage",
+        lambda: kumosql.warehouse_lineage(jobs=[HISTORY], schema=SCHEMA),
+        ["warehouse-lineage", "--jobs", HISTORY, "--schema", SCHEMA],
     ),
     (
         "lineage-graph",
@@ -218,6 +372,26 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "transforms-unknown-table",
         lambda: kumosql.transforms(DATAFORM, table="nope"),
         ["transforms", DATAFORM, "--table", "nope"],
+    ),
+    (
+        "untangle-schema",
+        lambda: kumosql.untangle(DATAFORM, generated_tags=("gen",), generated_paths=("definitions/gen/",), schema=SCHEMA),
+        ["untangle", DATAFORM, "--generated-tag", "gen", "--generated-path", "definitions/gen/", "--schema", SCHEMA],
+    ),
+    (
+        "semantic-parity-inline",
+        lambda: kumosql.semantic_parity(
+            "SELECT order_id, amount FROM orders",
+            "SELECT order_id, amount, note FROM orders",
+            columns=("order_id", "amount"),
+        ),
+        [
+            "semantic-parity",
+            "SELECT order_id, amount FROM orders",
+            "SELECT order_id, amount, note FROM orders",
+            "--columns",
+            "order_id,amount",
+        ],
     ),
     (
         "serve-project-equivalence",
@@ -304,6 +478,209 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "to-sqlx-text",
         lambda: kumosql.to_sqlx(sql=WORKBOOK.read_bytes().decode("utf-8")),
         ["to-sqlx", WORKBOOK],
+    ),
+    (
+        "table-profile",
+        lambda: kumosql.table_profile(PARITY_PROJECT, schema=PARITY_SCHEMA),
+        ["table-profile", PARITY_PROJECT, "--schema", PARITY_SCHEMA],
+    ),
+    (
+        "duplicates",
+        lambda: kumosql.duplicates(PARITY_PROJECT, min_nodes=1, schema=PARITY_SCHEMA),
+        ["duplicates", PARITY_PROJECT, "--min-nodes", "1", "--schema", PARITY_SCHEMA],
+    ),
+    (
+        "overlap",
+        lambda: kumosql.overlap(DATAFORM, model="summary", schema=SCHEMA),
+        ["overlap", DATAFORM, "--model", "summary", "--schema", SCHEMA],
+    ),
+    (
+        "rollups",
+        lambda: kumosql.rollups(DATAFORM, model="summary", schema=SCHEMA),
+        ["rollups", DATAFORM, "--model", "summary", "--schema", SCHEMA],
+    ),
+    (
+        "model-reuse",
+        lambda: kumosql.model_reuse(
+            "SELECT id, amount FROM orders WHERE amount > 10",
+            "SELECT id, amount FROM orders WHERE amount > 0",
+            schema=PARITY_SCHEMA,
+        ),
+        [
+            "model-reuse",
+            "SELECT id, amount FROM orders WHERE amount > 10",
+            "SELECT id, amount FROM orders WHERE amount > 0",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "view-candidates",
+        lambda: kumosql.view_candidates(workload=PARITY_WORKLOAD, min_support=2, budget=1),
+        ["view-candidates", "--workload", PARITY_WORKLOAD, "--min-support", "2", "--budget", "1"],
+    ),
+    (
+        "reconcile-sql",
+        lambda: kumosql.reconcile_sql(
+            "proj.raw.orders",
+            "SELECT id, customer_id, amount FROM proj.raw.orders",
+            ["id"],
+            schema=PARITY_SCHEMA,
+        ),
+        [
+            "reconcile-sql",
+            "--left",
+            "proj.raw.orders",
+            "--right",
+            "SELECT id, customer_id, amount FROM proj.raw.orders",
+            "--key",
+            "id",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "fingerprint-sql",
+        lambda: kumosql.fingerprint_sql(
+            before="proj.raw.orders",
+            after="proj.raw.customers",
+            keys=["id"],
+            limit=10,
+            schema=PARITY_SCHEMA,
+        ),
+        [
+            "fingerprint-sql",
+            "--before",
+            "proj.raw.orders",
+            "--after",
+            "proj.raw.customers",
+            "--key",
+            "id",
+            "--limit",
+            "10",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "key-check-sql",
+        lambda: kumosql.key_check_sql(
+            "proj.raw.orders",
+            ["customer_id"],
+            join="proj.raw.customers",
+            on=["customer_id=id"],
+            split="left:status",
+            schema=PARITY_SCHEMA,
+        ),
+        [
+            "key-check-sql",
+            "proj.raw.orders",
+            "--key",
+            "customer_id",
+            "--join",
+            "proj.raw.customers",
+            "--on",
+            "customer_id=id",
+            "--split",
+            "left:status",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "join-order",
+        lambda: kumosql.join_order(
+            "SELECT o.amount, c.region FROM orders AS o JOIN customers AS c ON o.customer_id = c.id",
+            PARITY_STATS,
+            model="cout",
+        ),
+        [
+            "join-order",
+            "SELECT o.amount, c.region FROM orders AS o JOIN customers AS c ON o.customer_id = c.id",
+            "--stats",
+            PARITY_STATS,
+            "--model",
+            "cout",
+        ],
+    ),
+    (
+        "incremental",
+        lambda: kumosql.incremental(INC_PROJECT, seeds=5, batches=2),
+        ["incremental", INC_PROJECT, "--seeds", "5", "--batches", "2"],
+    ),
+    (
+        "ci-check",
+        lambda: kumosql.ci_check(LOCAL / "base", LOCAL / "head", fail_on_unproven=True),
+        ["ci-check", LOCAL / "base", LOCAL / "head", "--fail-on-unproven"],
+    ),
+    (
+        "consolidate",
+        lambda: kumosql.consolidate(
+            PARITY_PROJECT, ["stg_orders"], "sales_daily", schema=PARITY_SCHEMA
+        ),
+        [
+            "consolidate",
+            PARITY_PROJECT,
+            "--table",
+            "stg_orders",
+            "--target",
+            "sales_daily",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "shared-models",
+        lambda: kumosql.shared_models(PARITY_PROJECT, min_nodes=1, schema=PARITY_SCHEMA),
+        ["shared-models", PARITY_PROJECT, "--min-nodes", "1", "--schema", PARITY_SCHEMA],
+    ),
+    (
+        "minimize",
+        lambda: kumosql.minimize(
+            PARITY_TABLES, ["sales_daily"], max_steps=10, schema=PARITY_SCHEMA
+        ),
+        [
+            "minimize",
+            PARITY_TABLES,
+            "--protect",
+            "sales_daily",
+            "--max-steps",
+            "10",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "reduce",
+        lambda: kumosql.reduce(
+            PARITY_PROJECT, ["sales_daily"], max_seconds=15.0, schema=PARITY_SCHEMA
+        ),
+        [
+            "reduce",
+            PARITY_PROJECT,
+            "--keep",
+            "sales_daily",
+            "--max-seconds",
+            "15",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "advisor",
+        lambda: kumosql.advisor(
+            PARITY_PROJECT, jobs=PARITY_JOBS, sizes=PARITY_SIZES, schema=PARITY_SCHEMA
+        ),
+        [
+            "advisor",
+            PARITY_PROJECT,
+            "--jobs",
+            PARITY_JOBS,
+            "--sizes",
+            PARITY_SIZES,
+            "--schema",
+            PARITY_SCHEMA,
+        ],
     ),
 ]
 
@@ -649,6 +1026,7 @@ def test_json_schema_returns_dicts() -> None:
         "malloy",
         "malloy-resolve",
         "transforms",
+        "untangle",
         "serve",
         "containment",
         "to-sqlx",
@@ -666,6 +1044,41 @@ def test_json_schema_returns_dicts() -> None:
         "facts",
         "checks",
         "business-checks",
+        "cube-plan",
+        "semantic-parity",
+        "sql-complexity",
+        "sql-validate",
+        "sql-script",
+        "translate-duckdb",
+        "eval",
+        "facts-propagate",
+        "contracts-admit",
+        "simplify-fd",
+        "ties",
+        "pipeline-graph",
+        "impact",
+        "schema-change",
+        "project-checks",
+        "column-docs",
+        "coverage",
+        "warehouse-lineage",
+        "table-profile",
+        "duplicates",
+        "overlap",
+        "rollups",
+        "model-reuse",
+        "view-candidates",
+        "reconcile-sql",
+        "fingerprint-sql",
+        "key-check-sql",
+        "join-order",
+        "incremental",
+        "ci-check",
+        "consolidate",
+        "shared-models",
+        "minimize",
+        "reduce",
+        "advisor",
         "error",
     )
     for command in kumosql.COMMANDS:
@@ -930,3 +1343,14 @@ def test_fix_missing_evidence_and_errors() -> None:
     assert "o.amount" in kumosql.fix_sql(sql, ["rf02"], schema=SCHEMAS)["sql"]
     with pytest.raises(kumosql.KumoSQLError, match="unknown SQLFluff rule"):
         kumosql.fix_sql(sql, ["private_marker"])
+
+
+def test_cube_plan_invalid_policy_is_private() -> None:
+    with pytest.raises(kumosql.KumoSQLError) as exc:
+        kumosql.cube_plan(
+            PROOFS / "cube-plan-request.json",
+            contracts=PROOFS / "cube-plan-contracts.yaml",
+            policy="private_marker",
+        )
+    assert exc.value.kind == "bad_arguments"
+    assert "private_marker" not in exc.value.message

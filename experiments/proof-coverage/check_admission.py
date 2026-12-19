@@ -1,13 +1,18 @@
 """Regenerate a Rust projection and challenge the Lean bridge with source mutants."""
+from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+_TRANSLATOR_LOCK = threading.Lock()
+_TRANSLATOR = None
 BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
@@ -41,6 +46,7 @@ FD_REWRITE = BEHAVIOR / "RustFdRewrite.lean"
 WRITES = BEHAVIOR / "RustWrites.lean"
 FACTS = BEHAVIOR / "RustFacts.lean"
 EXTERNAL = BEHAVIOR / "RustExternal.lean"
+PROPAGATE = BEHAVIOR / "RustPropagate.lean"
 EQUIVALENCE = "crates/kumosql-prover/src/equivalence.rs"
 PREMISES = "crates/kumosql-prover/src/statement_premises.rs"
 COMPARISON = "crates/kumosql-prover/src/comparison.rs"
@@ -64,7 +70,7 @@ COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
             CLOSED_LAYOUT: "--closed-layout", CLOSED_SYNTAX: "--closed-syntax", DEADLINE: "--deadline",
             SCRIPT: "--script", CANONICAL_EXIT: "--canonical",
             FD_REWRITE: "--fd-rewrite", WRITES: "--writes", FACTS: "--facts",
-            EXTERNAL: "--external"}
+            EXTERNAL: "--external", PROPAGATE: "--propagate"}
 AST = "crates/kumosql-sql/src/ast.rs"
 VALIDATION = "crates/kumosql-sql/src/validation.rs"
 TOKEN = "crates/kumosql-sql/src/token.rs"
@@ -78,25 +84,60 @@ ADMISSION = "crates/kumosql-prover/src/admission.rs"
 REWRITE = "crates/kumosql-rewrite/src/rewrite.rs"
 
 
-def translate(root, output):
+def _workers():
+    return max(1, min(8, os.cpu_count() or 2))
+
+
+def build_translator():
+    """Build sql-proof-inventory once and return its executable path."""
+    global _TRANSLATOR
+    with _TRANSLATOR_LOCK:
+        if _TRANSLATOR is not None:
+            return _TRANSLATOR
+        result = subprocess.run(
+            ["cargo", "build", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
+             "--message-format=json"],
+            cwd=ROOT, capture_output=True, encoding="utf-8", check=True, timeout=600,
+        )
+        exe = None
+        for line in result.stdout.splitlines():
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("reason") == "compiler-artifact" and msg.get("executable"):
+                exe = msg["executable"]
+        if not exe:
+            raise RuntimeError("cargo build produced no executable for sql-proof-inventory")
+        _TRANSLATOR = exe
+        return _TRANSLATOR
+
+
+def translate(root, output, binary=None):
+    exe = binary or build_translator()
     return subprocess.run(
-        ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
-         "--", COMMANDS[output]],
+        [exe, COMMANDS[output]],
         cwd=root, capture_output=True, encoding="utf-8", timeout=240,
     )
 
 
-def generated(output):
-    result = translate(ROOT, output)
+def generated(output, binary=None):
+    result = translate(ROOT, output, binary=binary)
     if result.returncode:
         raise ValueError(result.stderr)
     return result.stdout
 
 
 def verify():
-    for output in COMMANDS:
-        if generated(output) != output.read_text(encoding="utf-8"):
+    exe = build_translator()
+
+    def check_one(output):
+        if generated(output, binary=exe) != output.read_text(encoding="utf-8"):
             raise ValueError(f"stale {output.name}, review the Rust change and regenerate")
+
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        for future in [pool.submit(check_one, output) for output in COMMANDS]:
+            future.result()
 
 
 def mutate(source, old, new):
@@ -105,8 +146,7 @@ def mutate(source, old, new):
     return source.replace(old, new)
 
 
-def challenge(lean, compiled):
-    """Require the generated module to elaborate and the intended proof to fail."""
+def challenge_admission_core(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, REWRITE)}
     mutations = [
         (ADMISSION, "if policy.authorized_facts => relied", "if true => relied", "step_agrees"),
@@ -128,7 +168,10 @@ def challenge(lean, compiled):
          "PremiseKind::NoNan if structure.cannot_fail", "discharge_agrees"),
         (ADMISSION, "if !consumes_fact {", "if consumes_fact {", "kind_agrees"),
     ], CLASSIFIER)
-    print("Admission controls rejected seven translated mutations and one unsupported bypass")
+    print("Admission controls rejected seven translated mutations and one unsupported bypass", flush=True)
+
+
+def challenge_containment_core(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, ROUTE)}
     verify_mutations(lean, compiled, sources, [
         (ROUTE, "self == needed || self == ContainmentSemantics::Bag",
@@ -149,7 +192,10 @@ def challenge(lean, compiled):
         (ROUTE, "*quantifier == SetQuantifier::All || distinct_ok",
          "*quantifier == SetQuantifier::All || !distinct_ok", "expansion"),
     ], BEHAVIOR / "ContainmentSteps.lean", CONTAINMENT)
-    print("Containment controls rejected eight translated mutations")
+    print("Containment controls rejected eight translated mutations", flush=True)
+
+
+def challenge_sqlx_core(lean, compiled):
     sources = {INPUT: (ROOT / INPUT).read_text(encoding="utf-8")}
     verify_mutations(lean, compiled, sources, [
         (INPUT, "l.dynamic || r.dynamic", "l.dynamic && r.dynamic", "pair_iff"),
@@ -159,37 +205,51 @@ def challenge(lean, compiled):
         (INPUT, "if !tables.contains_key(key)", "if tables.contains_key(key)", "binding_lookup"),
         (INPUT, '.replace(&format!("`{key}`"), original)', "", "restore_step"),
     ], BEHAVIOR / "SqlxBinding.lean", SQLX)
-    print("SQLX controls rejected five translated mutations")
-    challenge_readonly(lean, compiled)
-    challenge_warehouse(lean, compiled)
-    challenge_bounded(lean, compiled)
-    challenge_pages(lean, compiled)
-    challenge_closed(lean, compiled)
-    challenge_closed_types(lean, compiled)
-    challenge_closed_union(lean, compiled)
-    challenge_closed_sources(lean, compiled)
-    challenge_closed_layout(lean, compiled)
-    challenge_closed_syntax(lean, compiled)
-    challenge_deadline(lean, compiled)
-    challenge_filters(lean, compiled)
-    challenge_verdict(lean, compiled)
-    challenge_float(lean, compiled)
-    challenge_float_walk(lean, compiled)
-    challenge_registry(lean, compiled)
-    challenge_schema(lean, compiled)
-    challenge_binding(lean, compiled)
-    challenge_reads(lean, compiled)
-    challenge_read_tree(lean, compiled)
-    challenge_substitution(lean, compiled)
-    challenge_identity(lean, compiled)
-    challenge_script(lean, compiled)
-    challenge_canonical(lean, compiled)
-    challenge_fd_rewrite(lean, compiled)
-    challenge_writes(lean, compiled)
-    challenge_facts(lean, compiled)
-    challenge_external(lean, compiled)
-    challenge_volatility(lean, compiled)
-    challenge_disclosure(lean, compiled)
+    print("SQLX controls rejected five translated mutations", flush=True)
+
+
+def challenge(lean, compiled):
+    """Require every generated module to elaborate and its intended proof to fail."""
+    build_translator()
+    groups = [
+        challenge_admission_core,
+        challenge_containment_core,
+        challenge_sqlx_core,
+        challenge_readonly,
+        challenge_warehouse,
+        challenge_bounded,
+        challenge_pages,
+        challenge_closed,
+        challenge_closed_types,
+        challenge_closed_union,
+        challenge_closed_sources,
+        challenge_closed_layout,
+        challenge_closed_syntax,
+        challenge_deadline,
+        challenge_filters,
+        challenge_verdict,
+        challenge_float,
+        challenge_float_walk,
+        challenge_registry,
+        challenge_schema,
+        challenge_binding,
+        challenge_reads,
+        challenge_read_tree,
+        challenge_substitution,
+        challenge_identity,
+        challenge_script,
+        challenge_canonical,
+        challenge_fd_rewrite,
+        challenge_writes,
+        challenge_facts,
+        challenge_external,
+        challenge_propagate,
+        challenge_volatility,
+        challenge_disclosure,
+    ]
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        for future in [pool.submit(fn, lean, compiled) for fn in groups]:
+            future.result()
 
 
 def challenge_disclosure(lean, compiled):
@@ -1047,7 +1107,7 @@ def challenge_closed(lean, compiled):
 
 
 def challenge_external(lean, compiled):
-    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (Z3, SQLSOLVER)}
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (Z3, SQLSOLVER, AST)}
     verify_mutations(lean, compiled, sources, [
         (Z3, "if verdict_of(Check::Lazy) == Some(Verdict::Sat) {",
          "if verdict_of(Check::Lazy) == Some(Verdict::Unknown) {", "z3_verdict"),
@@ -1078,7 +1138,78 @@ def challenge_external(lean, compiled):
     ):
         verify_mutations(lean, compiled, sources, [(path, old, new, None)],
                          BEHAVIOR / "ExternalProof.lean", EXTERNAL, "unsupported Rust in")
+    bags = [
+        (Z3, "if !matches!(join.kind, JoinKind::Inner | JoinKind::Cross) || join.natural {",
+         "if !matches!(join.kind, JoinKind::Inner | JoinKind::Left) || join.natural {", "joined_plain"),
+        (Z3, "|| join.natural {", "|| false {", "joined_plain"),
+        (Z3, "if system_time.is_some() || sample.is_some() {", "if system_time.is_some() {",
+         "source_plain"),
+        (Z3, "if select.group_by.is_some() || select.having.is_some() {",
+         "if select.group_by.is_some() {", "side_plain"),
+        (Z3, "if select.distinct {", "if false {", "side_plain"),
+        (Z3, "if select.from.is_empty() {", "if false {", "side_plain"),
+        (Z3, "if l.tables != r.tables {", "if l.tables == r.tables {", "sameTables_eq"),
+    ]
+    verify_mutations(lean, compiled, sources, bags, BEHAVIOR / "ExternalBags.lean", EXTERNAL)
+    for path, old, new in (
+        (Z3, 'JoinConstraint::Using(_) => return Err("JOIN ... USING is not encoded".into()),',
+         "JoinConstraint::Using(_) => {}"),
+        (Z3, "tables: self.sources.iter().map(|s| s.table.clone()).collect(),",
+         "tables: self.sources.iter().rev().map(|s| s.table.clone()).collect(),"),
+        # the tables come from self.sources, which nothing but side and add_source may change
+        (Z3, "        if let Some(existing) = self.rows.get(&(index, col.clone())) {",
+         "        self.sources.reverse();\n        if let Some(existing) = self.rows.get(&(index, col.clone())) {"),
+        (Z3, "let r = enc.side(right)?;", "let r = enc.side(left)?;"),
+    ):
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)],
+                         BEHAVIOR / "ExternalBags.lean", EXTERNAL, "unsupported Rust in")
     print("External backend controls rejected seven translated mutations and seven unsupported bypasses")
+    print("Z3 FROM controls rejected seven translated mutations and four unsupported bypasses")
+
+
+def challenge_propagate(lean, compiled):
+    sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (CANONICAL, UTIL, AST)}
+    module = BEHAVIOR / "PropagateProof.lean"
+    mutations = [
+        (CANONICAL, "                    op: BinaryOperator::Eq,\n                    right,\n"
+         "                } => match (int_value(left), int_value(right)) {",
+         "                    op: BinaryOperator::NotEq,\n                    right,\n"
+         "                } => match (int_value(left), int_value(right)) {", "fixedOf_spec"),
+        (CANONICAL, "                    negated: false,\n                } => ((**expr).clone(), Expr::null()),",
+         "                    negated: true,\n                } => ((**expr).clone(), Expr::null()),",
+         "fixedOf_spec"),
+        (CANONICAL, 'if !fact.ends_with(" holds INT64 values (declared type)") {',
+         'if !fact.ends_with(" holds NUMERIC values (declared type)") {', "fixedOf_spec"),
+        (CANONICAL, "            || s.qualify.is_some()\n            || !s.window.is_empty()\n"
+         "            || s.select_as.is_some()\n        {\n            return;\n        }\n"
+         "        let Some(w) = s.where_clause.clone() else {",
+         "            || !s.window.is_empty()\n"
+         "            || s.select_as.is_some()\n        {\n            return;\n        }\n"
+         "        let Some(w) = s.where_clause.clone() else {", "propagate_plain"),
+        (CANONICAL, "SelectItem::Expr { expr, .. } => contains_aggregate(expr) || contains_window(expr),",
+         "SelectItem::Expr { expr, .. } => contains_aggregate(expr),", "propagate_plain"),
+    ]
+    verify_mutations(lean, compiled, sources, mutations, module, PROPAGATE)
+    for path, old, new in (
+        (CANONICAL, "(None, Some(v)) => ((**left).clone(), int_expr(v)),",
+         "(None, Some(v)) => ((**right).clone(), int_expr(v)),"),
+        # replacing inside subqueries would read a shadowing column as the constant
+        (CANONICAL, "                walk_expr_mut(expr, false, &mut |x| {\n"
+         "                    if let Some((_, value, fact)) = fixed.iter().find(|(c, _, _)| c == x) {",
+         "                walk_expr_mut(expr, true, &mut |x| {\n"
+         "                    if let Some((_, value, fact)) = fixed.iter().find(|(c, _, _)| c == x) {"),
+        (CANONICAL, 'Some(t @ ("INT64" | "NUMERIC" | "BIGNUMERIC")) => {',
+         'Some(t @ ("INT64" | "NUMERIC" | "BIGNUMERIC" | "FLOAT64")) => {'),
+        (CANONICAL, "            None => Expr::Literal(Literal::Int(v.to_string())),",
+         "            None => Expr::Literal(Literal::Int(\"0\".to_string())),"),
+        (UTIL, "                op: BinaryOperator::And,\n                right,\n            } => {\n"
+         "                go(left, out);",
+         "                op: BinaryOperator::Or,\n                right,\n            } => {\n"
+         "                go(left, out);"),
+    ):
+        verify_mutations(lean, compiled, sources, [(path, old, new, None)], module, PROPAGATE,
+                         "unsupported Rust in")
+    print("Constant propagation controls rejected five translated mutations and five unsupported bypasses")
 
 
 def verify_mutations(lean, compiled, sources, mutations, module, output=OUTPUT,

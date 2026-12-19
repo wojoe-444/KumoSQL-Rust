@@ -18,6 +18,8 @@ kumosql-pipeline.workspace = true
 kumosql-analysis.workspace = true
 kumosql-checks.workspace = true
 kumosql-contracts.workspace = true
+kumosql-duckdb.workspace = true
+kumosql-eval.workspace = true
 kumosql-facts.workspace = true
 kumosql-prover = { workspace = true, features = ["types"] }
 kumosql-rewrite.workspace = true

@@ -1,0 +1,2460 @@
+//! Plan shared intermediate cubes for a set of aggregate outputs over fact and dimension tables.
+//!
+//! Each output (a "cube") reads one fact table, optionally joins dimension tables on their keys,
+//! applies row filters, groups by columns and computes measures (`SUM`, `COUNT`, `MIN`, `MAX`,
+//! `AVG` and `COUNT DISTINCT`, each with optional measure filters). Computed one by one, every
+//! output scans the fact table and repeats the same joins. This module proposes shared
+//! intermediates at a finer common grain, proves which outputs (and which other intermediates)
+//! can be rolled up from which cube, and picks the set of intermediates with the lowest total
+//! cost under a simple, caller-overridable cost model.
+//!
+//! **Cube-on-cube roll-up** ([`check_rollup`]): a target can be computed from a source cube when
+//!
+//! * both read the same fact table;
+//! * every row filter of the source is also a row filter of the target, and the target's other
+//!   row filters only read columns available on the source;
+//! * every join of the source either appears unchanged in the target or keeps each fact row
+//!   exactly once (a `left` join, or an `inner` join declared `every_row_matches`, on the
+//!   dimension's declared key);
+//! * every join of the target appears unchanged in the source, or can be joined back to the
+//!   source because the source keeps the fact-side join columns in its grain (a late join);
+//! * every group-by column of the target is in the source's grain or comes from a late join;
+//! * every measure decomposes ([`crate::rollups`] uses the same rule for finer-grain tables):
+//!   `SUM`, `COUNT`, `MIN` and `MAX` from the same aggregate of the same column, `AVG` from a
+//!   `SUM` and a `COUNT` of its column, and `COUNT DISTINCT` only when the counted column (and
+//!   any measure filter column) is available on the source's grain. A source measure whose
+//!   filters are a subset of the target measure's filters is narrowed with `CASE WHEN`, which
+//!   needs the remaining filter columns on the source's grain. A measure with the same
+//!   definition at exactly the same grain and row filters is copied.
+//!
+//! A refusal says which rule failed and names tables, columns, measures and cube ids only, never
+//! a filter value or other data.
+//!
+//! **Cost model** ([`CostModel`]): building a cube or output from a table of `R` estimated rows
+//! costs `scan_row * R`; every join it performs adds `join_row * (R + D)`, `D` being the
+//! dimension's rows; a materialized intermediate adds `write_row * rows + materialize_fixed`.
+//! Outputs are written in every plan, so their write cost is left out. Row counts come from the
+//! caller (`rows` on tables and specs), else from the fact rows times filter selectivities,
+//! capped by the product of the grain columns' distinct counts (columns a joined dimension's key
+//! determines count once). Existing cubes cost nothing; pinned cubes are always built.
+//!
+//! **Search**: with at most [`EXHAUSTIVE_LIMIT`] useful candidates every subset is evaluated;
+//! beyond that a deterministic greedy add/drop/swap search runs over the best-ranked
+//! [`GREEDY_LIMIT`] candidates. The report says which ran. Given the chosen set, the cheapest
+//! source of every built cube is exact. Everything is offline and deterministic.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// The `request` value of every v1 request.
+pub const CUBE_PLAN_REQUEST: &str = "kumosql/cube-plan-request/v1";
+/// The most outputs, pinned and existing cubes in one request, together.
+pub const MAX_CUBE_SPECS: usize = 256;
+/// Up to this many useful candidates, every subset is evaluated.
+pub const EXHAUSTIVE_LIMIT: usize = 14;
+/// The greedy search considers at most this many candidates.
+pub const GREEDY_LIMIT: usize = 64;
+/// Agglomerative candidate generation runs for at most this many cubes per fact table.
+const AGGLOMERATE_LIMIT: usize = 64;
+/// Every pair of cubes becomes a candidate up to this many cubes per fact table.
+const PAIR_LIMIT: usize = 24;
+
+// ================================================================================ input
+
+/// A cube-plan request.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CubePlanRequest {
+    /// Always [`CUBE_PLAN_REQUEST`].
+    pub request: String,
+    /// Statistics and keys of fact and dimension tables. Undeclared tables get the defaults.
+    #[serde(default)]
+    pub tables: Vec<TableDecl>,
+    /// The outputs to produce.
+    pub outputs: Vec<CubeSpec>,
+    /// Cubes that are materialized whatever they cost; the rest is planned around them.
+    #[serde(default)]
+    pub pinned: Vec<CubeSpec>,
+    /// Cubes that already exist: free to read, never rebuilt.
+    #[serde(default)]
+    pub existing: Vec<CubeSpec>,
+    #[serde(default)]
+    pub cost: CostModel,
+    /// Optional admitted column-agreement join shortcuts (normally populated from `--contracts`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortcuts: Vec<JoinShortcut>,
+}
+
+/// How join key tuples containing `NULL` compare in a [`JoinShortcut`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShortcutKeyMatching {
+    /// SQL `=` semantics: a key tuple containing `NULL` matches no row.
+    #[default]
+    Sql,
+    /// `IS NOT DISTINCT FROM` semantics: `NULL` matches `NULL`.
+    NullSafe,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// An admitted cross-table column-agreement join shortcut supplied by a caller or contract bridge.
+///
+/// The planner eliminates a `fact JOIN dim ON ...` only when every soundness premise holds:
+/// exact key and matching-mode compatibility (`NullSafe` implies `Sql` for `=` joins), full
+/// coverage of referenced `dim` columns, uniqueness on `dim`, and row-matching coverage via
+/// inclusion plus `NOT NULL` (or `every_row_matches: true`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinShortcut {
+    /// Human-readable contract/evidence label (e.g., manifest contract `id`).
+    #[serde(default)]
+    pub contract_id: Option<String>,
+    /// Stable fact identifier (e.g., `fact1:...`).
+    pub fact_id: String,
+    /// Fact (source) table name.
+    pub source_table: String,
+    /// Dimension (reference) table name.
+    pub dim_table: String,
+    /// Join key column pairs matching `source_table` to `dim_table`.
+    pub on: Vec<JoinKey>,
+    /// Mapping from `dim_col -> fact_col` for agreed value columns.
+    pub column_map: BTreeMap<String, String>,
+    /// Null-matching semantics of the join keys in the agreement fact.
+    #[serde(default)]
+    pub key_matching: ShortcutKeyMatching,
+    /// True when the agreement fact is scoped to a subset of rows (`WHERE` filter).
+    /// Cube-plan refuses scoped agreements because `CubeSpec` cannot express dimension scopes.
+    #[serde(default)]
+    pub scoped: bool,
+    /// Admitted uniqueness fact ID on `dim_table` covering `on.dim`.
+    /// When absent, the planner falls back to a declared `TableDecl::key` covering `on.dim`.
+    #[serde(default)]
+    pub unique_fact_id: Option<String>,
+    /// Whether the unique premise uses `NullSafe` matching (`false` means `Sql`).
+    #[serde(default)]
+    pub unique_null_safe: Option<bool>,
+    /// Admitted inclusion fact ID (`source_table(on.fact) ⊆ dim_table(on.dim)`).
+    #[serde(default)]
+    pub inclusion_fact_id: Option<String>,
+    /// Whether the inclusion premise uses `NullSafe` matching (`false` means `Sql`).
+    #[serde(default)]
+    pub inclusion_null_safe: Option<bool>,
+    /// Admitted `NOT NULL` fact IDs keyed by normalized lowercase `source_table` join-key column.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub not_null_fact_ids: BTreeMap<String, String>,
+    /// Whether policy authorizes applying this shortcut (`false` under `exploratory`).
+    #[serde(default = "default_true")]
+    pub authorized: bool,
+    /// Structural assumption notes carried from the contract bridge (never literal values).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
+}
+
+/// A fact or dimension table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableDecl {
+    pub name: String,
+    /// Estimated rows; default [`CostModel::default_rows`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<f64>,
+    /// Columns that are unique together (a dimension's key).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key: Vec<String>,
+    /// Estimated distinct values per column; default [`CostModel::default_distinct`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub distinct: BTreeMap<String, f64>,
+}
+
+/// One output, pinned or existing cube.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CubeSpec {
+    pub id: String,
+    /// The table name the cube is (or will be) materialized as; default the id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    /// The fact table read.
+    pub fact: String,
+    #[serde(default)]
+    pub joins: Vec<JoinSpec>,
+    /// Columns as `TABLE.COLUMN`, the table being the fact or a joined dimension.
+    #[serde(default)]
+    pub group_by: Vec<String>,
+    /// Row filters, all of which must hold.
+    #[serde(default)]
+    pub filters: Vec<Filter>,
+    pub measures: Vec<Measure>,
+    /// Estimated rows of the cube; estimated when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<f64>,
+}
+
+/// A join from the fact table to a dimension table.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinSpec {
+    pub dim: String,
+    pub on: Vec<JoinKey>,
+    #[serde(default)]
+    pub kind: JoinKind,
+    /// Every fact row finds a dimension row (no orphans, no NULL keys).
+    #[serde(default)]
+    pub every_row_matches: bool,
+}
+
+/// `fact.<fact> = dim.<dim>`, column names without table.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinKey {
+    pub fact: String,
+    pub dim: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JoinKind {
+    #[default]
+    Inner,
+    Left,
+}
+
+/// A comparison of one column with literal values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Filter {
+    /// `TABLE.COLUMN`.
+    pub column: String,
+    pub op: FilterOp,
+    /// A scalar for comparisons, a non-empty array for `in`/`not_in`, absent for null tests.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub value: Value,
+    /// Fraction of rows kept, for row estimates; default [`CostModel::default_selectivity`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selectivity: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum FilterOp {
+    #[serde(rename = "=")]
+    Eq,
+    #[serde(rename = "!=")]
+    Ne,
+    #[serde(rename = "<")]
+    Lt,
+    #[serde(rename = "<=")]
+    Le,
+    #[serde(rename = ">")]
+    Gt,
+    #[serde(rename = ">=")]
+    Ge,
+    #[serde(rename = "in")]
+    In,
+    #[serde(rename = "not_in")]
+    NotIn,
+    #[serde(rename = "is_null")]
+    IsNull,
+    #[serde(rename = "is_not_null")]
+    IsNotNull,
+}
+
+impl FilterOp {
+    fn sql(self) -> &'static str {
+        match self {
+            FilterOp::Eq => "=",
+            FilterOp::Ne => "!=",
+            FilterOp::Lt => "<",
+            FilterOp::Le => "<=",
+            FilterOp::Gt => ">",
+            FilterOp::Ge => ">=",
+            FilterOp::In => "IN",
+            FilterOp::NotIn => "NOT IN",
+            FilterOp::IsNull => "IS NULL",
+            FilterOp::IsNotNull => "IS NOT NULL",
+        }
+    }
+}
+
+/// One measure.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measure {
+    /// The output column name.
+    pub name: String,
+    pub agg: Agg,
+    /// `TABLE.COLUMN`; absent only for `COUNT(*)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    /// Measure filters (`AGG(...) FILTER (WHERE ...)`), all of which must hold.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<Filter>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Agg {
+    #[serde(alias = "SUM")]
+    Sum,
+    #[serde(alias = "COUNT")]
+    Count,
+    #[serde(alias = "MIN")]
+    Min,
+    #[serde(alias = "MAX")]
+    Max,
+    #[serde(alias = "AVG")]
+    Avg,
+    #[serde(alias = "COUNT_DISTINCT")]
+    CountDistinct,
+}
+
+impl Agg {
+    fn sql(self) -> &'static str {
+        match self {
+            Agg::Sum => "SUM",
+            Agg::Count => "COUNT",
+            Agg::Min => "MIN",
+            Agg::Max => "MAX",
+            Agg::Avg => "AVG",
+            Agg::CountDistinct => "COUNT DISTINCT",
+        }
+    }
+
+    /// Re-aggregates from partial results of the same aggregate (as in [`crate::rollups`]).
+    fn decomposable(self) -> bool {
+        crate::rollups::DECOMPOSABLE.contains(&self.sql())
+    }
+}
+
+/// The cost model. Every field may be overridden; missing fields keep their default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CostModel {
+    /// Cost of reading one row.
+    pub scan_row: f64,
+    /// Cost per input row and per dimension row of one join.
+    pub join_row: f64,
+    /// Cost of writing one row of a materialized intermediate.
+    pub write_row: f64,
+    /// Fixed cost of materializing one intermediate.
+    pub materialize_fixed: f64,
+    /// Rows of a table without a declared row count.
+    pub default_rows: f64,
+    /// Distinct values of a column without a declared count.
+    pub default_distinct: f64,
+    /// Fraction of rows a filter keeps when it declares none.
+    pub default_selectivity: f64,
+}
+
+impl Default for CostModel {
+    fn default() -> Self {
+        CostModel {
+            scan_row: 1.0,
+            join_row: 1.0,
+            write_row: 1.0,
+            materialize_fixed: 0.0,
+            default_rows: 1_000_000.0,
+            default_distinct: 100.0,
+            default_selectivity: 1.0,
+        }
+    }
+}
+
+// ================================================================================ output
+
+/// The plan.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CubePlan {
+    /// Always false: the SQL sketches are never run.
+    pub executed: bool,
+    /// `exhaustive` or `greedy`.
+    pub search: &'static str,
+    pub cost_model: CostModel,
+    /// Every output straight from its fact and dimension tables (without join shortcuts).
+    pub naive_cost: f64,
+    /// The chosen plan, pinned cubes included.
+    pub planned_cost: f64,
+    /// The part of `planned_cost` spent building pinned cubes.
+    pub pinned_cost: f64,
+    /// `naive_cost - planned_cost`.
+    pub savings: f64,
+    /// Base join cost removed across outputs by admitted join shortcuts (before cube sharing).
+    /// Present when join shortcuts or `--contracts` were supplied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut_savings: Option<f64>,
+    /// Distinct shared candidates proposed, before pruning.
+    pub candidates_considered: usize,
+    /// Pinned cubes and chosen shared cubes, in build order.
+    pub intermediates: Vec<PlannedCube>,
+    /// Outputs, in request order.
+    pub outputs: Vec<PlannedOutput>,
+    /// Existing cubes and what reads them.
+    pub existing: Vec<ExistingUse>,
+    /// Why an output or pinned cube could not be computed from a cube of the plan.
+    pub refusals: Vec<RollupRefusal>,
+    /// Join shortcuts applied to outputs and pinned cubes (omitted when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortcuts_applied: Vec<AppliedJoinShortcut>,
+    /// Candidate join shortcuts that were refused or excluded (omitted when empty).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortcuts_skipped: Vec<SkippedJoinShortcut>,
+}
+
+/// One join shortcut applied to a cube specification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AppliedJoinShortcut {
+    /// Cube id whose dimension join was eliminated.
+    pub cube: String,
+    /// Eliminated dimension table name.
+    pub dim: String,
+    /// Contract/evidence label when present.
+    pub contract_id: Option<String>,
+    /// Stable fact identifier of the `ColumnAgreement` fact.
+    pub fact_id: String,
+    /// Mapping of rewritten `dim_col -> fact_col` pairs.
+    pub columns: BTreeMap<String, String>,
+    /// Assumptions and premise IDs relied on (structure only, never literal values).
+    pub assumptions: Vec<String>,
+}
+
+/// One candidate join shortcut that could not be applied, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedJoinShortcut {
+    /// Cube id when evaluated against a specific cube join; `None` when rejected before planning.
+    pub cube: Option<String>,
+    /// Dimension table name.
+    pub dim: String,
+    /// Contract/evidence label when present.
+    pub contract_id: Option<String>,
+    /// Stable fact identifier when present.
+    pub fact_id: Option<String>,
+    /// Why the join shortcut was not applied.
+    pub reason: String,
+}
+
+/// A cube to materialize.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlannedCube {
+    /// `shared` or `pinned`.
+    pub kind: &'static str,
+    #[serde(flatten)]
+    pub spec: CubeSpec,
+    pub estimated_rows: f64,
+    /// `base` or the id of the cube it is rolled up from.
+    pub source: String,
+    pub late_joins: Vec<String>,
+    /// Build cost, writing included.
+    pub cost: f64,
+    pub sql: String,
+    /// Outputs and cubes computed from it.
+    pub serves: Vec<String>,
+}
+
+/// How one output is computed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlannedOutput {
+    pub id: String,
+    /// `base` or the id of the cube (shared, pinned, existing or another output) it rolls up.
+    pub source: String,
+    pub late_joins: Vec<String>,
+    pub estimated_rows: f64,
+    pub cost: f64,
+    pub naive_cost: f64,
+    pub sql: String,
+    /// Outputs and cubes computed from this output.
+    pub serves: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ExistingUse {
+    pub id: String,
+    pub serves: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RollupRefusal {
+    pub target: String,
+    pub source: String,
+    pub reason: String,
+}
+
+/// A proven roll-up of a target from a source cube.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RollupProof {
+    /// Dimensions joined back onto the source.
+    pub late_joins: Vec<String>,
+    /// The derivation, the source read as `source_table AS a`.
+    pub sql: String,
+}
+
+/// An unusable request. The message names fields by position, never by value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CubePlanError(pub String);
+
+impl fmt::Display for CubePlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CubePlanError {}
+
+// ================================================================================ public API
+
+/// Plan the request (applying any shortcuts present in `request.shortcuts`).
+pub fn plan_cubes(request: &CubePlanRequest) -> Result<CubePlan, CubePlanError> {
+    plan_cubes_with_shortcuts(request, &[])
+}
+
+/// Plan the request with additional admitted [`JoinShortcut`] entries (combined with
+/// `request.shortcuts`).
+pub fn plan_cubes_with_shortcuts(
+    request: &CubePlanRequest,
+    shortcuts: &[JoinShortcut],
+) -> Result<CubePlan, CubePlanError> {
+    validate(request)?;
+    for (i, sc) in shortcuts.iter().enumerate() {
+        validate_shortcut(sc, &format!("shortcuts[{i}]"))?;
+    }
+    let mut combined: Vec<JoinShortcut> =
+        Vec::with_capacity(request.shortcuts.len() + shortcuts.len());
+    combined.extend(request.shortcuts.iter().cloned());
+    combined.extend(shortcuts.iter().cloned());
+    let has_shortcuts = !combined.is_empty();
+    let mut planner = Planner::new(&request.tables, &request.cost, combined, has_shortcuts);
+    let mut forced = Vec::new();
+    for spec in &request.outputs {
+        forced.push(planner.add_spec(spec, Kind::Output));
+    }
+    for spec in &request.pinned {
+        forced.push(planner.add_spec(spec, Kind::Pinned));
+    }
+    for spec in &request.existing {
+        planner.add_spec(spec, Kind::Existing);
+    }
+    let considered = planner.propose(&forced);
+    Ok(planner.solve(considered))
+}
+
+/// Can `target` be computed from the materialized cube `source`? The proof carries the SQL
+/// sketch; the error is the reason.
+pub fn check_rollup(
+    target: &CubeSpec,
+    source: &CubeSpec,
+    tables: &[TableDecl],
+) -> Result<RollupProof, String> {
+    let cost = CostModel::default();
+    for (i, spec) in [target, source].into_iter().enumerate() {
+        validate_spec(spec, &format!("specs[{i}]"))?;
+    }
+    let mut planner = Planner::new(tables, &cost, Vec::new(), false);
+    let t = planner.add_spec(target, Kind::Output);
+    let s = planner.add_spec(source, Kind::Existing);
+    let d = planner.derive(t, s)?;
+    Ok(RollupProof {
+        sql: planner.derived_sql(t, s, &d),
+        late_joins: d.late.into_iter().collect(),
+    })
+}
+
+// ================================================================================ validation
+
+fn err(message: impl Into<String>) -> CubePlanError {
+    CubePlanError(message.into())
+}
+
+fn validate(request: &CubePlanRequest) -> Result<(), CubePlanError> {
+    if request.request != CUBE_PLAN_REQUEST {
+        return Err(err(format!("request: expected {CUBE_PLAN_REQUEST}")));
+    }
+    if request.outputs.is_empty() {
+        return Err(err("outputs: at least one output is required"));
+    }
+    let total = request.outputs.len() + request.pinned.len() + request.existing.len();
+    if total > MAX_CUBE_SPECS {
+        return Err(err(format!(
+            "at most {MAX_CUBE_SPECS} outputs, pinned and existing cubes are accepted"
+        )));
+    }
+    let c = &request.cost;
+    let fields = [
+        ("scan_row", c.scan_row),
+        ("join_row", c.join_row),
+        ("write_row", c.write_row),
+        ("materialize_fixed", c.materialize_fixed),
+        ("default_rows", c.default_rows),
+    ];
+    for (name, v) in fields {
+        if !v.is_finite() || v < 0.0 {
+            return Err(err(format!("cost.{name}: expected a finite number >= 0")));
+        }
+    }
+    if !c.default_distinct.is_finite() || c.default_distinct < 1.0 {
+        return Err(err("cost.default_distinct: expected a finite number >= 1"));
+    }
+    if !(c.default_selectivity > 0.0 && c.default_selectivity <= 1.0) {
+        return Err(err("cost.default_selectivity: expected a number in (0, 1]"));
+    }
+    let mut names = BTreeSet::new();
+    for (i, t) in request.tables.iter().enumerate() {
+        if t.name.is_empty() || !names.insert(t.name.as_str()) {
+            return Err(err(format!("tables[{i}].name: empty or repeated")));
+        }
+        if t.rows.is_some_and(|r| !r.is_finite() || r < 0.0) {
+            return Err(err(format!(
+                "tables[{i}].rows: expected a finite number >= 0"
+            )));
+        }
+        if t.distinct.values().any(|d| !d.is_finite() || *d < 1.0) {
+            return Err(err(format!(
+                "tables[{i}].distinct: expected finite numbers >= 1"
+            )));
+        }
+    }
+    let mut ids = BTreeSet::new();
+    let mut tables = BTreeSet::new();
+    for (section, specs) in [
+        ("outputs", &request.outputs),
+        ("pinned", &request.pinned),
+        ("existing", &request.existing),
+    ] {
+        for (i, spec) in specs.iter().enumerate() {
+            let at = format!("{section}[{i}]");
+            validate_spec(spec, &at).map_err(CubePlanError)?;
+            if !ids.insert(spec.id.as_str()) {
+                return Err(err(format!("{at}.id: repeated")));
+            }
+            let table = spec.table.as_deref().unwrap_or(&spec.id);
+            if !tables.insert(table) {
+                return Err(err(format!("{at}.table: repeated")));
+            }
+        }
+    }
+    for (i, sc) in request.shortcuts.iter().enumerate() {
+        validate_shortcut(sc, &format!("shortcuts[{i}]"))?;
+    }
+    Ok(())
+}
+
+fn validate_shortcut(sc: &JoinShortcut, at: &str) -> Result<(), CubePlanError> {
+    if sc.fact_id.is_empty() {
+        return Err(err(format!("{at}.fact_id: empty")));
+    }
+    let src = norm_ident(&sc.source_table);
+    let dim = norm_ident(&sc.dim_table);
+    if src.is_empty() {
+        return Err(err(format!("{at}.source_table: empty")));
+    }
+    if dim.is_empty() || dim == src {
+        return Err(err(format!(
+            "{at}.dim_table: empty or equal to source_table"
+        )));
+    }
+    if sc.on.is_empty()
+        || sc
+            .on
+            .iter()
+            .any(|k| norm_ident(&k.fact).is_empty() || norm_ident(&k.dim).is_empty())
+    {
+        return Err(err(format!("{at}.on: expected non-empty column pairs")));
+    }
+    if sc
+        .column_map
+        .iter()
+        .any(|(d, f)| norm_ident(d).is_empty() || strip_backticks(f).is_empty())
+    {
+        return Err(err(format!(
+            "{at}.column_map: expected non-empty column names"
+        )));
+    }
+    Ok(())
+}
+
+fn split_col(col: &str) -> Option<(&str, &str)> {
+    let (t, c) = col.rsplit_once('.')?;
+    (!t.is_empty() && !c.is_empty()).then_some((t, c))
+}
+
+fn validate_spec(spec: &CubeSpec, at: &str) -> Result<(), String> {
+    if spec.id.is_empty() {
+        return Err(format!("{at}.id: empty"));
+    }
+    if spec.fact.is_empty() {
+        return Err(format!("{at}.fact: empty"));
+    }
+    if spec.rows.is_some_and(|r| !r.is_finite() || r < 0.0) {
+        return Err(format!("{at}.rows: expected a finite number >= 0"));
+    }
+    let mut dims = BTreeSet::new();
+    for (j, join) in spec.joins.iter().enumerate() {
+        if join.dim.is_empty() || join.dim == spec.fact || !dims.insert(join.dim.as_str()) {
+            return Err(format!(
+                "{at}.joins[{j}].dim: empty, the fact table, or joined twice"
+            ));
+        }
+        if join.on.is_empty()
+            || join
+                .on
+                .iter()
+                .any(|k| k.fact.is_empty() || k.dim.is_empty())
+        {
+            return Err(format!(
+                "{at}.joins[{j}].on: expected non-empty column pairs"
+            ));
+        }
+    }
+    let known = |col: &str| match split_col(col) {
+        Some((t, _)) => t == spec.fact || dims.contains(t),
+        None => false,
+    };
+    let bad_col = |field: String| {
+        format!("{field}: expected TABLE.COLUMN of the fact table or a joined dimension")
+    };
+    let mut seen = BTreeSet::new();
+    for (g, col) in spec.group_by.iter().enumerate() {
+        if !known(col) {
+            return Err(bad_col(format!("{at}.group_by[{g}]")));
+        }
+        if !seen.insert(col) {
+            return Err(format!("{at}.group_by[{g}]: repeated"));
+        }
+    }
+    let check_filters = |filters: &[Filter], field: String| -> Result<(), String> {
+        for (f, filter) in filters.iter().enumerate() {
+            let here = format!("{field}[{f}]");
+            if !known(&filter.column) {
+                return Err(bad_col(format!("{here}.column")));
+            }
+            validate_filter(filter).map_err(|m| format!("{here}: {m}"))?;
+        }
+        Ok(())
+    };
+    check_filters(&spec.filters, format!("{at}.filters"))?;
+    if spec.measures.is_empty() {
+        return Err(format!("{at}.measures: at least one measure is required"));
+    }
+    let mut measure_names = BTreeSet::new();
+    for (m, measure) in spec.measures.iter().enumerate() {
+        let here = format!("{at}.measures[{m}]");
+        if measure.name.is_empty() || !measure_names.insert(measure.name.as_str()) {
+            return Err(format!("{here}.name: empty or repeated"));
+        }
+        match &measure.column {
+            Some(col) if !known(col) => return Err(bad_col(format!("{here}.column"))),
+            None if measure.agg != Agg::Count => {
+                return Err(format!("{here}.column: required except for COUNT(*)"))
+            }
+            _ => {}
+        }
+        check_filters(&measure.filters, format!("{here}.filters"))?;
+    }
+    Ok(())
+}
+
+fn scalar(v: &Value) -> bool {
+    matches!(v, Value::String(_) | Value::Number(_) | Value::Bool(_))
+}
+
+fn validate_filter(filter: &Filter) -> Result<(), &'static str> {
+    if filter.selectivity.is_some_and(|s| !(s > 0.0 && s <= 1.0)) {
+        return Err("selectivity: expected a number in (0, 1]");
+    }
+    let ok = match filter.op {
+        FilterOp::IsNull | FilterOp::IsNotNull => filter.value.is_null(),
+        FilterOp::In | FilterOp::NotIn => {
+            matches!(&filter.value, Value::Array(a) if !a.is_empty() && a.iter().all(scalar))
+        }
+        _ => scalar(&filter.value),
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err("value: expected a scalar, a non-empty array of scalars for in/not_in, or nothing for null tests")
+    }
+}
+
+// ================================================================================ model
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Kind {
+    Pinned,
+    Candidate,
+    Output,
+    Existing,
+}
+
+/// A measure definition, filters by key.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Def {
+    agg: Agg,
+    column: Option<String>,
+    filters: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Node {
+    id: String,
+    table: String,
+    kind: Kind,
+    fact: String,
+    joins: BTreeMap<String, JoinSpec>,
+    grain: BTreeSet<String>,
+    filters: BTreeSet<String>,
+    measures: Vec<(String, Def)>,
+    rows: f64,
+    unshortcutted_base: f64,
+}
+
+impl Node {
+    fn shape_key(&self) -> String {
+        let defs: BTreeSet<&Def> = self.measures.iter().map(|(_, d)| d).collect();
+        format!(
+            "{}|{:?}|{:?}|{:?}|{:?}",
+            self.fact, self.joins, self.grain, self.filters, defs
+        )
+    }
+}
+
+/// A proven derivation of one node from another.
+#[derive(Debug, Clone)]
+struct Derivation {
+    late: BTreeSet<String>,
+    group: Vec<(String, String)>,
+    measures: Vec<(String, String)>,
+    filters: Vec<String>,
+}
+
+fn filter_key(f: &Filter) -> String {
+    let value = match &f.value {
+        Value::Array(items) => {
+            let mut v: Vec<String> = items.iter().map(Value::to_string).collect();
+            v.sort();
+            v.dedup();
+            v.join(",")
+        }
+        v => v.to_string(),
+    };
+    format!("{}\u{1}{:?}\u{1}{}", f.column, f.op, value)
+}
+
+fn literal(v: &Value) -> String {
+    match v {
+        Value::String(s) => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+        Value::Bool(true) => "TRUE".into(),
+        Value::Bool(false) => "FALSE".into(),
+        Value::Null => "NULL".into(),
+        other => other.to_string(),
+    }
+}
+
+fn sanitize(s: &str) -> String {
+    s.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// The column name of `TABLE.COLUMN` inside a cube.
+fn cube_col(col: &str) -> String {
+    match split_col(col) {
+        Some((t, c)) => format!("{}__{}", sanitize(t), sanitize(c)),
+        None => sanitize(col),
+    }
+}
+
+fn ident(s: &str) -> String {
+    let simple = s
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if simple {
+        s.to_string()
+    } else {
+        format!("`{}`", s.replace('`', "\\`"))
+    }
+}
+
+fn table_ref(s: &str) -> String {
+    format!("`{}`", s.replace('`', "\\`"))
+}
+
+fn dim_alias(dim: &str) -> String {
+    format!("d_{}", sanitize(dim))
+}
+
+/// The join is on the dimension's declared key, so each fact row finds at most one row.
+fn unique_join(join: &JoinSpec, tables: &BTreeMap<String, TableDecl>) -> bool {
+    let Some(decl) = tables.get(&join.dim) else {
+        return false;
+    };
+    let on: BTreeSet<&str> = join.on.iter().map(|k| k.dim.as_str()).collect();
+    let key: BTreeSet<&str> = decl.key.iter().map(String::as_str).collect();
+    !key.is_empty() && on == key
+}
+
+/// The join keeps every fact row exactly once.
+fn preserving(join: &JoinSpec, tables: &BTreeMap<String, TableDecl>) -> bool {
+    unique_join(join, tables) && (join.kind == JoinKind::Left || join.every_row_matches)
+}
+
+fn strip_backticks(s: &str) -> String {
+    s.replace('`', "")
+}
+
+fn norm_ident(s: &str) -> String {
+    strip_backticks(s).to_lowercase()
+}
+
+/// Normalize `(fact, dim)` join-key pairs (backticks stripped, lowercased, sorted, deduped).
+/// Returns `None` if either side reuses a key column across distinct pairs.
+fn normalized_key_pairs(keys: &[JoinKey]) -> Option<Vec<(String, String)>> {
+    let mut pairs: Vec<(String, String)> = keys
+        .iter()
+        .map(|k| (norm_ident(&k.fact), norm_ident(&k.dim)))
+        .collect();
+    pairs.sort();
+    pairs.dedup();
+    let fact_cols: BTreeSet<&str> = pairs.iter().map(|(f, _)| f.as_str()).collect();
+    let dim_cols: BTreeSet<&str> = pairs.iter().map(|(_, d)| d.as_str()).collect();
+    if fact_cols.len() != pairs.len() || dim_cols.len() != pairs.len() {
+        return None;
+    }
+    Some(pairs)
+}
+
+/// True when `join.dim` declares a non-empty `key` covered by `join.on`'s dimension columns
+/// (case-insensitive, backticks stripped).
+fn declared_key_covers(join: &JoinSpec, tables: &BTreeMap<String, TableDecl>) -> bool {
+    let target = norm_ident(&join.dim);
+    let Some(decl) = tables.values().find(|t| norm_ident(&t.name) == target) else {
+        return false;
+    };
+    if decl.key.is_empty() {
+        return false;
+    }
+    let on_dim: BTreeSet<String> = join.on.iter().map(|k| norm_ident(&k.dim)).collect();
+    decl.key.iter().all(|k| on_dim.contains(&norm_ident(k)))
+}
+
+fn cube_filters_not_null(filters: &[Filter], fact: &str, key_col: &str) -> bool {
+    let fact_norm = norm_ident(fact);
+    let key_norm = norm_ident(key_col);
+    filters.iter().any(|f| {
+        f.op == FilterOp::IsNotNull
+            && split_col(&f.column)
+                .is_some_and(|(t, c)| norm_ident(t) == fact_norm && norm_ident(c) == key_norm)
+    })
+}
+
+fn push_unique_str(out: &mut Vec<String>, line: String) {
+    if !out.contains(&line) {
+        out.push(line);
+    }
+}
+
+struct MatchedShortcut {
+    contract_id: Option<String>,
+    fact_id: String,
+    /// `norm_dim_col -> fact_col` (backticks stripped) for all rewritten references.
+    col_map: BTreeMap<String, String>,
+    /// Subset of `col_map` actually referenced by the cube (for reporting).
+    used_columns: BTreeMap<String, String>,
+    assumptions: Vec<String>,
+}
+
+struct Planner {
+    tables: BTreeMap<String, TableDecl>,
+    cost: CostModel,
+    filters: BTreeMap<String, Filter>,
+    nodes: Vec<Node>,
+    shortcuts: Vec<JoinShortcut>,
+    has_shortcuts: bool,
+    distinct_hints: BTreeMap<(String, String), f64>,
+    shortcuts_applied: Vec<AppliedJoinShortcut>,
+    shortcuts_skipped: Vec<SkippedJoinShortcut>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Choice {
+    source: Option<usize>,
+    cost: f64,
+}
+
+impl Planner {
+    fn new(
+        tables: &[TableDecl],
+        cost: &CostModel,
+        mut shortcuts: Vec<JoinShortcut>,
+        has_shortcuts: bool,
+    ) -> Self {
+        shortcuts.sort_by(|a, b| {
+            a.fact_id
+                .cmp(&b.fact_id)
+                .then(a.contract_id.cmp(&b.contract_id))
+        });
+        Planner {
+            tables: tables.iter().map(|t| (t.name.clone(), t.clone())).collect(),
+            cost: cost.clone(),
+            filters: BTreeMap::new(),
+            nodes: Vec::new(),
+            shortcuts,
+            has_shortcuts,
+            distinct_hints: BTreeMap::new(),
+            shortcuts_applied: Vec::new(),
+            shortcuts_skipped: Vec::new(),
+        }
+    }
+
+    fn intern(&mut self, f: &Filter) -> String {
+        let key = filter_key(f);
+        self.filters.entry(key.clone()).or_insert_with(|| f.clone());
+        key
+    }
+
+    fn spec_base_cost(&self, spec: &CubeSpec) -> f64 {
+        let rows = self.table_rows(&spec.fact);
+        let mut cost = rows * self.cost.scan_row;
+        let mut dims = BTreeSet::new();
+        for join in &spec.joins {
+            if dims.insert(join.dim.as_str()) {
+                cost += self.cost.join_row * (rows + self.table_rows(&join.dim));
+            }
+        }
+        cost
+    }
+
+    fn match_shortcut(
+        &self,
+        spec: &CubeSpec,
+        join: &JoinSpec,
+        sc: &JoinShortcut,
+        used_dim_cols: &BTreeSet<String>,
+    ) -> Result<MatchedShortcut, String> {
+        if !sc.authorized {
+            return Err("exploratory policy does not authorize join shortcuts".to_owned());
+        }
+        if sc.scoped {
+            return Err(
+                "scoped column_agreement contracts are not supported in cube-plan".to_owned(),
+            );
+        }
+        let Some(join_keys) = normalized_key_pairs(&join.on) else {
+            return Err("join ON clause reuses a key column on one side".to_owned());
+        };
+        let Some(sc_keys) = normalized_key_pairs(&sc.on) else {
+            return Err("column_agreement contract reuses a key column on one side".to_owned());
+        };
+        if join_keys != sc_keys {
+            return Err("join keys do not match column_agreement contract".to_owned());
+        }
+        // `CubeSpec` joins always use SQL `=` matching, and `NullSafe` agreements imply `Sql`.
+        let join_key_map: BTreeMap<String, String> = join
+            .on
+            .iter()
+            .map(|k| (norm_ident(&k.dim), strip_backticks(&k.fact)))
+            .collect();
+        let value_map: BTreeMap<String, String> = sc
+            .column_map
+            .iter()
+            .map(|(d, f)| (norm_ident(d), strip_backticks(f)))
+            .collect();
+
+        let mut col_map = join_key_map.clone();
+        let mut used_columns = BTreeMap::new();
+        let mut used_any_value_col = false;
+        for col in used_dim_cols {
+            if let Some(fact_col) = value_map.get(col) {
+                col_map.insert(col.clone(), fact_col.clone());
+                used_columns.insert(col.clone(), fact_col.clone());
+                used_any_value_col = true;
+            } else if let Some(fact_col) = join_key_map.get(col) {
+                used_columns.insert(col.clone(), fact_col.clone());
+            } else {
+                return Err(format!(
+                    "referenced column `{}.{col}` is not covered by the column_agreement contract",
+                    join.dim
+                ));
+            }
+        }
+        if !used_any_value_col {
+            return Err(
+                "join does not reference any value column covered by the column_agreement contract"
+                    .to_owned(),
+            );
+        }
+
+        let mut assumptions = sc.assumptions.clone();
+        if let Some(uid) = &sc.unique_fact_id {
+            let mode = match sc.unique_null_safe {
+                Some(true) => "null_safe",
+                _ => "sql",
+            };
+            push_unique_str(
+                &mut assumptions,
+                format!(
+                    "uniqueness of {} relied on unique fact {uid} ({mode})",
+                    join.dim
+                ),
+            );
+        } else if declared_key_covers(join, &self.tables) {
+            push_unique_str(
+                &mut assumptions,
+                format!("uniqueness of {} assumed from declared table key", join.dim),
+            );
+        } else {
+            return Err(format!(
+                "dimension `{}` lacks an admitted unique key or declared table key covering the join keys (risk of fanout)",
+                join.dim
+            ));
+        }
+
+        if join.every_row_matches {
+            push_unique_str(
+                &mut assumptions,
+                format!(
+                    "row coverage of {} -> {} assumed from join.every_row_matches",
+                    spec.fact, join.dim
+                ),
+            );
+        } else if let Some(inc_id) = &sc.inclusion_fact_id {
+            let norm_not_null: BTreeMap<String, &str> = sc
+                .not_null_fact_ids
+                .iter()
+                .map(|(k, v)| (norm_ident(k), v.as_str()))
+                .collect();
+            let inc_mode = match sc.inclusion_null_safe {
+                Some(true) => "null_safe",
+                _ => "sql",
+            };
+            push_unique_str(
+                &mut assumptions,
+                format!(
+                    "row coverage of {} -> {} relied on inclusion fact {inc_id} ({inc_mode})",
+                    spec.fact, join.dim
+                ),
+            );
+            for k in &join.on {
+                let fk_norm = norm_ident(&k.fact);
+                if let Some(nn_id) = norm_not_null.get(&fk_norm) {
+                    push_unique_str(
+                        &mut assumptions,
+                        format!("{}.{} NOT NULL relied on fact {nn_id}", spec.fact, k.fact),
+                    );
+                } else if cube_filters_not_null(&spec.filters, &spec.fact, &k.fact) {
+                    push_unique_str(
+                        &mut assumptions,
+                        format!(
+                            "{}.{} IS NOT NULL guarded by cube row filter",
+                            spec.fact, k.fact
+                        ),
+                    );
+                } else {
+                    return Err(format!(
+                        "source key column `{}.{}` is not proven NOT NULL under SQL `=` matching",
+                        spec.fact, k.fact
+                    ));
+                }
+            }
+        } else {
+            return Err(match join.kind {
+                JoinKind::Left => format!(
+                    "LEFT JOIN cannot be eliminated without an admitted inclusion proving every fact row matches `{}` (unmatched rows yield NULL) or every_row_matches: true",
+                    join.dim
+                ),
+                JoinKind::Inner => format!(
+                    "INNER JOIN cannot be eliminated without an admitted inclusion proving every fact row matches `{}` or every_row_matches: true",
+                    join.dim
+                ),
+            });
+        }
+
+        let matching_label = match sc.key_matching {
+            ShortcutKeyMatching::Sql => "sql",
+            ShortcutKeyMatching::NullSafe => "null_safe",
+        };
+        push_unique_str(
+            &mut assumptions,
+            format!(
+                "column agreement fact {} matched {} -> {} ({matching_label})",
+                sc.fact_id, spec.fact, join.dim
+            ),
+        );
+
+        Ok(MatchedShortcut {
+            contract_id: sc.contract_id.clone(),
+            fact_id: sc.fact_id.clone(),
+            col_map,
+            used_columns,
+            assumptions,
+        })
+    }
+
+    fn apply_shortcuts(&mut self, spec: &CubeSpec) -> CubeSpec {
+        if self.shortcuts.is_empty() || spec.joins.is_empty() {
+            return spec.clone();
+        }
+        let fact_norm = norm_ident(&spec.fact);
+        let mut out = spec.clone();
+        let mut kept_joins = Vec::with_capacity(spec.joins.len());
+        let mut rewrites: BTreeMap<(String, String), String> = BTreeMap::new();
+
+        for join in &spec.joins {
+            let dim_norm = norm_ident(&join.dim);
+            let candidates: Vec<JoinShortcut> = self
+                .shortcuts
+                .iter()
+                .filter(|sc| {
+                    norm_ident(&sc.source_table) == fact_norm
+                        && norm_ident(&sc.dim_table) == dim_norm
+                })
+                .cloned()
+                .collect();
+            if candidates.is_empty() {
+                kept_joins.push(join.clone());
+                continue;
+            }
+            let used_dim_cols = collect_dim_columns(&out, &dim_norm);
+            if used_dim_cols.is_empty() {
+                kept_joins.push(join.clone());
+                continue;
+            }
+            let mut matched: Option<MatchedShortcut> = None;
+            let mut failed: Vec<(JoinShortcut, String)> = Vec::new();
+            for sc in candidates {
+                match self.match_shortcut(&out, join, &sc, &used_dim_cols) {
+                    Ok(m) => {
+                        matched = Some(m);
+                        break;
+                    }
+                    Err(reason) => failed.push((sc, reason)),
+                }
+            }
+            if let Some(m) = matched {
+                for (dim_col, fact_col) in &m.used_columns {
+                    rewrites.insert((dim_norm.clone(), dim_col.clone()), fact_col.clone());
+                    self.record_distinct_hint(&spec.fact, fact_col, &join.dim, dim_col);
+                }
+                for (dim_col, fact_col) in &m.col_map {
+                    rewrites
+                        .entry((dim_norm.clone(), dim_col.clone()))
+                        .or_insert_with(|| fact_col.clone());
+                }
+                self.shortcuts_applied.push(AppliedJoinShortcut {
+                    cube: spec.id.clone(),
+                    dim: join.dim.clone(),
+                    contract_id: m.contract_id,
+                    fact_id: m.fact_id,
+                    columns: m.used_columns,
+                    assumptions: m.assumptions,
+                });
+            } else {
+                for (sc, reason) in failed {
+                    self.shortcuts_skipped.push(SkippedJoinShortcut {
+                        cube: Some(spec.id.clone()),
+                        dim: join.dim.clone(),
+                        contract_id: sc.contract_id,
+                        fact_id: Some(sc.fact_id),
+                        reason,
+                    });
+                }
+                kept_joins.push(join.clone());
+            }
+        }
+        if rewrites.is_empty() {
+            return out;
+        }
+        out.joins = kept_joins;
+        let rewrite_col = |col: &str| -> String {
+            let Some((t, c)) = split_col(col) else {
+                return col.to_string();
+            };
+            if let Some(fact_col) = rewrites.get(&(norm_ident(t), norm_ident(c))) {
+                format!("{}.{}", out.fact, fact_col)
+            } else {
+                col.to_string()
+            }
+        };
+        let mut seen_group = BTreeSet::new();
+        out.group_by = out
+            .group_by
+            .into_iter()
+            .map(|c| rewrite_col(&c))
+            .filter(|c| seen_group.insert(c.clone()))
+            .collect();
+        for f in &mut out.filters {
+            f.column = rewrite_col(&f.column);
+        }
+        for m in &mut out.measures {
+            if let Some(col) = &mut m.column {
+                *col = rewrite_col(col);
+            }
+            for f in &mut m.filters {
+                f.column = rewrite_col(&f.column);
+            }
+        }
+        out
+    }
+
+    fn record_distinct_hint(&mut self, fact: &str, fact_col: &str, dim: &str, dim_col: &str) {
+        let fact_norm = norm_ident(fact);
+        let fact_col_norm = norm_ident(fact_col);
+        if self
+            .tables
+            .values()
+            .find(|t| norm_ident(&t.name) == fact_norm)
+            .is_some_and(|t| t.distinct.keys().any(|k| norm_ident(k) == fact_col_norm))
+        {
+            return;
+        }
+        let dim_norm = norm_ident(dim);
+        if let Some((_, &d)) = self
+            .tables
+            .values()
+            .find(|t| norm_ident(&t.name) == dim_norm)
+            .and_then(|t| t.distinct.iter().find(|(k, _)| norm_ident(k) == dim_col))
+        {
+            self.distinct_hints
+                .entry((fact.to_string(), fact_col.to_string()))
+                .or_insert(d);
+        }
+    }
+
+    fn add_spec(&mut self, spec: &CubeSpec, kind: Kind) -> usize {
+        let unshortcutted_base = self.spec_base_cost(spec);
+        // Existing cubes are already materialized with their physical column names.
+        let effective = match kind {
+            Kind::Output | Kind::Pinned => self.apply_shortcuts(spec),
+            Kind::Existing | Kind::Candidate => spec.clone(),
+        };
+        let filters = effective.filters.iter().map(|f| self.intern(f)).collect();
+        let measures = effective
+            .measures
+            .iter()
+            .map(|m| {
+                let filters = m.filters.iter().map(|f| self.intern(f)).collect();
+                let def = Def {
+                    agg: m.agg,
+                    column: m.column.clone(),
+                    filters,
+                };
+                (m.name.clone(), def)
+            })
+            .collect();
+        let joins = effective
+            .joins
+            .iter()
+            .map(|j| {
+                let mut j = j.clone();
+                j.on.sort();
+                j.on.dedup();
+                (j.dim.clone(), j)
+            })
+            .collect();
+        let mut node = Node {
+            id: effective.id.clone(),
+            table: effective
+                .table
+                .clone()
+                .unwrap_or_else(|| effective.id.clone()),
+            kind,
+            fact: effective.fact.clone(),
+            joins,
+            grain: effective.group_by.iter().cloned().collect(),
+            filters,
+            measures,
+            rows: 0.0,
+            unshortcutted_base,
+        };
+        node.rows = effective.rows.unwrap_or_else(|| self.estimate_rows(&node));
+        self.nodes.push(node);
+        self.nodes.len() - 1
+    }
+
+    fn table_rows(&self, table: &str) -> f64 {
+        self.tables
+            .get(table)
+            .and_then(|t| t.rows)
+            .unwrap_or(self.cost.default_rows)
+    }
+
+    fn estimate_rows(&self, node: &Node) -> f64 {
+        let mut input = self.table_rows(&node.fact);
+        for key in &node.filters {
+            let f = &self.filters[key];
+            input *= f.selectivity.unwrap_or(self.cost.default_selectivity);
+        }
+        // Columns a joined dimension's key (or the fact columns joined to it) determines.
+        let mut determined: BTreeSet<String> = BTreeSet::new();
+        for join in node.joins.values() {
+            let Some(decl) = self.tables.get(&join.dim) else {
+                continue;
+            };
+            let on: BTreeSet<&str> = join.on.iter().map(|k| k.dim.as_str()).collect();
+            let key: BTreeSet<&str> = decl.key.iter().map(String::as_str).collect();
+            let keyed = !key.is_empty() && on == key;
+            let fact_keys = join
+                .on
+                .iter()
+                .all(|k| node.grain.contains(&format!("{}.{}", node.fact, k.fact)));
+            let dim_keys = key
+                .iter()
+                .all(|k| node.grain.contains(&format!("{}.{}", join.dim, k)));
+            if keyed && fact_keys {
+                for col in &node.grain {
+                    if split_col(col).is_some_and(|(t, _)| t == join.dim) {
+                        determined.insert(col.clone());
+                    }
+                }
+            } else if !key.is_empty() && dim_keys {
+                for col in &node.grain {
+                    if split_col(col).is_some_and(|(t, c)| t == join.dim && !key.contains(c)) {
+                        determined.insert(col.clone());
+                    }
+                }
+            }
+        }
+        let mut product = 1.0f64;
+        for col in node.grain.difference(&determined) {
+            let d = split_col(col)
+                .and_then(|(t, c)| {
+                    self.tables
+                        .get(t)
+                        .and_then(|d| d.distinct.get(c))
+                        .or_else(|| self.distinct_hints.get(&(t.to_string(), c.to_string())))
+                })
+                .copied()
+                .unwrap_or(self.cost.default_distinct);
+            product *= d;
+        }
+        if node.grain.is_empty() {
+            return input.min(1.0);
+        }
+        input.min(product)
+    }
+
+    // ---------------------------------------------------------------- derivation
+
+    fn resolve(&self, col: &str, s: &Node, late: &BTreeSet<String>) -> Option<String> {
+        let (table, column) = split_col(col)?;
+        if late.contains(table) {
+            return Some(format!("{}.{}", dim_alias(table), ident(column)));
+        }
+        if (table == s.fact || s.joins.contains_key(table)) && s.grain.contains(col) {
+            return Some(format!("a.{}", ident(&cube_col(col))));
+        }
+        None
+    }
+
+    fn condition(&self, keys: &[&String], s: &Node, late: &BTreeSet<String>) -> Option<String> {
+        let mut parts = Vec::new();
+        for key in keys {
+            let f = &self.filters[*key];
+            let expr = self.resolve(&f.column, s, late)?;
+            parts.push(filter_sql(&expr, f));
+        }
+        Some(parts.join(" AND "))
+    }
+
+    fn derive(&self, ti: usize, si: usize) -> Result<Derivation, String> {
+        let t = &self.nodes[ti];
+        let s = &self.nodes[si];
+        if t.fact != s.fact {
+            return Err(format!(
+                "reads fact table {} while the source reads {}",
+                t.fact, s.fact
+            ));
+        }
+        for key in &s.filters {
+            if !t.filters.contains(key) {
+                return Err(format!(
+                    "the source keeps only rows passing a filter on {} that the target does not apply",
+                    self.filters[key].column
+                ));
+            }
+        }
+        for (dim, join) in &s.joins {
+            if t.joins.get(dim) != Some(join) && !preserving(join, &self.tables) {
+                return Err(format!(
+                    "the source joins {dim} in a way that can drop or repeat fact rows, and the target does not join it the same way"
+                ));
+            }
+        }
+        // Columns the target reads from the source's rows.
+        let mut referenced: BTreeSet<&str> = t.grain.iter().map(String::as_str).collect();
+        for key in t.filters.difference(&s.filters) {
+            referenced.insert(&self.filters[key].column);
+        }
+        for (_, def) in &t.measures {
+            for key in &def.filters {
+                referenced.insert(&self.filters[key].column);
+            }
+            if matches!(def.agg, Agg::CountDistinct | Agg::Min | Agg::Max) {
+                if let Some(c) = &def.column {
+                    referenced.insert(c);
+                }
+            }
+        }
+        let mut late = BTreeSet::new();
+        for (dim, join) in &t.joins {
+            let same = s.joins.get(dim) == Some(join);
+            let missing = referenced.iter().any(|c| {
+                split_col(c).is_some_and(|(table, _)| table == dim) && !s.grain.contains(*c)
+            });
+            if same && (!missing || !unique_join(join, &self.tables)) {
+                // Joining a non-unique dimension again would repeat the source's rows.
+                continue;
+            }
+            let mut keys = true;
+            for k in &join.on {
+                let col = format!("{}.{}", t.fact, k.fact);
+                if !s.grain.contains(&col) {
+                    if same {
+                        keys = false;
+                        break;
+                    }
+                    return Err(format!(
+                        "the target joins {dim} on {col}, which the source neither joins the same way nor keeps in its grain"
+                    ));
+                }
+            }
+            if keys {
+                late.insert(dim.clone());
+            }
+        }
+        let mut group = Vec::new();
+        for col in &t.grain {
+            let expr = self.resolve(col, s, &late).ok_or_else(|| {
+                format!("groups by {col}, which the source neither keeps in its grain nor can join back")
+            })?;
+            group.push((expr, cube_col(col)));
+        }
+        let mut filters = Vec::new();
+        for key in t.filters.difference(&s.filters) {
+            let f = &self.filters[key];
+            let expr = self.resolve(&f.column, s, &late).ok_or_else(|| {
+                format!(
+                    "filters on {}, which the source neither keeps in its grain nor can join back",
+                    f.column
+                )
+            })?;
+            filters.push(filter_sql(&expr, f));
+        }
+        let copy = late.is_empty() && t.grain == s.grain && t.filters == s.filters;
+        let mut measures = Vec::new();
+        for (name, def) in &t.measures {
+            let expr = match self.measure_expr(def, s, &late) {
+                Ok(expr) => expr,
+                Err(reason) => match s.measures.iter().find(|(_, d)| d == def) {
+                    Some((source_name, _)) if copy => {
+                        format!("ANY_VALUE(a.{})", ident(source_name))
+                    }
+                    _ => return Err(format!("measure {name}: {reason}")),
+                },
+            };
+            measures.push((expr, name.clone()));
+        }
+        Ok(Derivation {
+            late,
+            group,
+            measures,
+            filters,
+        })
+    }
+
+    /// The source measure of `agg` over `column` whose filters are a subset of `wanted`, the
+    /// remaining filters resolved on the source: `(source column, remaining condition)`.
+    fn find_measure(
+        &self,
+        s: &Node,
+        agg: Agg,
+        column: &Option<String>,
+        wanted: &BTreeSet<String>,
+        late: &BTreeSet<String>,
+    ) -> Option<(String, Option<String>)> {
+        let mut best: Option<(usize, &String, Option<String>)> = None;
+        for (name, d) in &s.measures {
+            if d.agg != agg || &d.column != column || !d.filters.is_subset(wanted) {
+                continue;
+            }
+            let rem: Vec<&String> = wanted.difference(&d.filters).collect();
+            let cond = if rem.is_empty() {
+                None
+            } else {
+                match self.condition(&rem, s, late) {
+                    Some(c) => Some(c),
+                    None => continue,
+                }
+            };
+            if best
+                .as_ref()
+                .is_none_or(|(n, b, _)| (rem.len(), name) < (*n, *b))
+            {
+                best = Some((rem.len(), name, cond));
+            }
+        }
+        best.map(|(_, name, cond)| (format!("a.{}", ident(name)), cond))
+    }
+
+    fn measure_expr(&self, def: &Def, s: &Node, late: &BTreeSet<String>) -> Result<String, String> {
+        let col = def.column.as_deref().unwrap_or("*");
+        let wrap = |expr: &str, cond: &Option<String>| match cond {
+            Some(c) => format!("CASE WHEN {c} THEN {expr} END"),
+            None => expr.to_string(),
+        };
+        match def.agg {
+            Agg::Sum | Agg::Min | Agg::Max => {
+                debug_assert!(def.agg.decomposable());
+                if let Some((m, cond)) = self.find_measure(s, def.agg, &def.column, &def.filters, late)
+                {
+                    return Ok(format!("{}({})", def.agg.sql(), wrap(&m, &cond)));
+                }
+                if def.agg != Agg::Sum {
+                    if let Some(expr) = def.column.as_deref().and_then(|c| self.resolve(c, s, late)) {
+                        let keys: Vec<&String> = def.filters.iter().collect();
+                        if let Some(cond) = self.condition(&keys, s, late) {
+                            let cond = (!cond.is_empty()).then_some(cond);
+                            return Ok(format!("{}({})", def.agg.sql(), wrap(&expr, &cond)));
+                        }
+                    }
+                }
+                Err(format!(
+                    "the source has no {} of {col} whose filters are a subset of the target's, with the rest on its grain",
+                    def.agg.sql()
+                ))
+            }
+            Agg::Count => match self.find_measure(s, Agg::Count, &def.column, &def.filters, late) {
+                Some((m, None)) => Ok(format!("SUM({m})")),
+                Some((m, cond)) => Ok(format!("COALESCE(SUM({}), 0)", wrap(&m, &cond))),
+                None => Err(format!(
+                    "the source has no COUNT of {col} whose filters are a subset of the target's, with the rest on its grain"
+                )),
+            },
+            Agg::Avg => {
+                let sum = self.find_measure(s, Agg::Sum, &def.column, &def.filters, late);
+                let count = self.find_measure(s, Agg::Count, &def.column, &def.filters, late);
+                match (sum, count) {
+                    (Some((sm, sc)), Some((cm, cc))) => Ok(format!(
+                        "SUM({}) / NULLIF(SUM({}), 0)",
+                        wrap(&sm, &sc),
+                        wrap(&cm, &cc)
+                    )),
+                    _ => Err(format!(
+                        "AVG needs a SUM and a COUNT of {col} in the source with compatible filters"
+                    )),
+                }
+            }
+            Agg::CountDistinct => {
+                let expr = def
+                    .column
+                    .as_deref()
+                    .and_then(|c| self.resolve(c, s, late))
+                    .ok_or_else(|| {
+                        format!("COUNT DISTINCT needs {col} in the source grain (or joined back)")
+                    })?;
+                let keys: Vec<&String> = def.filters.iter().collect();
+                let cond = self.condition(&keys, s, late).ok_or_else(|| {
+                    "COUNT DISTINCT needs every measure filter column in the source grain".to_string()
+                })?;
+                let cond = (!cond.is_empty()).then_some(cond);
+                Ok(format!("COUNT(DISTINCT {})", wrap(&expr, &cond)))
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- SQL
+
+    fn base_col(&self, node: &Node, col: &str) -> String {
+        match split_col(col) {
+            Some((t, c)) if t == node.fact => format!("f.{}", ident(c)),
+            Some((t, c)) => format!("{}.{}", dim_alias(t), ident(c)),
+            None => ident(col),
+        }
+    }
+
+    fn base_sql(&self, ni: usize) -> String {
+        let node = &self.nodes[ni];
+        let mut select = Vec::new();
+        for col in &node.grain {
+            select.push(format!(
+                "{} AS {}",
+                self.base_col(node, col),
+                ident(&cube_col(col))
+            ));
+        }
+        for (name, def) in &node.measures {
+            let arg = def.column.as_deref().map(|c| self.base_col(node, c));
+            let cond: Vec<String> = def
+                .filters
+                .iter()
+                .map(|k| {
+                    let f = &self.filters[k];
+                    filter_sql(&self.base_col(node, &f.column), f)
+                })
+                .collect();
+            let cond = (!cond.is_empty()).then(|| cond.join(" AND "));
+            let expr = match (def.agg, arg, cond) {
+                (Agg::Count, None, None) => "COUNT(*)".to_string(),
+                (Agg::Count, None, Some(c)) => format!("COUNTIF({c})"),
+                (agg, Some(a), cond) => {
+                    let a = match cond {
+                        Some(c) => format!("CASE WHEN {c} THEN {a} END"),
+                        None => a,
+                    };
+                    match agg {
+                        Agg::CountDistinct => format!("COUNT(DISTINCT {a})"),
+                        other => format!("{}({a})", other.sql()),
+                    }
+                }
+                (_, None, _) => "COUNT(*)".to_string(),
+            };
+            select.push(format!("{expr} AS {}", ident(name)));
+        }
+        let mut sql = format!(
+            "SELECT {}\nFROM {} AS f",
+            select.join(", "),
+            table_ref(&node.fact)
+        );
+        for join in node.joins.values() {
+            sql.push_str(&join_sql(join, &dim_alias(&join.dim), |k| {
+                format!("f.{}", ident(k))
+            }));
+        }
+        let filters: Vec<String> = node
+            .filters
+            .iter()
+            .map(|k| {
+                let f = &self.filters[k];
+                filter_sql(&self.base_col(node, &f.column), f)
+            })
+            .collect();
+        if !filters.is_empty() {
+            sql.push_str(&format!("\nWHERE {}", filters.join(" AND ")));
+        }
+        if !node.grain.is_empty() {
+            let cols: Vec<String> = node.grain.iter().map(|c| self.base_col(node, c)).collect();
+            sql.push_str(&format!("\nGROUP BY {}", cols.join(", ")));
+        }
+        sql
+    }
+
+    fn derived_sql(&self, ti: usize, si: usize, d: &Derivation) -> String {
+        let t = &self.nodes[ti];
+        let s = &self.nodes[si];
+        let mut select: Vec<String> = d
+            .group
+            .iter()
+            .map(|(e, a)| format!("{e} AS {}", ident(a)))
+            .collect();
+        select.extend(
+            d.measures
+                .iter()
+                .map(|(e, a)| format!("{e} AS {}", ident(a))),
+        );
+        let mut sql = format!(
+            "SELECT {}\nFROM {} AS a",
+            select.join(", "),
+            table_ref(&s.table)
+        );
+        for dim in &d.late {
+            let join = &t.joins[dim];
+            sql.push_str(&join_sql(join, &dim_alias(dim), |k| {
+                format!("a.{}", ident(&cube_col(&format!("{}.{k}", t.fact))))
+            }));
+        }
+        if !d.filters.is_empty() {
+            sql.push_str(&format!("\nWHERE {}", d.filters.join(" AND ")));
+        }
+        if !d.group.is_empty() {
+            let cols: Vec<&str> = d.group.iter().map(|(e, _)| e.as_str()).collect();
+            sql.push_str(&format!("\nGROUP BY {}", cols.join(", ")));
+        }
+        sql
+    }
+
+    // ---------------------------------------------------------------- costs
+
+    fn base_cost(&self, ni: usize) -> f64 {
+        let node = &self.nodes[ni];
+        let rows = self.table_rows(&node.fact);
+        let mut cost = rows * self.cost.scan_row;
+        for dim in node.joins.keys() {
+            cost += self.cost.join_row * (rows + self.table_rows(dim));
+        }
+        cost
+    }
+
+    fn derive_cost(&self, si: usize, late: &BTreeSet<String>) -> f64 {
+        let rows = self.nodes[si].rows;
+        let mut cost = rows * self.cost.scan_row;
+        for dim in late {
+            cost += self.cost.join_row * (rows + self.table_rows(dim));
+        }
+        cost
+    }
+
+    fn write_cost(&self, ni: usize) -> f64 {
+        match self.nodes[ni].kind {
+            Kind::Candidate | Kind::Pinned => {
+                self.nodes[ni].rows * self.cost.write_row + self.cost.materialize_fixed
+            }
+            Kind::Output | Kind::Existing => 0.0,
+        }
+    }
+
+    // ---------------------------------------------------------------- candidates
+
+    /// Merge built cubes of one fact table into one candidate; `narrow` joins every dimension
+    /// late that no measure needs inside.
+    fn merge(&self, members: &[usize], narrow: bool) -> Option<Node> {
+        let first = &self.nodes[*members.first()?];
+        let fact = first.fact.clone();
+        let mut common = first.filters.clone();
+        for &m in &members[1..] {
+            common = common
+                .intersection(&self.nodes[m].filters)
+                .cloned()
+                .collect();
+        }
+        let mut variants: BTreeMap<&str, BTreeSet<&JoinSpec>> = BTreeMap::new();
+        let mut users: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut need_inside: BTreeSet<&str> = BTreeSet::new();
+        for &m in members {
+            let node = &self.nodes[m];
+            for (dim, join) in &node.joins {
+                variants.entry(dim).or_default().insert(join);
+                *users.entry(dim).or_default() += 1;
+            }
+            for (_, def) in &node.measures {
+                if def.agg == Agg::CountDistinct {
+                    continue;
+                }
+                if let Some((t, _)) = def.column.as_deref().and_then(split_col) {
+                    if t != fact {
+                        need_inside.insert(t);
+                    }
+                }
+            }
+        }
+        let mut joins = BTreeMap::new();
+        let mut late_keys: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        for (dim, vs) in &variants {
+            let only = (vs.len() == 1).then(|| *vs.iter().next().unwrap());
+            let inside = only.is_some_and(|j| {
+                (!narrow || need_inside.contains(dim))
+                    && (users[dim] == members.len() || preserving(j, &self.tables))
+            });
+            if inside {
+                let j = only.unwrap();
+                joins.insert(dim.to_string(), j.clone());
+            } else if need_inside.contains(dim) {
+                return None;
+            } else {
+                let keys = vs
+                    .iter()
+                    .flat_map(|j| j.on.iter().map(|k| format!("{fact}.{}", k.fact)))
+                    .collect();
+                late_keys.insert(dim, keys);
+            }
+        }
+        let mut grain = BTreeSet::new();
+        let add = |col: &str, grain: &mut BTreeSet<String>| match split_col(col) {
+            Some((t, _)) if late_keys.contains_key(t) => {
+                grain.extend(late_keys[t].iter().cloned());
+            }
+            _ => {
+                grain.insert(col.to_string());
+            }
+        };
+        let evaluable =
+            |col: &str| split_col(col).is_some_and(|(t, _)| t == fact || joins.contains_key(t));
+        common.retain(|k| {
+            let col = &self.filters[k].column;
+            evaluable(col)
+        });
+        let mut defs: BTreeSet<Def> = BTreeSet::new();
+        for &m in members {
+            let node = &self.nodes[m];
+            for col in &node.grain {
+                add(col, &mut grain);
+            }
+            for key in node.filters.difference(&common) {
+                add(&self.filters[key].column, &mut grain);
+            }
+            for (_, def) in &node.measures {
+                let kept: BTreeSet<String> = def
+                    .filters
+                    .iter()
+                    .filter(|k| evaluable(&self.filters[*k].column))
+                    .cloned()
+                    .collect();
+                for key in def.filters.difference(&kept) {
+                    add(&self.filters[key].column, &mut grain);
+                }
+                let mut push = |agg: Agg| {
+                    defs.insert(Def {
+                        agg,
+                        column: def.column.clone(),
+                        filters: kept.clone(),
+                    });
+                };
+                match def.agg {
+                    Agg::Sum | Agg::Count | Agg::Min | Agg::Max => push(def.agg),
+                    Agg::Avg => {
+                        push(Agg::Sum);
+                        push(Agg::Count);
+                    }
+                    Agg::CountDistinct => {
+                        if let Some(c) = &def.column {
+                            add(c, &mut grain);
+                        }
+                        for key in &def.filters {
+                            add(&self.filters[key].column, &mut grain);
+                        }
+                    }
+                }
+            }
+        }
+        if defs.is_empty() {
+            defs.insert(Def {
+                agg: Agg::Count,
+                column: None,
+                filters: BTreeSet::new(),
+            });
+        }
+        let mut filter_sets: Vec<&BTreeSet<String>> = Vec::new();
+        let mut names = BTreeSet::new();
+        let mut measures = Vec::new();
+        for def in &defs {
+            let mut name = match &def.column {
+                Some(c) => format!("{}_{}", def.agg.sql().to_lowercase(), cube_col(c)),
+                None => format!("{}_rows", def.agg.sql().to_lowercase()),
+            };
+            if !def.filters.is_empty() {
+                let i = match filter_sets.iter().position(|f| *f == &def.filters) {
+                    Some(i) => i,
+                    None => {
+                        filter_sets.push(&def.filters);
+                        filter_sets.len() - 1
+                    }
+                };
+                name = format!("{name}_f{}", i + 1);
+            }
+            while !names.insert(name.clone()) {
+                name.push('_');
+            }
+            measures.push((name, def.clone()));
+        }
+        let mut node = Node {
+            id: String::new(),
+            table: String::new(),
+            kind: Kind::Candidate,
+            fact,
+            joins,
+            grain,
+            filters: common,
+            measures,
+            rows: 0.0,
+            unshortcutted_base: 0.0,
+        };
+        node.rows = self.estimate_rows(&node);
+        Some(node)
+    }
+
+    /// Propose candidates; returns the number of distinct candidates proposed.
+    fn propose(&mut self, forced: &[usize]) -> usize {
+        let mut by_fact: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for &i in forced {
+            by_fact
+                .entry(self.nodes[i].fact.clone())
+                .or_default()
+                .push(i);
+        }
+        let mut seen: BTreeSet<String> = self.nodes.iter().map(Node::shape_key).collect();
+        let mut proposed = Vec::new();
+        let mut offer = |node: Option<Node>, proposed: &mut Vec<Node>| {
+            if let Some(node) = node {
+                if seen.insert(node.shape_key()) {
+                    proposed.push(node);
+                }
+            }
+        };
+        for members in by_fact.values() {
+            if members.len() < 2 {
+                continue;
+            }
+            for narrow in [false, true] {
+                offer(self.merge(members, narrow), &mut proposed);
+            }
+            // Cubes sharing their row filters.
+            let mut by_filters: BTreeMap<&BTreeSet<String>, Vec<usize>> = BTreeMap::new();
+            for &m in members {
+                by_filters
+                    .entry(&self.nodes[m].filters)
+                    .or_default()
+                    .push(m);
+            }
+            for group in by_filters
+                .values()
+                .filter(|g| g.len() >= 2 && g.len() < members.len())
+            {
+                for narrow in [false, true] {
+                    offer(self.merge(group, narrow), &mut proposed);
+                }
+            }
+            if members.len() <= PAIR_LIMIT {
+                for (a, &x) in members.iter().enumerate() {
+                    for &y in &members[a + 1..] {
+                        offer(self.merge(&[x, y], false), &mut proposed);
+                    }
+                }
+            }
+            if members.len() <= AGGLOMERATE_LIMIT {
+                for node in self.agglomerate(members) {
+                    offer(Some(node), &mut proposed);
+                }
+            }
+        }
+        let count = proposed.len();
+        for (i, mut node) in proposed.into_iter().enumerate() {
+            node.id = format!("candidate_{}", i + 1);
+            node.table = node.id.clone();
+            self.nodes.push(node);
+        }
+        count
+    }
+
+    /// Merge the two clusters whose merged cube is smallest, until one is left; every merge is
+    /// a candidate.
+    fn agglomerate(&self, members: &[usize]) -> Vec<Node> {
+        let mut clusters: Vec<Vec<usize>> = members.iter().map(|&m| vec![m]).collect();
+        let merged = |c: &[usize]| self.merge(c, false).or_else(|| self.merge(c, true));
+        let mut pairs: BTreeMap<(usize, usize), Option<Node>> = BTreeMap::new();
+        let mut out = Vec::new();
+        let mut alive: Vec<usize> = (0..clusters.len()).collect();
+        while alive.len() > 1 {
+            let mut best: Option<((usize, usize), f64)> = None;
+            for (ai, &a) in alive.iter().enumerate() {
+                for &b in &alive[ai + 1..] {
+                    let node = pairs.entry((a, b)).or_insert_with(|| {
+                        let joined: Vec<usize> =
+                            clusters[a].iter().chain(&clusters[b]).copied().collect();
+                        merged(&joined)
+                    });
+                    if let Some(node) = node {
+                        if best.is_none_or(|(_, r)| node.rows < r) {
+                            best = Some(((a, b), node.rows));
+                        }
+                    }
+                }
+            }
+            let Some(((a, b), _)) = best else {
+                break;
+            };
+            let node = pairs.remove(&(a, b)).flatten().expect("merged pair");
+            out.push(node);
+            let joined: Vec<usize> = clusters[a].iter().chain(&clusters[b]).copied().collect();
+            clusters.push(joined);
+            let new = clusters.len() - 1;
+            alive.retain(|&c| c != a && c != b);
+            alive.push(new);
+        }
+        out
+    }
+
+    // ---------------------------------------------------------------- search
+
+    fn solve(mut self, considered: usize) -> CubePlan {
+        let n = self.nodes.len();
+        // derive[t][s]: cost of building t from s.
+        let mut derive: Vec<Vec<Option<f64>>> = vec![vec![None; n]; n];
+        for (t, row) in derive.iter_mut().enumerate() {
+            if self.nodes[t].kind == Kind::Existing {
+                continue;
+            }
+            for (s, cell) in row.iter_mut().enumerate() {
+                if s != t {
+                    if let Ok(d) = self.derive(t, s) {
+                        *cell = Some(self.derive_cost(s, &d.late));
+                    }
+                }
+            }
+        }
+        let base: Vec<f64> = (0..n).map(|i| self.base_cost(i)).collect();
+        let write: Vec<f64> = (0..n).map(|i| self.write_cost(i)).collect();
+        // Prune candidates no other cube can be computed from, then rank by potential savings.
+        let mut candidates: Vec<(f64, usize)> = Vec::new();
+        for c in 0..n {
+            if self.nodes[c].kind != Kind::Candidate {
+                continue;
+            }
+            let mut saving = 0.0;
+            let mut served = 0;
+            for t in 0..n {
+                if self.nodes[t].kind == Kind::Candidate || self.nodes[t].kind == Kind::Existing {
+                    continue;
+                }
+                if let Some(cost) = derive[t][c] {
+                    served += 1;
+                    saving += (base[t] - cost).max(0.0);
+                }
+            }
+            if served >= 2 {
+                let c_cost = base[c] + write[c];
+                candidates.push((saving - c_cost, c));
+            }
+        }
+        candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let exhaustive = candidates.len() <= EXHAUSTIVE_LIMIT;
+        candidates.truncate(GREEDY_LIMIT);
+        let pool: Vec<usize> = candidates.iter().map(|(_, c)| *c).collect();
+        // Build order: larger cubes first, so every cube can only read an earlier one.
+        let mut order: Vec<usize> = (0..n)
+            .filter(|&i| self.nodes[i].kind != Kind::Existing)
+            .collect();
+        order.sort_by(|&a, &b| {
+            let (x, y) = (&self.nodes[a], &self.nodes[b]);
+            y.rows
+                .total_cmp(&x.rows)
+                .then(x.kind.cmp(&y.kind))
+                .then(x.id.cmp(&y.id))
+        });
+        let existing: Vec<usize> = (0..n)
+            .filter(|&i| self.nodes[i].kind == Kind::Existing)
+            .collect();
+        let evaluate = |chosen: &BTreeSet<usize>| -> (f64, BTreeMap<usize, Choice>) {
+            let mut built: Vec<usize> = Vec::new();
+            let mut choices = BTreeMap::new();
+            let mut total = 0.0;
+            for &i in &order {
+                if self.nodes[i].kind == Kind::Candidate && !chosen.contains(&i) {
+                    continue;
+                }
+                let mut best = Choice {
+                    source: None,
+                    cost: base[i],
+                };
+                for &s in existing.iter().chain(&built) {
+                    if let Some(c) = derive[i][s] {
+                        if c < best.cost {
+                            best = Choice {
+                                source: Some(s),
+                                cost: c,
+                            };
+                        }
+                    }
+                }
+                total += best.cost + write[i];
+                choices.insert(i, best);
+                built.push(i);
+            }
+            (total, choices)
+        };
+        let better = |a: (f64, usize), b: (f64, usize)| {
+            a.0 < b.0 - 1e-9 * b.0.abs().max(1.0)
+                || ((a.0 - b.0).abs() <= 1e-9 * b.0.abs().max(1.0) && a.1 < b.1)
+        };
+        let mut chosen: BTreeSet<usize> = BTreeSet::new();
+        let mut best_cost = evaluate(&chosen).0;
+        if exhaustive {
+            for mask in 1u32..(1u32 << pool.len()) {
+                let set: BTreeSet<usize> = pool
+                    .iter()
+                    .enumerate()
+                    .filter(|(b, _)| mask & (1 << b) != 0)
+                    .map(|(_, &c)| c)
+                    .collect();
+                let cost = evaluate(&set).0;
+                if better((cost, set.len()), (best_cost, chosen.len())) {
+                    best_cost = cost;
+                    chosen = set;
+                }
+            }
+        } else {
+            let mut improved = true;
+            let mut rounds = 0;
+            while improved && rounds < 4 * GREEDY_LIMIT {
+                improved = false;
+                rounds += 1;
+                let mut step: Option<(f64, BTreeSet<usize>)> = None;
+                let consider = |set: BTreeSet<usize>, step: &mut Option<(f64, BTreeSet<usize>)>| {
+                    let cost = evaluate(&set).0;
+                    let reference = step
+                        .as_ref()
+                        .map_or((best_cost, chosen.len()), |(c, s)| (*c, s.len()));
+                    if better((cost, set.len()), reference) {
+                        *step = Some((cost, set));
+                    }
+                };
+                for &c in &pool {
+                    let mut set = chosen.clone();
+                    if !set.remove(&c) {
+                        set.insert(c);
+                    }
+                    consider(set, &mut step);
+                }
+                if step.is_none() {
+                    for &out in &chosen {
+                        for &c in pool.iter().filter(|c| !chosen.contains(c)) {
+                            let mut set = chosen.clone();
+                            set.remove(&out);
+                            set.insert(c);
+                            consider(set, &mut step);
+                        }
+                    }
+                }
+                if let Some((cost, set)) = step {
+                    best_cost = cost;
+                    chosen = set;
+                    improved = true;
+                }
+            }
+        }
+        // Drop chosen candidates nothing reads.
+        let choices = loop {
+            let (_, choices) = evaluate(&chosen);
+            let unused: Vec<usize> = chosen
+                .iter()
+                .copied()
+                .filter(|c| !choices.values().any(|ch| ch.source == Some(*c)))
+                .collect();
+            if unused.is_empty() {
+                break choices;
+            }
+            for c in unused {
+                chosen.remove(&c);
+            }
+        };
+        self.report(
+            considered, exhaustive, &order, &existing, &base, &write, &choices,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn report(
+        &mut self,
+        considered: usize,
+        exhaustive: bool,
+        order: &[usize],
+        existing: &[usize],
+        base: &[f64],
+        write: &[f64],
+        choices: &BTreeMap<usize, Choice>,
+    ) -> CubePlan {
+        // Name the chosen shared cubes in build order.
+        let mut k = 0;
+        for &i in order {
+            if self.nodes[i].kind == Kind::Candidate && choices.contains_key(&i) {
+                k += 1;
+                let id = format!("shared_{k}");
+                self.nodes[i].table = id.clone();
+                self.nodes[i].id = id;
+            }
+        }
+        let mut serves: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for &i in order {
+            if let Some(Choice {
+                source: Some(s), ..
+            }) = choices.get(&i)
+            {
+                serves.entry(*s).or_default().push(self.nodes[i].id.clone());
+            }
+        }
+        let built = |i: usize, choice: &Choice| -> (String, Vec<String>, String) {
+            match choice.source {
+                None => ("base".into(), Vec::new(), self.base_sql(i)),
+                Some(s) => {
+                    let d = self.derive(i, s).expect("a chosen derivation is proven");
+                    let sql = self.derived_sql(i, s, &d);
+                    (self.nodes[s].id.clone(), d.late.into_iter().collect(), sql)
+                }
+            }
+        };
+        let mut intermediates = Vec::new();
+        let mut pinned_cost = 0.0;
+        let mut planned_cost = 0.0;
+        for &i in order {
+            let Some(choice) = choices.get(&i) else {
+                continue;
+            };
+            planned_cost += choice.cost + write[i];
+            let kind = match self.nodes[i].kind {
+                Kind::Candidate => "shared",
+                Kind::Pinned => {
+                    pinned_cost += choice.cost + write[i];
+                    "pinned"
+                }
+                _ => continue,
+            };
+            let (source, late_joins, sql) = built(i, choice);
+            intermediates.push(PlannedCube {
+                kind,
+                spec: self.spec_of(i),
+                estimated_rows: self.nodes[i].rows,
+                source,
+                late_joins,
+                cost: choice.cost + write[i],
+                sql,
+                serves: serves.get(&i).cloned().unwrap_or_default(),
+            });
+        }
+        let mut outputs = Vec::new();
+        let mut naive_cost = 0.0;
+        let mut shortcut_savings = 0.0;
+        let mut refusals = Vec::new();
+        let in_plan: Vec<usize> = existing
+            .iter()
+            .copied()
+            .chain(order.iter().copied().filter(|i| choices.contains_key(i)))
+            .collect();
+        for i in 0..self.nodes.len() {
+            let kind = self.nodes[i].kind;
+            if kind != Kind::Output && kind != Kind::Pinned {
+                continue;
+            }
+            for &s in &in_plan {
+                if s == i
+                    || self.nodes[s].kind == Kind::Output
+                    || self.nodes[s].fact != self.nodes[i].fact
+                {
+                    continue;
+                }
+                if let Err(reason) = self.derive(i, s) {
+                    refusals.push(RollupRefusal {
+                        target: self.nodes[i].id.clone(),
+                        source: self.nodes[s].id.clone(),
+                        reason,
+                    });
+                }
+            }
+            if kind != Kind::Output {
+                continue;
+            }
+            let choice = &choices[&i];
+            let output_naive = self.nodes[i].unshortcutted_base;
+            naive_cost += output_naive;
+            shortcut_savings += (output_naive - base[i]).max(0.0);
+            let (source, late_joins, sql) = built(i, choice);
+            outputs.push(PlannedOutput {
+                id: self.nodes[i].id.clone(),
+                source,
+                late_joins,
+                estimated_rows: self.nodes[i].rows,
+                cost: choice.cost,
+                naive_cost: output_naive,
+                sql,
+                serves: serves.get(&i).cloned().unwrap_or_default(),
+            });
+        }
+        let existing = existing
+            .iter()
+            .map(|&e| ExistingUse {
+                id: self.nodes[e].id.clone(),
+                serves: serves.get(&e).cloned().unwrap_or_default(),
+            })
+            .collect();
+        CubePlan {
+            executed: false,
+            search: if exhaustive { "exhaustive" } else { "greedy" },
+            cost_model: self.cost.clone(),
+            naive_cost,
+            planned_cost,
+            pinned_cost,
+            savings: naive_cost - planned_cost,
+            shortcut_savings: self.has_shortcuts.then_some(shortcut_savings),
+            candidates_considered: considered,
+            intermediates,
+            outputs,
+            existing,
+            refusals,
+            shortcuts_applied: self.shortcuts_applied.clone(),
+            shortcuts_skipped: self.shortcuts_skipped.clone(),
+        }
+    }
+
+    fn spec_of(&self, i: usize) -> CubeSpec {
+        let node = &self.nodes[i];
+        let filters =
+            |keys: &BTreeSet<String>| keys.iter().map(|k| self.filters[k].clone()).collect();
+        CubeSpec {
+            id: node.id.clone(),
+            table: (node.table != node.id).then(|| node.table.clone()),
+            fact: node.fact.clone(),
+            joins: node.joins.values().cloned().collect(),
+            group_by: node.grain.iter().cloned().collect(),
+            filters: filters(&node.filters),
+            measures: node
+                .measures
+                .iter()
+                .map(|(name, def)| Measure {
+                    name: name.clone(),
+                    agg: def.agg,
+                    column: def.column.clone(),
+                    filters: filters(&def.filters),
+                })
+                .collect(),
+            rows: Some(node.rows),
+        }
+    }
+}
+
+fn filter_sql(expr: &str, f: &Filter) -> String {
+    match f.op {
+        FilterOp::IsNull | FilterOp::IsNotNull => format!("{expr} {}", f.op.sql()),
+        FilterOp::In | FilterOp::NotIn => {
+            let items: Vec<String> = match &f.value {
+                Value::Array(a) => a.iter().map(literal).collect(),
+                v => vec![literal(v)],
+            };
+            format!("{expr} {} ({})", f.op.sql(), items.join(", "))
+        }
+        op => format!("{expr} {} {}", op.sql(), literal(&f.value)),
+    }
+}
+
+fn join_sql(join: &JoinSpec, alias: &str, fact_col: impl Fn(&str) -> String) -> String {
+    let kind = match join.kind {
+        JoinKind::Inner => "JOIN",
+        JoinKind::Left => "LEFT JOIN",
+    };
+    let on: Vec<String> = join
+        .on
+        .iter()
+        .map(|k| format!("{} = {alias}.{}", fact_col(&k.fact), ident(&k.dim)))
+        .collect();
+    format!(
+        "\n{kind} {} AS {alias} ON {}",
+        table_ref(&join.dim),
+        on.join(" AND ")
+    )
+}
+
+fn collect_dim_columns(spec: &CubeSpec, dim_norm: &str) -> BTreeSet<String> {
+    let mut cols = BTreeSet::new();
+    let mut record = |col: &str| {
+        if let Some((t, c)) = split_col(col) {
+            if norm_ident(t) == dim_norm {
+                cols.insert(norm_ident(c));
+            }
+        }
+    };
+    for c in &spec.group_by {
+        record(c);
+    }
+    for f in &spec.filters {
+        record(&f.column);
+    }
+    for m in &spec.measures {
+        if let Some(c) = &m.column {
+            record(c);
+        }
+        for f in &m.filters {
+            record(&f.column);
+        }
+    }
+    cols
+}

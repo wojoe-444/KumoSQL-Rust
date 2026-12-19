@@ -12,7 +12,10 @@ VERSION: str
 MAX_CONTAINMENT_BYTES: int
 MAX_BUSINESS_CHECKS_BYTES: int
 BUSINESS_CHECKS_REQUEST: str
+MAX_CUBE_PLAN_BYTES: int
+CUBE_PLAN_REQUEST: str
 MAX_SCHEMA_BYTES: int
+MAX_PARITY_JSON_BYTES: int
 MAX_REQUEST_BYTES: int
 
 def request_json(request: str) -> str: ...
@@ -69,6 +72,15 @@ def transforms(
     project_dir: _Path, table: str | None = None, schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def untangle(
+    project_dir: _Path,
+    compare: _Path | None = None,
+    usage: _Path | None = None,
+    generated_tags: list[str] | None = None,
+    generated_paths: list[str] | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
     target: str,
@@ -100,6 +112,12 @@ def checks(
 ) -> tuple[int, str]: ...
 def business_checks(request: _Path) -> tuple[int, str]: ...
 def business_checks_json(json: str) -> tuple[int, str]: ...
+def cube_plan(
+    request: _Path, contracts: _Path | None = None, policy: str | None = None
+) -> tuple[int, str]: ...
+def cube_plan_json(
+    json: str, contracts: _Path | None = None, policy: str | None = None
+) -> tuple[int, str]: ...
 def prove(
     left: str,
     right: str,
@@ -108,11 +126,285 @@ def prove(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def semantic_parity(
+    legacy_sql: str,
+    replacement_sql: str | None = None,
+    columns: list[str] | None = None,
+    star: _Path | None = None,
+    workbook: _Path | None = None,
+    contracts: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    same_tie_breaking: bool = False,
+) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
 def query_containment(
     narrow: str, broad: str, set: bool, same_tie_breaking: bool
 ) -> tuple[int, str]: ...
 def to_sqlx(path: _Path | None = None, sql: str | None = None) -> tuple[int, str]: ...
+def sql_complexity(sql: str) -> tuple[int, str]: ...
+def sql_validate(sql: str, max_chars: int | None = None) -> tuple[int, str]: ...
+def sql_script(sql: str) -> tuple[int, str]: ...
+def translate_duckdb(
+    sql: str, bindings_path: _Path | None = None, bindings_json: str | None = None
+) -> tuple[int, str]: ...
+def eval_sql(
+    sql: str,
+    tables_path: _Path | None = None,
+    tables_json: str | None = None,
+    time_zone: str | None = None,
+    now_micros: int | None = None,
+) -> tuple[int, str]: ...
+def facts_propagate(
+    project_dir: _Path,
+    contracts: _Path | None = None,
+    policy: str = "contractual",
+    now: int | None = None,
+    max_age_seconds: int | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def contracts_admit(
+    contracts: _Path,
+    policy: str = "analysis",
+    now: int | None = None,
+    max_age_seconds: int | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def simplify_fd(
+    sql: str,
+    fds_path: _Path | None = None,
+    fds_json: str | None = None,
+    representative: str = "auto",
+    distinct: bool = True,
+    partition_by: bool = True,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def ties(
+    sql: str,
+    facts_path: _Path | None = None,
+    facts_json: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def pipeline_graph(
+    project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+) -> tuple[int, str]: ...
+def impact(
+    project_dir: _Path,
+    table: str,
+    column: str | None = None,
+    kind: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def schema_change(project_dir: _Path, before: _Path, after: _Path) -> tuple[int, str]: ...
+def project_checks(
+    project_dir: _Path,
+    check: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def column_docs(
+    project_dir: _Path,
+    table: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def coverage(
+    project_dir: _Path,
+    thresholds_path: _Path | None = None,
+    thresholds_json: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def warehouse_lineage(
+    jobs: list[_Path] = ...,
+    project: _Path | None = None,
+    columns: _Path | None = None,
+    roots: list[str] = ...,
+    targets: list[str] = ...,
+    rows: str = "per_writer",
+    window_start: str | None = None,
+    window_end: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def json_schema(command: str) -> tuple[int, str]: ...
 def command_names() -> list[str]: ...
+
+MAX_PARITY_INPUT_BYTES: int
+
+def table_profile(
+    project_dir: _Path | None = None,
+    sql: str | None = None,
+    assume_grain: list[str] = ...,
+    role_declared: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def duplicates(
+    project_dir: _Path,
+    min_nodes: int = 12,
+    threshold: float = 0.7,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def overlap(
+    project_dir: _Path,
+    model: str | None = None,
+    sql: str | None = None,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def rollups(
+    project_dir: _Path,
+    model: str | None = None,
+    sql: str | None = None,
+    mappings: list[str] = ...,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def model_reuse(
+    query: str,
+    model: str,
+    model_name: str = "mv0",
+    identity: bool = False,
+    unique_keys: dict[str, list[list[str]]] = ...,
+    not_null: dict[str, list[str]] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def view_candidates(
+    project_dir: _Path | None = None,
+    workload: _Path | None = None,
+    workload_json: str | None = None,
+    min_support: int = 2,
+    max_tables: int = 4,
+    budget: int | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def reconcile_sql(
+    left: str,
+    right: str,
+    keys: list[str],
+    ignore: list[str] = ...,
+    include_samples: bool = False,
+    sample_limit: int = 5,
+    standalone: bool = False,
+    float_tolerance: float = 1e-12,
+    float_relative: float = 1e-9,
+    tolerance: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def fingerprint_sql(
+    project_dir: _Path | None = None,
+    before: str | None = None,
+    after: str | None = None,
+    before_dataset: str | None = None,
+    after_dataset: str | None = None,
+    columns: list[str] = ...,
+    label: str | None = None,
+    where_clause: str | None = None,
+    normalize: dict[str, str] = ...,
+    keys: list[str] = ...,
+    limit: int | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def key_check_sql(
+    table: str,
+    keys: list[str],
+    join: str | None = None,
+    on: list[str] = ...,
+    split: str | None = None,
+    include_samples: bool = False,
+    top: int = 5,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def join_order(
+    sql: str,
+    stats: _Path | None = None,
+    stats_json: str | None = None,
+    model: str = "cout",
+    greedy: bool = False,
+) -> tuple[int, str]: ...
+def incremental(
+    project_dir: _Path | None = None,
+    sqlx: str | None = None,
+    seeds: int = 20,
+    batches: int = 4,
+    seed: int = 0,
+    change_kinds: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def ci_check(
+    base: _Path,
+    head: _Path,
+    fail_on_unproven: bool = False,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def consolidate(
+    project_dir: _Path,
+    tables: list[str],
+    target: str,
+    stable_selection: bool = False,
+    timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def shared_models(
+    project_dir: _Path,
+    group_id: str | None = None,
+    name: str | None = None,
+    kind: str | None = None,
+    min_nodes: int = 12,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def minimize(
+    protect: list[str],
+    tables: _Path | None = None,
+    tables_json: str | None = None,
+    factor: bool = False,
+    lower_score_only: bool = False,
+    max_seconds: float | None = None,
+    max_steps: int | None = None,
+    timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def reduce(
+    project_dir: _Path,
+    keep: list[str],
+    keep_assertions: bool = False,
+    strict: bool = False,
+    no_rewrite: bool = False,
+    no_factor: bool = False,
+    new_table_type: str = "view",
+    max_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def advisor(
+    project_dir: _Path,
+    jobs: _Path | None = None,
+    sizes: _Path | None = None,
+    refresh_per_day: float | None = None,
+    days: float | None = None,
+    budget_bytes: float | None = None,
+    limit: int | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...

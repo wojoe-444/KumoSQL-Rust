@@ -1,11 +1,13 @@
 # Getting started with KumoSQL-Rust
 
+In brief: add KumoSQL to your Rust project with `cargo add`, then call its functions from your code. For example, `kumosql::prover::prove_equivalent` checks whether changing a SQL query preserves its result.
+
 Use Rust 1.90 or newer and create a project outside the KumoSQL workspace. For an existing project, run only the last command in its directory.
 
 ```sh
 cargo new kumo-demo
 cd kumo-demo
-cargo add kumosql@=0.4.0
+cargo add kumosql@=0.4.1
 ```
 
 ## Prove a SQL change

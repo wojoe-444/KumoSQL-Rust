@@ -1,4 +1,4 @@
-//! The standalone contract manifest: a versioned JSON document and the Rust builders that fill
+//! The standalone contract manifest: a versioned JSON or YAML document and the Rust builders that fill
 //! the same [`ContractSet`].
 //!
 //! A manifest lists **contracts**. Each contract is one fact (see `kumosql-facts`) plus what the
@@ -61,6 +61,7 @@
 //! | `inclusion` | `child` and `parent` (each `relation`, `columns`, `where`), `matching` (`sql` default, `null_safe`), `multiplicity` (`set` default, `bag`) |
 //! | `functional_dependency` | `relation`, `determinant`, `dependent`, `where`, `determinant_matching` (`null_safe` default, `sql`) |
 //! | `row_predicate` | `relation`, `predicate`, `where`, `unknown` (`violates` default, `permitted`) |
+//! | `column_agreement` | `source` and `reference` (each `relation`, `keys`, `columns`, `where`), `key_matching` (`sql` default, `null_safe`) |
 //! | `custom` | `name` (`vendor/kind`), `scopes` (array of `relation`, `where`), `parameters` |
 //!
 //! A **predicate** is the JSON form of `kumosql_facts::Predicate`, for example
@@ -78,7 +79,7 @@
 //!
 //! Derivations between facts (every contract is given), several evidence records for one
 //! contract (write two contracts with the same fact), value types beyond `NULL`, `BOOL`,
-//! `INT64`, `STRING`, and YAML/TOML. Evidence in a manifest is the author's statement: a manifest
+//! `INT64`, `STRING`, and TOML. Evidence in a manifest is the author's statement: a manifest
 //! that records a passing observation says so on its own authority, which is why it stays a
 //! claim until the caller authorizes it.
 
@@ -545,7 +546,7 @@ impl ContractSet {
         found
     }
 
-    /// Reads a manifest. Labels the manifest does not name read `contracts#<index>`.
+    /// Reads a JSON manifest. Labels the manifest does not name read `contracts#<index>`.
     ///
     /// # Errors
     /// A [`ManifestError`] naming the first problem; see the module documentation.
@@ -558,12 +559,7 @@ impl ContractSet {
     /// # Errors
     /// A [`ManifestError`] naming the first problem.
     pub fn from_json_named(source: &str, text: &str) -> Result<Self, ManifestError> {
-        if text.len() > MAX_MANIFEST_BYTES {
-            return Err(ManifestError::new(
-                "$",
-                format!("manifest is longer than {MAX_MANIFEST_BYTES} bytes"),
-            ));
-        }
+        check_manifest_size(text)?;
         let root: Value = serde_json::from_str(text).map_err(|e| {
             ManifestError::new(
                 "$",
@@ -575,6 +571,69 @@ impl ContractSet {
                 ),
             )
         })?;
+        Self::from_value(source, root)
+    }
+
+    /// Reads a YAML manifest. Labels the manifest does not name read `contracts#<index>`.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem; see the module documentation.
+    pub fn from_yaml(text: &str) -> Result<Self, ManifestError> {
+        Self::from_yaml_named("contracts", text)
+    }
+
+    /// Like [`from_yaml`](Self::from_yaml), generated labels reading `<source>#<index>`.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem.
+    pub fn from_yaml_named(source: &str, text: &str) -> Result<Self, ManifestError> {
+        check_manifest_size(text)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        if text.trim().is_empty() {
+            return Err(ManifestError::new(
+                "$",
+                "not valid YAML: unexpected end of input",
+            ));
+        }
+        let root: Value = serde_yaml::from_str(text).map_err(|e| yaml_error(&e))?;
+        Self::from_value(source, root)
+    }
+
+    /// Reads a JSON or YAML manifest. Labels the manifest does not name read `contracts#<index>`.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem; see the module documentation.
+    pub fn from_str_auto(text: &str) -> Result<Self, ManifestError> {
+        Self::from_str_auto_named("contracts", text)
+    }
+
+    /// Like [`from_str_auto`](Self::from_str_auto), generated labels reading `<source>#<index>`.
+    ///
+    /// Sources ending in `.json` are always parsed as JSON and sources ending in `.yaml` or
+    /// `.yml` are always parsed as YAML. Otherwise text starting with `{` or `[` (ignoring
+    /// whitespace and an optional UTF-8 BOM) is parsed as JSON so JSON syntax errors are not
+    /// masked, and all other text is parsed as YAML.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem.
+    pub fn from_str_auto_named(source: &str, text: &str) -> Result<Self, ManifestError> {
+        check_manifest_size(text)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        if has_extension(source, &["json"]) {
+            return Self::from_json_named(source, text);
+        }
+        if has_extension(source, &["yaml", "yml"]) {
+            return Self::from_yaml_named(source, text);
+        }
+        let trimmed = text.trim_start();
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            Self::from_json_named(source, text)
+        } else {
+            Self::from_yaml_named(source, text)
+        }
+    }
+
+    fn from_value(source: &str, root: Value) -> Result<Self, ManifestError> {
         let map = object(&root, "$")?;
         only(map, "$", &["schema", "contracts"])?;
         if let Some(schema) = map.get("schema") {
@@ -610,23 +669,60 @@ impl ContractSet {
         Ok(set)
     }
 
+    fn to_value(&self) -> Result<Value, ManifestError> {
+        let mut contracts = Vec::with_capacity(self.contracts.len());
+        for (i, c) in self.contracts.iter().enumerate() {
+            contracts.push(write_contract(c, &format!("contracts[{i}]"))?);
+        }
+        Ok(json!({ "schema": MANIFEST_SCHEMA, "contracts": contracts }))
+    }
+
     /// The manifest text for this set, pretty-printed, keys in a fixed order, defaults omitted.
     ///
     /// # Errors
     /// A [`ManifestError`] when a fact kind or a value cannot be written in v1 (a fact kind
     /// added to `kumosql-facts` after this version).
     pub fn to_json(&self) -> Result<String, ManifestError> {
-        let mut contracts = Vec::with_capacity(self.contracts.len());
-        for (i, c) in self.contracts.iter().enumerate() {
-            contracts.push(write_contract(c, &format!("contracts[{i}]"))?);
-        }
-        let doc = json!({ "schema": MANIFEST_SCHEMA, "contracts": contracts });
+        let doc = self.to_value()?;
         serde_json::to_string_pretty(&doc)
             .map_err(|e| ManifestError::new("$", format!("cannot write: {e}")))
+    }
+
+    /// The manifest text for this set as YAML, keys in the same order as [`to_json`](Self::to_json),
+    /// defaults omitted.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] when a fact kind or a value cannot be written in v1 (a fact kind
+    /// added to `kumosql-facts` after this version).
+    pub fn to_yaml(&self) -> Result<String, ManifestError> {
+        let doc = self.to_value()?;
+        serde_yaml::to_string(&doc).map_err(|e| {
+            ManifestError::new(
+                "$",
+                format!("cannot write YAML: {}", clip(&strip_data(&e.to_string()))),
+            )
+        })
     }
 }
 
 // ------------------------------------------------------------------------------- reading
+
+fn check_manifest_size(text: &str) -> Result<(), ManifestError> {
+    if text.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestError::new(
+            "$",
+            format!("manifest is longer than {MAX_MANIFEST_BYTES} bytes"),
+        ));
+    }
+    Ok(())
+}
+
+fn has_extension(source: &str, exts: &[&str]) -> bool {
+    std::path::Path::new(source)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
 
 fn clip(text: &str) -> String {
     if text.chars().count() <= MAX_MESSAGE {
@@ -646,6 +742,23 @@ fn syntax_class(e: &serde_json::Error) -> String {
         Category::Data => "unexpected data".into(),
         Category::Io => "input error".into(),
     }
+}
+
+/// A YAML parse error reduced to location and a fixed class, so no literal value is echoed.
+fn yaml_error(e: &serde_yaml::Error) -> ManifestError {
+    let place = match e.location() {
+        Some(loc) => format!(" (line {}, column {})", loc.line(), loc.column()),
+        None => String::new(),
+    };
+    let raw = e.to_string();
+    let class = if raw.starts_with("EOF while parsing") {
+        "unexpected end of input"
+    } else if raw.contains("more than one document") {
+        "multiple YAML documents are not supported"
+    } else {
+        "syntax error"
+    };
+    ManifestError::new("$", format!("not valid YAML{place}: {class}"))
 }
 
 fn object<'a>(v: &'a Value, path: &str) -> Result<&'a Map<String, Value>, ManifestError> {
@@ -904,6 +1017,24 @@ fn read_side(v: &Value, path: &str) -> Result<Side, ManifestError> {
     })
 }
 
+struct AgreementSide {
+    relation: String,
+    keys: Vec<String>,
+    columns: Vec<String>,
+    filter: Predicate,
+}
+
+fn read_agreement_side(v: &Value, path: &str) -> Result<AgreementSide, ManifestError> {
+    let map = object(v, path)?;
+    only(map, path, &["relation", "keys", "columns", "where"])?;
+    Ok(AgreementSide {
+        relation: req_string(map, path, "relation")?,
+        keys: strings(req(map, path, "keys")?, &join(path, "keys"))?,
+        columns: strings(req(map, path, "columns")?, &join(path, "columns"))?,
+        filter: scope_filter(map, path, "where")?,
+    })
+}
+
 fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
     let map = object(v, path)?;
     let kind = req_string(map, path, "kind")?;
@@ -954,6 +1085,20 @@ fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
                 if mult == InclusionMultiplicity::Bag {
                     b = b.bag();
                 }
+            }
+            b.build()
+        }
+        "column_agreement" => {
+            only(map, path, &["kind", "source", "reference", "key_matching"])?;
+            let source = read_agreement_side(req(map, path, "source")?, &join(path, "source"))?;
+            let reference =
+                read_agreement_side(req(map, path, "reference")?, &join(path, "reference"))?;
+            let mut b = Fact::column_agreement(source.relation, source.keys, source.columns)
+                .with_reference(reference.relation, reference.keys, reference.columns)
+                .source_filter(source.filter)
+                .reference_filter(reference.filter);
+            if let Some(m) = map.get("key_matching") {
+                b = b.key_matching(matching(m, &join(path, "key_matching"))?);
             }
             b.build()
         }
@@ -1028,7 +1173,7 @@ fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
         _ => {
             return Err(ManifestError::new(
                 join(path, "kind"),
-                "unknown fact kind (known: unique, not_null, inclusion, functional_dependency, row_predicate, custom)",
+                "unknown fact kind (known: unique, not_null, inclusion, functional_dependency, row_predicate, column_agreement, custom)",
             ))
         }
     };
@@ -1112,6 +1257,25 @@ fn side(
     Ok(m)
 }
 
+fn agreement_side(
+    scope: &Scope,
+    keys: &[kumosql_facts::Column],
+    columns: &[kumosql_facts::Column],
+) -> Result<Map<String, Value>, ManifestError> {
+    let mut m = Map::new();
+    m.insert("relation".into(), json!(scope.relation.as_str()));
+    m.insert(
+        "keys".into(),
+        json!(keys.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+    );
+    m.insert(
+        "columns".into(),
+        json!(columns.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+    );
+    put_filter(&mut m, &scope.filter)?;
+    Ok(m)
+}
+
 fn write_fact(f: &Fact, path: &str) -> Result<Value, ManifestError> {
     let mut m = Map::new();
     match f {
@@ -1148,6 +1312,28 @@ fn write_fact(f: &Fact, path: &str) -> Result<Value, ManifestError> {
             }
             if i.multiplicity != InclusionMultiplicity::Set {
                 m.insert("multiplicity".into(), to_word(&i.multiplicity));
+            }
+        }
+        Fact::ColumnAgreement(ca) => {
+            m.insert("kind".into(), json!("column_agreement"));
+            m.insert(
+                "source".into(),
+                Value::Object(agreement_side(
+                    &ca.source,
+                    &ca.source_keys,
+                    &ca.source_columns,
+                )?),
+            );
+            m.insert(
+                "reference".into(),
+                Value::Object(agreement_side(
+                    &ca.reference,
+                    &ca.reference_keys,
+                    &ca.reference_columns,
+                )?),
+            );
+            if ca.key_matching != Matching::Sql {
+                m.insert("key_matching".into(), to_word(&ca.key_matching));
             }
         }
         Fact::FunctionalDependency(d) => {

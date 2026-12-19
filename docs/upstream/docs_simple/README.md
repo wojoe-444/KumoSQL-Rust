@@ -1,6 +1,6 @@
 # KumoSQL, explained simply
 
-This snapshot describes Python KumoSQL. See the [KumoSQL-Rust plain-language guide](../../../docs_simple/README.md) for the Rust implementation.
+This snapshot describes Python KumoSQL. See the [KumoSQL-Rust guide](../../README.md) for the Rust implementation.
 
 KumoSQL helps you understand and change BigQuery SQL and Dataform projects. You can use it from Python, a terminal, or a browser running on your own computer.
 

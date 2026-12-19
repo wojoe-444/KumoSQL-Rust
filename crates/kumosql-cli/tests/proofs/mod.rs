@@ -107,3 +107,39 @@ fn invalid_contracts_do_not_echo_file_contents() {
     input_error(&run, "bad_input");
     assert!(!run.stdout.contains("SELECT") && !run.stderr.contains("SELECT"));
 }
+
+#[test]
+fn yaml_contracts_and_broadened_schemas_work_in_prove_and_checks() {
+    let fd_yaml = fixture("proofs/fd.yaml");
+    let fd_json = fixture("proofs/fd.json");
+    let tables_schema = fixture("proofs/schema_tables.json");
+    let bq_schema = fixture("proofs/schema_bq.yaml");
+
+    let proof_tables = compare(&["--contracts", &fd_yaml, "--schema", &tables_schema]);
+    assert_eq!(proof_tables["status"], "proven", "{proof_tables}");
+    assert_eq!(proof_tables["applied_facts"].as_array().unwrap().len(), 1);
+
+    let proof_bq = compare(&["--contracts", &fd_yaml, "--schema", &bq_schema]);
+    assert_eq!(proof_bq["status"], "proven", "{proof_bq}");
+    assert_eq!(proof_bq["applied_facts"].as_array().unwrap().len(), 1);
+
+    // Without contracts, the broadened schema still detects non-equivalence.
+    assert_eq!(
+        compare(&["--schema", &tables_schema])["status"],
+        "not_equivalent"
+    );
+    assert_eq!(
+        compare(&["--schema", &bq_schema])["status"],
+        "not_equivalent"
+    );
+
+    // `kumosql checks` produces identical output for YAML and JSON manifests.
+    let checks_yaml = kumosql(&["checks", &fd_yaml, "--offline"]);
+    let checks_json = kumosql(&["checks", &fd_json, "--offline"]);
+    compact(&checks_yaml);
+    compact(&checks_json);
+    assert_eq!(
+        checked(&checks_yaml, "checks")["checks"],
+        checked(&checks_json, "checks")["checks"]
+    );
+}

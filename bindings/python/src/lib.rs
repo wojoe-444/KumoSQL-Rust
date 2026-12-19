@@ -17,6 +17,8 @@ use kumosql_api::{CliError, Command, ErrorKind, Output, Request, SqlInput};
 use pyo3::prelude::*;
 
 mod local;
+mod parity_analysis;
+mod parity_core;
 
 /// Run `request` exactly as the binary does (compact output) and return `(exit_status, stdout)`.
 ///
@@ -127,6 +129,34 @@ fn transforms(
         Request::Transforms {
             project_dir,
             table,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+/// `kumosql untangle`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn untangle(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    compare: Option<PathBuf>,
+    usage: Option<PathBuf>,
+    generated_tags: Option<Vec<String>>,
+    generated_paths: Option<Vec<String>>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Untangle {
+            project_dir,
+            compare_dir: compare,
+            usage,
+            generated_tags: generated_tags.unwrap_or_default(),
+            generated_paths: generated_paths.unwrap_or_default(),
             schema,
         },
         schema_text,
@@ -311,6 +341,74 @@ fn business_checks(py: Python<'_>, request: PathBuf) -> (i32, String) {
     run(py, Request::BusinessChecks { request }, None)
 }
 
+fn parse_contract_policy(
+    policy: Option<String>,
+) -> Result<Option<kumosql_api::ContractPolicy>, Output> {
+    match policy.as_deref() {
+        None => Ok(None),
+        Some(s) => s
+            .parse::<kumosql_api::ContractPolicy>()
+            .map(Some)
+            .map_err(|()| {
+                Output::error(
+                &CliError::new(
+                    ErrorKind::BadArguments,
+                    "unknown policy; expected one of strict, analysis, contractual, exploratory",
+                ),
+                false,
+            )
+            }),
+    }
+}
+
+/// `kumosql cube-plan <request>`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (request, contracts=None, policy=None))]
+fn cube_plan(
+    py: Python<'_>,
+    request: PathBuf,
+    contracts: Option<PathBuf>,
+    policy: Option<String>,
+) -> (i32, String) {
+    let policy = match parse_contract_policy(policy) {
+        Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    run(
+        py,
+        Request::CubePlan {
+            request,
+            contracts,
+            policy,
+        },
+        None,
+    )
+}
+
+/// `kumosql cube-plan -` with the request as JSON text: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (json, contracts=None, policy=None))]
+fn cube_plan_json(
+    py: Python<'_>,
+    json: String,
+    contracts: Option<PathBuf>,
+    policy: Option<String>,
+) -> (i32, String) {
+    let policy = match parse_contract_policy(policy) {
+        Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    run(
+        py,
+        Request::CubePlanJson {
+            json,
+            contracts,
+            policy,
+        },
+        None,
+    )
+}
+
 /// `kumosql business-checks -` with the request as JSON text: `(exit_status, json_text)`.
 #[pyfunction]
 fn business_checks_json(py: Python<'_>, json: String) -> (i32, String) {
@@ -335,6 +433,38 @@ fn prove(
             schema,
             left,
             right,
+            same_tie_breaking,
+        },
+        schema_text,
+    )
+}
+
+/// `kumosql semantic-parity`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false))]
+#[allow(clippy::too_many_arguments)]
+fn semantic_parity(
+    py: Python<'_>,
+    legacy_sql: String,
+    replacement_sql: Option<String>,
+    columns: Option<Vec<String>>,
+    star: Option<PathBuf>,
+    workbook: Option<PathBuf>,
+    contracts: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+    same_tie_breaking: bool,
+) -> (i32, String) {
+    run(
+        py,
+        Request::SemanticParity {
+            legacy_sql,
+            replacement_sql,
+            columns,
+            star,
+            workbook,
+            contracts,
+            schema,
             same_tie_breaking,
         },
         schema_text,
@@ -430,11 +560,14 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MAX_SCHEMA_BYTES", kumosql_api::MAX_SCHEMA_BYTES)?;
     local::register(m)?;
     malloy_text::register(m)?;
+    parity_core::register(m)?;
+    parity_analysis::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
     m.add_function(wrap_pyfunction!(compiled_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
     m.add_function(wrap_pyfunction!(malloy_resolve, m)?)?;
     m.add_function(wrap_pyfunction!(transforms, m)?)?;
+    m.add_function(wrap_pyfunction!(untangle, m)?)?;
     m.add_function(wrap_pyfunction!(serve, m)?)?;
     m.add_function(wrap_pyfunction!(containment, m)?)?;
     m.add_function(wrap_pyfunction!(to_sqlx, m)?)?;
@@ -458,7 +591,12 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(business_checks, m)?)?;
     m.add_function(wrap_pyfunction!(business_checks_json, m)?)?;
+    m.add("MAX_CUBE_PLAN_BYTES", kumosql_api::MAX_CUBE_PLAN_BYTES)?;
+    m.add("CUBE_PLAN_REQUEST", kumosql_api::CUBE_PLAN_REQUEST)?;
+    m.add_function(wrap_pyfunction!(cube_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(cube_plan_json, m)?)?;
     m.add_function(wrap_pyfunction!(prove, m)?)?;
+    m.add_function(wrap_pyfunction!(semantic_parity, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(lineage, m)?)?;
     m.add_function(wrap_pyfunction!(query_containment, m)?)?;

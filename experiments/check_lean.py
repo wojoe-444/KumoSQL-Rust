@@ -1,5 +1,7 @@
 """Check the repository's Lean modules in fresh, isolated import paths."""
 
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,14 +10,34 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 LEAN = shutil.which("lean")
 PIN = (HERE / "lean-joins/lean-toolchain").read_text().strip().split(":v")[1]
+_LEAN_VERSION = None
+_REPLAY_BINS = {}
+_PRINT_LOCK = threading.Lock()
 
 
-def compile_module(source, out, paths):
+def _workers():
+    return max(1, min(8, os.cpu_count() or 2))
+
+
+def _log(*args):
+    with _PRINT_LOCK:
+        print(*args, flush=True)
+
+
+def _atomic_copy(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dst = dst.with_name(f".{dst.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    shutil.copy2(src, tmp_dst)
+    os.replace(tmp_dst, dst)
+
+
+def compile_module(source, out, paths, quiet=False):
     env = dict(os.environ, LEAN_PATH=os.pathsep.join(map(str, paths)))
     env.pop("LEAN_SRC_PATH", None)
     result = subprocess.run(
@@ -23,38 +45,192 @@ def compile_module(source, out, paths):
         cwd=source.parent, env=env, capture_output=True, encoding="utf-8", timeout=240,
     )
     if result.returncode:
-        sys.exit(result.stdout + result.stderr)
+        raise RuntimeError(result.stdout + result.stderr)
     for report in re.findall(r"depends on axioms: \[([^\]]*)\]", result.stdout):
         if {item.strip() for item in report.split(",")} - {"propext", "Classical.choice", "Quot.sound"}:
-            sys.exit(f"Unexpected axiom in {source.name}: {report}")
-    print("Checked", source.name, flush=True)
+            raise RuntimeError(f"Unexpected axiom in {source.name}: {report}")
+    if not quiet:
+        _log("Checked", source.name)
 
 
-def build(sources, out, paths):
-    # Local imports use flat module names. Never resolve an import to a stale
-    # .olean in a developer's working directory.
+def build(sources, out, paths, cache_dir=None, external_keys=None):
+    """Compile Lean modules in DAG-parallel topological order.
+
+    Never resolves an import to a stale .olean in a working directory.
+    When `cache_dir` is set, caches verified .olean artifacts keyed by the exact
+    Lean version, compiler flags, module stem, source bytes, and resolved
+    transitive import keys for this namespace graph.
+    """
     pending = {src.stem: src for src in sources}
     if len(pending) != len(sources):
-        sys.exit("Duplicate Lean module name in one import path")
-    while pending:
-        for name, src in list(pending.items()):
-            text = src.read_text(encoding="utf-8")
-            if re.search(r"\b(sorry|admit|axiom|native_decide)\b", text):
-                sys.exit(f"Unsupported declaration or tactic in {src.name}")
-            if pending.keys().isdisjoint(re.findall(r"^import (\w+)", text, re.M)):
-                compile_module(src, out, paths)
-                del pending[name]
-                break
-        else:
-            sys.exit(f"Cycle in Lean modules: {list(pending)}")
+        raise RuntimeError("Duplicate Lean module name in one import path")
+    external = dict(external_keys or {})
+    src_bytes = {}
+    all_imports = {}
+    deps = {}
+    rdeps = {name: [] for name in pending}
+    for name, src in pending.items():
+        raw = src.read_bytes()
+        text = raw.decode("utf-8")
+        if re.search(r"\b(sorry|admit|axiom|native_decide)\b", text):
+            raise RuntimeError(f"Unsupported declaration or tactic in {src.name}")
+        src_bytes[name] = raw
+        imps = re.findall(r"^import (\w+)", text, re.M)
+        all_imports[name] = imps
+        local = set(imps) & pending.keys()
+        deps[name] = local
+        for d in local:
+            rdeps[d].append(name)
+
+    # Validate DAG acyclicity and compute content-addressed keys in topological order.
+    indeg = {name: len(local) for name, local in deps.items()}
+    order = []
+    ready = sorted(name for name, d in indeg.items() if d == 0)
+    while ready:
+        name = ready.pop(0)
+        order.append(name)
+        for nxt in rdeps[name]:
+            indeg[nxt] -= 1
+            if indeg[nxt] == 0:
+                ready.append(nxt)
+    if len(order) != len(pending):
+        cycle = sorted(set(pending) - set(order))
+        raise RuntimeError(f"Cycle in Lean modules: {cycle}")
+
+    lean_ver = _LEAN_VERSION or PIN
+    keys = {}
+    for name in order:
+        h = hashlib.sha256()
+        h.update(f"{lean_ver}\0-j1 -DwarningAsError=true\0{name}\0".encode("utf-8"))
+        h.update(hashlib.sha256(src_bytes[name]).hexdigest().encode("ascii"))
+        h.update(b"\0")
+        imp_parts = []
+        for imp in sorted(set(all_imports[name])):
+            if imp in keys:
+                imp_parts.append(f"{imp}={keys[imp]}")
+            elif imp in external:
+                imp_parts.append(f"{imp}={external[imp]}")
+            else:
+                imp_parts.append(f"{imp}=std")
+        h.update(",".join(imp_parts).encode("ascii"))
+        keys[name] = h.hexdigest()
+
+    def cache_path(name):
+        if cache_dir is None:
+            return None
+        k = keys[name]
+        return Path(cache_dir) / k[:2] / f"{k}.olean"
+
+    def run_one(name):
+        src = pending[name]
+        cpath = cache_path(name)
+        target = out / f"{name}.olean"
+        if cpath is not None and cpath.is_file():
+            _atomic_copy(cpath, target)
+            return name, True
+        compile_module(src, out, paths, quiet=True)
+        if cpath is not None:
+            _atomic_copy(target, cpath)
+        return name, False
+
+    rem = {name: len(local) for name, local in deps.items()}
+    hits = 0
+    compiled = 0
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        in_flight = {}
+        for name in sorted(n for n, d in rem.items() if d == 0):
+            in_flight[pool.submit(run_one, name)] = name
+        while in_flight:
+            done, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for fut in done:
+                in_flight.pop(fut)
+                name, was_hit = fut.result()
+                if was_hit:
+                    hits += 1
+                else:
+                    compiled += 1
+                for nxt in rdeps[name]:
+                    rem[nxt] -= 1
+                    if rem[nxt] == 0:
+                        in_flight[pool.submit(run_one, nxt)] = nxt
+    if cache_dir is not None:
+        _log(f"Built {len(order)} Lean modules ({hits} cached, {compiled} compiled)")
+    else:
+        _log(f"Built {len(order)} Lean modules ({compiled} compiled)")
+    return keys
+
+
+REPLAY_BUILD_TARGETS = [
+    ("kumosql-bq", True, []),
+    ("kumosql-eval", True, [
+        "lean_behavior", "lean_arrays", "lean_text", "lean_codecs",
+        "safe_boundaries", "lean_conditionals", "lean_search",
+    ]),
+    ("kumosql-pipeline", False, ["lean_scanner"]),
+    ("kumosql-prover", True, [
+        "closed_bags", "containment_admission", "dynamic_identity", "lean_rule_boundaries",
+    ]),
+    ("kumosql-rewrite", True, ["lean_ordered", "ternary_partition"]),
+    ("kumosql-sql", True, ["lean_operators", "lean_literals", "lean_sentinels"]),
+]
+
+
+def prebuild_replay_tests(targets=REPLAY_BUILD_TARGETS):
+    """Compile only the Rust test targets that check_lean.py replays, once."""
+    bins = {}
+    for pkg, include_lib, tests in targets:
+        cmd = ["cargo", "test", "--locked", "--no-run", "--message-format=json", "-p", pkg]
+        if include_lib:
+            cmd.append("--lib")
+        for t in tests:
+            cmd.extend(["--test", t])
+        result = subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True)
+        for line in result.stdout.splitlines():
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("reason") != "compiler-artifact" or not msg.get("executable"):
+                continue
+            target = msg.get("target") or {}
+            kinds = target.get("kind") or []
+            manifest_dir = Path(msg["manifest_path"]).parent
+            exe = msg["executable"]
+            if "lib" in kinds and msg.get("profile", {}).get("test"):
+                bins[(pkg, "lib", None)] = (exe, manifest_dir)
+            elif "test" in kinds:
+                bins[(pkg, "test", target.get("name"))] = (exe, manifest_dir)
+    _REPLAY_BINS.update(bins)
+
+
+def _run_cargo_test(cmd):
+    """Invoke a prebuilt Rust test binary directly when available, else cargo test."""
+    if _REPLAY_BINS and cmd[:4] == ["cargo", "test", "--locked", "-p"]:
+        pkg = cmd[4]
+        i = 5
+        key = None
+        if i < len(cmd) and cmd[i] == "--lib":
+            key = (pkg, "lib", None)
+            i += 1
+        elif i + 1 < len(cmd) and cmd[i] == "--test":
+            key = (pkg, "test", cmd[i + 1])
+            i += 2
+        if key in _REPLAY_BINS:
+            exe, manifest_dir = _REPLAY_BINS[key]
+            sep = cmd.index("--", i) if "--" in cmd[i:] else len(cmd)
+            test_args = cmd[i:sep] + cmd[sep + 1:]
+            env = dict(os.environ, CARGO_MANIFEST_DIR=str(manifest_dir))
+            return subprocess.run(
+                [exe, *test_args],
+                cwd=manifest_dir, env=env,
+                stdout=subprocess.PIPE, encoding="utf-8", check=True,
+            )
+    return subprocess.run(cmd, cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True)
 
 
 def observations(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_behavior",
-         "--", "--ignored", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_behavior",
+         "--", "--ignored", "--nocapture", "--test-threads=1"])
     lines = result.stdout.splitlines()
     summary = next(line for line in lines if line.startswith("COVERAGE "))
     print(summary, flush=True)
@@ -85,12 +261,9 @@ def observations(tmp):
 
 
 def predicates(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "logic::lean::replay_boolean_search", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     records = re.findall(r"PRED (\d+) ((?:certified|separated) .+)", result.stdout)
     if [int(i) for i, _ in records] != list(range(23)):
         sys.exit("Missing, repeated or unexpected Boolean decision")
@@ -151,12 +324,9 @@ def warehouse_terms():
 
 def bounded_posts(tmp):
     """Check production POST order and bodies with synthetic transport replies."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
          "dryrun::tests::bounded_post_replay", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
 
     string, option, boolean, number, value = warehouse_terms()
 
@@ -216,11 +386,8 @@ def bounded_posts(tmp):
 
 def deadlines(tmp):
     """Replay private settlement with synthetic metadata and real nested scopes."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
-         "smt::tests::deadline_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "smt::tests::deadline_observations", "--", "--ignored", "--exact", "--nocapture"])
     string, option, boolean, _, _ = warehouse_terms()
     statuses = {"proven": ".proven", "proven_conditionally": ".conditional",
                 "not_equivalent": ".different", "unknown": ".unknown"}
@@ -354,11 +521,8 @@ def closed_terms(raw=False):
 
 def closed_projections(tmp):
     """Reconstruct types and single-row results from parsed SELECT items."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
-         "closed_projection_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
+         "closed_projection_observations", "--", "--ignored", "--exact", "--nocapture"])
     term, cell, string, boolean = closed_terms()
     lines = ["import ClosedProjection", "open ClosedKeys ClosedTypes"]
 
@@ -408,11 +572,8 @@ def closed_layout(tmp):
 
 def float_walk(tmp):
     """Reconstruct the fixture trees from serde, independently of visitor callbacks."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "containment_admission",
-         "float_walk_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "containment_admission",
+         "float_walk_observations", "--", "--ignored", "--exact", "--nocapture"])
     string, _, boolean, _, _ = warehouse_terms()
 
     def nodes(xs):
@@ -535,11 +696,8 @@ def closed_syntax(tmp):
 
 def closed_trees(tmp, kind, expected):
     """Reconstruct parsed query trees. No source offsets, inferred types or row maps as inputs."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
-         f"closed_{kind}_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
+         f"closed_{kind}_observations", "--", "--ignored", "--exact", "--nocapture"])
     raw = kind == "syntax"
     term, cell, string, boolean = closed_terms(raw)
     derived = kind in {"source", "layout", "syntax"}
@@ -655,11 +813,8 @@ def closed_trees(tmp, kind, expected):
 
 def closed_bags(tmp):
     """Replay the closed route and independently compare the typed observations."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
-         "closed_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
+         "closed_observations", "--", "--ignored", "--exact", "--nocapture"])
     string, _, boolean, number, _ = warehouse_terms()
     lines = ["import ClosedProof", "open ClosedKeys"]
     decimal, debug = [], []
@@ -727,12 +882,9 @@ def query_pages(tmp):
     """Replay QueryRun fields, GET parameters, timeouts and row-limit failures."""
     from urllib.parse import parse_qsl, unquote
 
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
          "dryrun::tests::page_replay", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     string, option, boolean, number, value = warehouse_terms()
 
     def get(url):
@@ -798,12 +950,9 @@ def query_pages(tmp):
 
 def warehouse_text(tmp):
     """Compare exact Rust tokens and both read-only entry points on synthetic SQL."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-bq", "--lib",
          "sql_validation::tests::warehouse_lex_replay", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
 
     def token(tag, points):
         if tag not in {"word", "number", "quoted", "str", "symbol"}:
@@ -840,11 +989,8 @@ def warehouse_text(tmp):
 
 def dynamic_disclosure(tmp):
     """Check public successes, refusals and all labels against independent visits."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "dynamic_identity",
-         "disclosure_observations", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "dynamic_identity",
+         "disclosure_observations", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     lines = ["import DisclosureExamples", "open VolatilityGate", "#guard fixtures.length == 12"]
     seen = passed = 0
     # Rust Debug strings on this fixed corpus use only this literal alphabet.
@@ -920,11 +1066,8 @@ def project_read_trees(statements):
 
 def read_tree(tmp):
     """Project complete fixed parser trees without borrowing CTE flags or visitor paths."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
-         "sqlx::read_replay::tree_observations", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+         "sqlx::read_replay::tree_observations", "--", "--ignored", "--exact", "--nocapture"])
     string, _, boolean, number, _ = warehouse_terms()
 
     def nodes(xs):
@@ -960,11 +1103,9 @@ def read_tree(tmp):
 
 def substitution(tmp):
     """Compare prepared maps, attempted edits and final concrete text including rejection."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "sqlx::read_replay::substitution_observations", "--", "--ignored", "--exact",
-         "--nocapture"], cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture"])
     string, option, boolean, _, _ = warehouse_terms()
 
     def entries(mapping):
@@ -1034,12 +1175,9 @@ def compareCase (sql : String) (names targets : Entries) (catalog : List String)
 
 def physical_reads(tmp):
     """Check finite visitor outputs and masked SQL against hand-written scope paths."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "sqlx::read_replay::observations", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     visits, dynamic = [], []
     for line in result.stdout.splitlines():
         match = re.search(r"\b(VISIT|PHYSICAL|DYNAMIC) (.*)", line)
@@ -1079,12 +1217,9 @@ def physical_reads(tmp):
 
 def schema_registry(tmp):
     """Compare every Rust map entry in six fixed catalogs with the Lean projection."""
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "admission::schema_replay::registry_rows", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     cases = [[] for _ in range(6)]
     for record in result.stdout.splitlines():
         if "SCHEMA_ROW " not in record:
@@ -1109,12 +1244,9 @@ def schema_registry(tmp):
 
 
 def predicate_verdicts(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "smt::lean::replay_verdict", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     records = re.findall(r"VERDICT (\d+) (.+)", result.stdout)
     if [int(i) for i, _ in records] != list(range(5)):
         sys.exit("Missing, repeated or unexpected predicate verdict")
@@ -1129,11 +1261,8 @@ def predicate_verdicts(tmp):
 
 
 def partitions(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "ternary_partition",
-         "lean_partition_replay", "--", "--ignored", "--exact", "--nocapture"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "ternary_partition",
+         "lean_partition_replay", "--", "--ignored", "--exact", "--nocapture"])
     examples = re.findall(r"TLP (example : Ternary\.replay .+)", result.stdout)
     if len(examples) != 4:
         sys.exit("Incomplete ternary partition replay")
@@ -1171,25 +1300,27 @@ def union_partition_challenge(lean, tmp):
     }
     env = dict(os.environ, LEAN_PATH=str(tmp))
     env.pop("LEAN_SRC_PATH", None)
-    for name, (old, new) in mutants.items():
+    def check_one(item):
+        name, (old, new) = item
         if source.count(old) != 1:
-            sys.exit(f"Mutation {name!r} does not apply to {path.name}")
+            raise RuntimeError(f"Mutation {name!r} does not apply to {path.name}")
         result = subprocess.run(
             [lean, "-j1", "-DwarningAsError=true", "--stdin"], input=source.replace(old, new),
             cwd=path.parent, env=env, capture_output=True, encoding="utf-8", timeout=240,
         )
         if result.returncode != 1 or "error" not in result.stdout + result.stderr:
-            sys.exit(f"Lean accepted the {name} mutation of {path.name}")
-    print(f"Lean rejected {len(mutants)} weakened union partition models")
+            raise RuntimeError(f"Lean accepted the {name} mutation of {path.name}")
+
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        for fut in [pool.submit(check_one, item) for item in mutants.items()]:
+            fut.result()
+    _log(f"Lean rejected {len(mutants)} weakened union partition models")
 
 
 def targets(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--lib",
          "sqlx::lean::replay_targets", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     examples = re.findall(r"TARGET (example : replay .+)", result.stdout)
     # 25 positional lists with two functions, 18 objects with three
     # functions, two special calls and 8 databases with 3 paths and 2 functions.
@@ -1202,11 +1333,8 @@ def targets(tmp):
 
 
 def operators(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_operators",
-         "--", "--ignored", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_operators",
+         "--", "--ignored", "--nocapture", "--test-threads=1"])
     examples = re.findall(r"OPERATOR (example : .+)", result.stdout)
     # Binary powers, each binary pair parsed and built in both associations,
     # prefix/binary and prefix pairs, predicates, grouping and rejected inputs.
@@ -1222,11 +1350,8 @@ def operators(tmp):
 
 
 def literals(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
-         "--", "--ignored", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
+         "--", "--ignored", "--nocapture", "--test-threads=1"])
     examples = re.findall(r"LITERAL (example : \(spelling .+)", result.stdout)
     # ASCII in 8 chunks, bytes in 16 chunks, 22 mixed strings including
     # raw requests in four styles, and one bytes interpolation case.
@@ -1241,11 +1366,8 @@ def literals(tmp):
 
 
 def sentinels(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_sentinels",
-         "--", "--ignored", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_sentinels",
+         "--", "--ignored", "--nocapture", "--test-threads=1"])
     examples = re.findall(r"SENTINEL (example : inspectMask .+)", result.stdout)
     # Three ordinals, three choices on either side, three positions and six controls.
     if len(examples) != 3**4 + 6 or len(set(examples)) != len(examples):
@@ -1261,12 +1383,9 @@ def sentinels(tmp):
 
 
 def ordered(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "logic::lean::ordered::replay_ordered", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     formulas = re.findall(r"\bFORMULA (example : Encodes .+)", result.stdout)
     floats = re.findall(r"\bFLOAT (example : observed .+)", result.stdout)
     if len(formulas) != 16 or len(set(formulas)) != 16:
@@ -1280,11 +1399,8 @@ def ordered(tmp):
     )
     compile_module(src, tmp, [tmp])
     print("Lean checked 16 predicate encodings and 256 nullable FLOAT64 pairs")
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "lean_ordered",
-         "replay_evidence", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "lean_ordered",
+         "replay_evidence", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     examples = []
     for tag in ("NANSQL", "NANX"):
         cases = re.findall(rf"\b{tag} (example : plan .+)", result.stdout)
@@ -1313,11 +1429,8 @@ def ordered(tmp):
 
 
 def grouped_replay(tmp, suite, groups, imports, package="kumosql-eval"):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", package, "--test", f"lean_{suite}",
-         f"replay_{suite}", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", package, "--test", f"lean_{suite}",
+         f"replay_{suite}", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     examples = []
     for tag, function, count in groups:
         cases = re.findall(rf"\b{tag} (example : {re.escape(function)} .+)", result.stdout)
@@ -1392,11 +1505,8 @@ def codecs(tmp):
 
 def safe_boundaries(tmp):
     def replay(package_args, test):
-        return subprocess.run(
-            ["cargo", "test", "--locked", "-p", "kumosql-eval", *package_args,
-             test, "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-            cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-        ).stdout
+        return _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", *package_args,
+             test, "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"]).stdout
 
     messages = replay(["--lib"], "functions::lean::replay_message_boundaries")
     evaluations = replay(["--test", "safe_boundaries"], "replay_safe")
@@ -1420,23 +1530,17 @@ def safe_boundaries(tmp):
 
 
 def conditionals(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_conditionals",
-         "replay_conditionals", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_conditionals",
+         "replay_conditionals", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     cases = re.findall(r"\bCHOICE (example : observed .+)", result.stdout)
     if len(cases) != 5**3 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
         sys.exit("Incomplete conditional evaluation replay")
     zeros = re.findall(r"\bZERO (example : zeroResults .+)", result.stdout)
     if len(zeros) != 4 + 4 + 6:
         sys.exit("Incomplete zero conversion replay")
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "logic::lean::replay_choices", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     pairs = re.findall(r"\bBOOLCASE (example : Checked .+)", result.stdout)
     if len(pairs) != 7 or len({c.split()[3] for c in pairs}) != len(pairs):
         sys.exit("Incomplete conditional formula replay")
@@ -1452,11 +1556,8 @@ def conditionals(tmp):
 
 
 def search_predicates(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_search",
-         "replay_search", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_search",
+         "replay_search", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     cases = re.findall(r"\bSEARCH (example : observed .+)", result.stdout)
     if len(cases) != 5**3 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
         sys.exit("Incomplete membership and range replay")
@@ -1475,12 +1576,9 @@ def search_predicates(tmp):
 
 
 def containment(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "search::lean::replay_containment", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     examples = re.findall(r"\bCOMPARE (example : differs .+)", result.stdout)
     if len(examples) != 7**2 * 2 * 3:
         sys.exit("Incomplete row comparison replay")
@@ -1524,12 +1622,9 @@ def containment(tmp):
 
 
 def arithmetic(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--lib",
          "exact::lean::replay_exact", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     examples = []
     for tag, expected in {"POLY": 9**2 * 3 + 12, "SQLPOLY": 12, "XPOLY": 12}.items():
         rows = re.findall(rf"\b{tag} (example : Equivalent .+)", result.stdout)
@@ -1546,12 +1641,9 @@ def arithmetic(tmp):
 
 
 def verification(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--lib",
          "rewrite::lean::replay_verification", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     # Include every pair of script structures, both directions for SQL and
     # SQLX, all planner labels, and six variants of each link in eight chains.
     counts = {
@@ -1581,12 +1673,9 @@ def verification(tmp):
 
 
 def scripts(tmp, files):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-sql", "--lib",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--lib",
          "scripts::lean::replay_scripts", "--", "--ignored", "--exact",
-         "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+         "--nocapture", "--test-threads=1"])
     cuts = re.findall(r"CUT (example : inspect .+)", result.stdout)
     # All strings of at most three classified tokens, then four nested cases.
     if len(cuts) != sum(7**n for n in range(4)) + 4 or len(set(cuts)) != len(cuts):
@@ -1627,11 +1716,8 @@ def scripts(tmp, files):
 
 
 def scanner(tmp):
-    result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
-         "--", "--ignored", "--nocapture", "--test-threads=1"],
-        cwd=ROOT, stdout=subprocess.PIPE, encoding="utf-8", check=True,
-    )
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
+         "--", "--ignored", "--nocapture", "--test-threads=1"])
     groups = re.findall(r"GROUP (example : endPos .+)", result.stdout)
     scans = re.findall(r"SCAN (example : observe .+)", result.stdout)
     # Three choices of outer, inner and closing delimiters with four atoms.
@@ -1670,34 +1756,43 @@ def active_customer_challenge(lean, tmp):
     }
     env = dict(os.environ, LEAN_PATH=str(tmp))
     env.pop("LEAN_SRC_PATH", None)
-    for name, (old, new) in mutants.items():
+    def check_one(item):
+        name, (old, new) = item
         if source.count(old) != 1:
-            sys.exit(f"Mutation {name!r} does not apply to {path.name}")
+            raise RuntimeError(f"Mutation {name!r} does not apply to {path.name}")
         result = subprocess.run(
             [lean, "-j1", "-DwarningAsError=true", "--stdin"], input=source.replace(old, new),
             cwd=path.parent, env=env, capture_output=True, encoding="utf-8", timeout=240,
         )
         if result.returncode != 1 or "error" not in result.stdout + result.stderr:
-            sys.exit(f"Lean accepted the {name} mutation of {path.name}")
-    print(f"Lean rejected {len(mutants)} weakened active customer models")
+            raise RuntimeError(f"Lean accepted the {name} mutation of {path.name}")
+
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        for fut in [pool.submit(check_one, item) for item in mutants.items()]:
+            fut.result()
+    _log(f"Lean rejected {len(mutants)} weakened active customer models")
 
 
 def require_lean():
-    if not LEAN or not subprocess.check_output([LEAN, "--version"], text=True).startswith(
-        f"Lean (version {PIN},"
-    ):
+    global _LEAN_VERSION
+    if not LEAN:
         sys.exit(f"Expected Lean {PIN} on PATH")
+    version = subprocess.check_output([LEAN, "--version"], text=True).strip()
+    if not version.startswith(f"Lean (version {PIN},"):
+        sys.exit(f"Expected Lean {PIN} on PATH")
+    _LEAN_VERSION = version
 
 
-def check_rules(tmp):
+def check_rules(tmp, cache_dir=None):
     require_lean()
     sources = [HERE / "sql-foundations/behavior/Aggregates.lean",
                *sorted((HERE / "rule-research").glob("*.lean"))]
-    build(sources, tmp, [tmp])
+    build(sources, tmp, [tmp], cache_dir=cache_dir)
+    prebuild_replay_tests([("kumosql-prover", False, ["lean_rule_boundaries"])])
     rule_boundaries(tmp)
 
 
-def check(tmp):
+def check(tmp, cache_dir=None):
     require_lean()
     # DarwinBridge imports a generated module. Use the experiment's pinned
     # generator, including its proof checks and premise deletion controls.
@@ -1706,64 +1801,115 @@ def check(tmp):
 
     sys.path.insert(0, str(HERE / "proof-coverage"))
     import check_admission
+    import check_kernel
 
-    check_admission.verify()
-    regenerate(Path(LEAN), tmp)
+    # Build the translator once so verify() and challenge() invoke the binary directly.
+    check_admission.build_translator()
+    with ThreadPoolExecutor(max_workers=min(3, _workers())) as pool:
+        f_adm = pool.submit(check_admission.verify)
+        f_ker = pool.submit(check_kernel.verify)
+        f_dar = pool.submit(regenerate, Path(LEAN), tmp)
+        for fut in (f_adm, f_ker, f_dar):
+            fut.result()
+
     sources = sorted(HERE.rglob("*.lean"))
     special = [p for p in sources if p.parent.name == "prometheus" or p.stem == "PrometheusBridge"]
-    build([p for p in sources if p not in special] + [tmp / "Darwin.lean"], tmp, [tmp])
-    check_admission.challenge(LEAN, tmp)
-    active_customer_challenge(LEAN, tmp)
+    main_keys = build(
+        [p for p in sources if p not in special] + [tmp / "Darwin.lean"],
+        tmp, [tmp], cache_dir=cache_dir,
+    )
     # Prometheus and JoinTrial both define a module named Replay.
     other = tmp / "prometheus"
     other.mkdir()
-    build(special, other, [other, tmp])
-    print(f"Checked {len(sources)} source files and generated Darwin.lean")
-    files = observations(tmp)
-    scripts(tmp, files)
-    verification(tmp)
-    arithmetic(tmp)
-    containment(tmp)
-    ordered(tmp)
-    search_predicates(tmp)
-    conditionals(tmp)
-    safe_boundaries(tmp)
-    rule_boundaries(tmp)
-    arrays(tmp)
-    text_operations(tmp)
-    codecs(tmp)
-    predicates(tmp)
-    schema_registry(tmp)
-    physical_reads(tmp)
-    read_tree(tmp)
-    substitution(tmp)
-    warehouse_text(tmp)
-    bounded_posts(tmp)
-    query_pages(tmp)
-    closed_bags(tmp)
-    closed_projections(tmp)
-    closed_unions(tmp)
-    closed_sources(tmp)
-    closed_layout(tmp)
-    closed_syntax(tmp)
-    float_walk(tmp)
-    deadlines(tmp)
-    dynamic_disclosure(tmp)
-    predicate_verdicts(tmp)
-    partitions(tmp)
+    build(special, other, [other, tmp], cache_dir=cache_dir, external_keys=main_keys)
+    _log(f"Checked {len(sources)} source files and generated Darwin.lean")
+
+    # Negative controls: each internally parallelizes across available cores.
+    check_admission.challenge(LEAN, tmp)
+    check_kernel.challenge(LEAN, tmp)
+    active_customer_challenge(LEAN, tmp)
     union_partition_challenge(LEAN, tmp)
-    targets(tmp)
-    operators(tmp)
-    literals(tmp)
-    sentinels(tmp)
-    scanner(tmp)
+
+    # Prebuild only the Rust test binaries that replays invoke, then run independent replays in parallel.
+    prebuild_replay_tests()
+    files = observations(tmp)
+    replay_jobs = [
+        lambda: scripts(tmp, files),
+        lambda: verification(tmp),
+        lambda: arithmetic(tmp),
+        lambda: containment(tmp),
+        lambda: ordered(tmp),
+        lambda: search_predicates(tmp),
+        lambda: conditionals(tmp),
+        lambda: safe_boundaries(tmp),
+        lambda: rule_boundaries(tmp),
+        lambda: arrays(tmp),
+        lambda: text_operations(tmp),
+        lambda: codecs(tmp),
+        lambda: predicates(tmp),
+        lambda: schema_registry(tmp),
+        lambda: physical_reads(tmp),
+        lambda: read_tree(tmp),
+        lambda: substitution(tmp),
+        lambda: warehouse_text(tmp),
+        lambda: bounded_posts(tmp),
+        lambda: query_pages(tmp),
+        lambda: closed_bags(tmp),
+        lambda: closed_projections(tmp),
+        lambda: closed_unions(tmp),
+        lambda: closed_sources(tmp),
+        lambda: closed_layout(tmp),
+        lambda: closed_syntax(tmp),
+        lambda: float_walk(tmp),
+        lambda: deadlines(tmp),
+        lambda: dynamic_disclosure(tmp),
+        lambda: predicate_verdicts(tmp),
+        lambda: partitions(tmp),
+        lambda: targets(tmp),
+        lambda: operators(tmp),
+        lambda: literals(tmp),
+        lambda: sentinels(tmp),
+        lambda: scanner(tmp),
+    ]
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        for fut in [pool.submit(job) for job in replay_jobs]:
+            fut.result()
+
+
+def _parse_args(argv):
+    rule_boundaries_only = False
+    cache_dir = None
+    no_cache = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--rule-boundaries":
+            rule_boundaries_only = True
+        elif arg == "--no-cache":
+            no_cache = True
+        elif arg == "--cache-dir":
+            if i + 1 >= len(argv):
+                sys.exit("Usage: check_lean.py [--rule-boundaries] [--cache-dir DIR | --no-cache]")
+            i += 1
+            cache_dir = argv[i]
+        else:
+            sys.exit("Usage: check_lean.py [--rule-boundaries] [--cache-dir DIR | --no-cache]")
+        i += 1
+    if no_cache:
+        cache_dir = None
+    elif cache_dir is None:
+        env_cache = os.environ.get("KUMOSQL_LEAN_CACHE", "").strip()
+        cache_dir = env_cache or None
+    return rule_boundaries_only, Path(cache_dir) if cache_dir else None
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--rule-boundaries"]):
-        sys.exit("Usage: check_lean.py [--rule-boundaries]")
-    with TemporaryDirectory(prefix="kumosql-lean-") as directory:
-        if sys.argv[1:]:
-            check_rules(Path(directory))
-        else:
-            check(Path(directory))
+    rule_boundaries_only, cache_dir = _parse_args(sys.argv[1:])
+    try:
+        with TemporaryDirectory(prefix="kumosql-lean-") as directory:
+            if rule_boundaries_only:
+                check_rules(Path(directory), cache_dir=cache_dir)
+            else:
+                check(Path(directory), cache_dir=cache_dir)
+    except RuntimeError as exc:
+        sys.exit(str(exc))

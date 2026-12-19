@@ -1,0 +1,31 @@
+#[path = "../common/mod.rs"]
+mod common;
+
+mod assertion_facts;
+mod audit_columns;
+mod column_agreement;
+mod crosswalk;
+mod cube_plan;
+mod data_profile;
+mod duckdb;
+mod duplicates;
+mod expression_search;
+mod fingerprint;
+mod flexible_inputs;
+mod incremental;
+mod joinorder;
+mod joinorder_folding;
+mod joinorder_legacy_stats;
+mod joinorder_python_parity;
+mod joinorder_stats_file;
+mod joinorder_to_sql;
+mod key_check;
+mod malloy_serving;
+mod model_reuse;
+mod overlap_rollups;
+mod reconcile;
+mod repeated_and_shared;
+mod reuse_admission;
+mod roles_and_grain;
+mod table_profile;
+mod value_containment;

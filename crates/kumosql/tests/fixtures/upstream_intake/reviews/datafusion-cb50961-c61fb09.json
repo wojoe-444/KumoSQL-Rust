@@ -38,7 +38,7 @@
       "classification": "upstream_defect",
       "decision": "excluded",
       "exclusion": "duplicate",
-      "duplicate_of": "crates/kumosql-prover/tests/rules.rs",
+      "duplicate_of": "crates/kumosql-prover/tests/integration/rules.rs",
       "probe": {
         "left_sql": "SELECT a FROM t WHERE EXISTS (SELECT COUNT(*) FROM u WHERE u.k = t.a)",
         "right_sql": "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.k = t.a)"

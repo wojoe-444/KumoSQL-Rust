@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/reduce.schema.json",
+  "title": "kumosql reduce",
+  "description": "Dry-run project reduction proposal returning patches and unified diff without applying changes.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "applied",
+    "keep",
+    "verified",
+    "verdict",
+    "checks",
+    "assumptions",
+    "diagnostics",
+    "score",
+    "actions",
+    "removed",
+    "changed",
+    "added",
+    "fixed",
+    "dropped_assertions",
+    "moves",
+    "rejected_moves",
+    "tried",
+    "rejected",
+    "files",
+    "changed_files",
+    "diff",
+    "stopped",
+    "seconds",
+    "notes",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/reduce/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "applied": { "const": false },
+    "keep": { "$ref": "#/$defs/strings" },
+    "verified": { "type": "boolean" },
+    "verdict": { "enum": ["proven", "proven_with_assumptions", "unknown"] },
+    "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+    "assumptions": { "$ref": "#/$defs/strings" },
+    "diagnostics": { "$ref": "#/$defs/strings" },
+    "score": { "$ref": "#/$defs/before_after" },
+    "actions": { "$ref": "#/$defs/before_after_int" },
+    "removed": { "type": "array", "items": { "type": "object" } },
+    "changed": { "$ref": "#/$defs/strings" },
+    "added": { "type": "array", "items": { "type": "object" } },
+    "fixed": { "type": "array", "items": { "type": "object" } },
+    "dropped_assertions": { "type": "array", "items": { "type": "object" } },
+    "moves": { "$ref": "#/$defs/strings" },
+    "rejected_moves": { "type": "array", "items": { "type": "object" } },
+    "tried": { "type": "integer", "minimum": 0 },
+    "rejected": { "type": "integer", "minimum": 0 },
+    "files": { "type": "array", "items": { "$ref": "#/$defs/file_action" } },
+    "changed_files": { "$ref": "#/$defs/strings" },
+    "diff": { "type": "string" },
+    "stopped": { "type": "string" },
+    "seconds": { "type": "number" },
+    "notes": { "$ref": "#/$defs/strings" },
+    "evidence": { "type": "string" },
+    "timed_out": { "type": "boolean" }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "check": {
+      "type": "object",
+      "required": ["model", "role", "label", "reason", "assumptions"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "role": { "type": "string" },
+        "label": { "type": "string" },
+        "reason": { "type": "string" },
+        "assumptions": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "before_after": {
+      "type": "object",
+      "required": ["before", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "before": { "type": "number" },
+        "after": { "type": "number" }
+      }
+    },
+    "before_after_int": {
+      "type": "object",
+      "required": ["before", "after"],
+      "additionalProperties": false,
+      "properties": {
+        "before": { "type": "integer", "minimum": 0 },
+        "after": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "file_action": {
+      "type": "object",
+      "required": ["path", "action"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string" },
+        "action": { "enum": ["add", "modify", "delete"] }
+      }
+    }
+  }
+}

@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/overlap.schema.json",
+  "title": "kumosql overlap",
+  "description": "Overlap comparison between a target model or query and models in a Dataform project.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "summary", "target", "matches", "compared", "skipped", "candidates_in_scope", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/overlap/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "summary": { "type": "string" },
+    "target": { "$ref": "#/$defs/profile" },
+    "matches": { "type": "array", "items": { "$ref": "#/$defs/match" } },
+    "compared": { "type": "integer", "minimum": 0 },
+    "skipped": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+    "candidates_in_scope": { "type": "integer", "minimum": 0 },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "nullable_string": { "type": ["string", "null"] },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "grain": {
+      "type": "object",
+      "required": ["keys", "status", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "keys": { "$ref": "#/$defs/strings" },
+        "status": { "enum": ["derived", "declared", "unknown"] },
+        "reason": { "$ref": "#/$defs/nullable_string" },
+        "origin": { "type": "string" }
+      }
+    },
+    "attribute": {
+      "type": "object",
+      "required": ["column", "meaning", "status", "reason", "sources", "transform", "equality_only"],
+      "additionalProperties": false,
+      "properties": {
+        "column": { "type": "string" },
+        "meaning": { "$ref": "#/$defs/nullable_string" },
+        "status": { "enum": ["known", "unknown"] },
+        "reason": { "$ref": "#/$defs/nullable_string" },
+        "sources": { "$ref": "#/$defs/strings" },
+        "transform": { "$ref": "#/$defs/nullable_string" },
+        "equality_only": { "type": "boolean" }
+      }
+    },
+    "row_scope": {
+      "type": "object",
+      "required": ["filters", "comparable", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "filters": { "$ref": "#/$defs/strings" },
+        "comparable": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/nullable_string" }
+      }
+    },
+    "profile": {
+      "type": "object",
+      "required": ["table", "complete", "grain", "attributes", "row_scope"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "complete": { "type": "boolean" },
+        "grain": { "$ref": "#/$defs/grain" },
+        "attributes": { "type": "array", "items": { "$ref": "#/$defs/attribute" } },
+        "row_scope": { "$ref": "#/$defs/row_scope" }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["kind", "outcome", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string" },
+        "outcome": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "match_role": {
+      "type": "object",
+      "required": ["role", "confidence"],
+      "additionalProperties": false,
+      "properties": {
+        "role": { "type": "string" },
+        "confidence": { "type": "string" }
+      }
+    },
+    "attr_pair": {
+      "type": "object",
+      "required": ["target", "candidate"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "type": "string" },
+        "candidate": { "type": "string" }
+      }
+    },
+    "match": {
+      "type": "object",
+      "required": ["table", "kind", "confidence", "attributes", "checks", "role", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "kind": { "enum": ["same_meaning", "contains", "partial", "unknown"] },
+        "confidence": { "enum": ["high", "medium", "low"] },
+        "attributes": { "type": "array", "items": { "$ref": "#/$defs/attr_pair" } },
+        "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+        "role": { "anyOf": [{ "$ref": "#/$defs/match_role" }, { "type": "null" }] },
+        "reason": { "type": "string" }
+      }
+    }
+  }
+}

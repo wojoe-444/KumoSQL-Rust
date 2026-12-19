@@ -1,0 +1,582 @@
+//! Argument parsing for offline parity batch A commands.
+
+use std::path::{Path, PathBuf};
+
+use clap::{Args, Subcommand};
+use kumosql_cli::{
+    read_bounded_json, AdmitPolicy, CliError, ErrorKind, ImpactKind, JsonInput, ParityCoreRequest,
+    RepresentativeKind, Request, WarehouseRowView,
+};
+
+use super::Common;
+
+#[derive(Debug, Args)]
+pub struct SqlArgs {
+    /// SQL or SQLX text. Omit or pass - to read UTF-8 from stdin.
+    #[arg(default_value = "-")]
+    sql: String,
+    /// Run offline (the only mode).
+    #[arg(long)]
+    offline: bool,
+    /// Indent the JSON.
+    #[arg(long)]
+    pretty: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ParityCore {
+    /// Structural complexity score and breakdown for SQL or SQLX.
+    #[command(name = "sql-complexity")]
+    SqlComplexity(SqlArgs),
+    /// Validate that SQL is a single read-only SELECT statement.
+    #[command(name = "sql-validate")]
+    SqlValidate {
+        #[command(flatten)]
+        sql: SqlArgs,
+        /// Maximum allowed query length in characters (default: 20000).
+        #[arg(long, value_name = "CHARS")]
+        max_chars: Option<usize>,
+    },
+    /// Split and classify GoogleSQL script statements without echoing raw SQL text.
+    #[command(name = "sql-script")]
+    SqlScript(SqlArgs),
+    /// Translate GoogleSQL or static SQLX to DuckDB SQL offline (never runs DuckDB).
+    #[command(name = "translate-duckdb")]
+    TranslateDuckdb {
+        #[command(flatten)]
+        sql: SqlArgs,
+        /// JSON file (or - for stdin) mapping SQLX relations and optional self_table.
+        #[arg(long, value_name = "FILE", conflicts_with = "bindings_json")]
+        bindings: Option<PathBuf>,
+        /// Inline JSON object mapping SQLX relations and optional self_table.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        bindings_json: Option<String>,
+    },
+    /// Evaluate GoogleSQL or static SQLX in memory over JSON table rows.
+    Eval {
+        #[command(flatten)]
+        sql: SqlArgs,
+        /// Tables/params JSON file, or - for stdin.
+        #[arg(long, value_name = "FILE", conflicts_with = "tables_json")]
+        tables: Option<PathBuf>,
+        /// Inline tables/params JSON object.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        tables_json: Option<String>,
+        /// Session time zone (default: UTC).
+        #[arg(long, value_name = "TZ")]
+        time_zone: Option<String>,
+        /// Fixed instant in microseconds since the Unix epoch.
+        #[arg(long, value_name = "MICROS")]
+        now_micros: Option<i64>,
+    },
+    /// Propagate admitted contract facts through a Dataform project pipeline.
+    #[command(name = "facts-propagate")]
+    FactsPropagate {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Contract manifest (JSON or YAML) or saved facts report.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        /// Admission policy (default: contractual).
+        #[arg(long, value_enum, default_value_t = AdmitPolicy::Contractual)]
+        policy: AdmitPolicy,
+        /// Caller-supplied Unix timestamp in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        now: Option<i64>,
+        /// Maximum observation age in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        max_age_seconds: Option<i64>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Admit a JSON/YAML contract manifest (or saved facts report) under a policy.
+    #[command(name = "contracts-admit")]
+    ContractsAdmit {
+        /// Contract manifest (JSON or YAML) or saved facts report.
+        #[arg(value_name = "CONTRACTS")]
+        contracts: PathBuf,
+        /// Admission policy (default: analysis).
+        #[arg(long, value_enum, default_value_t = AdmitPolicy::Analysis)]
+        policy: AdmitPolicy,
+        /// Caller-supplied Unix timestamp in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        now: Option<i64>,
+        /// Maximum observation age in seconds.
+        #[arg(long, value_name = "SECONDS")]
+        max_age_seconds: Option<i64>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Simplify a query using functional dependencies and unique keys.
+    #[command(name = "simplify-fd")]
+    SimplifyFd {
+        #[command(flatten)]
+        sql: SqlArgs,
+        /// JSON file (or - for stdin) mapping table names to keys/not_null/functional_dependencies.
+        #[arg(long, value_name = "FILE", conflicts_with = "fds_json")]
+        fds: Option<PathBuf>,
+        /// Inline JSON object mapping table names to keys/not_null/functional_dependencies.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        fds_json: Option<String>,
+        /// Representative aggregate for removed GROUP BY dependents.
+        #[arg(long, value_enum, default_value_t = RepresentativeKind::Auto)]
+        representative: RepresentativeKind,
+        /// Disable DISTINCT simplification.
+        #[arg(long)]
+        no_distinct: bool,
+        /// Disable window PARTITION BY simplification.
+        #[arg(long)]
+        no_partition_by: bool,
+        /// Local table schema file, or - for stdin.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+    },
+    /// Inspect a query for tie-dependent operations.
+    Ties {
+        #[command(flatten)]
+        sql: SqlArgs,
+        /// JSON file (or - for stdin) mapping table names to keys/not_null/functional_dependencies.
+        #[arg(long, value_name = "FILE", conflicts_with = "facts_json")]
+        facts: Option<PathBuf>,
+        /// Inline JSON object mapping table names to keys/not_null/functional_dependencies.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        facts_json: Option<String>,
+        /// Local table schema file, or - for stdin.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+    },
+    /// Dataform project DAG nodes, edges, topological layers, roots, leaves, and cycles.
+    #[command(name = "pipeline-graph")]
+    PipelineGraph {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Downstream blast radius for a table or column change in a Dataform project.
+    Impact {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Target table name or key.
+        #[arg(long, value_name = "TABLE")]
+        table: String,
+        /// Optional target column name.
+        #[arg(long, value_name = "COLUMN")]
+        column: Option<String>,
+        /// Change kind (default: drop-column when --column is given, else drop-table).
+        #[arg(long, value_enum)]
+        kind: Option<ImpactKind>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Compare before/after schema snapshots against a Dataform project.
+    #[command(name = "schema-change")]
+    SchemaChange {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Baseline schema snapshot file.
+        #[arg(long, value_name = "FILE")]
+        before: PathBuf,
+        /// Updated schema snapshot file.
+        #[arg(long, value_name = "FILE")]
+        after: PathBuf,
+        /// Run offline (the only mode).
+        #[arg(long)]
+        offline: bool,
+        /// Indent the JSON.
+        #[arg(long)]
+        pretty: bool,
+    },
+    /// Static repository checks for a Dataform project.
+    #[command(name = "project-checks")]
+    ProjectChecks {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Limit findings and summary to one check code.
+        #[arg(long, value_name = "CHECK")]
+        check: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Column documentation extraction and coverage metrics for a Dataform project.
+    #[command(name = "column-docs")]
+    ColumnDocs {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Limit output to one table key or name.
+        #[arg(long, value_name = "TABLE")]
+        table: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Pipeline coverage metrics and optional release-gate thresholds.
+    Coverage {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Thresholds JSON file, or - for stdin.
+        #[arg(long, value_name = "FILE", conflicts_with = "thresholds_json")]
+        thresholds: Option<PathBuf>,
+        /// Inline thresholds JSON object.
+        #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+        thresholds_json: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Warehouse column lineage table from local job-history exports and optional schema/project.
+    #[command(name = "warehouse-lineage")]
+    WarehouseLineage {
+        /// Job history export file (JSON, JSONL, or CSV) or job folder. Repeat for multiple inputs.
+        #[arg(long, value_name = "PATH")]
+        jobs: Vec<PathBuf>,
+        /// Optional Dataform project folder to extend.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// Optional INFORMATION_SCHEMA.COLUMNS snapshot file (JSON, JSONL, or CSV).
+        #[arg(long, value_name = "FILE")]
+        columns: Option<PathBuf>,
+        /// Root table pattern where lineage stops as complete. Repeat for multiple patterns.
+        #[arg(long, value_name = "PATTERN")]
+        root: Vec<String>,
+        /// Target table pattern to emit column rows for. Repeat for multiple patterns.
+        #[arg(long, value_name = "PATTERN")]
+        target: Vec<String>,
+        /// Row view mode: per-writer, union, or both.
+        #[arg(long, value_enum, default_value_t = WarehouseRowView::PerWriter)]
+        rows: WarehouseRowView,
+        /// Start of the history window (inclusive, ISO timestamp or YYYY-MM-DD).
+        #[arg(long, value_name = "TIME")]
+        window_start: Option<String>,
+        /// End of the history window (exclusive, ISO timestamp or YYYY-MM-DD).
+        #[arg(long, value_name = "TIME")]
+        window_end: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+fn is_stdin(path: &Option<PathBuf>) -> bool {
+    path.as_deref() == Some(Path::new("-"))
+}
+
+fn read_stdin_utf8() -> Result<String, CliError> {
+    std::io::read_to_string(std::io::stdin().lock())
+        .map_err(|_| CliError::new(ErrorKind::NotReadable, "cannot read stdin as UTF-8"))
+}
+
+fn read_sql(value: String) -> Result<String, CliError> {
+    if value == "-" {
+        read_stdin_utf8()
+    } else {
+        Ok(value)
+    }
+}
+
+fn check_single_stdin(count: usize) -> Result<(), CliError> {
+    if count > 1 {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "only one input may use stdin",
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_json_input(
+    file: Option<PathBuf>,
+    inline: Option<String>,
+    role: &str,
+) -> Result<Option<JsonInput>, CliError> {
+    match (file, inline) {
+        (Some(path), None) if path.as_os_str() == "-" => Ok(Some(JsonInput::Text(
+            read_bounded_json(std::io::stdin().lock(), role)?,
+        ))),
+        (Some(path), None) => Ok(Some(JsonInput::File(path))),
+        (None, Some(text)) => Ok(Some(JsonInput::Text(text))),
+        (None, None) => Ok(None),
+        (Some(_), Some(_)) => Err(CliError::new(
+            ErrorKind::BadArguments,
+            format!("give either a {role} file or inline JSON"),
+        )),
+    }
+}
+
+impl ParityCore {
+    /// Returns `(schema_slot, pretty, stdin_already_used)` for commands supporting `--schema -`.
+    pub fn stdin_schema(&mut self) -> Option<(&mut Option<PathBuf>, bool, bool)> {
+        match self {
+            ParityCore::FactsPropagate { common, .. }
+            | ParityCore::ContractsAdmit { common, .. }
+            | ParityCore::PipelineGraph { common, .. }
+            | ParityCore::Impact { common, .. }
+            | ParityCore::ProjectChecks { common, .. }
+            | ParityCore::ColumnDocs { common, .. }
+            | ParityCore::WarehouseLineage { common, .. } => {
+                Some((&mut common.schema, common.pretty, false))
+            }
+            ParityCore::Coverage {
+                common, thresholds, ..
+            } => Some((&mut common.schema, common.pretty, is_stdin(thresholds))),
+            ParityCore::SimplifyFd {
+                sql, fds, schema, ..
+            } => Some((schema, sql.pretty, sql.sql == "-" || is_stdin(fds))),
+            ParityCore::Ties {
+                sql, facts, schema, ..
+            } => Some((schema, sql.pretty, sql.sql == "-" || is_stdin(facts))),
+            ParityCore::SqlComplexity(_)
+            | ParityCore::SqlValidate { .. }
+            | ParityCore::SqlScript(_)
+            | ParityCore::TranslateDuckdb { .. }
+            | ParityCore::Eval { .. }
+            | ParityCore::SchemaChange { .. } => None,
+        }
+    }
+
+    pub fn request(self) -> Result<(Request, bool), CliError> {
+        let (req, pretty) = match self {
+            ParityCore::SqlComplexity(args) => (
+                ParityCoreRequest::SqlComplexity {
+                    sql: read_sql(args.sql)?,
+                },
+                args.pretty,
+            ),
+            ParityCore::SqlValidate { sql, max_chars } => (
+                ParityCoreRequest::SqlValidate {
+                    sql: read_sql(sql.sql)?,
+                    max_chars,
+                },
+                sql.pretty,
+            ),
+            ParityCore::SqlScript(args) => (
+                ParityCoreRequest::SqlScript {
+                    sql: read_sql(args.sql)?,
+                },
+                args.pretty,
+            ),
+            ParityCore::TranslateDuckdb {
+                sql,
+                bindings,
+                bindings_json,
+            } => {
+                check_single_stdin(usize::from(sql.sql == "-") + usize::from(is_stdin(&bindings)))?;
+                let sql_text = read_sql(sql.sql)?;
+                let bindings = resolve_json_input(bindings, bindings_json, "bindings JSON")?;
+                (
+                    ParityCoreRequest::TranslateDuckdb {
+                        sql: sql_text,
+                        bindings,
+                    },
+                    sql.pretty,
+                )
+            }
+            ParityCore::Eval {
+                sql,
+                tables,
+                tables_json,
+                time_zone,
+                now_micros,
+            } => {
+                check_single_stdin(usize::from(sql.sql == "-") + usize::from(is_stdin(&tables)))?;
+                let sql_text = read_sql(sql.sql)?;
+                let tables = resolve_json_input(tables, tables_json, "tables JSON")?;
+                (
+                    ParityCoreRequest::Eval {
+                        sql: sql_text,
+                        tables,
+                        time_zone,
+                        now_micros,
+                    },
+                    sql.pretty,
+                )
+            }
+            ParityCore::FactsPropagate {
+                project_dir,
+                contracts,
+                policy,
+                now,
+                max_age_seconds,
+                common,
+            } => (
+                ParityCoreRequest::FactsPropagate {
+                    project_dir,
+                    contracts,
+                    policy,
+                    now,
+                    max_age_seconds,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            ParityCore::ContractsAdmit {
+                contracts,
+                policy,
+                now,
+                max_age_seconds,
+                common,
+            } => (
+                ParityCoreRequest::ContractsAdmit {
+                    contracts,
+                    policy,
+                    now,
+                    max_age_seconds,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            ParityCore::SimplifyFd {
+                sql,
+                fds,
+                fds_json,
+                representative,
+                no_distinct,
+                no_partition_by,
+                schema,
+            } => {
+                check_single_stdin(usize::from(sql.sql == "-") + usize::from(is_stdin(&fds)))?;
+                let sql_text = read_sql(sql.sql)?;
+                let fds = resolve_json_input(fds, fds_json, "table facts JSON")?;
+                (
+                    ParityCoreRequest::SimplifyFd {
+                        sql: sql_text,
+                        fds,
+                        representative,
+                        distinct: !no_distinct,
+                        partition_by: !no_partition_by,
+                        schema,
+                    },
+                    sql.pretty,
+                )
+            }
+            ParityCore::Ties {
+                sql,
+                facts,
+                facts_json,
+                schema,
+            } => {
+                check_single_stdin(usize::from(sql.sql == "-") + usize::from(is_stdin(&facts)))?;
+                let sql_text = read_sql(sql.sql)?;
+                let facts = resolve_json_input(facts, facts_json, "table facts JSON")?;
+                (
+                    ParityCoreRequest::Ties {
+                        sql: sql_text,
+                        facts,
+                        schema,
+                    },
+                    sql.pretty,
+                )
+            }
+            ParityCore::PipelineGraph {
+                project_dir,
+                common,
+            } => (
+                ParityCoreRequest::PipelineGraph {
+                    project_dir,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            ParityCore::Impact {
+                project_dir,
+                table,
+                column,
+                kind,
+                common,
+            } => (
+                ParityCoreRequest::Impact {
+                    project_dir,
+                    table,
+                    column,
+                    kind,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            ParityCore::SchemaChange {
+                project_dir,
+                before,
+                after,
+                pretty,
+                ..
+            } => (
+                ParityCoreRequest::SchemaChange {
+                    project_dir,
+                    before,
+                    after,
+                },
+                pretty,
+            ),
+            ParityCore::ProjectChecks {
+                project_dir,
+                check,
+                common,
+            } => (
+                ParityCoreRequest::ProjectChecks {
+                    project_dir,
+                    check,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            ParityCore::ColumnDocs {
+                project_dir,
+                table,
+                common,
+            } => (
+                ParityCoreRequest::ColumnDocs {
+                    project_dir,
+                    table,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            ParityCore::Coverage {
+                project_dir,
+                thresholds,
+                thresholds_json,
+                common,
+            } => {
+                let thresholds =
+                    resolve_json_input(thresholds, thresholds_json, "thresholds JSON")?;
+                (
+                    ParityCoreRequest::Coverage {
+                        project_dir,
+                        thresholds,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            ParityCore::WarehouseLineage {
+                jobs,
+                project,
+                columns,
+                root,
+                target,
+                rows,
+                window_start,
+                window_end,
+                common,
+            } => (
+                ParityCoreRequest::WarehouseLineage {
+                    jobs,
+                    project,
+                    columns,
+                    roots: root,
+                    targets: target,
+                    rows,
+                    window_start,
+                    window_end,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+        };
+        Ok((Request::ParityCore(req), pretty))
+    }
+}

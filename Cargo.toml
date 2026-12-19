@@ -7,30 +7,31 @@ members = ["crates/*", "examples/profiles/*"]
 exclude = ["bindings"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 rust-version = "1.90"
 license = "MIT"
 repository = "https://github.com/wojoe-444/KumoSQL-Rust"
 
 [workspace.dependencies]
-kumosql-api = { path = "crates/kumosql-api", version = "0.4.0" }
-kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.4.0" }
-kumosql-assets = { path = "crates/kumosql-assets", version = "0.4.0" }
-kumosql-bq = { path = "crates/kumosql-bq", version = "0.4.0", default-features = false }
-kumosql-checks = { path = "crates/kumosql-checks", version = "0.4.0" }
-kumosql-contracts = { path = "crates/kumosql-contracts", version = "0.4.0" }
-kumosql-core = { path = "crates/kumosql-core", version = "0.4.0" }
-kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.4.0" }
-kumosql-eval = { path = "crates/kumosql-eval", version = "0.4.0" }
-kumosql-facts = { path = "crates/kumosql-facts", version = "0.4.0" }
-kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.4.0", default-features = false }
-kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.4.0" }
-kumosql-prover = { path = "crates/kumosql-prover", version = "0.4.0" }
-kumosql-refactor = { path = "crates/kumosql-refactor", version = "0.4.0" }
-kumosql-rewrite = { path = "crates/kumosql-rewrite", version = "0.4.0" }
-kumosql-sql = { path = "crates/kumosql-sql", version = "0.4.0" }
-kumosql-types = { path = "crates/kumosql-types", version = "0.4.0" }
+kumosql-api = { path = "crates/kumosql-api", version = "0.4.1" }
+kumosql-analysis = { path = "crates/kumosql-analysis", version = "0.4.1" }
+kumosql-assets = { path = "crates/kumosql-assets", version = "0.4.1" }
+kumosql-bq = { path = "crates/kumosql-bq", version = "0.4.1", default-features = false }
+kumosql-checks = { path = "crates/kumosql-checks", version = "0.4.1" }
+kumosql-contracts = { path = "crates/kumosql-contracts", version = "0.4.1" }
+kumosql-core = { path = "crates/kumosql-core", version = "0.4.1" }
+kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.4.1" }
+kumosql-eval = { path = "crates/kumosql-eval", version = "0.4.1" }
+kumosql-lineage = { path = "crates/kumosql-lineage", version = "0.4.1" }
+kumosql-facts = { path = "crates/kumosql-facts", version = "0.4.1" }
+kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.4.1", default-features = false }
+kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.4.1" }
+kumosql-prover = { path = "crates/kumosql-prover", version = "0.4.1" }
+kumosql-refactor = { path = "crates/kumosql-refactor", version = "0.4.1" }
+kumosql-rewrite = { path = "crates/kumosql-rewrite", version = "0.4.1" }
+kumosql-sql = { path = "crates/kumosql-sql", version = "0.4.1" }
+kumosql-types = { path = "crates/kumosql-types", version = "0.4.1" }
 
 # Serialization & data formats
 serde = { version = "1", features = ["derive"] }
@@ -71,6 +72,17 @@ num-integer = "0.1"
 
 # Optional BigQuery HTTP transport
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "default-tls", "charset", "http2"] }
+
+# The lineage oracle test runs 10,000 generated scripts on 48 datasets each: optimize the crates
+# it spends its time in, also in test builds.
+[profile.dev.package.kumosql-lineage]
+opt-level = 2
+
+[profile.dev.package.kumosql-eval]
+opt-level = 2
+
+[profile.dev.package.kumosql-sql]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

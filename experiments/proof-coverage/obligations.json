@@ -10,6 +10,7 @@
     "contracts": "Only authorized, correctly scoped claims reach a prover schema. Check selection, attribution and discharge.",
     "analysis": "Analysis results follow from input schemas and SQL semantics. Check lineage, key classification, cost assumptions and equivalent-plan claims.",
     "bq": "Only approved read-only operations reach the configured project. Check request validation, serialization, cost controls and response interpretation.",
+    "lineage": "Every source column whose value or row existence can reach a written column is claimed, under the final state of every path a script can complete. Check statement interpretation, row-group splitting, domain narrowing, emptiness and key facts, and the execution oracle's tag rules.",
     "pipeline": "SQLX compilation metadata and project graph preserve dependencies and action identity. Check config, templates, scopes, lineage and workflow semantics.",
     "refactor": "Each recommended or applied change is supported by the correct evidence. Check model identity, benefit assumptions, project admission and rewritten SQL.",
     "checks": "Generated assertion queries detect exactly the declared violation. Check quoting, NULL policy, predicates and row scope.",

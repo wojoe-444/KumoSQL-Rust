@@ -1,0 +1,36 @@
+#[path = "../conditional_fixtures/mod.rs"]
+mod conditional_fixtures;
+
+mod bigquery_analyst_fixtures;
+mod comparison;
+mod comparison_domains;
+mod conditional_coercion;
+mod conditional_error_lab;
+mod conditional_proofs;
+mod contract_search_lab;
+mod coverage;
+mod declared_fact_refutations;
+mod distinct_key_types;
+mod equality_domains;
+mod exact_and_timeout;
+mod family_split_audit;
+mod features;
+mod functional_dependencies;
+mod inline_facts;
+mod input_checks;
+mod join_comparisons;
+mod join_premise_lab;
+mod numeric_witness_lab;
+mod reshape;
+mod reshape_eval;
+mod rules;
+mod scoped_row_condition_fixtures;
+mod scoped_row_conditions;
+mod scoped_unique_keys;
+mod soundness;
+mod statement_premises;
+mod table_identity;
+mod tiny_database_rules;
+mod unnest;
+mod verdict_contract;
+mod z3_backend;

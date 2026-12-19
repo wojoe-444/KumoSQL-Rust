@@ -533,6 +533,37 @@ impl Report {
     }
 }
 
+impl Report {
+    fn merge(&mut self, other: Report) {
+        self.cases_run += other.cases_run;
+        for (k, inner) in other.tlp {
+            let dst = self.tlp.entry(k).or_default();
+            for (k2, v) in inner {
+                *dst.entry(k2).or_default() += v;
+            }
+        }
+        for (k, inner) in other.families {
+            let dst = self.families.entry(k).or_default();
+            for (k2, v) in inner {
+                *dst.entry(k2).or_default() += v;
+            }
+        }
+        for (a, b) in self.truth.iter_mut().zip(other.truth) {
+            *a += b;
+        }
+        for (k, v) in other.guard {
+            *self.guard.entry(k).or_default() += v;
+        }
+        for (k, inner) in other.rules {
+            let dst = self.rules.entry(k).or_default();
+            for (k2, v) in inner {
+                *dst.entry(k2).or_default() += v;
+            }
+        }
+        self.findings.extend(other.findings);
+    }
+}
+
 /// Run `budget.cases` cases from `seed` (or until the time budget). Findings are shrunk up to
 /// `budget.max_shrunk`, unexpected ones first.
 pub fn run_suite(seed: u64, budget: &Budget) -> Report {
@@ -543,14 +574,51 @@ pub fn run_suite(seed: u64, budget: &Budget) -> Report {
         ..Report::default()
     };
     let mut seen_planted: BTreeMap<&str, usize> = BTreeMap::new();
-    for index in 0..budget.cases {
-        if started.elapsed() > budget.time {
-            report.stopped_by = "time_limit";
-            break;
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(budget.cases.max(1));
+    if workers > 1 && budget.cases >= 8 {
+        let indices: Vec<usize> = (0..budget.cases).collect();
+        let chunk_size = indices.len().div_ceil(workers).max(1);
+        let parts: Vec<(Report, bool)> = std::thread::scope(|s| {
+            let handles: Vec<_> = indices
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    s.spawn(move || {
+                        let mut local = Report::default();
+                        let mut timed_out = false;
+                        for &index in chunk {
+                            if started.elapsed() > budget.time {
+                                timed_out = true;
+                                break;
+                            }
+                            let case = Case::generate(Rng::case_seed(seed, index as u64), budget);
+                            run_case(&case, budget, &mut local);
+                            local.cases_run += 1;
+                        }
+                        (local, timed_out)
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        for (part, timed_out) in parts {
+            report.merge(part);
+            if timed_out {
+                report.stopped_by = "time_limit";
+            }
         }
-        let case = Case::generate(Rng::case_seed(seed, index as u64), budget);
-        run_case(&case, budget, &mut report);
-        report.cases_run += 1;
+    } else {
+        for index in 0..budget.cases {
+            if started.elapsed() > budget.time {
+                report.stopped_by = "time_limit";
+                break;
+            }
+            let case = Case::generate(Rng::case_seed(seed, index as u64), budget);
+            run_case(&case, budget, &mut report);
+            report.cases_run += 1;
+        }
     }
     // Shrink: every unexpected finding first, then one planted finding per rule.
     let mut order: Vec<usize> = (0..report.findings.len()).collect();

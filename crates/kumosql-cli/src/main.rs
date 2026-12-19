@@ -14,6 +14,8 @@ use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Re
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
+mod parity_analysis_args;
+mod parity_core_args;
 
 const ABOUT: &str =
     "Offline, deterministic JSON reports on SQL, SQLX, Dataform projects, Malloy models, \
@@ -53,12 +55,12 @@ struct Cli {
 /// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
-    /// Table schema file or - for stdin. Accepts CREATE TABLE DDL,
-    /// {"table": {"fields": [...]}} with nested records, or
-    /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array or JSON lines). Used by `malloy resolve`
-    /// (record paths), `transforms`, `change-report`, `mcp call` and `facts` (declared
-    /// tables), `serve` and `prove` (column types). Elsewhere it is read and checked but changes
-    /// nothing.
+    /// Table schema file or - for stdin. Accepts CREATE TABLE DDL, nested or wrapped JSON/YAML
+    /// ({"table": {"fields": [...]}} / {"tables": ...} / BigQuery tableReference metadata), or
+    /// INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON array, JSON lines, or {"rows"|"columns": [...]}).
+    /// Used by `malloy resolve` (record paths), `transforms`, `change-report`, `mcp call` and
+    /// `facts` (declared tables), `serve` and `prove` (column types). Elsewhere it is read and
+    /// checked but changes nothing.
     #[arg(long, value_name = "FILE")]
     schema: Option<PathBuf>,
     /// Read local files only (the default and the only mode: this binary has no warehouse
@@ -93,6 +95,26 @@ enum Cmd {
         /// Only this table (its key, its name, or a unique trailing part).
         #[arg(long, value_name = "NAME")]
         table: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
+    Untangle {
+        /// The Dataform project folder (base snapshot when --compare is used).
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Head Dataform project folder to compare against PROJECT_DIR.
+        #[arg(long, value_name = "DIR")]
+        compare: Option<PathBuf>,
+        /// Usage CSV or JSON file for upstream rollup and orphan/report-chain scoring.
+        #[arg(long, value_name = "FILE")]
+        usage: Option<PathBuf>,
+        /// Treat models with this tag as generated (repeatable).
+        #[arg(long = "generated-tag", value_name = "TAG")]
+        generated_tags: Vec<String>,
+        /// Treat models under this path prefix as generated (repeatable).
+        #[arg(long = "generated-path", value_name = "PREFIX")]
+        generated_paths: Vec<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -167,7 +189,7 @@ enum Cmd {
     Prove {
         #[command(flatten)]
         pair: Pair,
-        /// Contract manifest or saved facts report to assume under the contractual policy.
+        /// Contract manifest (JSON or YAML) or saved facts report to assume under the contractual policy.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
         /// Local table schema with column names and types.
@@ -203,6 +225,8 @@ enum Cmd {
     },
     #[command(flatten)]
     Local(local_args::Local),
+    #[command(flatten)]
+    ParityAnalysis(parity_analysis_args::ParityAnalysis),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -210,7 +234,7 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Generate violation SQL and Dataform assertion text from a manifest or facts report.
+    /// Generate violation SQL and Dataform assertion text from a JSON or YAML manifest or facts report.
     Checks {
         #[arg(value_name = "CONTRACTS")]
         contracts: PathBuf,
@@ -240,6 +264,54 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Plan shared intermediate cubes for aggregate outputs over fact and dimension tables from
+    /// one kumosql/cube-plan-request/v1 file: roll-up proofs, SQL sketches and costs. Nothing is
+    /// run.
+    CubePlan {
+        /// The request JSON file, or - for stdin (up to 1 MiB).
+        #[arg(value_name = "REQUEST", default_value = "-")]
+        request: PathBuf,
+        /// Contract manifest (JSON or YAML) or saved facts report supplying column-agreement join shortcuts.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        /// Admission policy for --contracts (default: contractual). Exploratory never applies shortcuts.
+        #[arg(long, value_enum)]
+        policy: Option<kumosql_cli::ContractPolicy>,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
+    /// Check whether a replacement query or star specification preserves the semantic information
+    /// of a legacy SQL query (optionally masked to consumed columns).
+    SemanticParity {
+        /// Legacy SQL query text, local SQL file path, or - for stdin.
+        #[arg(value_name = "LEGACY_SQL")]
+        legacy_sql: String,
+        /// Replacement SQL query text, local SQL file path, or - for stdin (omit with --star).
+        #[arg(value_name = "REPLACEMENT_SQL")]
+        replacement_sql: Option<String>,
+        /// Comma-separated downstream consumed legacy output columns.
+        #[arg(long, value_delimiter = ',')]
+        columns: Option<Vec<String>>,
+        /// JSON star specification file (fact_name, fact_sql, dimensions).
+        #[arg(long, value_name = "FILE", conflicts_with = "replacement_sql")]
+        star: Option<PathBuf>,
+        /// Local Tableau workbook (.twb/.twbx) or JSON column list used as a column mask.
+        #[arg(long, value_name = "FILE", conflicts_with = "columns")]
+        workbook: Option<PathBuf>,
+        /// Contract manifest or saved facts report to apply to the prover schema.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        /// Local table schema file or - for stdin.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+        /// Assume ties are broken identically in both queries.
+        #[arg(long)]
+        same_tie_breaking: bool,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
+    #[command(flatten)]
+    ParityCore(parity_core_args::ParityCore),
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -329,11 +401,34 @@ fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
     Ok((input(left)?, input(right)?))
 }
 
+fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
+    if value == "-" {
+        return input(value);
+    }
+    if !value.contains('\n') && !value.contains('\0') {
+        let path = std::path::Path::new(&value);
+        if path.is_file() {
+            return std::fs::read_to_string(path).map_err(|_| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| role.to_string());
+                CliError::new(
+                    ErrorKind::NotReadable,
+                    format!("cannot read the {role} {name} as UTF-8"),
+                )
+            });
+        }
+    }
+    Ok(value)
+}
+
 /// Reserve stdin before reading any input, including when Malloy has a subcommand.
 fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
         | Cmd::Transforms { common, .. }
+        | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
@@ -363,11 +458,33 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             pair.output.pretty,
             pair.left == "-" || pair.right == "-",
         ),
+        Cmd::SemanticParity {
+            legacy_sql,
+            replacement_sql,
+            schema,
+            output,
+            ..
+        } => (
+            schema,
+            output.pretty,
+            legacy_sql == "-" || replacement_sql.as_deref() == Some("-"),
+        ),
         Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
         Cmd::Local(local) => match local.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
         },
+        Cmd::ParityCore(inner) => match inner.stdin_schema() {
+            Some(info) => info,
+            None => return Ok(None),
+        },
+        Cmd::ParityAnalysis(cmd) => {
+            let in_use = cmd.stdin_in_use();
+            match cmd.common_mut() {
+                Some(common) => (&mut common.schema, common.pretty, in_use),
+                None => return Ok(None),
+            }
+        }
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format(_)
@@ -376,6 +493,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::QueryContainment { .. }
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
+        | Cmd::CubePlan { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -473,6 +591,24 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             Request::Transforms {
                 project_dir,
                 table,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Untangle {
+            project_dir,
+            compare,
+            usage,
+            generated_tags,
+            generated_paths,
+            common,
+        } => (
+            Request::Untangle {
+                project_dir,
+                compare_dir: compare,
+                usage,
+                generated_tags,
+                generated_paths,
                 schema: common.schema,
             },
             common.pretty,
@@ -639,6 +775,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             )
         }
         Cmd::Local(local) => local.request(),
+        Cmd::ParityAnalysis(cmd) => cmd.request()?,
         Cmd::Facts {
             project_dir,
             common,
@@ -675,6 +812,63 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             };
             (request, output.pretty)
         }
+        Cmd::CubePlan {
+            request,
+            contracts,
+            policy,
+            output,
+        } => {
+            let request = if request.as_os_str() == "-" {
+                Request::CubePlanJson {
+                    json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
+                    contracts,
+                    policy,
+                }
+            } else {
+                Request::CubePlan {
+                    request,
+                    contracts,
+                    policy,
+                }
+            };
+            (request, output.pretty)
+        }
+        Cmd::SemanticParity {
+            legacy_sql,
+            replacement_sql,
+            columns,
+            star,
+            workbook,
+            contracts,
+            schema,
+            same_tie_breaking,
+            output,
+        } => {
+            if legacy_sql == "-" && replacement_sql.as_deref() == Some("-") {
+                return Err(CliError::new(
+                    ErrorKind::BadArguments,
+                    "only one query can use stdin",
+                ));
+            }
+            let legacy_sql = sql_or_file(legacy_sql, "legacy SQL file")?;
+            let replacement_sql = replacement_sql
+                .map(|s| sql_or_file(s, "replacement SQL file"))
+                .transpose()?;
+            (
+                Request::SemanticParity {
+                    legacy_sql,
+                    replacement_sql,
+                    columns,
+                    star,
+                    workbook,
+                    contracts,
+                    schema,
+                    same_tie_breaking,
+                },
+                output.pretty,
+            )
+        }
+        Cmd::ParityCore(inner) => inner.request()?,
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }
@@ -709,11 +903,10 @@ fn main() -> ExitCode {
             let pretty = std::env::args_os().any(|a| a == "--pretty");
             let rendered = e.render().to_string();
             // Clap can quote a whole unexpected argument, including a query.
+            let first_arg = std::env::args_os().nth(1);
+            let cmd_name = first_arg.as_deref().and_then(|a| a.to_str());
             let message = if matches!(
-                std::env::args_os()
-                    .nth(1)
-                    .as_deref()
-                    .and_then(|a| a.to_str()),
+                cmd_name,
                 Some(
                     "fix"
                         | "format"
@@ -722,13 +915,39 @@ fn main() -> ExitCode {
                         | "check"
                         | "lineage"
                         | "query-containment"
+                        | "semantic-parity"
+                        | "sql-complexity"
+                        | "sql-validate"
+                        | "sql-script"
+                        | "translate-duckdb"
+                        | "eval"
+                        | "simplify-fd"
+                        | "ties"
                 )
-            ) {
+            ) || parity_analysis_args::is_sql_command(cmd_name)
+            {
                 "invalid query arguments".to_string()
             } else if std::env::args_os().any(|arg| {
                 matches!(
                     arg.to_string_lossy().split('=').next(),
-                    Some("--text" | "--target-sql" | "--buffer")
+                    Some(
+                        "--text"
+                            | "--target-sql"
+                            | "--buffer"
+                            | "--bindings-json"
+                            | "--tables-json"
+                            | "--fds-json"
+                            | "--facts-json"
+                            | "--thresholds-json"
+                            | "--sql"
+                            | "--sqlx"
+                            | "--left"
+                            | "--right"
+                            | "--where"
+                            | "--normalize"
+                            | "--unique-keys"
+                            | "--not-null"
+                    )
                 )
             }) {
                 // Argument parser diagnostics can quote the supplied SQL or Malloy.

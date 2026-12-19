@@ -1,5 +1,6 @@
 //! Syntax inventory only. No production code is linked or evaluated.
 mod admission;
+mod kernel;
 use quote::ToTokens;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -334,6 +335,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("--writes") => return admission::writes::run(),
         Some("--facts") => return admission::facts::run(),
         Some("--external") => return admission::external::run(),
+        Some("--propagate") => return admission::propagate::run(),
+        Some("--kernel") => return kernel::run(std::env::args().nth(2)),
         Some(_) => return Err("unsupported inventory command".into()),
         None => {}
     }

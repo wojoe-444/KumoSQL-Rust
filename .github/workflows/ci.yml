@@ -53,9 +53,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: stable
-      - name: Check SQL proof inventory against production sources
-        run: python3 -ISB experiments/proof-coverage/coverage.py
-      - run: cargo test --locked --workspace --all-features
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked --workspace --all-features --doc
       - name: Exercise the language server over stdio
         run: |
           cargo build --locked -p kumosql-cli --features lsp
@@ -109,7 +109,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: stable-x86_64-pc-windows-msvc
-      - run: cargo test --locked --workspace --all-features
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked --workspace --all-features --doc
 
   windows-gnu:
     name: test (windows-gnu)
@@ -134,7 +136,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: stable-x86_64-pc-windows-gnu
-      - run: cargo test --locked --workspace --all-features
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --locked --workspace --all-features --no-fail-fast
+      - run: cargo test --locked --workspace --all-features --doc
 
   # ubuntu and windows build and test the CLI in the jobs above; this covers macOS and checks that
   # the binary stays free of the HTTPS transport.

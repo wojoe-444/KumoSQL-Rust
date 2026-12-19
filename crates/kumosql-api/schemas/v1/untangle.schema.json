@@ -1,0 +1,353 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/untangle.schema.json",
+  "title": "kumosql untangle",
+  "description": "Pipeline untangling score across superlinear complexity, duplication, pure reshape wrappers and DAG tangle, with optional upstream usage rollup and before/after snapshot diff.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "total_score",
+    "components",
+    "weights",
+    "models",
+    "findings",
+    "usage_rollup",
+    "unknown",
+    "compare_report",
+    "diff",
+    "unread",
+    "compare_unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/untangle/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "total_score": { "type": "number" },
+    "components": { "$ref": "#/$defs/components" },
+    "weights": { "$ref": "#/$defs/weights" },
+    "models": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/model_score" }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "usage_rollup": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/usage_rollup" }
+      ]
+    },
+    "unknown": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unknown_entry" }
+    },
+    "compare_report": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/report" }
+      ]
+    },
+    "diff": {
+      "oneOf": [
+        { "type": "null" },
+        { "$ref": "#/$defs/diff" }
+      ]
+    },
+    "unread": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unread" }
+    },
+    "compare_unread": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unread" }
+    }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "nullable_string": { "type": ["string", "null"] },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "duplication_breakdown": {
+      "type": "object",
+      "required": [
+        "exact_duplicates",
+        "near_duplicates",
+        "repeated_expressions",
+        "repeated_case_ladders",
+        "shared_join_shapes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "exact_duplicates": { "type": "number" },
+        "near_duplicates": { "type": "number" },
+        "repeated_expressions": { "type": "number" },
+        "repeated_case_ladders": { "type": "number" },
+        "shared_join_shapes": { "type": "number" }
+      }
+    },
+    "dag_tangle_breakdown": {
+      "type": "object",
+      "required": [
+        "report_chains",
+        "diamond_drift",
+        "excess_depth",
+        "orphans"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "report_chains": { "type": "number" },
+        "diamond_drift": { "type": "number" },
+        "excess_depth": { "type": "number" },
+        "orphans": { "type": "number" }
+      }
+    },
+    "components": {
+      "type": "object",
+      "required": [
+        "complexity",
+        "duplication",
+        "duplication_breakdown",
+        "wrappers",
+        "dag_tangle",
+        "dag_tangle_breakdown"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "complexity": { "type": "number" },
+        "duplication": { "type": "number" },
+        "duplication_breakdown": { "$ref": "#/$defs/duplication_breakdown" },
+        "wrappers": { "type": "number" },
+        "dag_tangle": { "type": "number" },
+        "dag_tangle_breakdown": { "$ref": "#/$defs/dag_tangle_breakdown" }
+      }
+    },
+    "weights": {
+      "type": "object",
+      "required": [
+        "alpha",
+        "fixed_model_cost",
+        "complexity_weight",
+        "hand_maintained_multiplier",
+        "generated_multiplier",
+        "duplication_weight",
+        "wrapper_weight",
+        "chain_weight",
+        "diamond_drift_weight",
+        "depth_weight",
+        "depth_threshold",
+        "orphan_weight"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "alpha": { "type": "number" },
+        "fixed_model_cost": { "type": "number" },
+        "complexity_weight": { "type": "number" },
+        "hand_maintained_multiplier": { "type": "number" },
+        "generated_multiplier": { "type": "number" },
+        "duplication_weight": { "type": "number" },
+        "wrapper_weight": { "type": "number" },
+        "chain_weight": { "type": "number" },
+        "diamond_drift_weight": { "type": "number" },
+        "depth_weight": { "type": "number" },
+        "depth_threshold": { "type": "integer", "minimum": 0 },
+        "orphan_weight": { "type": "number" }
+      }
+    },
+    "model_score": {
+      "type": "object",
+      "required": [
+        "model",
+        "kind",
+        "path",
+        "generated",
+        "endpoint",
+        "raw_complexity",
+        "complexity_estimated",
+        "complexity_score",
+        "is_wrapper",
+        "wrapper_penalty",
+        "dag_depth",
+        "orphan"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "kind": { "type": "string" },
+        "path": { "$ref": "#/$defs/nullable_string" },
+        "generated": { "type": "boolean" },
+        "endpoint": { "type": "boolean" },
+        "raw_complexity": { "type": "number" },
+        "complexity_estimated": { "type": "boolean" },
+        "complexity_score": { "type": "number" },
+        "is_wrapper": { "type": "boolean" },
+        "wrapper_penalty": { "type": "number" },
+        "dag_depth": { "type": "integer", "minimum": 0 },
+        "orphan": { "type": "boolean" }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["kind", "penalty", "models", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "exact_duplicate",
+            "near_duplicate",
+            "repeated_expression",
+            "repeated_case_ladder",
+            "shared_join_shape",
+            "wrapper_model",
+            "report_chain",
+            "diamond_drift",
+            "excess_depth",
+            "orphan_model"
+          ]
+        },
+        "penalty": { "type": "number" },
+        "models": { "$ref": "#/$defs/strings" },
+        "detail": { "type": "string" }
+      }
+    },
+    "unknown_entry": {
+      "type": "object",
+      "required": ["model", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "code": { "type": "string" },
+        "reason": { "type": "string" }
+      }
+    },
+    "usage_metrics": {
+      "type": "object",
+      "required": ["query_count", "report_views", "dashboard_views", "extra"],
+      "additionalProperties": false,
+      "properties": {
+        "query_count": { "type": "integer", "minimum": 0 },
+        "report_views": { "type": "integer", "minimum": 0 },
+        "dashboard_views": { "type": "integer", "minimum": 0 },
+        "extra": {
+          "type": "object",
+          "additionalProperties": { "type": "number" }
+        }
+      }
+    },
+    "model_usage": {
+      "type": "object",
+      "required": ["model", "direct", "rolled_up", "downstream_consumers"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "direct": { "$ref": "#/$defs/usage_metrics" },
+        "rolled_up": { "$ref": "#/$defs/usage_metrics" },
+        "downstream_consumers": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "usage_rollup": {
+      "type": "object",
+      "required": ["models", "unmatched_tables", "matched_rows", "total_rows"],
+      "additionalProperties": false,
+      "properties": {
+        "models": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/model_usage" }
+        },
+        "unmatched_tables": { "$ref": "#/$defs/strings" },
+        "matched_rows": { "type": "integer", "minimum": 0 },
+        "total_rows": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "total_score",
+        "components",
+        "weights",
+        "models",
+        "findings",
+        "usage_rollup",
+        "unknown"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "total_score": { "type": "number" },
+        "components": { "$ref": "#/$defs/components" },
+        "weights": { "$ref": "#/$defs/weights" },
+        "models": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/model_score" }
+        },
+        "findings": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/finding" }
+        },
+        "usage_rollup": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/usage_rollup" }
+          ]
+        },
+        "unknown": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/unknown_entry" }
+        }
+      }
+    },
+    "model_delta": {
+      "type": "object",
+      "required": ["model", "before_score", "after_score", "delta"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "before_score": { "type": "number" },
+        "after_score": { "type": "number" },
+        "delta": { "type": "number" }
+      }
+    },
+    "diff": {
+      "type": "object",
+      "required": [
+        "before_total",
+        "after_total",
+        "total_delta",
+        "improved",
+        "component_deltas",
+        "improved_models",
+        "regressed_models",
+        "added_models",
+        "removed_models"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "before_total": { "type": "number" },
+        "after_total": { "type": "number" },
+        "total_delta": { "type": "number" },
+        "improved": { "type": "boolean" },
+        "component_deltas": { "$ref": "#/$defs/components" },
+        "improved_models": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/model_delta" }
+        },
+        "regressed_models": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/model_delta" }
+        },
+        "added_models": { "$ref": "#/$defs/strings" },
+        "removed_models": { "$ref": "#/$defs/strings" }
+      }
+    }
+  }
+}

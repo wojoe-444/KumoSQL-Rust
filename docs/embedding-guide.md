@@ -8,7 +8,7 @@ Arrow bindings build from a checkout.
 
 ## Rust application
 
-Add `kumosql = "=0.4.0"` under `[dependencies]`. To try unreleased changes,
+Add `kumosql = "=0.4.1"` under `[dependencies]`. To try unreleased changes,
 use `kumosql = { path = "/path/to/KumoSQL-Rust/crates/kumosql" }`. The independent
 [example](../examples/kumo-query/src/main.rs) uses both SQL and SQLX.
 
@@ -81,7 +81,7 @@ explicit opt-ins with their own safeguards.
 | Rust | Stable Cargo on Linux, workspace Rust floor 1.90 | `cargo fetch --locked`, then `python3 scripts/test-packaged-rust.py` with Python 3.12+. The script unpacks local .crate files and runs the external application offline. |
 | [Python](../bindings/python/README.md) | abi3, CPython 3.9 and 3.13 on Linux x64/arm64, Windows x64 and macOS arm64. macOS x64 is cross-built. | `maturin build --locked -m bindings/python/Cargo.toml --out dist`, then install the wheel and pytest in a clean environment and run `python -m pytest bindings/python/tests/test_protocol.py`. |
 | [npm](../bindings/web/README.md) | Node 22, TypeScript and headless Chrome | From `bindings/web`, build and run `npm test` with the documented test tools and CHROME_PATH. The test installs the tarball offline. |
-| [C](../bindings/c/README.md) | C11, Linux x64 shared object and ctypes | Follow the header and shared library build instructions, or run the [archive consumer steps](../.github/workflows/c-abi.yml). Use the ABI's release function for every owned result. |
+| [C](../bindings/c/README.md) | C11, Linux x64 shared object and ctypes | Follow the header and shared library build instructions, or run the [archive consumer steps](../.github/workflows/bindings.yml). Use the ABI's release function for every owned result. |
 
 The [v1 protocol](inline-protocol.md) accepts up to 1 MiB of UTF-8 JSON.
 Request capabilities before selecting operations. WebAssembly supports

@@ -1,8 +1,10 @@
 # KumoSQL-Rust documentation
 
+In brief: KumoSQL is a library for Rust programs. It helps you find where data comes from, see what might change if you edit a query, and check whether two versions agree. See also [privacy and data handling](../README.md#privacy-and-data-handling).
+
 Start with the [application embedding guide](embedding-guide.md) for Rust, Python, JavaScript, C, editors and Arrow.
 
-[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.4.0) describes the available Rust functions, types, and options.
+[Getting started](getting-started.md) walks through adding the crate, proving a SQL change, generating a key check, evaluating a query, and loading a local project. The [API reference](https://docs.rs/kumosql/0.4.1) describes the available Rust functions, types, and options.
 
 | Guide | What you can do |
 | --- | --- |
@@ -17,6 +19,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Assertions as facts](assertion-facts.md) | Turn Dataform assertions into facts without strengthening what they check |
 | [Violation SQL and Dataform assertions](violation-sql.md) | Turn a fact into a zero-row check, a standalone script or a Dataform assertion |
 | [Relational checks](relational-checks.md) | Require each row to match a bounded number of rows in another table, or two tables to share no key |
+| [Cube planning](cube-plan.md) | Plan shared intermediate cubes for aggregate outputs over fact and dimension tables, with cube-on-cube roll-up proofs and a cost comparison |
 | [Typed business checks](business-checks.md) | Generate zero-row checks for non-overlapping effective periods and invoice-to-line reconciliation, and run all four business checks from the CLI or Python in one request |
 | [Functional dependencies](functional-dependencies.md) | Declare `a -> b`, with scope and `NULL` semantics, and let the prover simplify `GROUP BY`/`DISTINCT`, prove grouping rewrites and judge tie determinism, with the exact premises listed |
 | [Standalone contracts and the prover](contracts.md) | Load a manifest of contracts, admit them under a policy and hand the prover only what is admitted |

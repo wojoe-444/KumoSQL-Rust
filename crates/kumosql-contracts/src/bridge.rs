@@ -212,6 +212,8 @@ pub enum CarryReason {
     RowPredicate,
     /// The schema knows nothing of a custom kind.
     Custom,
+    /// Cross-table column agreement, handled by join-shortcut rewriting rather than schema facts.
+    ColumnAgreement,
     /// Another reason, in [`CarriedFact::detail`].
     Other,
 }
@@ -383,7 +385,10 @@ pub struct ProverBridge {
     claims: Vec<ClaimNote>,
     effects: Vec<ClaimEffect>,
     /// Every table every fact of the graph names, as spelled, for [`apply`](Self::apply).
-    mentions: Vec<Mention>,
+    pub(crate) mentions: Vec<Mention>,
+    /// Admitted `Matching::NullSafe` inclusions (including unscoped ones converted to
+    /// `ProverFact::ForeignKey`, which otherwise drops the null-safe flag).
+    pub(crate) null_safe_inclusions: Vec<(FactId, kumosql_facts::InclusionFact, Vec<String>)>,
 }
 
 impl ProverBridge {
@@ -461,6 +466,7 @@ impl ProverBridge {
         let mut carried = Vec::new();
         let mut excluded = Vec::new();
         let mut mentions = Vec::new();
+        let mut null_safe_inclusions = Vec::new();
         for decision in report.decisions() {
             let Some(fact) = graph.fact(&decision.fact) else {
                 continue;
@@ -482,6 +488,11 @@ impl ProverBridge {
                 .filter(|e| !e.disabled)
                 .map(|e| e.label.clone())
                 .collect();
+            if let Fact::Inclusion(inc) = fact {
+                if inc.matching == Matching::NullSafe {
+                    null_safe_inclusions.push((decision.fact.clone(), inc.clone(), labels.clone()));
+                }
+            }
             match classify(fact, &decision.description) {
                 Ok(target) => converted.push(ConvertedFact {
                     fact: decision.fact.clone(),
@@ -513,6 +524,7 @@ impl ProverBridge {
             claims: Vec::new(),
             effects: Vec::new(),
             mentions,
+            null_safe_inclusions,
         }
     }
 
@@ -743,7 +755,7 @@ impl ProverBridge {
 
     /// The assumption lines for a used fact admitted as enforced or verified: which authorized
     /// claims it rests on. Specific only when a claim is necessary.
-    fn claim_lines(&self, fact: &FactId, support: Support, out: &mut Vec<String>) {
+    pub(crate) fn claim_lines(&self, fact: &FactId, support: Support, out: &mut Vec<String>) {
         let basis = match support {
             Support::Enforced => "enforced",
             Support::Verified => "verified",
@@ -786,7 +798,7 @@ impl ProverBridge {
         }
     }
 
-    fn assumption_line(
+    pub(crate) fn assumption_line(
         &self,
         fact: &FactId,
         description: &str,
@@ -1083,6 +1095,10 @@ fn classify(fact: &Fact, description: &str) -> Result<ProverFact, (CarryReason, 
                 unknown_permitted,
             })
         }
+        Fact::ColumnAgreement(_) => Err((
+            CarryReason::ColumnAgreement,
+            "the prover schema cannot express cross-table column agreement (used by join-shortcut rewriting)".to_owned(),
+        )),
         Fact::Custom(c) => Err((
             CarryReason::Custom,
             format!("the schema does not know the custom kind `{}`", c.kind),
@@ -1163,10 +1179,10 @@ fn value_sql(v: &Value) -> Result<String, String> {
 /// One relation a fact of the graph mentions, as the caller spelled it, with the columns the
 /// fact names on it (as spelled).
 #[derive(Clone, Debug)]
-struct Mention {
-    fact: FactId,
-    relation: String,
-    columns: Vec<String>,
+pub(crate) struct Mention {
+    pub(crate) fact: FactId,
+    pub(crate) relation: String,
+    pub(crate) columns: Vec<String>,
 }
 
 fn mentions_of(id: &FactId, fact: &Fact) -> Vec<Mention> {
@@ -1206,6 +1222,22 @@ fn mentions_of(id: &FactId, fact: &Fact) -> Vec<Mention> {
         Fact::Inclusion(i) => vec![
             mention(&i.child, &i.child_columns.iter().collect::<Vec<_>>()),
             mention(&i.parent, &i.parent_columns.iter().collect::<Vec<_>>()),
+        ],
+        Fact::ColumnAgreement(ca) => vec![
+            mention(
+                &ca.source,
+                &ca.source_keys
+                    .iter()
+                    .chain(&ca.source_columns)
+                    .collect::<Vec<_>>(),
+            ),
+            mention(
+                &ca.reference,
+                &ca.reference_keys
+                    .iter()
+                    .chain(&ca.reference_columns)
+                    .collect::<Vec<_>>(),
+            ),
         ],
         Fact::FunctionalDependency(d) => vec![mention(
             &d.scope,
@@ -1269,13 +1301,13 @@ fn qualifies(longer: &str, shorter: &str) -> bool {
 /// another fact of the bridge) that qualifies it further. It is **never** a less qualified key:
 /// `p1.ds.t` and `p2.ds.t` are not both `ds.t`. A key that matches only when letter case is
 /// ignored is never taken: dataset and table names are case sensitive.
-struct Resolver {
+pub(crate) struct Resolver {
     existing: BTreeSet<String>,
     named: BTreeSet<String>,
 }
 
 impl Resolver {
-    fn new(schema: &ProverSchema, mentions: &[Mention]) -> Self {
+    pub(crate) fn new(schema: &ProverSchema, mentions: &[Mention]) -> Self {
         Self {
             existing: schema.tables.keys().cloned().collect(),
             named: mentions
@@ -1314,7 +1346,7 @@ impl Resolver {
     }
 
     /// The key a fact on `name` is written under, or why it is not written.
-    fn resolve(&self, name: &str) -> Result<String, String> {
+    pub(crate) fn resolve(&self, name: &str) -> Result<String, String> {
         let wanted = normalize_table_key(name);
         if self.existing.contains(&wanted) {
             return Ok(wanted);
@@ -1350,13 +1382,13 @@ impl Resolver {
 /// names byte for byte, so a failed check under one spelling never reaches a fact under another:
 /// writing either would let the failure be bypassed by respelling.
 #[derive(Default)]
-struct Spellings {
+pub(crate) struct Spellings {
     tables: BTreeMap<String, BTreeSet<String>>,
     columns: BTreeMap<(String, String), BTreeSet<String>>,
 }
 
 impl Spellings {
-    fn new(resolver: &Resolver, mentions: &[Mention]) -> Self {
+    pub(crate) fn new(resolver: &Resolver, mentions: &[Mention]) -> Self {
         let mut s = Self::default();
         for m in mentions {
             for key in resolver.candidates(&m.relation) {
@@ -1376,7 +1408,7 @@ impl Spellings {
     }
 
     /// Why a fact on `key` naming `columns` may not be written, if it may not.
-    fn conflict(&self, key: &str, columns: &[String]) -> Option<String> {
+    pub(crate) fn conflict(&self, key: &str, columns: &[String]) -> Option<String> {
         let list = |set: &BTreeSet<String>| {
             set.iter()
                 .map(|n| format!("`{n}`"))

@@ -545,15 +545,18 @@ pub fn scan_statement(statement: &Statement) -> (Nondeterminism, Vec<Query>) {
     (shallow.found, shallow.queries)
 }
 
-/// What [`scan_statement`] finds, with two reads the query gate does not judge for a statement:
+/// What [`scan_statement`] finds, with three reads the query gate does not judge for a statement:
 /// the queries whose rows an `ARRAY(...)` outside queries collects in an order the statement
-/// keeps, and the table functions called at any depth (the query paths refuse them; the
-/// volatility catalog does not classify what they return).
+/// keeps, the table functions called at any depth (the query paths refuse them; the volatility
+/// catalog does not classify what they return), and the relations the statement reads (in its
+/// queries, or outside them as a `MERGE` source or `UPDATE ... FROM`), whose views run their
+/// bodies.
 pub(crate) struct Shallow {
     pub found: Nondeterminism,
     pub queries: Vec<Query>,
     pub arrays: Vec<Query>,
     pub table_functions: Vec<String>,
+    pub relations: Vec<TableName>,
 }
 
 pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
@@ -563,6 +566,7 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
         queries: Vec<Query>,
         arrays: Vec<Query>,
         table_functions: Vec<String>,
+        relations: Vec<TableName>,
     }
     impl Visitor for Outside<'_> {
         fn visit_query(&mut self, query: &Query) {
@@ -587,6 +591,9 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
                 self.table_functions.push(function.name.dotted());
             }
             if self.depth == 0 {
+                if let TableFactor::Table { name, .. } = factor {
+                    self.relations.push(name.table_name());
+                }
                 self.scanner.visit_table_factor(factor);
             }
         }
@@ -599,6 +606,7 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
                 queries: Vec::new(),
                 arrays: Vec::new(),
                 table_functions: Vec::new(),
+                relations: Vec::new(),
             }
         }
         // assigned, not read
@@ -641,14 +649,20 @@ pub(crate) fn scan_shallow(statement: &Statement) -> Shallow {
         queries: Vec::new(),
         arrays: Vec::new(),
         table_functions: Vec::new(),
+        relations: Vec::new(),
     };
     walk_statement(&shallow, &mut v);
-    let (queries, arrays, table_functions) = (v.queries, v.arrays, v.table_functions);
+    let (queries, arrays, table_functions, mut relations) =
+        (v.queries, v.arrays, v.table_functions, v.relations);
+    for q in &queries {
+        relations.extend(q.referenced_tables());
+    }
     Shallow {
         found,
         queries,
         arrays,
         table_functions,
+        relations,
     }
 }
 

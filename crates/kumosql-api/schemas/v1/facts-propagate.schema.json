@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/facts-propagate.schema.json",
+  "title": "kumosql facts-propagate",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "policy",
+    "assumed_facts",
+    "excluded_contracts",
+    "plan_fingerprint",
+    "steps",
+    "skipped",
+    "notes",
+    "unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/facts-propagate/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "policy": {"enum": ["strict", "analysis", "contractual", "exploratory"]},
+    "assumed_facts": {"type": "array", "items": {"type": "string"}},
+    "excluded_contracts": {"type": "array", "items": {"type": "string"}},
+    "plan_fingerprint": {"type": ["string", "null"]},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["output", "step", "rule", "derived", "dropped", "refused"],
+        "additionalProperties": false,
+        "properties": {
+          "output": {"type": "string"},
+          "step": {"type": "string"},
+          "rule": {"type": "string"},
+          "derived": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["fact", "rule", "premises"],
+              "additionalProperties": false,
+              "properties": {
+                "fact": {"type": "string"},
+                "rule": {"type": "string"},
+                "premises": {"type": "array", "items": {"type": "string"}}
+              }
+            }
+          },
+          "dropped": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["fact", "output", "step", "reason", "detail"],
+              "additionalProperties": false,
+              "properties": {
+                "fact": {"type": "string"},
+                "output": {"type": "string"},
+                "step": {"type": "string"},
+                "reason": {"type": "string"},
+                "detail": {"type": "string"}
+              }
+            }
+          },
+          "refused": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["description", "rule", "error"],
+              "additionalProperties": false,
+              "properties": {
+                "description": {"type": "string"},
+                "rule": {"type": "string"},
+                "error": {"type": "string"}
+              }
+            }
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["output", "step", "reason", "detail"],
+        "additionalProperties": false,
+        "properties": {
+          "output": {"type": "string"},
+          "step": {"type": "string"},
+          "reason": {"enum": ["cycle", "multiple_producers"]},
+          "detail": {"type": "string"}
+        }
+      }
+    },
+    "notes": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "items": {"type": "string"}}
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  }
+}

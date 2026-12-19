@@ -511,7 +511,14 @@ impl Reader<'_> {
                 )]
             }
             ([], _) => self.single_table(sel),
-            ([join], relation) => self.anti_join(sel, relation, join),
+            ([join], relation) => match join.kind {
+                JoinKind::Left => self.anti_join(sel, relation, join),
+                JoinKind::Inner => self.column_agreement(sel, relation, join),
+                _ => vec![no(
+                    UnminedCode::UnsupportedSource,
+                    "only a LEFT JOIN anti-join or INNER JOIN column agreement is read",
+                )],
+            },
             _ => vec![no(
                 UnminedCode::UnsupportedSource,
                 "more than one join is not read",
@@ -532,10 +539,121 @@ impl Reader<'_> {
     /// `HAVING`, `COUNT(col)` (which skips `NULL`s) and a select list of anything but the grouped
     /// columns and row counts.
     fn counting_wrapper(&self, sel: &Select) -> Vec<Outcome> {
+        if let [from] = sel.from.as_slice() {
+            if let [join] = from.joins.as_slice() {
+                if join.kind == JoinKind::Inner {
+                    return match self.check_join_counting_wrapper(sel, &from.relation, join) {
+                        Ok(()) => self.column_agreement(sel, &from.relation, join),
+                        Err(d) => vec![Err(d)],
+                    };
+                }
+            }
+        }
         match self.check_counting_wrapper(sel) {
             Ok(()) => self.single_table(sel),
             Err(d) => vec![Err(d)],
         }
+    }
+
+    fn check_join_counting_wrapper(
+        &self,
+        sel: &Select,
+        relation: &TableFactor,
+        join: &Join,
+    ) -> Result<(), Decline> {
+        let src = self.source(relation)?;
+        let ref_ = self.source(&join.relation)?;
+        if src.qualifier == ref_.qualifier {
+            return no(
+                UnminedCode::UnsupportedSource,
+                "both sides of the join have the same name, so columns cannot be told apart",
+            );
+        }
+        let keys = match &sel.group_by {
+            Some(GroupBy::Items(items)) => {
+                let mut out = Vec::new();
+                for item in items {
+                    let GroupByItem::Expr(e) = item else {
+                        return no(
+                            UnminedCode::UnsupportedGrouping,
+                            "ROLLUP, CUBE and GROUPING SETS group more than one way",
+                        );
+                    };
+                    let Some((q, c)) = qualified_column(e) else {
+                        return no(
+                            UnminedCode::UnsupportedGrouping,
+                            "GROUP BY in a joined counting wrapper must use qualified plain columns",
+                        );
+                    };
+                    if q != src.qualifier && q != ref_.qualifier {
+                        return no(
+                            UnminedCode::UnsupportedGrouping,
+                            "GROUP BY references an unknown table qualifier",
+                        );
+                    }
+                    out.push((q, c));
+                }
+                if out.is_empty() {
+                    return no(UnminedCode::UnsupportedGrouping, "GROUP BY lists no column");
+                }
+                Some(out)
+            }
+            Some(GroupBy::All) => {
+                return no(
+                    UnminedCode::UnsupportedGrouping,
+                    "there is no explicit GROUP BY list (GROUP BY ALL)",
+                );
+            }
+            None => None,
+        };
+        match (&keys, &sel.having) {
+            (_, Some(having)) if !is_existence_test(having) => {
+                return no(
+                    UnminedCode::UnsupportedHaving,
+                    "HAVING is not \"the group has a row\"; a threshold or another test drops groups",
+                )
+            }
+            (None, None) => {
+                return no(
+                    UnminedCode::UnsupportedGrouping,
+                    "an aggregate with no GROUP BY returns a row even when no row is listed, and nothing protects it with HAVING COUNT(*) > 0",
+                )
+            }
+            _ => {}
+        }
+        for item in &sel.projection {
+            let SelectItem::Expr { expr, alias } = item else {
+                return no(
+                    UnminedCode::UnsupportedProjection,
+                    "`*` in a grouped select lists columns the query does not name",
+                );
+            };
+            if is_row_count(expr) {
+                continue;
+            }
+            match (&keys, qualified_column(expr)) {
+                (Some(keys), Some((q, c))) if keys.contains(&(q.clone(), c.clone())) => {
+                    if let Some(a) = alias {
+                        let a_low = a.value.to_lowercase();
+                        if a_low != c.as_str()
+                            && keys.iter().any(|(_, kc)| kc.as_str() == a_low)
+                        {
+                            return no(
+                                UnminedCode::UnsupportedGrouping,
+                                "a select alias has the name of a grouped column",
+                            );
+                        }
+                    }
+                }
+                _ => {
+                    return no(
+                        UnminedCode::UnsupportedProjection,
+                        "the select list of a grouped query holds something but a grouped column or a row count",
+                    )
+                }
+            }
+        }
+        Ok(())
     }
 
     fn check_counting_wrapper(&self, sel: &Select) -> Result<(), Decline> {
@@ -1076,6 +1194,174 @@ impl Reader<'_> {
         result.unwrap_or_else(|d| vec![Err(d)])
     }
 
+    /// `src [INNER] JOIN ref ON s.k = r.k [AND ...] WHERE (s.c IS DISTINCT FROM r.c [OR ...])`
+    /// (also accepting `IS NOT DISTINCT FROM` keys, `USING`, `!=`/`<>` when guarded in both
+    /// NULL directions or by `IS NOT NULL` scope conjuncts on both sides, and extra single-table
+    /// scope conjuncts in `ON` or `WHERE`).
+    fn column_agreement(&self, sel: &Select, relation: &TableFactor, join: &Join) -> Vec<Outcome> {
+        let result = (|| -> Result<Vec<Outcome>, Decline> {
+            if join.kind != JoinKind::Inner || join.natural {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "only a LEFT JOIN anti-join or non-natural INNER JOIN column agreement is read",
+                );
+            }
+            let src = self.source(relation)?;
+            let ref_ = self.source(&join.relation)?;
+            if src.qualifier == ref_.qualifier {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "both sides of the join have the same name, so columns cannot be told apart",
+                );
+            }
+            let Some(w) = &sel.where_clause else {
+                return no(
+                    UnminedCode::NoWhere,
+                    "the query has no WHERE, so it lists agreeing rows too",
+                );
+            };
+            let mut key_pairs: Vec<(Column, Column)> = Vec::new();
+            let mut key_matchings: Vec<Matching> = Vec::new();
+            let mut src_filters: Vec<Predicate> = Vec::new();
+            let mut ref_filters: Vec<Predicate> = Vec::new();
+            match &join.constraint {
+                JoinConstraint::On(on) => {
+                    for conjunct in split_and(on) {
+                        if let Some((sk, rk, m)) =
+                            correlation(conjunct, &src.qualifier, &ref_.qualifier)
+                        {
+                            key_pairs.push((sk, rk));
+                            key_matchings.push(m);
+                        } else if let Ok(p) =
+                            translate(conjunct, &Columns::qualified(&src.qualifier))
+                        {
+                            src_filters.push(p);
+                        } else if let Ok(p) =
+                            translate(conjunct, &Columns::qualified(&ref_.qualifier))
+                        {
+                            ref_filters.push(p);
+                        } else {
+                            return no(
+                                UnminedCode::NonKeyJoinCondition,
+                                "the ON clause holds a condition that is neither a plain column match nor a single-table scope filter",
+                            );
+                        }
+                    }
+                }
+                JoinConstraint::Using(columns) => {
+                    for c in columns {
+                        let c = Column::new(c.value.to_lowercase());
+                        key_pairs.push((c.clone(), c));
+                        key_matchings.push(Matching::Sql);
+                    }
+                }
+                JoinConstraint::None => {
+                    return no(
+                        UnminedCode::NonKeyJoinCondition,
+                        "the join has no condition",
+                    )
+                }
+            }
+            if key_pairs.is_empty() {
+                return no(
+                    UnminedCode::NonKeyJoinCondition,
+                    "the join matches on no plain column equality",
+                );
+            }
+            let key_matching = key_matchings[0];
+            if key_matchings.iter().any(|m| *m != key_matching) {
+                return no(
+                    UnminedCode::NonKeyJoinCondition,
+                    "the join matches some key columns with = and others with IS NOT DISTINCT FROM, which one column agreement cannot state",
+                );
+            }
+
+            let mut agreement_conjunct: Option<AgreementClause> = None;
+            for conjunct in split_and(w) {
+                if is_not_in_subquery(conjunct) {
+                    return no(
+                        UnminedCode::NotInNullSemantics,
+                        "NOT IN (subquery) returns nothing when the subquery holds a NULL",
+                    );
+                }
+                match parse_agreement_clause(conjunct, &src.qualifier, &ref_.qualifier) {
+                    Some(Ok(clause)) => {
+                        if agreement_conjunct.is_some() {
+                            return no(
+                                UnminedCode::UnsupportedPredicate,
+                                "multiple separate disagreement conjuncts require all columns to disagree simultaneously rather than any column",
+                            );
+                        }
+                        agreement_conjunct = Some(clause);
+                    }
+                    Some(Err(decline)) => return Err(decline),
+                    None => {
+                        if let Ok(p) = translate(conjunct, &Columns::qualified(&src.qualifier)) {
+                            src_filters.push(p);
+                        } else if let Ok(p) =
+                            translate(conjunct, &Columns::qualified(&ref_.qualifier))
+                        {
+                            ref_filters.push(p);
+                        } else {
+                            return no(
+                                UnminedCode::UnsupportedSource,
+                                "only a LEFT JOIN anti-join or INNER JOIN column agreement is read",
+                            );
+                        }
+                    }
+                }
+            }
+            let Some(clause) = agreement_conjunct else {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "only a LEFT JOIN anti-join or INNER JOIN column agreement is read",
+                );
+            };
+            let src_filter = if src_filters.is_empty() {
+                Predicate::True
+            } else {
+                Predicate::all(src_filters).normalized()
+            };
+            let ref_filter = if ref_filters.is_empty() {
+                Predicate::True
+            } else {
+                Predicate::all(ref_filters).normalized()
+            };
+            let src_filter_terms = top_level_conjuncts(&src_filter);
+            let ref_filter_terms = top_level_conjuncts(&ref_filter);
+
+            // Any `!=` / `<>` pair not guarded in the OR clause must have `IS NOT NULL` on both
+            // sides in the scope filters; otherwise NULL mismatches would be silently skipped.
+            let mut col_pairs = clause.null_safe_pairs;
+            for (sc, rc) in clause.unguarded_neq_pairs {
+                let s_nn = Predicate::is_not_null(kumosql_facts::col(sc.clone())).normalized();
+                let r_nn = Predicate::is_not_null(kumosql_facts::col(rc.clone())).normalized();
+                if src_filter_terms.contains(&s_nn) && ref_filter_terms.contains(&r_nn) {
+                    col_pairs.push((sc, rc));
+                } else {
+                    return no(
+                        UnminedCode::UnsupportedPredicate,
+                        "`!=` or `<>` skips comparisons where either side is NULL, so it does not establish null-safe column agreement; use `IS DISTINCT FROM` or guard both NULL directions",
+                    );
+                }
+            }
+            let (source_keys, reference_keys): (Vec<Column>, Vec<Column>) =
+                key_pairs.into_iter().unzip();
+            let (source_columns, reference_columns): (Vec<Column>, Vec<Column>) =
+                col_pairs.into_iter().unzip();
+            Ok(vec![recognized(
+                Fact::column_agreement(src.relation.as_str(), source_keys, source_columns)
+                    .with_reference(ref_.relation.as_str(), reference_keys, reference_columns)
+                    .source_filter(src_filter)
+                    .reference_filter(ref_filter)
+                    .key_matching(key_matching)
+                    .build(),
+                Shape::ColumnAgreement,
+            )])
+        })();
+        result.unwrap_or_else(|d| vec![Err(d)])
+    }
+
     /// `FROM child WHERE NOT EXISTS (SELECT .. FROM parent WHERE parent.k = child.k [AND ..])`.
     fn not_exists(&self, child: &Source, others: &[&Expr], subquery: &Query) -> Vec<Outcome> {
         let result = (|| -> Result<Vec<Outcome>, Decline> {
@@ -1405,4 +1691,200 @@ fn parent_is_null(e: &Expr, parent: &str) -> Option<Column> {
         }
         _ => None,
     }
+}
+
+struct AgreementClause {
+    null_safe_pairs: Vec<(Column, Column)>,
+    unguarded_neq_pairs: Vec<(Column, Column)>,
+}
+
+fn orient_pair(left: &Expr, right: &Expr, src: &str, ref_: &str) -> Option<(Column, Column)> {
+    let (lq, lc) = qualified_column(left)?;
+    let (rq, rc) = qualified_column(right)?;
+    if lq == src && rq == ref_ {
+        Some((lc, rc))
+    } else if lq == ref_ && rq == src {
+        Some((rc, lc))
+    } else {
+        None
+    }
+}
+
+/// Parses `(s.c IS NULL AND r.d IS NOT NULL)` or `(s.c IS NOT NULL AND r.d IS NULL)`
+/// returning `Some(((s_col, r_col), src_is_null))`.
+fn null_mismatch_pair(e: &Expr, src: &str, ref_: &str) -> Option<((Column, Column), bool)> {
+    let parts = split_and(e);
+    let [a, b] = parts.as_slice() else {
+        return None;
+    };
+    let read_nullness = |x: &Expr| -> Option<(String, Column, bool)> {
+        match x.unnested() {
+            Expr::IsNull { expr, negated } => {
+                let (q, c) = qualified_column(expr)?;
+                Some((q, c, !negated))
+            }
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => match expr.unnested() {
+                Expr::IsNull {
+                    expr,
+                    negated: false,
+                } => {
+                    let (q, c) = qualified_column(expr)?;
+                    Some((q, c, false))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let (aq, ac, a_null) = read_nullness(a)?;
+    let (bq, bc, b_null) = read_nullness(b)?;
+    if a_null == b_null {
+        return None;
+    }
+    if aq == src && bq == ref_ {
+        Some(((ac, bc), a_null))
+    } else if aq == ref_ && bq == src {
+        Some(((bc, ac), b_null))
+    } else {
+        None
+    }
+}
+
+/// Recognizes an OR-chain (or single comparison) of cross-table column disagreements:
+/// - `s.c IS DISTINCT FROM r.c` or `NOT (s.c IS NOT DISTINCT FROM r.c)` -> null-safe pair
+/// - `s.c != r.c` / `s.c <> r.c`: promoted to null-safe if BOTH `(s.c IS NULL AND r.c IS NOT NULL)`
+///   and `(s.c IS NOT NULL AND r.c IS NULL)` appear in the same OR-chain; otherwise recorded in
+///   `unguarded_neq_pairs` so the caller can require `IS NOT NULL` scope conjuncts on both sides
+///   or decline cleanly.
+///
+/// Returns `None` if `e` contains no cross-table disagreement disjuncts at all (so it may be a
+/// single-table scope filter or an unrelated clause).
+fn parse_agreement_clause(
+    e: &Expr,
+    src: &str,
+    ref_: &str,
+) -> Option<Result<AgreementClause, Decline>> {
+    let mut null_safe_pairs = Vec::new();
+    let mut neq_pairs = Vec::new();
+    let mut src_null_guards = std::collections::BTreeSet::new();
+    let mut ref_null_guards = std::collections::BTreeSet::new();
+    let mut saw_any = false;
+    let mut saw_other = false;
+
+    for d in disjuncts(e) {
+        match d.unnested() {
+            Expr::IsDistinctFrom {
+                left,
+                right,
+                negated: false,
+            } => {
+                if let Some(pair) = orient_pair(left, right, src, ref_) {
+                    null_safe_pairs.push(pair);
+                    saw_any = true;
+                } else {
+                    saw_other = true;
+                }
+            }
+            Expr::UnaryOp {
+                op: UnaryOperator::Not,
+                expr,
+            } => {
+                if let Expr::IsDistinctFrom {
+                    left,
+                    right,
+                    negated: true,
+                } = expr.unnested()
+                {
+                    if let Some(pair) = orient_pair(left, right, src, ref_) {
+                        null_safe_pairs.push(pair);
+                        saw_any = true;
+                    } else {
+                        saw_other = true;
+                    }
+                } else {
+                    saw_other = true;
+                }
+            }
+            Expr::BinaryOp {
+                left,
+                op: BinaryOperator::NotEq,
+                right,
+            } => {
+                if let Some(pair) = orient_pair(left, right, src, ref_) {
+                    neq_pairs.push(pair);
+                    saw_any = true;
+                } else {
+                    saw_other = true;
+                }
+            }
+            _ => {
+                if let Some((pair, src_is_null)) = null_mismatch_pair(d, src, ref_) {
+                    if src_is_null {
+                        src_null_guards.insert(pair);
+                    } else {
+                        ref_null_guards.insert(pair);
+                    }
+                    saw_any = true;
+                } else {
+                    saw_other = true;
+                }
+            }
+        }
+    }
+    if !saw_any {
+        return None;
+    }
+    if saw_other {
+        return Some(no(
+            UnminedCode::UnsupportedPredicate,
+            "the disagreement condition mixes column comparisons with an unsupported disjunct",
+        ));
+    }
+    let mut unguarded_neq_pairs = Vec::new();
+    for pair in neq_pairs {
+        let g1 = src_null_guards.remove(&pair);
+        let g2 = ref_null_guards.remove(&pair);
+        if g1 && g2 {
+            null_safe_pairs.push(pair);
+        } else if g1 || g2 {
+            return Some(no(
+                UnminedCode::UnsupportedPredicate,
+                "`!=` or `<>` only guards one NULL direction, so NULL mismatches on the other side would be skipped",
+            ));
+        } else {
+            unguarded_neq_pairs.push(pair);
+        }
+    }
+    if !src_null_guards.is_empty() || !ref_null_guards.is_empty() {
+        return Some(no(
+            UnminedCode::UnsupportedPredicate,
+            "a NULL-mismatch guard has no matching `!=` or `<>` column comparison",
+        ));
+    }
+    Some(Ok(AgreementClause {
+        null_safe_pairs,
+        unguarded_neq_pairs,
+    }))
+}
+
+fn top_level_conjuncts(p: &Predicate) -> std::collections::BTreeSet<Predicate> {
+    let mut out = std::collections::BTreeSet::new();
+    fn push(p: &Predicate, out: &mut std::collections::BTreeSet<Predicate>) {
+        match p {
+            Predicate::True => {}
+            Predicate::And { operands } => {
+                for o in operands {
+                    push(o, out);
+                }
+            }
+            other => {
+                out.insert(other.clone());
+            }
+        }
+    }
+    push(p, &mut out);
+    out
 }

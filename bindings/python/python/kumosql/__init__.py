@@ -25,6 +25,8 @@ __all__ = [
     "__version__",
     "BUSINESS_CHECKS_REQUEST",
     "business_checks",
+    "CUBE_PLAN_REQUEST",
+    "cube_plan",
     "check",
     "change_report",
     "mcp_call",
@@ -49,10 +51,45 @@ __all__ = [
     "resolve_fields_text",
     "request_json",
     "rewrite",
+    "semantic_parity",
     "serve",
     "to_sqlx",
     "serve_text",
+    "sql_complexity",
+    "sql_script",
+    "sql_validate",
+    "simplify_fd",
+    "ties",
+    "translate_duckdb",
+    "eval_sql",
+    "facts_propagate",
+    "contracts_admit",
+    "pipeline_graph",
+    "impact",
+    "schema_change",
+    "project_checks",
+    "column_docs",
+    "coverage",
+    "warehouse_lineage",
+    "table_profile",
+    "duplicates",
+    "overlap",
+    "rollups",
+    "model_reuse",
+    "view_candidates",
+    "reconcile_sql",
+    "fingerprint_sql",
+    "key_check_sql",
+    "join_order",
+    "incremental",
+    "ci_check",
+    "consolidate",
+    "shared_models",
+    "minimize",
+    "reduce",
+    "advisor",
     "transforms",
+    "untangle",
 ]
 
 __version__: str = _native.VERSION
@@ -381,7 +418,7 @@ def facts(
 def checks(
     contracts: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
 ) -> dict[str, Any]:
-    """Render violation SQL and Dataform assertions from a manifest or saved facts report."""
+    """Render violation SQL and Dataform assertions from a JSON or YAML manifest or saved facts report."""
     return _document(_native.checks(contracts, *_schema_args(schema, schema_text)))
 
 
@@ -404,6 +441,36 @@ def business_checks(request: StrPath | Mapping[str, Any]) -> dict[str, Any]:
     return _document(_native.business_checks(request))
 
 
+CUBE_PLAN_REQUEST: str = _native.CUBE_PLAN_REQUEST
+"""The ``request`` value of a :func:`cube_plan` request."""
+
+
+def cube_plan(
+    request: StrPath | Mapping[str, Any],
+    *,
+    contracts: StrPath | None = None,
+    policy: str | None = None,
+) -> dict[str, Any]:
+    """Plan shared intermediate cubes for aggregate outputs over fact and dimension tables.
+
+    ``request`` is a ``kumosql/cube-plan-request/v1`` mapping, or the path of a JSON file holding
+    one. Optional ``contracts`` is the path of a JSON or YAML ``kumosql/contracts/v1`` manifest
+    (or saved facts report) supplying ``column_agreement`` join shortcuts. Optional ``policy``
+    selects ``strict``, ``analysis``, ``contractual`` (default), or ``exploratory`` (which never
+    applies shortcuts). Returns a ``kumosql/cube-plan/v1`` document: the intermediates to
+    materialize, the source and SQL sketch of every output, planned and naive costs, and refused
+    roll-ups with reasons. Nothing is run: ``executed`` is always ``False``.
+    """
+    if policy is not None and not isinstance(policy, str):
+        raise TypeError("policy must be a string or None")
+    if isinstance(request, Mapping):
+        text = _json_text(request, _native.MAX_CUBE_PLAN_BYTES, "bad_input")
+        return _document(_native.cube_plan_json(text, contracts, policy))
+    if not isinstance(request, (str, os.PathLike)):
+        raise TypeError("pass a request mapping or the path of a request file")
+    return _document(_native.cube_plan(request, contracts, policy))
+
+
 def prove(
     left: str,
     right: str,
@@ -413,7 +480,7 @@ def prove(
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
-    """Prove query equivalence under optional assumptions from a manifest or facts report.
+    """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
     Opt in to same_tie_breaking only if ties break identically on both sides.
     Read status together with assumptions, contract_assumptions and excluded_contracts.
@@ -511,6 +578,37 @@ def change_report(
     return _document(_native.change_report(base, head, *_schema_args(schema, schema_text)))
 
 
+def untangle(
+    project_dir: StrPath,
+    *,
+    compare: StrPath | None = None,
+    usage: StrPath | None = None,
+    generated_tags: Sequence[str] = (),
+    generated_paths: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
+    (``kumosql untangle``).
+
+    Returns a ``kumosql/untangle/v1`` document.
+    """
+    if isinstance(generated_tags, str):
+        raise TypeError("generated_tags must be a sequence of strings, not a single string")
+    if isinstance(generated_paths, str):
+        raise TypeError("generated_paths must be a sequence of strings, not a single string")
+    return _document(
+        _native.untangle(
+            project_dir,
+            compare,
+            usage,
+            list(generated_tags) if generated_tags else None,
+            list(generated_paths) if generated_paths else None,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
 def mcp_tools() -> dict[str, Any]:
     """List supported offline MCP tools with their input schemas."""
     return _document(_native.mcp_tools())
@@ -546,3 +644,684 @@ def request_json(request: str) -> dict[str, Any]:
         code = "too_large" if size > _native.MAX_REQUEST_BYTES else "invalid_request"
         return {"version": 1, "status": "error", "code": code}
     return json.loads(response)
+
+
+def semantic_parity(
+    legacy_sql: str,
+    replacement_sql: str | None = None,
+    *,
+    columns: Sequence[str] | None = None,
+    star: StrPath | None = None,
+    workbook: StrPath | None = None,
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    same_tie_breaking: bool = False,
+) -> dict[str, Any]:
+    """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
+    or ``star`` specification file (``kumosql semantic-parity``).
+
+    Returns a ``kumosql/semantic-parity/v1`` document.
+    """
+    if isinstance(columns, str):
+        raise TypeError("columns must be a list of strings, not a single string")
+    col_list = list(columns) if columns is not None else None
+    schema_path, schema_body = _schema_args(schema, schema_text)
+    return _document(
+        _native.semantic_parity(
+            legacy_sql,
+            replacement_sql,
+            col_list,
+            star,
+            workbook,
+            contracts,
+            schema_path,
+            schema_body,
+            same_tie_breaking,
+        )
+    )
+def _json_arg(
+    value: StrPath | Mapping[str, Any] | None, kind: str = "bad_input"
+) -> tuple[StrPath | None, str | None]:
+    if value is None:
+        return None, None
+    if isinstance(value, Mapping):
+        return None, _json_text(value, _native.MAX_PARITY_JSON_BYTES, kind)
+    if isinstance(value, (str, os.PathLike)):
+        return value, None
+    raise TypeError("pass a JSON mapping, a file path, or None")
+
+
+def sql_complexity(sql: str) -> dict[str, Any]:
+    """Structural complexity score and breakdown for SQL or SQLX (``kumosql sql-complexity``)."""
+    return _document(_native.sql_complexity(sql))
+
+
+def sql_validate(sql: str, *, max_chars: int | None = None) -> dict[str, Any]:
+    """Validate that ``sql`` is a single read-only SELECT statement (``kumosql sql-validate``)."""
+    return _document(_native.sql_validate(sql, max_chars))
+
+
+def sql_script(sql: str) -> dict[str, Any]:
+    """Split and classify GoogleSQL script statements (``kumosql sql-script``)."""
+    return _document(_native.sql_script(sql))
+
+
+def translate_duckdb(
+    sql: str, *, bindings: StrPath | Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Offline AST translation from GoogleSQL or static SQLX to DuckDB SQL (``kumosql translate-duckdb``)."""
+    path, text = _json_arg(bindings)
+    return _document(_native.translate_duckdb(sql, path, text))
+
+
+def eval_sql(
+    sql: str,
+    tables: StrPath | Mapping[str, Any] | None = None,
+    *,
+    time_zone: str | None = None,
+    now_micros: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate GoogleSQL or static SQLX in memory over JSON table rows (``kumosql eval``)."""
+    path, text = _json_arg(tables)
+    return _document(_native.eval_sql(sql, path, text, time_zone, now_micros))
+
+
+def facts_propagate(
+    dir: StrPath,
+    *,
+    contracts: StrPath | None = None,
+    policy: str = "contractual",
+    now: int | None = None,
+    max_age_seconds: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Propagate admitted contract facts through a Dataform project (``kumosql facts-propagate``)."""
+    return _document(
+        _native.facts_propagate(
+            dir, contracts, policy, now, max_age_seconds, *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def contracts_admit(
+    contracts: StrPath,
+    *,
+    policy: str = "analysis",
+    now: int | None = None,
+    max_age_seconds: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Admit a JSON/YAML contract manifest or saved facts report (``kumosql contracts-admit``)."""
+    return _document(
+        _native.contracts_admit(
+            contracts, policy, now, max_age_seconds, *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def simplify_fd(
+    sql: str,
+    *,
+    fds: StrPath | Mapping[str, Any] | None = None,
+    representative: str = "auto",
+    distinct: bool = True,
+    partition_by: bool = True,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Simplify a query using functional dependencies and unique keys (``kumosql simplify-fd``)."""
+    path, text = _json_arg(fds)
+    return _document(
+        _native.simplify_fd(
+            sql, path, text, representative, bool(distinct), bool(partition_by),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def ties(
+    sql: str,
+    *,
+    facts: StrPath | Mapping[str, Any] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Inspect a query for tie-dependent operations (``kumosql ties``)."""
+    path, text = _json_arg(facts)
+    return _document(_native.ties(sql, path, text, *_schema_args(schema, schema_text)))
+
+
+def pipeline_graph(
+    dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
+    """Return a Dataform project DAG with layers, roots, leaves, and cycles (``kumosql pipeline-graph``)."""
+    return _document(_native.pipeline_graph(dir, *_schema_args(schema, schema_text)))
+
+
+def impact(
+    dir: StrPath,
+    table: str,
+    column: str | None = None,
+    *,
+    kind: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Assess downstream impact for changing a table or column (``kumosql impact``)."""
+    return _document(_native.impact(dir, table, column, kind, *_schema_args(schema, schema_text)))
+
+
+def schema_change(dir: StrPath, before: StrPath, after: StrPath) -> dict[str, Any]:
+    """Compare before/after schema snapshots against a Dataform project (``kumosql schema-change``)."""
+    return _document(_native.schema_change(dir, before, after))
+
+
+def project_checks(
+    dir: StrPath,
+    *,
+    check: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Run static repository checks on a Dataform project (``kumosql project-checks``)."""
+    return _document(_native.project_checks(dir, check, *_schema_args(schema, schema_text)))
+
+
+def column_docs(
+    dir: StrPath,
+    *,
+    table: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Extract column documentation and coverage metrics (``kumosql column-docs``)."""
+    return _document(_native.column_docs(dir, table, *_schema_args(schema, schema_text)))
+
+
+def coverage(
+    dir: StrPath,
+    *,
+    thresholds: StrPath | Mapping[str, Any] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Report pipeline coverage metrics and optional release-gate status (``kumosql coverage``)."""
+    path, text = _json_arg(thresholds)
+    return _document(_native.coverage(dir, path, text, *_schema_args(schema, schema_text)))
+
+
+def warehouse_lineage(
+    *,
+    jobs: Sequence[StrPath] = (),
+    project: StrPath | None = None,
+    columns: StrPath | None = None,
+    roots: Sequence[str] = (),
+    targets: Sequence[str] = (),
+    rows: str = "per_writer",
+    window_start: str | None = None,
+    window_end: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Build a warehouse column lineage table from local job exports (``kumosql warehouse-lineage``)."""
+    if isinstance(jobs, (str, os.PathLike)):
+        raise TypeError("pass jobs as a sequence of paths, not a single path")
+    if isinstance(roots, str):
+        raise TypeError("pass roots as a sequence of strings, not a single string")
+    if isinstance(targets, str):
+        raise TypeError("pass targets as a sequence of strings, not a single string")
+    return _document(
+        _native.warehouse_lineage(
+            list(jobs),
+            project,
+            columns,
+            list(roots),
+            list(targets),
+            rows,
+            window_start,
+            window_end,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+
+def table_profile(
+    project_dir: StrPath | None = None,
+    *,
+    sql: str | None = None,
+    assume_grain: Sequence[str] = (),
+    role: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Profile a Dataform project or single SQL query with roles and source grains."""
+    if isinstance(assume_grain, str) or isinstance(role, str):
+        raise TypeError("assume_grain and role must be sequences of strings")
+    return _document(
+        _native.table_profile(
+            project_dir,
+            sql,
+            list(assume_grain),
+            list(role),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def duplicates(
+    project_dir: StrPath,
+    *,
+    min_nodes: int = 12,
+    threshold: float = 0.7,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Find exact canonical duplicates and near-duplicate clusters across a Dataform project."""
+    return _document(
+        _native.duplicates(
+            project_dir, min_nodes, threshold, *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def overlap(
+    project_dir: StrPath,
+    *,
+    model: str | None = None,
+    sql: str | None = None,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Check overlap between a model or SQL query and models in a Dataform project."""
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.overlap(
+            project_dir, model, sql, list(assume_grain), *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def rollups(
+    project_dir: StrPath,
+    *,
+    model: str | None = None,
+    sql: str | None = None,
+    mappings: Sequence[str] = (),
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Find finer-grain source tables and derivability for a target model or SQL query."""
+    if isinstance(mappings, str) or isinstance(assume_grain, str):
+        raise TypeError("mappings and assume_grain must be sequences of strings")
+    return _document(
+        _native.rollups(
+            project_dir,
+            model,
+            sql,
+            list(mappings),
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def model_reuse(
+    query: str,
+    model: str,
+    *,
+    model_name: str = "mv0",
+    identity: bool = False,
+    unique_keys: dict[str, list[list[str]]] | None = None,
+    not_null: dict[str, list[str]] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Attempt an unconditionally proven rewrite of ``query`` over an existing ``model``."""
+    return _document(
+        _native.model_reuse(
+            query,
+            model,
+            model_name,
+            bool(identity),
+            unique_keys or {},
+            not_null or {},
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def view_candidates(
+    project_dir: StrPath | None = None,
+    *,
+    workload: StrPath | Mapping[str, str] | Sequence[str] | Sequence[Mapping[str, str]] | None = None,
+    min_support: int = 2,
+    max_tables: int = 4,
+    budget: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Mine shared join shapes across a Dataform project or a SQL workload."""
+    wl_path: StrPath | None = None
+    wl_json: str | None = None
+    if isinstance(workload, (Mapping, list, tuple)):
+        wl_json = _json_text(workload, _native.MAX_PARITY_INPUT_BYTES, "bad_input")
+    elif workload is not None:
+        wl_path = workload
+    return _document(
+        _native.view_candidates(
+            project_dir,
+            wl_path,
+            wl_json,
+            min_support,
+            max_tables,
+            budget,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def reconcile_sql(
+    left: str,
+    right: str,
+    keys: Sequence[str],
+    *,
+    ignore: Sequence[str] = (),
+    include_samples: bool = False,
+    sample_limit: int = 5,
+    standalone: bool = False,
+    float_tolerance: float = 1e-12,
+    float_relative: float = 1e-9,
+    tolerance: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs)."""
+    if isinstance(keys, str) or isinstance(ignore, str):
+        raise TypeError("keys and ignore must be sequences of strings")
+    return _document(
+        _native.reconcile_sql(
+            left,
+            right,
+            list(keys),
+            list(ignore),
+            bool(include_samples),
+            sample_limit,
+            bool(standalone),
+            float_tolerance,
+            float_relative,
+            tolerance,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def fingerprint_sql(
+    *,
+    project_dir: StrPath | None = None,
+    before: str | None = None,
+    after: str | None = None,
+    before_dataset: str | None = None,
+    after_dataset: str | None = None,
+    columns: Sequence[str] = (),
+    label: str | None = None,
+    where: str | None = None,
+    normalize: Mapping[str, str] | None = None,
+    keys: Sequence[str] = (),
+    limit: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Generate read-only before/after output comparison fingerprint SQL (never runs)."""
+    if isinstance(columns, str) or isinstance(keys, str):
+        raise TypeError("columns and keys must be sequences of strings")
+    return _document(
+        _native.fingerprint_sql(
+            project_dir,
+            before,
+            after,
+            before_dataset,
+            after_dataset,
+            list(columns),
+            label,
+            where,
+            dict(normalize) if normalize is not None else {},
+            list(keys),
+            limit,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def key_check_sql(
+    table: str,
+    keys: Sequence[str],
+    *,
+    join: str | None = None,
+    on: Sequence[str] = (),
+    split: str | None = None,
+    include_samples: bool = False,
+    top: int = 5,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Generate read-only key uniqueness and optional join fanout check SQL (never runs)."""
+    if isinstance(keys, str) or isinstance(on, str):
+        raise TypeError("keys and on must be sequences of strings")
+    return _document(
+        _native.key_check_sql(
+            table,
+            list(keys),
+            join,
+            list(on),
+            split,
+            bool(include_samples),
+            top,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def join_order(
+    sql: str,
+    stats: StrPath | Mapping[str, Any],
+    *,
+    model: str = "cout",
+    greedy: bool = False,
+) -> dict[str, Any]:
+    """Plan join order offline from a query and a JSON/gzip statistics file or mapping."""
+    if isinstance(stats, Mapping):
+        text = _json_text(stats, _native.MAX_PARITY_INPUT_BYTES, "bad_input")
+        return _document(_native.join_order(sql, None, text, model, bool(greedy)))
+    return _document(_native.join_order(sql, stats, None, model, bool(greedy)))
+
+
+def incremental(
+    project_dir: StrPath | None = None,
+    *,
+    sqlx: str | None = None,
+    seeds: int = 20,
+    batches: int = 4,
+    seed: int = 0,
+    change_kinds: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Analyze incremental models in a Dataform project or a single SQLX model offline."""
+    if isinstance(change_kinds, str):
+        raise TypeError("change_kinds must be a sequence of strings")
+    return _document(
+        _native.incremental(
+            project_dir,
+            sqlx,
+            seeds,
+            batches,
+            seed,
+            list(change_kinds),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def ci_check(
+    base: StrPath,
+    head: StrPath,
+    *,
+    fail_on_unproven: bool = False,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Produce a conservative CI check conclusion comparing two local Dataform snapshots."""
+    return _document(
+        _native.ci_check(base, head, bool(fail_on_unproven), *_schema_args(schema, schema_text))
+    )
+
+
+def consolidate(
+    project_dir: StrPath,
+    tables: Sequence[str],
+    target: str,
+    *,
+    stable_selection: bool = False,
+    timeout_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Dry-run consolidation proposal folding ``tables`` into ``target`` (never writes files)."""
+    if isinstance(tables, str):
+        raise TypeError("tables must be a sequence of strings")
+    return _document(
+        _native.consolidate(
+            project_dir,
+            list(tables),
+            target,
+            bool(stable_selection),
+            timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def shared_models(
+    project_dir: StrPath,
+    *,
+    group_id: str | None = None,
+    name: str | None = None,
+    kind: str | None = None,
+    min_nodes: int = 12,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files)."""
+    return _document(
+        _native.shared_models(
+            project_dir,
+            group_id,
+            name,
+            kind,
+            min_nodes,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def minimize(
+    tables: StrPath | Mapping[str, str],
+    protect: Sequence[str],
+    *,
+    factor: bool = False,
+    lower_score_only: bool = False,
+    max_seconds: float | None = None,
+    max_steps: int | None = None,
+    timeout_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Dry-run table minimization over a ``{name: sql}`` file or mapping (never writes files)."""
+    if isinstance(protect, str):
+        raise TypeError("protect must be a sequence of strings")
+    t_path: StrPath | None = None
+    t_json: str | None = None
+    if isinstance(tables, Mapping):
+        t_json = _json_text(tables, _native.MAX_PARITY_INPUT_BYTES, "bad_input")
+    else:
+        t_path = tables
+    return _document(
+        _native.minimize(
+            list(protect),
+            t_path,
+            t_json,
+            bool(factor),
+            bool(lower_score_only),
+            max_seconds,
+            max_steps,
+            timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def reduce(
+    project_dir: StrPath,
+    keep: Sequence[str],
+    *,
+    keep_assertions: bool = False,
+    strict: bool = False,
+    no_rewrite: bool = False,
+    no_factor: bool = False,
+    new_table_type: str = "view",
+    max_seconds: float | None = None,
+    timeout_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Dry-run project reduction proposal (never calls ``apply()`` and never writes files)."""
+    if isinstance(keep, str):
+        raise TypeError("keep must be a sequence of strings")
+    return _document(
+        _native.reduce(
+            project_dir,
+            list(keep),
+            bool(keep_assertions),
+            bool(strict),
+            bool(no_rewrite),
+            bool(no_factor),
+            new_table_type,
+            max_seconds,
+            timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def advisor(
+    project_dir: StrPath,
+    *,
+    jobs: StrPath | None = None,
+    sizes: StrPath | None = None,
+    refresh_per_day: float | None = None,
+    days: float | None = None,
+    budget_bytes: float | None = None,
+    limit: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Offline materialization, incremental-fit, and cost advisor over a Dataform project."""
+    return _document(
+        _native.advisor(
+            project_dir,
+            jobs,
+            sizes,
+            refresh_per_day,
+            days,
+            budget_bytes,
+            limit,
+            *_schema_args(schema, schema_text),
+        )
+    )
