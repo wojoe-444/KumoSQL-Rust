@@ -324,6 +324,7 @@
     "Atom::PairLe": "A model requiring abstract pair ordering cannot refute the query without a realizable comparison domain.",
     "Atom::EnumLabel": "A model assigning enum labels needs an admissible domain before it can stand as a counterexample.",
     "Atom::Unordered": "A candidate requiring NaN needs evidence that its input can be unordered.",
+    "Atom::NullEq": "A NULL equality of two non-NULL terms needs STRUCTs: it is ruled out for a term known not to be one, and a candidate requiring it is no counterexample.",
     "SearchError::Arithmetic": "Overflow or inexactness in a constraint blocks both proof and refutation.",
     "SearchError::Budget": "Budget exhaustion or a deadline must return uncertainty."
   },
