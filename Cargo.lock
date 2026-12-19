@@ -1391,6 +1391,7 @@ dependencies = [
  "kumosql-bq",
  "kumosql-contracts",
  "kumosql-core",
+ "kumosql-facts",
  "kumosql-pipeline",
  "kumosql-prover",
  "kumosql-rewrite",

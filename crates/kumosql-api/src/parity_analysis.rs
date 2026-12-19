@@ -30,7 +30,7 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
+    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
     MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
 };
 use kumosql_analysis::metrics::{
@@ -2760,6 +2760,102 @@ pub(crate) fn metric_candidates_with_schema(
                 compare_within_model: params.compare_within_model,
             },
             candidates,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================== metric-proof
+
+/// The body of a `kumosql/metric-proof/v1` document: the proof and what could not be read of the
+/// project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricProofOutput {
+    #[serde(flatten)]
+    pub proof: kumosql_refactor::metric_proof::MetricProof,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Whether two output columns of a Dataform project hold the same metric. `left` and `right` are
+/// `model.column`. `top` is the number of keys in the gap SQL, `tolerance` (`abs:V`, `rel:V` or a
+/// number) widens "equal" for the gap SQL and `snapshot` pins both sides to one timestamp. No SQL
+/// is run.
+#[allow(clippy::too_many_arguments)]
+pub fn metric_proof(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    top: Option<usize>,
+    tolerance: Option<&str>,
+    snapshot: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricProofOutput>, CliError> {
+    metric_proof_with_schema(
+        project_dir,
+        left,
+        right,
+        assume_grain,
+        top,
+        tolerance,
+        snapshot,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn metric_proof_with_schema(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    top: Option<usize>,
+    tolerance: Option<&str>,
+    snapshot: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricProofOutput>, CliError> {
+    use kumosql_refactor::metric_proof::{
+        prove_metric_pair, MetricProofOptions, DEFAULT_TOP, MAX_TOP,
+    };
+    let mut options = MetricProofOptions::default();
+    if let Some(text) = tolerance {
+        options.gap.tolerance = Some(
+            kumosql_prover::NumericTolerance::parse(text).map_err(|e| bad_args(e.to_string()))?,
+        );
+    }
+    if let Some(text) = snapshot {
+        options.gap.snapshot =
+            Some(kumosql_prover::SnapshotPin::parse(text).map_err(|e| bad_args(e.to_string()))?);
+    }
+    options.gap.top = match top {
+        None => DEFAULT_TOP,
+        Some(0) => return Err(bad_args("--top must be at least 1")),
+        Some(n) if n > MAX_TOP => return Err(bad_args(format!("--top must be at most {MAX_TOP}"))),
+        Some(n) => n,
+    };
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    options.definition = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let (left_key, left_column) = metric_column(&pipeline, "--left", left)?;
+    let (right_key, right_column) = metric_column(&pipeline, "--right", right)?;
+    let proof = prove_metric_pair(
+        &pipeline,
+        &ColumnRef {
+            model: left_key,
+            column: left_column,
+        },
+        &ColumnRef {
+            model: right_key,
+            column: right_column,
+        },
+        &options,
+    );
+    Ok(Envelope::new(
+        Command::MetricProof,
+        MetricProofOutput {
+            proof,
             unread: read_gaps(&pipeline),
         },
     ))

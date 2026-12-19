@@ -1,0 +1,9 @@
+{
+  "proj.raw.orders": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "amount", "type": "NUMERIC"},
+    {"name": "quantity", "type": "INT64"},
+    {"name": "status", "type": "STRING"}
+  ]}
+}

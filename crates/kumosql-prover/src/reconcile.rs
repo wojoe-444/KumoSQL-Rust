@@ -264,7 +264,8 @@ impl NumericTolerance {
         format!("{:e}", self.value)
     }
 
-    fn bound(&self, a: &str, b: &str) -> String {
+    /// The condition "`a` and `b` agree within this tolerance" over two numeric expressions.
+    pub fn bound(&self, a: &str, b: &str) -> String {
         match self.mode {
             ToleranceMode::Absolute => format!("ABS({a} - {b}) <= {}", self.literal()),
             ToleranceMode::Relative => format!(

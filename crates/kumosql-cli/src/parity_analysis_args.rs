@@ -573,6 +573,35 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Prove two output columns hold the same metric, or show source rows on which they differ
+    /// and the SQL that sizes the gap. `equivalent` means proven under the listed facts;
+    /// `unknown` is not "equal". The SQL is printed, never run.
+    MetricProof {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Column A as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        left: String,
+        /// Column B as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        right: String,
+        /// How many keys the gap SQL lists (default 10).
+        #[arg(long, value_name = "N")]
+        top: Option<usize>,
+        /// Values within this distance count as equal in the gap SQL: abs:VALUE, rel:VALUE or a
+        /// bare number (absolute).
+        #[arg(long, value_name = "abs:V|rel:V|V")]
+        tolerance: Option<String>,
+        /// Read both tables as of one timestamp (RFC 3339) in the gap SQL.
+        #[arg(long, value_name = "TIMESTAMP")]
+        snapshot: Option<String>,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Compare the definitions of each table that more than one file defines: the kept file and the
     /// rule that picked it, a class (identical, equivalent or drifted) and, for drifted, a diff
     /// (never writes files).
@@ -610,6 +639,7 @@ impl ParityAnalysis {
             | Self::MetricDefinition { common, .. }
             | Self::MetricDiff { common, .. }
             | Self::MetricCandidates { common, .. }
+            | Self::MetricProof { common, .. }
             | Self::DuplicateDrift { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -639,6 +669,7 @@ impl ParityAnalysis {
             | Self::MetricDefinition { .. }
             | Self::MetricDiff { .. }
             | Self::MetricCandidates { .. }
+            | Self::MetricProof { .. }
             | Self::DuplicateDrift { .. } => false,
         }
     }
@@ -1159,6 +1190,28 @@ impl ParityAnalysis {
                     assume_grain,
                     // The loaded config file is added by the caller.
                     config: None,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::MetricProof {
+                project_dir,
+                left,
+                right,
+                top,
+                tolerance,
+                snapshot,
+                assume_grain,
+                common,
+            } => (
+                Request::MetricProof {
+                    project_dir,
+                    left,
+                    right,
+                    assume_grain,
+                    top,
+                    tolerance,
+                    snapshot,
                     schema: common.schema,
                 },
                 common.pretty,
