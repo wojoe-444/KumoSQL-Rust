@@ -167,6 +167,14 @@ pub struct ModelChange {
     /// columns they read and why they are listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_consumers: Vec<Value>,
+    /// Exactly one of `config_only`, `refactor`, `behavior_change` and `unclassified` for a
+    /// modified model; absent for an added or removed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class: Option<String>,
+    /// The evidence for `class`: what changed, the assumption categories of a proof, the
+    /// affected columns and rows with the predicate diff, or the typed `unknown_reason`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub class_evidence: Option<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
