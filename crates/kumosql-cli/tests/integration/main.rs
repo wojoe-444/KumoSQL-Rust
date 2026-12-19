@@ -9,6 +9,7 @@ mod compiled_input;
 mod config;
 mod cube_plan;
 mod dependency_sql;
+mod external_consumers;
 mod format_files;
 mod git_refs;
 mod malloy_text;

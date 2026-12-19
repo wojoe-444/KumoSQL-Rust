@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/usage.schema.json",
+  "title": "kumosql usage",
+  "description": "Readers outside the project (BI workbooks, scheduled jobs, warehouse readers): who reads which tables and columns, when they were last seen and how often. This is also the canonical input of every --usage flag: a file with this shape (schema and kumosql_version may be left out) is read as it is, and other exports (rows of consumer, table and columns; INFORMATION_SCHEMA.JOBS rows; a kumosql assets report) are turned into it.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "sources", "consumers", "rows"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/usage/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "sources": { "description": "The files read, by name, in the order given.", "type": "array", "items": { "type": "string" } },
+    "consumers": {
+      "description": "One entry per consumer and type, sorted by type and name. Readers of the same table in several rows or files are merged: columns are united (unknown wins), frequencies add up and the latest time stays.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/consumer" }
+    },
+    "rows": {
+      "type": "object",
+      "required": ["read", "tables_read", "skipped"],
+      "additionalProperties": false,
+      "properties": {
+        "read": { "description": "Rows or records read.", "type": "integer", "minimum": 0 },
+        "tables_read": { "description": "Consumer and table pairs in the result.", "type": "integer", "minimum": 0 },
+        "skipped": {
+          "description": "Records left out, by reason: failed_job, dry_run, view_definition, no_table, no_tables, invalid_frequency, writes.",
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "consumer": {
+      "type": "object",
+      "required": ["consumer", "type", "reads"],
+      "additionalProperties": false,
+      "properties": {
+        "consumer": { "description": "A workbook, dashboard, job, service account or person. A row that names none is (unattributed).", "type": "string", "minLength": 1 },
+        "type": { "description": "Lower-case snake case: bi_workbook, dashboard, notebook, scheduled_query, scheduled_job, service_account, warehouse_reader, other, or what the export says.", "type": "string", "minLength": 1 },
+        "last_seen": { "description": "The latest time any read was seen: RFC 3339 in UTC when the export's time could be read, else as exported.", "type": "string" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/read" } }
+      }
+    },
+    "read": {
+      "type": "object",
+      "required": ["table"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "description": "As written in the export, without backticks. Tables are matched by their last two parts (dataset.table), case-insensitively; the project part is ignored.", "type": "string", "minLength": 1 },
+        "columns": { "description": "Lower-case columns the consumer reads, * for a star. Absent when the export does not say: an unknown list counts as possibly reading any column. An empty list means it names no column (a count of rows).", "type": "array", "items": { "type": "string" } },
+        "last_seen": { "type": "string" },
+        "frequency": { "description": "How many runs, queries or views: a count, summed over merged rows.", "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

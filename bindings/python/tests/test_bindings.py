@@ -1289,6 +1289,7 @@ def test_json_schema_returns_dicts() -> None:
         "job-lineage-compare",
         "config",
         "assertions",
+        "usage",
         "repeated-work",
         "replay",
         "capabilities",

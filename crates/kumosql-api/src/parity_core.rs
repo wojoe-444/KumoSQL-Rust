@@ -1560,6 +1560,10 @@ pub struct ImpactOutput {
     #[serde(flatten)]
     pub impact: ChangeImpact,
     pub unread: Vec<ActionUnknown>,
+    /// Readers outside the project (from `--usage`) that the change reaches: the target's own
+    /// readers (by column when the change is to one), then the readers of every affected model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_consumers: Vec<serde_json::Value>,
 }
 
 /// Downstream blast radius for changing a table or column in a Dataform project.
@@ -1576,6 +1580,7 @@ pub fn impact(
         column,
         kind,
         load_schema(schema)?.as_ref(),
+        &[],
     )
 }
 
@@ -1585,6 +1590,7 @@ pub(crate) fn impact_with_schema(
     column: Option<&str>,
     kind: Option<ImpactKind>,
     schema: Option<&SchemaFile>,
+    usage: &[PathBuf],
 ) -> Result<Envelope<ImpactOutput>, CliError> {
     let resolved_kind = kind.unwrap_or(if column.is_some() {
         ImpactKind::DropColumn
@@ -1605,11 +1611,42 @@ pub(crate) fn impact_with_schema(
             "impact could not be assessed for the requested target and change kind",
         )
     })?;
+    let external_consumers = match crate::load_usage_opt(usage)? {
+        None => Vec::new(),
+        Some(usage) => {
+            let tag = |entries: Vec<serde_json::Value>, why: &str| {
+                entries
+                    .into_iter()
+                    .map(|mut e| {
+                        e["reason"] = serde_json::json!(why);
+                        e
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // a column change reaches the readers of that column; the readers of what is built on
+            // the table are listed at table level, columns are not carried through
+            let changed: Option<BTreeSet<String>> = column
+                .filter(|_| change_kind.needs_column())
+                .map(|c| BTreeSet::from([c.trim().to_lowercase()]));
+            let mut all = tag(
+                usage.affected(table, changed.as_ref()),
+                change_kind.as_str(),
+            );
+            for model in &result.affected {
+                all.extend(tag(
+                    usage.affected(&model.model, None),
+                    "downstream_of_target",
+                ));
+            }
+            all
+        }
+    };
     Ok(Envelope::new(
         Command::Impact,
         ImpactOutput {
             impact: result,
             unread: read_gaps(&pipeline),
+            external_consumers,
         },
     ))
 }
@@ -2131,6 +2168,8 @@ pub enum ParityCoreRequest {
         column: Option<String>,
         kind: Option<ImpactKind>,
         schema: Option<PathBuf>,
+        /// Usage exports of readers outside the project.
+        usage: Vec<PathBuf>,
     },
     SchemaChange {
         project_dir: PathBuf,
@@ -2267,9 +2306,10 @@ impl ParityCoreRequest {
                 table,
                 column,
                 kind,
+                usage,
                 ..
             } => Output::document(
-                impact_with_schema(project_dir, table, column.as_deref(), *kind, schema),
+                impact_with_schema(project_dir, table, column.as_deref(), *kind, schema, usage),
                 pretty,
             ),
             ParityCoreRequest::SchemaChange {

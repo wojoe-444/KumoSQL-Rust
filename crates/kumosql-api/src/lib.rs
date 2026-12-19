@@ -117,8 +117,12 @@ mod assertions;
 pub use assertions::{assertions, AssertionsOutput};
 mod infer_schema;
 mod repeated_work;
+mod usage_input;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
+pub use usage_input::{
+    load_usage, load_usage_file, load_usage_opt, usage, usage_table, UsageOutput,
+};
 mod parity_models;
 pub use parity_models::ModelSelection;
 mod semantic_parity;
@@ -216,6 +220,7 @@ pub enum Command {
     JobLineageCompare,
     Config,
     Assertions,
+    Usage,
     RepeatedWork,
     Replay,
     Capabilities,
@@ -224,7 +229,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 70] = [
+    pub const ALL: [Command; 71] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -291,6 +296,7 @@ impl Command {
         Command::JobLineageCompare,
         Command::Config,
         Command::Assertions,
+        Command::Usage,
         Command::RepeatedWork,
         Command::Replay,
         Command::Capabilities,
@@ -366,6 +372,7 @@ impl Command {
             Command::JobLineageCompare => "job-lineage-compare",
             Command::Config => "config",
             Command::Assertions => "assertions",
+            Command::Usage => "usage",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
             Command::Capabilities => "capabilities",
@@ -447,6 +454,7 @@ impl Command {
             Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
+            Command::Usage => "kumosql/usage/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
@@ -535,6 +543,7 @@ impl Command {
             }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
+            Command::Usage => include_str!("../schemas/v1/usage.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
@@ -1060,19 +1069,11 @@ fn untangle_with_schema(
 ) -> Result<Envelope<UntangleOutput>, CliError> {
     let prepared = options.prepare(generated_tags, generated_paths)?;
     let cost_context = options.cost.context()?;
-    // Several usage exports are one table: their rows are added together.
+    // Several usage exports are one table: their rows are added together. A consumer export
+    // (`kumosql/usage/v1`) counts as the readers' views and queries.
     let mut loaded_usage: Option<UsageTable> = None;
     for path in usage {
-        require_file(path, "usage file")?;
-        let table = UsageTable::load(path).map_err(|e| {
-            CliError::new(
-                ErrorKind::BadInput,
-                format!(
-                    "the usage file {} could not be read: {e}",
-                    display_name(path)
-                ),
-            )
-        })?;
+        let table = usage_input::usage_table(path)?;
         match &mut loaded_usage {
             Some(all) => all.rows.extend(table.rows),
             None => loaded_usage = Some(table),
@@ -1483,6 +1484,8 @@ pub enum Request {
         /// side, else the current folder).
         repo: Option<PathBuf>,
         schema: Option<PathBuf>,
+        /// Usage exports of readers outside the project: each change lists the ones it reaches.
+        usage: Vec<PathBuf>,
         /// Statistics, dry-run bytes and rates: each change gets a `cost_estimate`.
         cost: CostOptions,
     },
@@ -1503,6 +1506,10 @@ pub enum Request {
         project_dir: PathBuf,
         /// Tables already known: they are not inferred.
         schema: Option<PathBuf>,
+    },
+    /// Read usage exports (consumers, tables, columns) and print them as one document.
+    Usage {
+        files: Vec<PathBuf>,
     },
     RepeatedWork {
         project_dir: PathBuf,
@@ -2057,6 +2064,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
+        | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
         | Request::ToSqlx { .. }
@@ -2084,6 +2092,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
+        | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
         | Request::ToSqlx { .. }
@@ -2248,6 +2257,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             base_compiled,
             head_compiled,
             repo,
+            usage,
             cost,
             ..
         } => Output::document(
@@ -2258,6 +2268,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 head_compiled.as_deref(),
                 repo.as_deref(),
                 schema,
+                usage,
                 cost,
             ),
             pretty,
@@ -2407,6 +2418,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             infer_schema::infer_schema_with_schema(project_dir, schema),
             pretty,
         ),
+        Request::Usage { files } => Output::document(usage_input::usage(files), pretty),
         Request::RepeatedWork {
             project_dir,
             min_nodes,

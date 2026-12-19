@@ -123,6 +123,10 @@ pub struct ChangeReport {
     pub resolution: SnapshotResolution,
     /// Where each side was read from: a folder, or a git revision with its commit id.
     pub snapshots: Snapshots,
+    /// Readers outside the project (from `--usage`) of tables that neither snapshot has: reported
+    /// so they are not lost. Absent without usage or when every reader's table is known.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched_external_consumers: Vec<Value>,
 }
 
 /// Where the two sides of a comparison were read from.
@@ -155,6 +159,10 @@ pub struct ModelChange {
     /// (`disabled`, `incremental_query`, `merge_key`, ...); never their SQL.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub definition_changed: Vec<String>,
+    /// Readers outside the project that the change reaches (from `--usage`), by type, with the
+    /// columns they read and why they are listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_consumers: Vec<Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -192,10 +200,12 @@ pub fn change_report(
         None,
         None,
         load_schema(schema)?.as_ref(),
+        &[],
         &crate::CostOptions::default(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn change_report_with_schema(
     base: &Path,
     head: &Path,
@@ -203,8 +213,10 @@ pub(crate) fn change_report_with_schema(
     head_compiled: Option<&Path>,
     repo: Option<&Path>,
     schema: Option<&SchemaFile>,
+    usage: &[PathBuf],
     cost: &crate::CostOptions,
 ) -> Result<Envelope<ChangeReport>, CliError> {
+    let usage = crate::load_usage_opt(usage)?;
     let cost_context = cost.context()?;
     let anchors = git_input::Anchors::new(repo, &[base, head]);
     let base_side = git_input::load_side(base, &anchors, schema, base_compiled)?;
@@ -220,6 +232,7 @@ pub(crate) fn change_report_with_schema(
         head_texts: head_side.texts.as_ref(),
         generated_at: Some(String::new()),
         skip_overlaps: true,
+        usage: usage.as_ref(),
         cost_inputs: cost_context.as_ref(),
         ..Default::default()
     };
@@ -232,6 +245,11 @@ pub(crate) fn change_report_with_schema(
     // Use diagnostic codes from both pipelines instead of the free-form messages.
     let changes = serde_json::from_value(report["changes"].take())
         .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
+    let unmatched_external_consumers = report["unmatched_external_consumers"]
+        .take()
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
     let mut diagnostics = Vec::new();
     for (snapshot, pipeline) in [("base", &base), ("head", &head)] {
         for diagnostic in pipeline.all_diagnostics() {
@@ -249,6 +267,7 @@ pub(crate) fn change_report_with_schema(
             diagnostics,
             resolution,
             snapshots,
+            unmatched_external_consumers,
         },
     ))
 }

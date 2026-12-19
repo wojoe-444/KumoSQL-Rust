@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 23] = [
+pub const INPUT_FORMATS: [InputFormat; 24] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -75,7 +75,11 @@ pub const INPUT_FORMATS: [InputFormat; 23] = [
     },
     InputFormat {
         id: "usage-table",
-        description: "A table usage file (CSV or JSON)",
+        description: "A table usage file (CSV or JSON); also read as a usage-export",
+    },
+    InputFormat {
+        id: "usage-export",
+        description: "Readers outside the project: a kumosql/usage/v1 document, rows of consumer, consumer_type, table, columns, last_seen and frequency (CSV, JSON or JSON lines), an INFORMATION_SCHEMA.JOBS export, a kumosql assets report, or a Tableau workbook or notebook",
     },
     InputFormat {
         id: "suppressions-file",
@@ -178,6 +182,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "git-revision",
                 "compiled-graph-json",
                 "usage-table",
+                "usage-export",
                 "suppressions-file",
                 "table-schema",
                 "cost-stats",
@@ -252,6 +257,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "cost-stats",
                 "dry-run-bytes",
+                "usage-export",
             ],
         ),
         Command::McpTools => e("mcp tools", "mcp_tools", "kumosql_mcp::tools", &[]),
@@ -347,7 +353,7 @@ fn entry(command: Command) -> Option<Entry> {
             "impact",
             "impact",
             "kumosql_pipeline::impact",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "table-schema", "usage-export"],
         ),
         Command::SchemaChange => e(
             "schema-change",
@@ -479,7 +485,12 @@ fn entry(command: Command) -> Option<Entry> {
             "reduce",
             "reduce",
             "kumosql_refactor::project_reduction",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+            ],
         ),
         Command::Advisor => e(
             "advisor",
@@ -538,6 +549,18 @@ fn entry(command: Command) -> Option<Entry> {
                 "documented-keys",
                 "contracts",
                 "table-schema",
+            ],
+        ),
+        Command::Usage => e(
+            "usage",
+            "usage",
+            "kumosql_refactor::consumer_usage",
+            &[
+                "usage-export",
+                "usage-table",
+                "job-history",
+                "tableau-workbook",
+                "notebook",
             ],
         ),
         Command::RepeatedWork => e(
