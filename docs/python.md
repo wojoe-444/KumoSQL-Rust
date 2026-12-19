@@ -81,6 +81,8 @@ for result in paths["results"]:
 | `read_malloy(dir, schema=None)` | `kumosql malloy <dir>` |
 | `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve <dir> <source> <path>...` |
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms <dir> [--table NAME]` |
+| `untangle(dir, usage=None, generated=(), generated_tags=(), options=None, schema=None)` | `kumosql untangle <dir> [--usage FILE] [--generated PATTERN]... [--generated-tag TAG]... [--options FILE]` |
+| `untangle_diff(before, after)` | `kumosql untangle-diff <before> <after>` |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve <run-file> --target <TABLE> [--project DIR] [--equivalence] [--synthetic]` |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment <profiles> <A> <B>` |
 | `to_sqlx(path=None, *, sql=None)` | `kumosql to-sqlx [<sql-file>]` (pass either a path or input text; returns files and warnings without writing files) |

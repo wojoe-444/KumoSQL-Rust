@@ -415,6 +415,68 @@ fn transforms_summarises_tables() {
 }
 
 #[test]
+fn untangle_scores_a_project_and_diffs_two_reports() {
+    let dir = scratch("untangle");
+    let usage = dir.join("usage.csv");
+    std::fs::write(
+        &usage,
+        "table_name,query_count,report_views\nsummary,10,3\n",
+    )
+    .unwrap();
+    let run = kumosql(&[
+        "untangle".as_ref(),
+        fixture("dataform").as_ref(),
+        "--usage".as_ref(),
+        usage.as_os_str(),
+        "--generated".as_ref(),
+        "definitions/marts/".as_ref(),
+    ]);
+    compact(&run);
+    let doc = checked(&run, "untangle");
+    assert_eq!(doc["format"], "kumosql.untangle/1");
+    assert!(doc["total_score"].as_f64().unwrap() > 0.0);
+    assert!(doc["usage_weighted_score"].is_number());
+    let models = doc["models"].as_array().unwrap();
+    let summary = models
+        .iter()
+        .find(|m| m["model"].as_str().unwrap().ends_with("summary"))
+        .unwrap();
+    assert_eq!(summary["maintenance"], "generated");
+    assert_eq!(doc["unread"][0]["file"], "definitions/broken.sqlx");
+
+    let plain = kumosql(&["untangle", &fixture("dataform")]);
+    compact(&plain);
+    checked(&plain, "untangle");
+    let before = dir.join("before.json");
+    let after = dir.join("after.json");
+    std::fs::write(&before, &plain.stdout).unwrap();
+    std::fs::write(&after, &run.stdout).unwrap();
+    let diff = kumosql(&[
+        "untangle-diff".as_ref(),
+        before.as_os_str(),
+        after.as_os_str(),
+    ]);
+    compact(&diff);
+    let doc = checked(&diff, "untangle-diff");
+    assert_eq!(doc["verdict"], "improved");
+    assert_eq!(doc["options_changed"], true);
+    let same = kumosql(&[
+        "untangle-diff".as_ref(),
+        before.as_os_str(),
+        before.as_os_str(),
+    ]);
+    assert_eq!(checked(&same, "untangle-diff")["verdict"], "unchanged");
+
+    let bad = kumosql(&[
+        "untangle-diff".as_ref(),
+        usage.as_os_str(),
+        before.as_os_str(),
+    ]);
+    input_error(&bad, "bad_input");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn deeply_nested_sql_prints_a_document_instead_of_overflowing_the_stack() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("deep_expression_project");
     let definitions = dir.join("definitions");

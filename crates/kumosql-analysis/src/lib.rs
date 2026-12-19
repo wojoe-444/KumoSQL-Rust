@@ -36,6 +36,10 @@
 //! * **The crosswalk**: [`equivalences`] (saved `equal` declarations in `equivalences.json`,
 //!   `differs` and `missing` records apart in `crosswalk.json`, and lookups) and [`crosswalk`]
 //!   (pairs suggested from column meanings, never saved), read by reconcile as `--map saved`.
+//! * **Untangling**: [`untangle`] (a decomposable hillclimb score for refactoring a warehouse into
+//!   modular core units and generated reporting cubes: superlinear per-model complexity,
+//!   duplicated-logic mass, a reshape-only wrapper tax, a generated-model multiplier and DAG
+//!   tangle penalties, with a before/after diff and flat usage rolled up the graph).
 //! * **Serving and conformance**: [`malloy_serving`] (an offline compiler for common Malloy
 //!   `run:` statements, stacked and compared with a target table: columns, types, grain,
 //!   additivity, layout and optional proof or synthetic comparison) and [`value_containment`]
@@ -72,6 +76,7 @@ pub mod rollups;
 pub mod shared_logic;
 pub mod source_grain;
 pub mod table_roles;
+pub mod untangle;
 pub mod value_containment;
 pub mod view_candidates;
 

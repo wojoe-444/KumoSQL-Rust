@@ -81,6 +81,8 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `read_malloy(dir, schema=None)` | `kumosql malloy` | `kumosql/malloy/v1`: one record per Malloy source |
 | `resolve_fields(dir, source, paths, schema=None)` | `kumosql malloy resolve` | `kumosql/malloy-resolve/v1`: whether each field path resolves. Pass a nonempty sequence such as `["regions.name"]`, not a single string |
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
+| `untangle(dir, usage=None, generated=(), generated_tags=(), options=None, schema=None)` | `kumosql untangle` | `kumosql/untangle/v1`: the untangling score and its breakdown |
+| `untangle_diff(before, after)` | `kumosql untangle-diff` | `kumosql/untangle-diff/v1`: improved, unchanged or regressed |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve` | `kumosql/serve/v1`: whether a Malloy file's `run:` statements can serve a table |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment` | `kumosql/containment/v1`: whether every value of column A appears in column B |
 | `to_sqlx(path=None, *, sql=None)` | `kumosql to-sqlx` | `kumosql/to-sqlx/v1`: SQL (a file, or `sql` text; exactly one) converted to SQLX files, each `{"path": "definitions/....sqlx", "contents": ...}`, plus `warnings`. Nothing is written to disk |

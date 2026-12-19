@@ -250,6 +250,38 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Score a Dataform project for untangling (lower is better): superlinear model complexity,
+    /// duplicated logic, reshape-only wrappers, generated models and DAG tangle.
+    Untangle {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Scoring options as JSON (every field optional; see docs/untangle-score.md).
+        #[arg(long, value_name = "FILE")]
+        options: Option<PathBuf>,
+        /// Flat per-table usage: CSV, or JSON when the name ends in .json. Rolled up the graph.
+        #[arg(long, value_name = "FILE")]
+        usage: Option<PathBuf>,
+        /// File path pattern of generated models (a prefix, or a glob with * and **). Repeat.
+        #[arg(long, value_name = "PATTERN")]
+        generated: Vec<String>,
+        /// Dataform tag of generated models. Repeat.
+        #[arg(long, value_name = "TAG")]
+        generated_tag: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Compare two saved `kumosql untangle` reports: improved, unchanged or regressed.
+    UntangleDiff {
+        /// The report before the change.
+        #[arg(value_name = "BEFORE")]
+        before: PathBuf,
+        /// The report after the change.
+        #[arg(value_name = "AFTER")]
+        after: PathBuf,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -344,6 +376,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
         | Cmd::Transforms { common, .. }
+        | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
@@ -387,6 +420,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
         | Cmd::CubePlan { .. }
+        | Cmd::UntangleDiff { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -696,6 +730,29 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             };
             (request, output.pretty)
         }
+        Cmd::Untangle {
+            project_dir,
+            options,
+            usage,
+            generated,
+            generated_tag,
+            common,
+        } => (
+            Request::Untangle {
+                project_dir,
+                options,
+                usage,
+                generated,
+                generated_tags: generated_tag,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::UntangleDiff {
+            before,
+            after,
+            output,
+        } => (Request::UntangleDiff { before, after }, output.pretty),
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }

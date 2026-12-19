@@ -667,6 +667,8 @@ def test_json_schema_returns_dicts() -> None:
         "checks",
         "business-checks",
         "cube-plan",
+        "untangle",
+        "untangle-diff",
         "error",
     )
     for command in kumosql.COMMANDS:
@@ -674,6 +676,20 @@ def test_json_schema_returns_dicts() -> None:
         assert isinstance(schema, dict)
         assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
         assert schema["properties"]["schema"]["const"] == f"kumosql/{command}/v1"
+
+
+def test_untangle_scores_and_diffs(tmp_path: Path) -> None:
+    usage = tmp_path / "usage.csv"
+    usage.write_text("table_name,query_count\nsummary,10\n")
+    before = kumosql.untangle(DATAFORM)
+    after = kumosql.untangle(DATAFORM, usage=usage, generated=["definitions/marts/"])
+    assert before["schema"] == "kumosql/untangle/v1"
+    assert after["usage_weighted_score"] is not None
+    (tmp_path / "before.json").write_text(json.dumps(before))
+    (tmp_path / "after.json").write_text(json.dumps(after))
+    diff = kumosql.untangle_diff(tmp_path / "before.json", tmp_path / "after.json")
+    assert diff["schema"] == "kumosql/untangle-diff/v1"
+    assert diff["verdict"] == "improved"
 
 
 def test_documents_name_their_schema() -> None:

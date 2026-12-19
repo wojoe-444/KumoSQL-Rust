@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/untangle.schema.json",
+  "title": "kumosql untangle",
+  "description": "The decomposable untangling score of a Dataform project (lower is better): superlinear per-model complexity, table overhead, duplicated-logic mass, reshape-only wrapper tax, a generated-model multiplier and DAG tangle, with a per-model breakdown and optional usage rolled up the graph. See docs/untangle-score.md.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "format", "total_score", "usage_weighted_score", "components", "duplication", "tangle", "metrics", "models", "top_offenders", "consolidation_targets", "layer_violations", "diamonds", "usage", "zero_usage_candidates", "unknown", "options_digest", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/untangle/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "format": { "const": "kumosql.untangle/1" },
+    "total_score": { "description": "Lower is better.", "type": "number" },
+    "usage_weighted_score": { "description": "Each model's cost times its usage weight, when usage was supplied.", "type": ["number", "null"] },
+    "components": { "$ref": "#/$defs/components" },
+    "duplication": { "$ref": "#/$defs/duplication" },
+    "tangle": { "$ref": "#/$defs/tangle" },
+    "metrics": {
+      "type": "object",
+      "required": ["models_scored", "hand_maintained_models", "generated_models", "unknown_models", "structural_complexity", "max_model_complexity", "models_above_ceiling", "exact_duplicate_groups", "near_duplicate_clusters", "repeated_case_ladders", "repeated_join_shapes", "repeated_source_scans", "reshape_only_wrappers", "layer_violations", "diamonds", "filtered_diamonds", "max_depth", "models_on_cycles"],
+      "additionalProperties": { "type": "number" }
+    },
+    "models": { "description": "Every scored model, by key.", "type": "array", "items": { "$ref": "#/$defs/model" } },
+    "top_offenders": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["model", "total", "dominant_component", "dominant_value"],
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string" },
+          "total": { "type": "number" },
+          "dominant_component": { "type": "string" },
+          "dominant_value": { "type": "number" }
+        }
+      }
+    },
+    "consolidation_targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id", "models", "copies", "size", "reducible_score", "affected_consumers", "detail"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string" },
+          "id": { "type": "string" },
+          "models": { "$ref": "#/$defs/strings" },
+          "copies": { "type": "integer", "minimum": 0 },
+          "size": { "type": "integer", "minimum": 0 },
+          "reducible_score": { "type": "number" },
+          "affected_consumers": { "type": ["integer", "null"], "minimum": 0 },
+          "detail": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "layer_violations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["model", "layer", "upstream", "upstream_layer", "kind"],
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string" },
+          "layer": { "$ref": "#/$defs/layer" },
+          "upstream": { "type": "string" },
+          "upstream_layer": { "$ref": "#/$defs/layer" },
+          "kind": { "type": "string" }
+        }
+      }
+    },
+    "diamonds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["model", "ancestor", "arms", "filtered"],
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string" },
+          "ancestor": { "type": "string" },
+          "arms": { "$ref": "#/$defs/strings" },
+          "filtered": { "type": "boolean" }
+        }
+      }
+    },
+    "usage": {
+      "description": "Usage rolled up the graph, when a usage file was given.",
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/usage" }]
+    },
+    "zero_usage_candidates": { "$ref": "#/$defs/strings" },
+    "unknown": {
+      "description": "Models that could not be scored, with the reason.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["model", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "options_digest": { "description": "Reports are comparable when equal.", "type": "string" },
+    "unread": {
+      "description": "Files, folders and configs of the project that could not be read.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string" },
+          "code": { "type": "string", "minLength": 1 },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "layer": { "enum": ["source", "staging", "core", "mart", "unclassified"] },
+    "components": {
+      "type": "object",
+      "required": ["complexity", "table_overhead", "duplicated_logic", "wrapper_tax", "tangle", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "complexity": { "type": "number" },
+        "table_overhead": { "type": "number" },
+        "duplicated_logic": { "type": "number" },
+        "wrapper_tax": { "type": "number" },
+        "tangle": { "type": "number" },
+        "unknown": { "type": "number" }
+      }
+    },
+    "duplication": {
+      "type": "object",
+      "required": ["exact_duplicates", "near_duplicates", "repeated_case_ladders", "repeated_join_shapes", "repeated_source_scans"],
+      "additionalProperties": false,
+      "properties": {
+        "exact_duplicates": { "type": "number" },
+        "near_duplicates": { "type": "number" },
+        "repeated_case_ladders": { "type": "number" },
+        "repeated_join_shapes": { "type": "number" },
+        "repeated_source_scans": { "type": "number" }
+      }
+    },
+    "tangle": {
+      "type": "object",
+      "required": ["layer_violations", "excess_depth", "diamonds"],
+      "additionalProperties": false,
+      "properties": {
+        "layer_violations": { "type": "number" },
+        "excess_depth": { "type": "number" },
+        "diamonds": { "type": "number" }
+      }
+    },
+    "model": {
+      "type": "object",
+      "required": ["model", "kind", "layer", "maintenance", "generated_by", "multiplier", "structural_complexity", "excess_complexity", "reshape_only", "wraps_model", "depth", "components", "duplication", "tangle", "total", "usage_weight"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "kind": { "type": "string" },
+        "layer": { "$ref": "#/$defs/layer" },
+        "maintenance": { "enum": ["hand_maintained", "generated"] },
+        "generated_by": { "type": ["string", "null"] },
+        "multiplier": { "type": "number" },
+        "structural_complexity": { "type": ["number", "null"] },
+        "excess_complexity": { "type": "number" },
+        "reshape_only": { "type": "boolean" },
+        "wraps_model": { "type": "boolean" },
+        "depth": { "type": "integer", "minimum": 0 },
+        "components": { "$ref": "#/$defs/components" },
+        "duplication": { "$ref": "#/$defs/duplication" },
+        "tangle": { "$ref": "#/$defs/tangle" },
+        "total": { "type": "number" },
+        "usage_weight": { "type": ["number", "null"] }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "required": ["query_count", "report_views", "dashboard_views"],
+      "additionalProperties": false,
+      "properties": {
+        "query_count": { "type": "number", "minimum": 0 },
+        "report_views": { "type": "number", "minimum": 0 },
+        "dashboard_views": { "type": "number", "minimum": 0 }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "required": ["attribution", "tables", "unmatched", "cyclic"],
+      "additionalProperties": false,
+      "properties": {
+        "attribution": { "enum": ["distinct_consumers", "split_among_parents"] },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["table", "node", "direct", "transitive_downstream", "demand", "downstream_consumers", "used_downstream_consumers", "refresh_cadences", "tags"],
+            "additionalProperties": false,
+            "properties": {
+              "table": { "type": "string" },
+              "node": { "enum": ["model", "source"] },
+              "direct": { "$ref": "#/$defs/counts" },
+              "transitive_downstream": { "$ref": "#/$defs/counts" },
+              "demand": { "type": "number" },
+              "downstream_consumers": { "type": "integer", "minimum": 0 },
+              "used_downstream_consumers": { "type": "integer", "minimum": 0 },
+              "refresh_cadences": { "$ref": "#/$defs/strings" },
+              "tags": { "$ref": "#/$defs/strings" }
+            }
+          }
+        },
+        "unmatched": { "$ref": "#/$defs/strings" },
+        "cyclic": { "$ref": "#/$defs/strings" }
+      }
+    }
+  }
+}

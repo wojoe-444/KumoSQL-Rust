@@ -66,6 +66,11 @@ pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
 mod local;
 pub use local::*;
+mod untangle;
+pub use untangle::{
+    untangle, untangle_diff, untangle_options, untangle_report_from_json, UntangleInputs,
+    UntangleOutput, MAX_UNTANGLE_INPUT_BYTES,
+};
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -106,12 +111,14 @@ pub enum Command {
     Checks,
     BusinessChecks,
     CubePlan,
+    Untangle,
+    UntangleDiff,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 23] = [
+    pub const ALL: [Command; 25] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -134,6 +141,8 @@ impl Command {
         Command::Checks,
         Command::BusinessChecks,
         Command::CubePlan,
+        Command::Untangle,
+        Command::UntangleDiff,
         Command::Error,
     ];
 
@@ -162,6 +171,8 @@ impl Command {
             Command::Checks => "checks",
             Command::BusinessChecks => "business-checks",
             Command::CubePlan => "cube-plan",
+            Command::Untangle => "untangle",
+            Command::UntangleDiff => "untangle-diff",
             Command::Error => "error",
         }
     }
@@ -196,6 +207,8 @@ impl Command {
             Command::Checks => "kumosql/checks/v1",
             Command::BusinessChecks => "kumosql/business-checks/v1",
             Command::CubePlan => "kumosql/cube-plan/v1",
+            Command::Untangle => "kumosql/untangle/v1",
+            Command::UntangleDiff => "kumosql/untangle-diff/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -227,6 +240,8 @@ impl Command {
             Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::BusinessChecks => include_str!("../schemas/v1/business-checks.schema.json"),
             Command::CubePlan => include_str!("../schemas/v1/cube-plan.schema.json"),
+            Command::Untangle => include_str!("../schemas/v1/untangle.schema.json"),
+            Command::UntangleDiff => include_str!("../schemas/v1/untangle-diff.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -977,6 +992,20 @@ pub enum Request {
     CubePlanJson {
         json: String,
     },
+    /// Score a Dataform project for untangling.
+    Untangle {
+        project_dir: PathBuf,
+        options: Option<PathBuf>,
+        usage: Option<PathBuf>,
+        generated: Vec<String>,
+        generated_tags: Vec<String>,
+        schema: Option<PathBuf>,
+    },
+    /// Compare two saved untangle reports.
+    UntangleDiff {
+        before: PathBuf,
+        after: PathBuf,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1071,7 +1100,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ProveWithContracts { schema, .. }
         | Request::Checks { schema, .. }
         | Request::ChangeReport { schema, .. }
-        | Request::McpCall { schema, .. } => schema.as_deref(),
+        | Request::McpCall { schema, .. }
+        | Request::Untangle { schema, .. } => schema.as_deref(),
         Request::Schema { .. } if text.is_some() => {
             return Output::error(
                 &CliError::new(
@@ -1092,6 +1122,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::UntangleDiff { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
             if text.is_some() =>
@@ -1115,6 +1146,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::UntangleDiff { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
         | Request::Schema { .. } => None,
@@ -1271,6 +1303,29 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         }
         Request::CubePlan { request } => Output::document(cube_plan(request), pretty),
         Request::CubePlanJson { json } => Output::document(cube_plan_json(json), pretty),
+        Request::Untangle {
+            project_dir,
+            options,
+            usage,
+            generated,
+            generated_tags,
+            ..
+        } => Output::document(
+            untangle::untangle_with_schema(
+                project_dir,
+                &UntangleInputs {
+                    options: options.as_deref(),
+                    usage: usage.as_deref(),
+                    generated,
+                    generated_tags,
+                },
+                schema,
+            ),
+            pretty,
+        ),
+        Request::UntangleDiff { before, after } => {
+            Output::document(untangle_diff(before, after), pretty)
+        }
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

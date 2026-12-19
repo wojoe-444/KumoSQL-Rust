@@ -49,6 +49,8 @@ Every command below is in the 0.4.0 CLI. The first table lists the commands of t
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
+| `kumosql untangle <project-dir> [--usage FILE] [--generated PATTERN]... [--generated-tag TAG]... [--options FILE]` | The [untangling score](untangle-score.md) of a project: every component, per-model breakdown, offenders and consolidation targets |
+| `kumosql untangle-diff <before> <after>` | Whether a change improved, kept or regressed a saved untangle score |
 
 For the same tasks in the **Rust library**, see [mining assertions](assertion-facts.md)
 for `facts`, [generating checks](violation-sql.md) for `checks` and
@@ -304,6 +306,23 @@ Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, f
 ### `kumosql cube-plan [REQUEST]`
 
 Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. Errors name the field by position, never the request's values.
+
+### `kumosql untangle <project-dir>` and `kumosql untangle-diff <before> <after>`
+
+`untangle` scores a Dataform project for refactoring into small core models and generated reporting models. Lower is better. The [untangling score](untangle-score.md) explains every component. `--usage` takes a flat per-table usage file (CSV with a `table_name` column and optional `query_count`, `report_views`, `dashboard_views`, `refresh_cadence` and `tags`, or JSON when the file name ends in `.json`). The usage is rolled up to every upstream table and adds `usage`, `usage_weighted_score` and `zero_usage_candidates`. `--generated` (a path prefix or a glob with `*` and `**`) and `--generated-tag` mark generated models, which cost `generated_multiplier` (default `0.05`) of a hand-maintained one. `--options` reads a JSON object of scoring options; every field is optional, and `--generated` and `--generated-tag` add to its own lists. `unread` lists project files that could not be read. Reports contain table keys, counts and fingerprints, never SQL text or values.
+
+```sh
+kumosql untangle my_project --usage usage.csv --generated definitions/cubes/ > before.json
+# ... refactor ...
+kumosql untangle my_project --usage usage.csv --generated definitions/cubes/ > after.json
+kumosql untangle-diff before.json after.json
+```
+
+```json
+{"schema":"kumosql/untangle-diff/v1","kumosql_version":"0.4.0","format":"kumosql.untangle-diff/1","verdict":"improved","total":{"before":48.2,"after":31.5,"delta":-16.7},"usage_weighted":null,"components":{"complexity":{"before":20.1,"after":18.4,"delta":-1.7},...},...,"options_changed":false}
+```
+
+`untangle-diff` reads two saved `untangle` documents (or bare reports, up to 16 MiB each). `options_changed` is `true` when the reports were scored with different options, so their totals are not comparable.
 
 ### `kumosql schema <command>`
 

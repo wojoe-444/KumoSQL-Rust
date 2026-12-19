@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/untangle-diff.schema.json",
+  "title": "kumosql untangle-diff",
+  "description": "A before/after comparison of two kumosql untangle reports: the verdict, the total and every component, and the models that improved, regressed, appeared or disappeared.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "format", "verdict", "total", "usage_weighted", "components", "duplication", "tangle", "improved_models", "regressed_models", "added_models", "removed_models", "options_changed"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/untangle-diff/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "format": { "const": "kumosql.untangle-diff/1" },
+    "verdict": { "enum": ["improved", "unchanged", "regressed"] },
+    "total": { "$ref": "#/$defs/delta" },
+    "usage_weighted": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/delta" }] },
+    "components": { "$ref": "#/$defs/deltas" },
+    "duplication": { "$ref": "#/$defs/deltas" },
+    "tangle": { "$ref": "#/$defs/deltas" },
+    "improved_models": { "$ref": "#/$defs/models" },
+    "regressed_models": { "$ref": "#/$defs/models" },
+    "added_models": { "$ref": "#/$defs/models" },
+    "removed_models": { "$ref": "#/$defs/models" },
+    "options_changed": { "description": "The reports were scored with different options.", "type": "boolean" }
+  },
+  "$defs": {
+    "delta": {
+      "type": "object",
+      "required": ["before", "after", "delta"],
+      "additionalProperties": false,
+      "properties": {
+        "before": { "type": "number" },
+        "after": { "type": "number" },
+        "delta": { "type": "number" }
+      }
+    },
+    "deltas": { "type": "object", "additionalProperties": { "$ref": "#/$defs/delta" } },
+    "models": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["model", "before", "after", "delta", "changed_components"],
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string" },
+          "before": { "type": ["number", "null"] },
+          "after": { "type": ["number", "null"] },
+          "delta": { "type": "number" },
+          "changed_components": { "type": "object", "additionalProperties": { "type": "number" } }
+        }
+      }
+    }
+  }
+}

@@ -55,6 +55,8 @@ __all__ = [
     "to_sqlx",
     "serve_text",
     "transforms",
+    "untangle",
+    "untangle_diff",
 ]
 
 __version__: str = _native.VERSION
@@ -233,6 +235,40 @@ def transforms(
     document.
     """
     return _document(_native.transforms(dir, table, *_schema_args(schema, schema_text)))
+
+
+def untangle(
+    dir: StrPath,
+    usage: StrPath | None = None,
+    generated: list[str] | tuple[str, ...] = (),
+    generated_tags: list[str] | tuple[str, ...] = (),
+    options: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """The untangling score of the Dataform project folder ``dir`` (``kumosql untangle``).
+
+    Lower is better. ``usage`` is a flat per-table usage file (CSV, or JSON when the name ends
+    in ``.json``) rolled up the graph; ``generated`` lists file path patterns and
+    ``generated_tags`` Dataform tags of generated models; ``options`` is a JSON file of scoring
+    options. Returns a ``kumosql/untangle/v1`` document.
+    """
+    return _document(
+        _native.untangle(
+            dir, options, usage, list(generated), list(generated_tags),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def untangle_diff(before: StrPath, after: StrPath) -> dict[str, Any]:
+    """Compare two saved untangle reports (``kumosql untangle-diff``).
+
+    Returns a ``kumosql/untangle-diff/v1`` document whose ``verdict`` is ``improved``,
+    ``unchanged`` or ``regressed``.
+    """
+    return _document(_native.untangle_diff(before, after))
 
 
 def serve(
