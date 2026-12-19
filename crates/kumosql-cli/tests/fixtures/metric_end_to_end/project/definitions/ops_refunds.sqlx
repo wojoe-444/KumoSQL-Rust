@@ -1,0 +1,13 @@
+config {
+  type: "table",
+  schema: "core",
+  columns: {
+    pct_refunded: "Share of orders from real customers that were refunded, by region"
+  }
+}
+
+SELECT
+  region,
+  SAFE_DIVIDE(COUNTIF(status = 'refunded'), COUNT(*)) AS pct_refunded
+FROM ${ref("stg_orders")}
+GROUP BY region

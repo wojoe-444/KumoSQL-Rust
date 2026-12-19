@@ -1,0 +1,13 @@
+config {
+  type: "table",
+  schema: "core",
+  columns: {
+    refund_pct: "Percent of orders that were refunded, by region"
+  }
+}
+
+SELECT
+  region,
+  100 * SAFE_DIVIDE(COUNTIF(status = 'refunded'), COUNT(*)) AS refund_pct
+FROM ${ref("orders")}
+GROUP BY region
