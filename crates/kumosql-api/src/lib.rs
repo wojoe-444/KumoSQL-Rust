@@ -147,6 +147,9 @@ pub const EXIT_INTERNAL: i32 = 1;
 /// Exit status of an input error: a missing or unreadable argument, a bad schema file, bad
 /// arguments.
 pub const EXIT_INPUT: i32 = 2;
+/// Exit status of a run whose gate flag tripped (`--fail-on`): the document was printed in full,
+/// and stderr names what tripped the gate.
+pub const EXIT_GATE: i32 = 3;
 
 // ================================================================================ commands
 
@@ -216,6 +219,8 @@ pub enum Command {
     MetricDiff,
     MetricCandidates,
     MetricProof,
+    MetricConsistency,
+    MetricAcknowledge,
     DuplicateDrift,
     JobLineageCompare,
     Config,
@@ -229,7 +234,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 71] = [
+    pub const ALL: [Command; 73] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -292,6 +297,8 @@ impl Command {
         Command::MetricDiff,
         Command::MetricCandidates,
         Command::MetricProof,
+        Command::MetricConsistency,
+        Command::MetricAcknowledge,
         Command::DuplicateDrift,
         Command::JobLineageCompare,
         Command::Config,
@@ -368,6 +375,8 @@ impl Command {
             Command::MetricDiff => "metric-diff",
             Command::MetricCandidates => "metric-candidates",
             Command::MetricProof => "metric-proof",
+            Command::MetricConsistency => "metric-consistency",
+            Command::MetricAcknowledge => "metric-acknowledge",
             Command::DuplicateDrift => "duplicate-drift",
             Command::JobLineageCompare => "job-lineage-compare",
             Command::Config => "config",
@@ -450,6 +459,8 @@ impl Command {
             Command::MetricDiff => "kumosql/metric-diff/v1",
             Command::MetricCandidates => "kumosql/metric-candidates/v1",
             Command::MetricProof => "kumosql/metric-proof/v1",
+            Command::MetricConsistency => "kumosql/metric-consistency/v1",
+            Command::MetricAcknowledge => "kumosql/metric-acknowledge/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
             Command::Config => "kumosql/config/v1",
@@ -535,6 +546,12 @@ impl Command {
                 include_str!("../schemas/v1/metric-candidates.schema.json")
             }
             Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
+            Command::MetricConsistency => {
+                include_str!("../schemas/v1/metric-consistency.schema.json")
+            }
+            Command::MetricAcknowledge => {
+                include_str!("../schemas/v1/metric-acknowledge.schema.json")
+            }
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
             }
@@ -1832,6 +1849,22 @@ pub enum Request {
         snapshot: Option<String>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metrics consistency`: the ranked consistency report of the metric clusters, with
+    /// acknowledgements, the optional prover verdicts and the CI gate against a baseline.
+    MetricConsistency {
+        project_dir: PathBuf,
+        params: parity_analysis::MetricConsistencyParams,
+        format: parity_analysis::ConsistencyFormat,
+        json_link: Option<String>,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql metrics acknowledge`: record an intended difference between two output columns
+    /// in the crosswalk (writes `crosswalk.json` in the crosswalk folder).
+    MetricAcknowledge {
+        project_dir: PathBuf,
+        params: parity_analysis::MetricAcknowledgeParams,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
     /// compare (identical, equivalent or drifted, with a diff). `timeout_seconds` limits each
     /// prover call.
@@ -2026,6 +2059,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricDiff { schema, .. }
         | Request::MetricCandidates { schema, .. }
         | Request::MetricProof { schema, .. }
+        | Request::MetricConsistency { schema, .. }
+        | Request::MetricAcknowledge { schema, .. }
         | Request::DuplicateDrift { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
@@ -2864,6 +2899,36 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 snapshot.as_deref(),
                 schema,
             ),
+            pretty,
+        ),
+        Request::MetricConsistency {
+            project_dir,
+            params,
+            format,
+            json_link,
+            ..
+        } => {
+            if let Some(link) = json_link {
+                if let Err(e) = parity_analysis::check_json_link(link) {
+                    return Output::error(&e, pretty);
+                }
+            }
+            match parity_analysis::metric_consistency_with_schema(project_dir, params, schema) {
+                Ok(document) => parity_analysis::consistency_output(
+                    &document,
+                    *format,
+                    json_link.as_deref(),
+                    pretty,
+                ),
+                Err(e) => Output::error(&e, pretty),
+            }
+        }
+        Request::MetricAcknowledge {
+            project_dir,
+            params,
+            ..
+        } => Output::document(
+            parity_analysis::metric_acknowledge_with_schema(project_dir, params, schema),
             pretty,
         ),
         Request::DuplicateDrift {
