@@ -618,3 +618,33 @@ fn pipeline_graph_explains_cycles_and_matches_schema() {
     assert_eq!(details["benign"][0]["edges"][0]["origins"][0]["line"], 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn untangle_reports_cycles_and_matches_schema() {
+    let dir = make_temp_dir("untangle-cycles");
+    let write = |relative: &str, text: &str| {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: shop\ndefaultDataset: core\ndefaultLocation: US\n",
+    );
+    write(
+        "definitions/orders.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"payments\")}\n",
+    );
+    write(
+        "definitions/payments.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"orders\")}\n",
+    );
+    let (out, _, code) = cli(&["untangle", dir.to_str().unwrap()], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Untangle, &out);
+    let cycle = &doc["cycles"]["true_cycles"][0];
+    assert_eq!(cycle["class"], "true_cycle");
+    assert_eq!(cycle["edges"][0]["origins"][0]["line"], 2);
+    assert!(doc["cycles"]["benign"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

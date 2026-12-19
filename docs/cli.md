@@ -189,6 +189,8 @@ kumosql change-report v1.2.0 ./analytics
 
 `kumosql untangle` scores a project along six **axes**: `complexity`, `duplication`, `depth` (report-on-report chains and excess DAG depth), `wrappers` (reshape-only models), `filter_drift` (diamonds whose branches filter differently) and `orphans` (unused models, with `--usage`). The output's `axes` lists each axis with its `weight`, its `total`, and every model's `score` and `share` of that total. A finding's penalty is split equally over the models it names. `total_score` is the sum of the weighted axis totals; `score_weights` in [`kumosql.yaml`](config.md) multiplies an axis (default 1), and `components` always stays unweighted.
 
+`untangle` and `pipeline-graph` also explain dependency cycles. `untangle` adds a `cycles` object (absent when the project has none) with `true_cycles` and `benign` lists; `pipeline-graph` adds the same as `cycle_details` (`cycles` and `benign`). Each cycle has its `class`, its `edges` in order and every edge's `origins` with `file` and 1-based `line`; `capped` and `limits` say when cycles or edges were left out. It reads the same analysis and changes no score, finding or fingerprint. See [pipeline analysis](pipeline-analysis.md#dependency-cycles).
+
 ```sh
 kumosql untangle analytics --group-by tag --group-by folder
 kumosql untangle origin/main --compare HEAD --group-by tag

@@ -565,6 +565,16 @@ pub struct TransformsOutput {
     pub resolution: InputResolution,
 }
 
+/// The cycle report of an untangle run: true cycles apart from benign patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UntangleCycles {
+    pub true_cycles: Vec<kumosql_pipeline::cycles::Cycle>,
+    pub benign: Vec<kumosql_pipeline::cycles::Cycle>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub capped: Vec<kumosql_pipeline::cycles::CappedComponent>,
+    pub limits: kumosql_pipeline::cycles::CycleLimits,
+}
+
 /// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
 /// any unreadable files in each project folder.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -579,6 +589,10 @@ pub struct UntangleOutput {
     pub compare_unread: Vec<ActionUnknown>,
     /// How many actions of `project_dir` were resolved from a compiled graph and how many from
     /// raw files.
+    /// Dependency cycles of `project_dir` with edges, origins and classes; absent when there are
+    /// none. It adds to the report and changes no score or finding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycles: Option<UntangleCycles>,
     pub resolution: InputResolution,
     /// The same for `--compare`; absent without it.
     pub compare_resolution: Option<InputResolution>,
@@ -1012,6 +1026,15 @@ fn untangle_with_schema(
     let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
+    let cycles = {
+        let found = pipeline.cycle_report();
+        (!found.is_empty()).then_some(UntangleCycles {
+            true_cycles: found.cycles,
+            benign: found.benign,
+            capped: found.capped,
+            limits: found.limits,
+        })
+    };
 
     let (compare_report, diff, compare_unread, compare_resolution, compare_snapshot) =
         match compare_dir {
@@ -1045,6 +1068,7 @@ fn untangle_with_schema(
             diff,
             unread,
             compare_unread,
+            cycles,
             resolution,
             compare_resolution,
             snapshot: base_side.source,
