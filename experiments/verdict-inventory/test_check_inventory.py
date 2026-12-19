@@ -37,6 +37,9 @@ def needed_files(inventory: dict) -> set[str]:
     files |= {p.relative_to(REPO).as_posix() for p in lean.glob("*.lean")}
 
     files |= {p.relative_to(REPO).as_posix() for p in (REPO / "experiments/sql-foundations/behavior").glob("*.lean")}
+    # Kernel bindings (`checker: kernel`) read the --kernel registry and the Lean around it.
+    files.add(ci.KERNEL_REGISTRY)
+    files |= {p.relative_to(REPO).as_posix() for p in (REPO / "experiments/sql-foundations/kernel").glob("*.lean")}
 
     def anchors(obj):
         if isinstance(obj, dict):
@@ -127,10 +130,10 @@ class Controls(unittest.TestCase):
         self.assertEqual(stats["excluded_spellings"], {"XS-DECISION-HOLDS": 6})
         self.assertEqual(stats["public_success_producers"], 7)
         self.assertEqual(stats["paths"], 9)
-        self.assertEqual(stats["lean_path_level"], {"partial": 9})
+        self.assertEqual(stats["lean_path_level"], {"exact": 1, "partial": 8})
         self.assertEqual(stats["route_functions"], 65)
         self.assertEqual(stats["helpers"], {"pinned": 14})
-        self.assertEqual(stats["exact_by_checker"], {"source-projection": 15})
+        self.assertEqual(stats["exact_by_checker"], {"kernel": 2, "source-projection": 15})
 
     def test_prose_is_not_implementation_verification(self) -> None:
         ob = next(o for p in self.copy.inventory["paths"] for o in p["obligations"]
@@ -437,10 +440,11 @@ class Controls(unittest.TestCase):
             "import DemoKernel\n\ntheorem decide_id (a : Bool) : DemoKernel.decide a = a := rfl\n\n"
             "#print axioms decide_id\n", encoding="utf-8")
         c.append(SRC + "closed.rs", "\nfn kernel_demo(a: bool) -> bool { demo_kernel::decide(a) }\n")
-        registry = {"modules": [{"source": self.KERNEL_SOURCE, "output": out}],
-                    "mutations": [{"source": self.KERNEL_SOURCE, "old": "{ a }", "new": "{ !a }",
-                                   "theorem": "decide_id"}]}
-        c.path(ci.KERNEL_REGISTRY).parent.mkdir(parents=True, exist_ok=True)
+        # Extend the real registry: VP-02.O1 and O2 are bound to the closed kernel.
+        registry = ci.json.loads(c.path(ci.KERNEL_REGISTRY).read_text(encoding="utf-8"))
+        registry["modules"].append({"source": self.KERNEL_SOURCE, "output": out})
+        registry["mutations"].append({"source": self.KERNEL_SOURCE, "old": "{ a }", "new": "{ !a }",
+                                      "theorem": "decide_id"})
         c.path(ci.KERNEL_REGISTRY).write_text(ci.json.dumps(registry), encoding="utf-8")
         ob = next(o for p in c.inventory["paths"] for o in p["obligations"] if o["id"] == "VP-02.O3")
         ref = {"file": "../sql-foundations/kernel/DemoProofs.lean", "name": "decide_id"}
@@ -469,7 +473,7 @@ class Controls(unittest.TestCase):
         self.kernel_fixture()
         self.assertEqual(self.kernel_problems(), [])
         _, stats = self.copy.check()
-        self.assertEqual(stats["exact_by_checker"].get("kernel"), 1)
+        self.assertEqual(stats["exact_by_checker"].get("kernel"), 3)  # with VP-02.O1, O2
 
     def test_kernel_module_must_be_registered(self) -> None:
         self.kernel_fixture()

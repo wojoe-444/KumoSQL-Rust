@@ -1,5 +1,6 @@
 //! Fixed observations for the development-only Lean closed comparison check.
 use kumosql_prover::{
+    closed_kernel_decides,
     eval::{bag, row_key, same_bag},
     evaluate_sql, prove_equivalent_smt, Database, Relation, SmtOptions, SmtStatus, Value,
 };
@@ -41,6 +42,9 @@ fn cases() -> Vec<Json> {
     let empty = "SELECT 1 AS x WHERE FALSE";
     // Inferred types are fixture annotations. Columns, values, keys, counts
     // and the public result of the closed route come from production Rust.
+    // The route also requires the closed kernel, which refuses what the
+    // BigQuery specification (experiments/sql-foundations/bigquery) refuses:
+    // cases 7, 9 and 10 use `WHERE` without `FROM`.
     [
         (one, int, "SELECT 3 - 2 AS x", int, true, true),
         (one, int, renamed, int, true, false),
@@ -77,7 +81,7 @@ fn cases() -> Vec<Json> {
             true,
             true,
         ),
-        (empty, int, "SELECT 42 AS x WHERE FALSE", int, true, true),
+        (empty, int, "SELECT 42 AS x WHERE FALSE", int, true, false),
         (
             empty,
             int,
@@ -86,14 +90,21 @@ fn cases() -> Vec<Json> {
             true,
             false,
         ),
-        (empty, int, "SELECT NULL AS x WHERE FALSE", null, true, true),
+        (
+            empty,
+            int,
+            "SELECT NULL AS x WHERE FALSE",
+            null,
+            true,
+            false,
+        ),
         (
             "SELECT NULL AS x",
             null,
             "SELECT NULL AS x UNION ALL SELECT 1 WHERE FALSE",
             int,
             true,
-            true,
+            false,
         ),
         (
             "SELECT NULL AS x",
@@ -160,6 +171,8 @@ fn cases() -> Vec<Json> {
         let closed = result.status == SmtStatus::Proven
             && result.method.as_deref() == Some("closed query evaluation");
         assert_eq!(closed, expected, "case {index}: {result:?}");
+        let kernel = closed_kernel_decides(l, r, names);
+        assert!(!closed || kernel == Some(a.rows.len()), "case {index}");
         if closed {
             assert_eq!(
                 result.reason,
@@ -175,6 +188,7 @@ fn cases() -> Vec<Json> {
             observation(&a, lt),
             observation(&b, rt),
             same_bag(&a, &b),
+            kernel.is_some(),
             closed
         ])
     })
@@ -322,13 +336,16 @@ fn closed_projection_observations() {
     }
 }
 
-// A self-comparison observes whether the closed route accepted each
-// individual tree. The public pair result and actual rows are separate.
+// A self-comparison observes whether the closed route (and the kernel
+// alone) accepted each individual tree. The public pair result and actual
+// rows are separate.
 fn tree_observation(sql: &str, options: &SmtOptions) -> Json {
     let query = kumosql_sql::parse_query(sql).unwrap();
     let result = prove_equivalent_smt(sql, sql, options);
     let closed = result.status == SmtStatus::Proven
         && result.method.as_deref() == Some("closed query evaluation");
+    let kernel = closed_kernel_decides(sql, sql, options.compare_names).is_some();
+    assert!(!closed || kernel, "{sql}");
     let rows = evaluate_sql(sql, &Database::new()).ok().map(|r| {
         let data: Vec<_> = r
             .rows
@@ -338,7 +355,7 @@ fn tree_observation(sql: &str, options: &SmtOptions) -> Json {
         json!([r.columns, data])
     });
     assert!(!closed || rows.is_some());
-    json!([query, closed, rows])
+    json!([query, kernel, closed, rows])
 }
 
 fn union_cases() -> Vec<Json> {
@@ -346,16 +363,19 @@ fn union_cases() -> Vec<Json> {
     let empty = "SELECT 1 AS n WHERE FALSE";
     let twice = "SELECT 1 AS n UNION ALL SELECT 1 AS x";
     let both = "SELECT 1 AS n UNION ALL SELECT 2 AS x";
+    // The kernel refuses `WHERE` without `FROM`, as the BigQuery specification
+    // (experiments/sql-foundations/bigquery) does, so trees 0, 2, 4, 8, 9, 15,
+    // 16, 17 and 20 are refused.
     tree_cases([
-        (one, "SELECT 1 AS N WHERE TRUE", true, true),
+        (one, "SELECT 1 AS N WHERE TRUE", true, false),
         (one, "SELECT 1 AS n WHERE NULL", true, false),
-        (empty, "SELECT NULL AS n WHERE NULL", true, true),
+        (empty, "SELECT NULL AS n WHERE NULL", true, false),
         (empty, "SELECT TRUE AS n WHERE FALSE", true, false),
         (
             empty,
             "SELECT 9223372036854775807 + 1 AS n WHERE FALSE",
             true,
-            true,
+            false,
         ),
         (
             empty,
@@ -365,8 +385,8 @@ fn union_cases() -> Vec<Json> {
         ),
         (empty, "SELECT NOT 1 AS n WHERE FALSE", true, false),
         (empty, "SELECT 1 AS n WHERE 0", true, false),
-        (one, "SELECT 1 AS n WHERE (1 + 1 = 2) OR NULL", true, true),
-        (empty, "SELECT 1 AS n WHERE TRUE AND NULL", true, true),
+        (one, "SELECT 1 AS n WHERE (1 + 1 = 2) OR NULL", true, false),
+        (empty, "SELECT 1 AS n WHERE TRUE AND NULL", true, false),
         (
             both,
             "SELECT 2 AS n UNION ALL SELECT 1 AS different",
@@ -381,19 +401,19 @@ fn union_cases() -> Vec<Json> {
             twice,
             "SELECT 1 AS n UNION ALL (SELECT 1 AS y UNION ALL SELECT 0 AS z WHERE FALSE)",
             true,
-            true,
+            false,
         ),
         (
             "SELECT 's' AS n",
             "SELECT NULL AS n WHERE FALSE UNION ALL SELECT 's' AS x",
             true,
-            true,
+            false,
         ),
         (
             "SELECT TRUE AS n",
             "SELECT NULL AS n WHERE FALSE UNION ALL SELECT TRUE AS y",
             true,
-            true,
+            false,
         ),
         (
             empty,
@@ -411,7 +431,7 @@ fn union_cases() -> Vec<Json> {
             one,
             "SELECT 1 AS n UNION ALL SELECT NULL AS y WHERE FALSE",
             true,
-            true,
+            false,
         ),
         (
             one,
@@ -452,16 +472,18 @@ fn tree_cases<const N: usize>(cases: [(&str, &str, bool, bool); N]) -> Vec<Json>
             let success = verdict.status == SmtStatus::Proven
                 && verdict.method.as_deref() == Some("closed query evaluation");
             assert_eq!(success, expected, "tree {i}: {verdict:?}");
+            let kernel = closed_kernel_decides(l, r, names);
             let a = tree_observation(l, &opts);
             let b = tree_observation(r, &opts);
             if success {
-                let count = a[2][1].as_array().unwrap().len();
+                let count = a[3][1].as_array().unwrap().len();
+                assert_eq!(kernel, Some(count), "tree {i}");
                 assert_eq!(
                     verdict.reason,
                     format!("both queries read no data and return the same {count} row(s)")
                 );
             }
-            json!([i, names, a, b, success])
+            json!([i, names, a, b, kernel.is_some(), success])
         })
         .collect()
 }
@@ -485,12 +507,17 @@ fn source_cases() -> Vec<Json> {
     let two = "SELECT 2 AS x UNION ALL SELECT 2 AS x";
     let product =
         "SELECT b.x AS x FROM (SELECT 1 AS x UNION ALL SELECT 1 AS y) a, (SELECT 2 AS x) b";
+    // The kernel refuses what the BigQuery specification
+    // (experiments/sql-foundations/bigquery) refuses: in tree 4 the bare `x`
+    // is also a range variable; trees 17 and 19 compare `empty` (`WHERE`
+    // without `FROM`, as is tree 19's `b`), and tree 17's item overflows on
+    // the row `WHERE` discards, which BigQuery may still evaluate and fail on.
     tree_cases([
         (product, two, true, true),
         (product, "SELECT 2 AS x", true, false),
         (product, "SELECT a.x AS x FROM (SELECT 1 AS x UNION ALL SELECT 1 AS x) a, (SELECT 2 AS x) b", true, false),
         (one, "SELECT T.X AS X FROM (SELECT 1 AS x) t", true, true),
-        (one, "SELECT x AS x FROM (SELECT 1 AS x) x", true, true),
+        (one, "SELECT x AS x FROM (SELECT 1 AS x) x", true, false),
         (one, "SELECT * FROM (SELECT 1 AS x)", true, true),
         (one, "SELECT * FROM (SELECT 1 AS z) t", true, false),
         (one, "SELECT * FROM (SELECT 1 AS z) t", false, true),
@@ -503,9 +530,9 @@ fn source_cases() -> Vec<Json> {
         (one, "SELECT a.x AS x FROM (SELECT 1 AS x UNION ALL SELECT NULL AS y) a WHERE x IS NOT NULL", true, true),
         (empty, "SELECT z AS x FROM (SELECT 1 AS x WHERE FALSE) a", true, false),
         (empty, "SELECT x AS x FROM (SELECT 1 AS x) a WHERE x", true, false),
-        (empty, "SELECT x + 9223372036854775807 AS x FROM (SELECT 1 AS x) a WHERE x > 1", true, true),
+        (empty, "SELECT x + 9223372036854775807 AS x FROM (SELECT 1 AS x) a WHERE x > 1", true, false),
         (empty, "SELECT * FROM (SELECT TRUE AS x WHERE FALSE) b", true, false),
-        (empty, "SELECT 1 AS x FROM (SELECT 1 AS x) a, (SELECT NULL AS y WHERE FALSE) b", true, true),
+        (empty, "SELECT 1 AS x FROM (SELECT 1 AS x) a, (SELECT NULL AS y WHERE FALSE) b", true, false),
         (two, "SELECT * FROM (SELECT 2 AS x) a UNION ALL SELECT b.y AS z FROM (SELECT 2 AS y) b", true, true),
         ("SELECT 1 AS x, 2 AS y, 3 AS z", "SELECT *, a.x + b.y AS z FROM (SELECT 1 AS x) a, (SELECT 2 AS y) b", true, true),
         ("SELECT 1 AS x, 3 AS y UNION ALL SELECT 2 AS x, 4 AS y", "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2 AS x) a, (SELECT 3 AS y UNION ALL SELECT 4 AS y) b WHERE x + 2 = y", true, true),
@@ -531,6 +558,8 @@ fn layout_cases() -> Vec<Json> {
     let star = "SELECT * FROM (SELECT 1 AS x) a, (SELECT 2 AS x) b";
     let empty = "SELECT 1 AS x, TRUE AS y WHERE FALSE";
     let triple = "SELECT * FROM (SELECT 1 AS x, 2 AS y) a, (SELECT 3 AS z) b";
+    // The kernel refuses `WHERE` without `FROM` (`empty`), as the BigQuery
+    // specification (experiments/sql-foundations/bigquery) does: tree 6.
     tree_cases([
         (star, pair, true, true),
         (star, "SELECT 2 AS x, 1 AS x", true, false),
@@ -538,7 +567,7 @@ fn layout_cases() -> Vec<Json> {
         (star, "SELECT 1 AS x, 2 AS y", false, true),
         (triple, "SELECT 1 AS x, 2 AS y, 3 AS z", true, true),
         (triple, "SELECT *, z AS z FROM (SELECT 1 AS x, 2 AS y) a, (SELECT 3 AS z) b", true, false),
-        (empty, "SELECT * FROM (SELECT 1 AS x WHERE FALSE) a, (SELECT TRUE AS y) b", true, true),
+        (empty, "SELECT * FROM (SELECT 1 AS x WHERE FALSE) a, (SELECT TRUE AS y) b", true, false),
         (empty, "SELECT * FROM (SELECT 1 AS x) a, (SELECT TRUE AS z WHERE FALSE) b", true, false),
         ("SELECT 2 AS y, 1 AS x, 2 AS y, 1 AS x, 2 AS y",
          "SELECT b.y AS y, *, * FROM (SELECT 1 AS x) a, (SELECT 2 AS y) b", true, true),
@@ -570,6 +599,8 @@ fn closed_layout_observations() {
 fn syntax_cases() -> Vec<Json> {
     let one = "SELECT 1";
     let x = "SELECT 1 AS x";
+    // The kernel refuses `WHERE` without `FROM`, as the BigQuery specification
+    // (experiments/sql-foundations/bigquery) does: trees 13 and 16.
     tree_cases([
         (one, "SELECT (1)", true, true),
         (one, x, true, false),
@@ -603,7 +634,7 @@ fn syntax_cases() -> Vec<Json> {
             x,
             "SELECT 1 AS X UNION ALL SELECT 2 WHERE FALSE",
             true,
-            true,
+            false,
         ),
         (x, "SELECT COUNT(*) AS x", true, false),
         (one, "SELECT 1 WHERE ABS(1) = 1", true, false),
@@ -611,7 +642,7 @@ fn syntax_cases() -> Vec<Json> {
             "SELECT 1 AS x WHERE FALSE",
             "SELECT T.X FROM (SELECT 1 AS X) t WHERE NULL",
             true,
-            true,
+            false,
         ),
         (
             "SELECT 1 AS x, 2 AS y",

@@ -183,3 +183,20 @@ These are outside the model:
 - Every construct not listed under Fragment. This includes `SELECT DISTINCT`, `GROUP BY`,
   `ORDER BY`, `LIMIT`, `WITH`, `EXCEPT`/`REPLACE`, `t.*`, other set operations, functions and
   casts.
+
+## Refinement target
+
+The specification files above refer to no implementation. One proof uses them as its target:
+`../kernel/ClosedRefinement.lean` proves that KumoSQL's closed-query decision (the Lean
+generated from `crates/kumosql-prover/src/closed_kernel.rs` and `closed_lower.rs`) only
+reports pairs that `EquivOk` relates. It does so through the denotation
+`../kernel/ClosedDenote.lean` (`denQuery`), which maps KumoSQL's parsed SQL syntax onto
+`BqSyntax`. That map is a trust point of the proof, next to the ones above: it states which
+`BqSyntax` construct each AST node denotes, including the value of an integer literal as
+written (decimal or `0x` hexadecimal; a sign is a separate unary minus). Case folding and
+implicit aliases stay in the specification. It refuses every construct outside the fragment.
+The AST comes from KumoSQL's parser (`kumosql_sql`), which is trusted too: lexing, string
+escapes and operator precedence are its own, and its extended mode
+(`parse_query_extended`) rewrites Spark/Calcite `VALUES` lists and `LEFT SEMI`/`ANTI JOIN`
+into BigQuery syntax before the denotation sees them. See
+`experiments/proof-coverage/KERNEL.md`, "The closed route (VP-02)".

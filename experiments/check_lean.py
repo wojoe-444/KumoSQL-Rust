@@ -559,15 +559,15 @@ def closed_projections(tmp):
 
 
 def closed_unions(tmp):
-    closed_trees(tmp, "union", (27, 12))
+    closed_trees(tmp, "union", (27, 3))
 
 
 def closed_sources(tmp):
-    closed_trees(tmp, "source", (24, 14))
+    closed_trees(tmp, "source", (24, 11))
 
 
 def closed_layout(tmp):
-    closed_trees(tmp, "layout", (14, 9))
+    closed_trees(tmp, "layout", (14, 8))
 
 
 def float_walk(tmp):
@@ -691,11 +691,14 @@ def float_walk(tmp):
 
 
 def closed_syntax(tmp):
-    closed_trees(tmp, "syntax", (18, 13))
+    closed_trees(tmp, "syntax", (18, 11))
 
 
 def closed_trees(tmp, kind, expected):
-    """Reconstruct parsed query trees. No source offsets, inferred types or row maps as inputs."""
+    """Reconstruct parsed query trees. No source offsets, inferred types or row maps as inputs.
+
+    The Lean models describe the bounded evaluator. The route also requires the closed kernel,
+    whose decision Rust reports alongside, so each guard checks `model && kernel == route`."""
     result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
          f"closed_{kind}_observations", "--", "--ignored", "--exact", "--nocapture"])
     raw = kind == "syntax"
@@ -763,16 +766,19 @@ def closed_trees(tmp, kind, expected):
                 sys.exit("Unexpected closed query AST")
 
     def observation(name, trace):
-        q, closed, data = trace
+        q, kernel, closed, data = trace
+        if closed and not (kernel and data):
+            sys.exit("Closed route accepted a query without kernel success or rows")
         lines.append(f"def {name} : {plan} := {query(q)}")
-        lines.append(f"#guard ({run} {name}).isSome == {boolean(closed)}")
-        if not closed:
+        lines.append(f"#guard (({run} {name}).isSome && {boolean(kernel)}) == {boolean(closed)}")
+        if data is None:
             return 0
         names, rows = data
-        columns = ",".join(map(string, names))
-        values = ",".join("[" + ",".join(map(cell, row)) + "]" for row in rows)
-        lines.append(f"#guard ({run} {name}).map (·.names) == some [{columns}]")
-        lines.append(f"#guard ({run} {name}).map (·.rows) == some [{values}]")
+        if closed:
+            columns = ",".join(map(string, names))
+            values = ",".join("[" + ",".join(map(cell, row)) + "]" for row in rows)
+            lines.append(f"#guard ({run} {name}).map (·.names) == some [{columns}]")
+            lines.append(f"#guard ({run} {name}).map (·.rows) == some [{values}]")
         return len(rows)
 
     if raw:
@@ -793,13 +799,15 @@ def closed_trees(tmp, kind, expected):
     for line in result.stdout.splitlines():
         if marker not in line:
             continue
-        i, names, left, right, ok = json.loads(line.partition(marker)[2])
+        i, names, left, right, kernel, ok = json.loads(line.partition(marker)[2])
         if type(i) is not int or i != total:
             sys.exit("Invalid query index")
+        if ok and not kernel:
+            sys.exit("Closed route accepted a pair the kernel refuses")
         n = observation(f"l{i}", left)
         observation(f"r{i}", right)
         args = f"{boolean(names)} l{i} r{i}"
-        lines.append(f"#guard {check} {args} {n} == {boolean(ok)}")
+        lines.append(f"#guard ({check} {args} {n} && {boolean(kernel)}) == {boolean(ok)}")
         lines.append(f"#guard !{check} {args} {n + 1}")
         accepted += ok
         total += 1
@@ -812,7 +820,10 @@ def closed_trees(tmp, kind, expected):
 
 
 def closed_bags(tmp):
-    """Replay the closed route and independently compare the typed observations."""
+    """Replay the closed route and independently compare the typed observations.
+
+    The Lean model describes the bounded evaluator. The route also requires the closed kernel,
+    so the evaluator's verdict is checked only where Rust reports a kernel success."""
     result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
          "closed_observations", "--", "--ignored", "--exact", "--nocapture"])
     string, _, boolean, number, _ = warehouse_terms()
@@ -853,21 +864,25 @@ def closed_bags(tmp):
     for line in result.stdout.splitlines():
         if "CLOSED " not in line:
             continue
-        i, names, left, right, same, accepted = json.loads(line.partition("CLOSED ")[2])
+        i, names, left, right, same, kernel, accepted = json.loads(line.partition("CLOSED ")[2])
         if type(i) is not int or i != total:
             sys.exit("Invalid closed trace index")
+        if type(kernel) is not bool or (accepted and not kernel):
+            sys.exit("Closed route accepted a pair the kernel refuses")
         total += 1
         observation(f"a{i}", left)
         observation(f"b{i}", right)
         lines.append(f"#guard sameBag fmt a{i} b{i} == {boolean(same)}")
         n = len(left[2])
-        expected = f"some {n}" if accepted else "none"
-        lines.append(f"#guard prove fmt {boolean(names)} (some a{i}) (some b{i}) == {expected}")
         args = f"{boolean(names)} a{i} b{i}"
-        lines.append(f"#guard recheck {args} {n} == {boolean(accepted)}")
+        if kernel:
+            # With the kernel's success the route's verdict is the evaluator's.
+            expected = f"some {n}" if accepted else "none"
+            lines.append(f"#guard prove fmt {boolean(names)} (some a{i}) (some b{i}) == {expected}")
+            lines.append(f"#guard recheck {args} {n} == {boolean(accepted)}")
         lines.append(f"#guard !recheck {args} {n + 1}")
         successes += accepted
-    if (total, successes) != (18, 9):
+    if (total, successes) != (18, 6):
         sys.exit("Incomplete closed comparison replay")
     lines.insert(2, "def fmt : Codec := ⟨"
                  f"fun i => (([{','.join(decimal)}] : List (Int × String)).lookup i).getD \"\" |>.toList, "
