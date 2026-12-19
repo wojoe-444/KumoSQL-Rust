@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use kumosql_pipeline::{decode_text, job_sql, load_compiled_graph_value, Pipeline, SchemaFile};
+use kumosql_pipeline::{
+    decode_text, job_sql, load_compiled_graph_value, InputResolution, Pipeline, SchemaFile,
+};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -27,6 +29,8 @@ pub struct CompiledLineageOutput {
     pub complete: bool,
     /// Pipeline gap counts by code, including informational gaps.
     pub gaps: BTreeMap<String, usize>,
+    /// How many actions of the graph were resolved from it (every one, here).
+    pub resolution: InputResolution,
 }
 
 fn read_graph(path: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliError> {
@@ -85,6 +89,7 @@ pub(crate) fn compiled_lineage_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
     let mut pipeline = read_graph(compiled_graph, schema)?;
+    let resolution = pipeline.input_resolution();
     if let Some(path) = jobs {
         if !path.is_dir() {
             require_file(path, "--jobs input")?;
@@ -138,6 +143,7 @@ pub(crate) fn compiled_lineage_with_schema(
             node_identities,
             complete: errors == 0 && coverage.view("lineage"),
             gaps: coverage.by_code,
+            resolution,
         },
     ))
 }

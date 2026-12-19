@@ -359,3 +359,42 @@ fn help_and_schema_work_with_a_broken_file() {
     assert_eq!(schema.code, 0);
     assert!(!schema.stdout.contains("kumosql.yaml"));
 }
+
+#[test]
+fn project_commands_read_the_compiled_graph_from_the_file() {
+    let repo = Repo::new("compiled-key");
+    repo.write(
+        "build/compiled.json",
+        r#"{"tables":[{"type":"table","target":{"database":"p","schema":"d","name":"sales"},
+"fileName":"definitions/sales.sqlx",
+"query":"SELECT customer_id, SUM(amount) AS revenue FROM `p.raw.orders` GROUP BY customer_id",
+"dependencyTargets":[{"database":"p","schema":"raw","name":"orders"}]}],
+"declarations":[{"target":{"database":"p","schema":"raw","name":"orders"},"fileName":"definitions/orders.sqlx"}]}"#,
+    );
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\ncompiled: build/compiled.json\n",
+    );
+    for command in ["actions", "transforms", "untangle"] {
+        let doc = valid(&repo.run(".", &[command]), command);
+        assert_eq!(doc["resolution"]["from_compiled_graph"], 2, "{command}");
+        assert_eq!(doc["resolution"]["from_sqlx"], 0, "{command}");
+    }
+    // The flag wins over the file: a graph that lists nothing leaves every action to the files.
+    repo.write("empty.json", r#"{"tables":[],"declarations":[]}"#);
+    let flagged = valid(
+        &repo.run(".", &["actions", "--compiled", "empty.json"]),
+        "actions",
+    );
+    assert_eq!(flagged["resolution"]["from_compiled_graph"], 0);
+    assert_eq!(flagged["resolution"]["from_sqlx"], 2);
+    // --no-config ignores the key.
+    let plain = valid(
+        &repo.run(".", &["--no-config", "actions", "proj"]),
+        "actions",
+    );
+    assert_eq!(plain["resolution"]["from_compiled_graph"], 0);
+    // config --explain reports where the value came from.
+    let explained = valid(&repo.run(".", &["config", "--explain"]), "config");
+    assert_eq!(explained["origins"]["compiled"], "file");
+}

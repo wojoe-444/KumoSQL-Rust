@@ -72,9 +72,20 @@ pub struct LoadOptions {
     /// [`crate::warehouse_schema`]): lineage resolves columns of tables outside the project
     /// against it. Kept on the loaded pipeline ([`Pipeline::warehouse_schema`]).
     pub warehouse_schema: Option<WarehouseSchema>,
+    /// The output of `dataform compile --json`, as parsed JSON (see
+    /// [`LoadOptions::with_compiled_graph_file`]). When set, the compiled SQL, targets,
+    /// dependencies and declarations of an action are the truth and the raw files supply only
+    /// the project-relative paths (see [`crate::compiled_input`]).
+    pub compiled_graph: Option<Value>,
 }
 
 impl LoadOptions {
+    /// These options with the compiled graph JSON file at `path` read as the project input.
+    pub fn with_compiled_graph_file(mut self, path: &Path) -> Result<Self> {
+        self.compiled_graph = Some(crate::compiled_input::read_graph_file(path)?);
+        Ok(self)
+    }
+
     pub fn with_schema(source_schema: Option<SourceSchema>) -> Self {
         LoadOptions {
             source_schema,
@@ -339,6 +350,8 @@ struct Asset {
 struct Project {
     settings: ProjectSettings,
     include_modules: BTreeSet<String>,
+    /// The `includes/*.js` helpers, evaluated where they stay inside the safe subset.
+    includes: Option<std::sync::Arc<crate::includes_eval::Includes>>,
     diagnostics: Vec<PipelineDiagnostic>,
     models: BTreeMap<String, Model>,
     sources: BTreeMap<String, Target>,
@@ -353,6 +366,15 @@ struct Project {
     /// `(reader, table, function)` for each `ref()` or `resolve()` that reads a table's output.
     /// Config dependencies only order execution, so they are not here.
     reads_output: Vec<(String, Target, &'static str)>,
+}
+
+/// Whether `text` declares `name` itself (`const name`, `let name`, `var name`, `function name`).
+fn declares_name(text: &str, name: &str) -> bool {
+    Regex::new(&format!(
+        r"\b(?:const|let|var|function)\s+{}\b",
+        regex::escape(name)
+    ))
+    .is_ok_and(|re| re.is_match(text))
 }
 
 fn placeholder_re() -> Regex {
@@ -388,6 +410,8 @@ impl Project {
             default_schema: self.settings.default_dataset.clone(),
             names_may_be_missing: self.incomplete_js || self.computed_identities,
             vars: self.settings.vars.clone(),
+            includes: self.includes.clone(),
+            shadowed: Vec::new(),
         }
     }
 
@@ -644,7 +668,15 @@ impl Project {
 
     /// The second pass of one action: refs resolved, the model built.
     fn second_step(&mut self, asset: Asset) {
-        let resolver = self.resolver();
+        let mut resolver = self.resolver();
+        if let Some(includes) = &resolver.includes {
+            resolver.shadowed = includes
+                .module_names()
+                .iter()
+                .filter(|name| declares_name(&asset.raw, name))
+                .cloned()
+                .collect();
+        }
         let key = asset.target.key();
         let mut problems: Vec<(String, String)> = Vec::new();
         let mut dependencies: Vec<Target> = Vec::new();
@@ -1169,6 +1201,15 @@ fn build(
         })
         .map(|p| p[9..p.len() - 3].to_string())
         .collect();
+    let helpers = crate::includes_eval::Includes::from_files(
+        files
+            .iter()
+            .filter(|(p, _)| !inside_nested(p))
+            .map(|(p, t)| (p.as_str(), t.as_str())),
+    );
+    if !helpers.is_empty() {
+        project.includes = Some(std::sync::Arc::new(helpers));
+    }
     let modules: IndexMap<String, IndexMap<String, JsValue>> = files
         .iter()
         .filter(|(p, t)| {
@@ -1209,7 +1250,11 @@ fn build(
         }
     }
     if project.incomplete_js {
-        match &options.compiled_targets {
+        let from_graph = options
+            .compiled_graph
+            .as_ref()
+            .map(crate::compiled_input::targets);
+        match options.compiled_targets.as_ref().or(from_graph.as_ref()) {
             None => project.diag(
                 "",
                 "compiled_graph_not_requested",
@@ -1306,7 +1351,11 @@ fn build(
     for asset in pending {
         project.second_step(asset);
     }
-    finish(project, options)
+    let raw = finish(project, options);
+    match &options.compiled_graph {
+        Some(graph) => crate::compiled_input::overlay(raw, graph, options),
+        None => raw,
+    }
 }
 
 /// Use table keys directly. There are no file names, settings or project discovery rules.
@@ -1808,6 +1857,12 @@ pub fn load_compiled_graph_value(
         limits: LineageLimits::from_env(),
         ..Pipeline::default()
     };
+    pipeline.compiled_keys = pipeline
+        .models
+        .keys()
+        .chain(pipeline.sources.keys())
+        .cloned()
+        .collect();
     pipeline.invalidate();
     Ok(pipeline)
 }
