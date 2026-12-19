@@ -1399,6 +1399,10 @@ pub enum Request {
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
         same_tie_breaking: bool,
+        /// Prove an edit by congruence: the changed subtrees plus an identical context.
+        congruence: bool,
+        /// With `congruence`: state the shared-choice assumption for unchanged unstable clauses.
+        shared_choice: bool,
         admission: AssumptionPolicy,
     },
     /// Offline parity batch A requests.
@@ -2009,6 +2013,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             workbook,
             contracts,
             same_tie_breaking,
+            congruence,
+            shared_choice,
             admission,
             ..
         } => Output::document(
@@ -2021,6 +2027,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 contracts.as_deref(),
                 schema,
                 *same_tie_breaking,
+                *congruence,
+                *shared_choice,
                 admission,
             ),
             pretty,

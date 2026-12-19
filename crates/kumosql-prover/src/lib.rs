@@ -28,6 +28,8 @@
 //! * closed queries (no tables, parameters or functions) are compared by evaluating both, and
 //!   [`ProveOptions::extended_syntax`] reads Spark/Calcite constructs (`LEFT SEMI/ANTI JOIN`,
 //!   `VALUES` tables) as the BigQuery SQL they desugar to;
+//! * [`congruence`]: prove an edit by its changed subtrees plus an identical context, with the
+//!   shared-choice assumption and data-quality findings for unchanged unstable clauses;
 //! * [`containment`]: query containment (bags and sets);
 //! * [`sqlsolver`]: the optional external SQLSolver stage (standalone Java/JAR, bounded timeout, safe
 //!   refusal of what it cannot translate), run only by `kumosql prove-sql-sqlsolver`;
@@ -67,6 +69,7 @@ mod closed;
 mod closed_kernel;
 mod closed_lower;
 pub mod comparison;
+pub mod congruence;
 pub mod containment;
 pub mod deadline;
 pub mod difference_surface;
@@ -114,6 +117,10 @@ pub use canonical::{
 };
 #[doc(hidden)]
 pub use closed::closed_kernel_decides;
+pub use congruence::{
+    prove_by_congruence, ChangedSubtree, CongruenceOptions, CongruenceResult, SharedNondeterminism,
+    SubtreeKind, CONGRUENCE_METHOD, SHARED_CHOICE_ASSUMPTION,
+};
 pub use containment::{
     assess_containment, check_containment, check_containment_with, decide_containment,
     ContainmentAssessment, ContainmentDecision, ContainmentDirection, ContainmentObservation,

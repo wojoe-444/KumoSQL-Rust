@@ -348,6 +348,14 @@ enum Cmd {
         /// Assume ties are broken identically in both queries.
         #[arg(long)]
         same_tie_breaking: bool,
+        /// Prove by congruence: each changed subtree (a CTE body, derived table or set-operation
+        /// branch) with an identical context. Falls back to the whole-query proof and says why.
+        #[arg(long)]
+        congruence: bool,
+        /// With --congruence: state that the engine makes the same arbitrary choice for identical
+        /// inputs, so an unchanged tie-dependent clause does not block the proof.
+        #[arg(long, requires = "congruence")]
+        shared_choice: bool,
         #[command(flatten)]
         admission: AdmissionArgs,
         #[command(flatten)]
@@ -967,6 +975,8 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             same_tie_breaking,
+            congruence,
+            shared_choice,
             admission,
             output,
         } => {
@@ -991,6 +1001,8 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     contracts,
                     schema,
                     same_tie_breaking,
+                    congruence,
+                    shared_choice,
                     admission,
                 },
                 output.pretty,

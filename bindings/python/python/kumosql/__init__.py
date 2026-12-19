@@ -692,11 +692,17 @@ def semantic_parity(
     schema: Schema | None = None,
     schema_text: str | None = None,
     same_tie_breaking: bool = False,
+    congruence: bool = False,
+    shared_choice: bool = False,
     admit: str | None = None,
     data: str | None = None,
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
+
+    ``congruence`` proves an edit by its changed subtrees plus an identical context;
+    ``shared_choice`` also states that the engine makes the same arbitrary choice for identical
+    inputs, so an unchanged tie-dependent clause does not block the proof.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -715,6 +721,8 @@ def semantic_parity(
             schema_path,
             schema_body,
             same_tie_breaking,
+            congruence,
+            shared_choice,
             admit,
             data,
         )

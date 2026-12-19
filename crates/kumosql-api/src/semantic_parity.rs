@@ -277,6 +277,8 @@ pub fn semantic_parity(
     contracts: Option<&Path>,
     schema: Option<&Path>,
     same_tie_breaking: bool,
+    congruence: bool,
+    shared_choice: bool,
 ) -> Result<Envelope<ParityReport>, CliError> {
     semantic_parity_with_policy(
         legacy_sql,
@@ -287,6 +289,8 @@ pub fn semantic_parity(
         contracts,
         schema,
         same_tie_breaking,
+        congruence,
+        shared_choice,
         &AssumptionPolicy::default(),
     )
 }
@@ -303,6 +307,8 @@ pub fn semantic_parity_with_policy(
     contracts: Option<&Path>,
     schema: Option<&Path>,
     same_tie_breaking: bool,
+    congruence: bool,
+    shared_choice: bool,
     admission: &AssumptionPolicy,
 ) -> Result<Envelope<ParityReport>, CliError> {
     let loaded = crate::load_schema(schema)?;
@@ -315,6 +321,8 @@ pub fn semantic_parity_with_policy(
         contracts,
         loaded.as_ref(),
         same_tie_breaking,
+        congruence,
+        shared_choice,
         admission,
     )
 }
@@ -329,6 +337,8 @@ pub(crate) fn semantic_parity_with_schema(
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
     same_tie_breaking: bool,
+    congruence: bool,
+    shared_choice: bool,
     admission: &AssumptionPolicy,
 ) -> Result<Envelope<ParityReport>, CliError> {
     let target = match (replacement_sql, star) {
@@ -393,6 +403,8 @@ pub(crate) fn semantic_parity_with_schema(
         column_mask,
         schema: prover_schema,
         same_tie_breaking,
+        congruence,
+        shared_choice,
         admission: *admission,
     });
     for note in contract_assumptions {
