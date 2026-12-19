@@ -1,0 +1,4 @@
+{"id":"j1","tbl":{"project_id":"acme","dataset_id":"raw","table_id":"orders"},"cols":["order_id","amount","note"],"ts":"2026-11-02 01:00:00 UTC","who":"u1"}
+{"id":"j2","tbl":"acme.mart.fct_sales","cols":["amount"],"ts":"2026-11-03 01:00:00 UTC","who":"u2"}
+{"id":"j3","tbl":"acme.scratch.adhoc","cols":["x"],"ts":"2026-11-04 01:00:00 UTC","who":"u2"}
+{"id":"j4","tbl":"acme.raw.orders","cols":["order_id"],"ts":"2026-12-20 01:00:00 UTC","who":"u1"}

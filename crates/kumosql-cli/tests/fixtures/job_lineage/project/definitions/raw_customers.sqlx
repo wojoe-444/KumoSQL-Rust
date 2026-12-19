@@ -1,0 +1,6 @@
+config {
+  type: "declaration",
+  database: "acme",
+  schema: "raw",
+  name: "customers"
+}
