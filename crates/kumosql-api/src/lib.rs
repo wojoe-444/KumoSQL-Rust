@@ -21,9 +21,23 @@
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
 mod proofs;
+pub use kumosql_prover::AssumptionPolicy;
 pub use proofs::{
-    checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
+    checks, facts, prove_with_contracts, prove_with_policy, Check, ChecksOutput, FactsOutput,
+    Generated, ProofDetails,
 };
+
+/// An admission policy from the text of a flag: `admit` is a comma-separated list of assumption
+/// categories (`universal`, `execution`, `data`, `user`) and `data` is `refuse`,
+/// `authorize` or `require_check_sql`. `None` for both is the default policy, which admits
+/// nothing.
+pub fn admission_policy(
+    admit: Option<&str>,
+    data: Option<&str>,
+) -> Result<AssumptionPolicy, CliError> {
+    AssumptionPolicy::parse(admit.unwrap_or(""), data)
+        .map_err(|message| CliError::new(ErrorKind::BadArguments, message))
+}
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -87,7 +101,9 @@ pub use capabilities::{
 mod repeated_work;
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
-pub use semantic_parity::{extract_workbook_columns, semantic_parity, MAX_STAR_BYTES};
+pub use semantic_parity::{
+    extract_workbook_columns, semantic_parity, semantic_parity_with_policy, MAX_STAR_BYTES,
+};
 mod parity_core;
 pub use parity_core::*;
 mod parity_analysis;
@@ -1342,6 +1358,7 @@ pub enum Request {
         same_tie_breaking: bool,
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
+        admission: AssumptionPolicy,
     },
     Checks {
         contracts: PathBuf,
@@ -1381,6 +1398,7 @@ pub enum Request {
         congruence: bool,
         /// With `congruence`: state the shared-choice assumption for unchanged unstable clauses.
         shared_choice: bool,
+        admission: AssumptionPolicy,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -1936,6 +1954,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             right,
             same_tie_breaking,
             contracts,
+            admission,
             ..
         } => Output::document(
             proofs::prove_with_contracts_and_schema(
@@ -1944,6 +1963,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *same_tie_breaking,
                 contracts.as_deref(),
                 schema,
+                admission,
             ),
             pretty,
         ),
@@ -1979,6 +1999,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             same_tie_breaking,
             congruence,
             shared_choice,
+            admission,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -1992,6 +2013,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *same_tie_breaking,
                 *congruence,
                 *shared_choice,
+                admission,
             ),
             pretty,
         ),

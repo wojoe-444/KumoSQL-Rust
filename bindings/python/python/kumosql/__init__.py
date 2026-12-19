@@ -489,15 +489,26 @@ def prove(
     contracts: StrPath | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
+    data: str | None = None,
 ) -> dict[str, Any]:
     """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
     Opt in to same_tie_breaking only if ties break identically on both sides.
-    Read status together with assumptions, contract_assumptions and excluded_contracts.
+    Read status together with assumptions, assumption_details, contract_assumptions and
+    excluded_contracts. ``admit`` is a comma-separated list of assumption categories that
+    ``admission.permitted`` may rest on (universal, execution, data, user) and ``data`` is
+    refuse, authorize or require_check_sql; the default admits none.
     """
     return _document(
         _native.prove(
-            left, right, same_tie_breaking, contracts, *_schema_args(schema, schema_text)
+            left,
+            right,
+            same_tie_breaking,
+            contracts,
+            *_schema_args(schema, schema_text),
+            admit,
+            data,
         )
     )
 
@@ -682,6 +693,8 @@ def semantic_parity(
     same_tie_breaking: bool = False,
     congruence: bool = False,
     shared_choice: bool = False,
+    admit: str | None = None,
+    data: str | None = None,
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -709,8 +722,12 @@ def semantic_parity(
             same_tie_breaking,
             congruence,
             shared_choice,
+            admit,
+            data,
         )
     )
+
+
 def _json_arg(
     value: StrPath | Mapping[str, Any] | None, kind: str = "bad_input"
 ) -> tuple[StrPath | None, str | None]:
