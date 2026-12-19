@@ -2226,37 +2226,28 @@ impl Interp {
     /// A `SELECT` over an already evaluated relation (pipe `SELECT` / `EXTEND`).
     /// The row (as `env`'s last frame) split on each atom whose truth it does not decide:
     /// the rows where it holds and those where it does not, each narrowed accordingly.
-    fn split_row(&self, env: Env, atoms: &[Expr], st: &State) -> R<Vec<Env>> {
+    pub(crate) fn split_row(&self, env: Env, atoms: &[Expr], st: &State) -> R<Vec<Env>> {
         let mut out = vec![env];
         for a in atoms {
             let mut next = Vec::new();
             for e in out {
-                let (_, t) = self.truth(a, &e, st)?;
+                let (_, t) = self.truth_plain(a, &e, st)?;
                 if t != Tri::Maybe || next.len() >= 16 {
                     next.push(e);
                     continue;
                 }
-                let pos = self.refine(&e, a, true, st);
-                let neg = self.refine(&e, a, false, st);
-                let same = |x: &Env| {
-                    x.frames.last().zip(e.frames.last()).is_some_and(|(p, q)| {
-                        p.row
-                            .vals
-                            .iter()
-                            .zip(&q.row.vals)
-                            .all(|(u, v)| u.dom == v.dom)
-                    })
-                };
-                if same(&pos) && same(&neg) {
-                    next.push(e);
-                    continue;
-                }
+                let depth = e.frames.len();
+                let atom = crate::interp::strip_nested(a).clone();
+                let mut pos = self.refine(&e, a, true, st);
+                pos.assume.push((atom.clone(), true, depth));
+                let mut neg = self.refine(&e, a, false, st);
+                neg.assume.push((atom, false, depth));
                 let mut kept = 0;
-                if self.truth(a, &pos, st)?.1 != Tri::False {
+                if self.truth_plain(a, &pos, st)?.1 != Tri::False {
                     next.push(pos);
                     kept += 1;
                 }
-                if self.truth(a, &neg, st)?.1 != Tri::True {
+                if self.truth_plain(a, &neg, st)?.1 != Tri::True {
                     next.push(neg);
                     kept += 1;
                 }
@@ -2515,88 +2506,106 @@ pub(crate) fn conjuncts(e: &Expr) -> Vec<&Expr> {
 /// The simple conditions (NULL tests and comparisons on columns) that CASE, IF, COALESCE and
 /// IFNULL in a SELECT list choose on, at most four.
 fn split_atoms(s: &Select) -> Vec<Expr> {
-    fn leaves(e: &Expr, out: &mut Vec<Expr>) {
-        match crate::interp::strip_nested(e) {
-            Expr::BinaryOp {
-                left,
-                op: BinaryOperator::And | BinaryOperator::Or,
-                right,
-            } => {
-                leaves(left, out);
-                leaves(right, out);
-            }
-            x @ (Expr::IsNull { .. } | Expr::BinaryOp { .. }) => {
-                let mut simple = true;
-                x.walk_shallow(&mut |y| {
-                    if matches!(
-                        y,
-                        Expr::Subquery(_) | Expr::Exists { .. } | Expr::Function(_)
-                    ) {
-                        simple = false;
-                    }
-                    true
-                });
-                let mut has_col = false;
-                x.walk_shallow(&mut |y| {
-                    if y.column_parts().is_some_and(|p| p.len() >= 2) {
-                        has_col = true;
-                    }
-                    true
-                });
-                if simple && has_col && !out.contains(x) {
-                    out.push(x.clone());
-                }
-            }
-            _ => {}
-        }
-    }
     let mut out = Vec::new();
     for item in &s.projection {
         let SelectItem::Expr { expr, .. } = item else {
             continue;
         };
-        let mut windowed = false;
-        expr.walk_shallow(&mut |x| {
-            if let Expr::Function(f) = x {
-                if f.over.is_some() {
-                    windowed = true;
-                }
-                match f.upper_name().as_str() {
-                    "IF" => {
-                        if let Some(FunctionArg::Expr(c)) = f.args.first() {
-                            leaves(c, &mut out);
-                        }
-                    }
-                    "COALESCE" | "IFNULL" => {
-                        if let Some(FunctionArg::Expr(c)) = f.args.first() {
-                            leaves(
-                                &Expr::IsNull {
-                                    expr: Box::new(c.clone()),
-                                    negated: false,
-                                },
-                                &mut out,
-                            );
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if let Expr::Case {
-                operand: None,
-                branches,
-                ..
-            } = x
-            {
-                for b in branches {
-                    leaves(&b.condition, &mut out);
-                }
-            }
-            true
-        });
-        if windowed {
+        if !choice_atoms(expr, &mut out) {
             return Vec::new();
         }
     }
     out.truncate(4);
     out
+}
+
+/// The simple conditions a condition is made of, and those CASE, IF, COALESCE and IFNULL in it
+/// choose on, at most four.
+pub(crate) fn condition_atoms(cond: &Expr) -> Vec<Expr> {
+    let mut out = Vec::new();
+    atom_leaves(cond, &mut out);
+    if !choice_atoms(cond, &mut out) {
+        return Vec::new();
+    }
+    out.truncate(4);
+    out
+}
+
+/// The NULL tests and comparisons (without subqueries or function calls) an AND/OR tree of
+/// conditions is made of.
+fn atom_leaves(e: &Expr, out: &mut Vec<Expr>) {
+    match crate::interp::strip_nested(e) {
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::And | BinaryOperator::Or,
+            right,
+        } => {
+            atom_leaves(left, out);
+            atom_leaves(right, out);
+        }
+        x @ (Expr::IsNull { .. } | Expr::BinaryOp { .. }) => {
+            let mut simple = true;
+            let mut has_col = false;
+            x.walk_shallow(&mut |y| {
+                if matches!(
+                    y,
+                    Expr::Subquery(_) | Expr::Exists { .. } | Expr::Function(_)
+                ) {
+                    simple = false;
+                }
+                if y.column_parts().is_some() {
+                    has_col = true;
+                }
+                true
+            });
+            if simple && has_col && !out.contains(x) {
+                out.push(x.clone());
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Add the conditions CASE, IF, COALESCE and IFNULL in `e` choose on; `false` when `e` has a
+/// window function (its rows cannot be split).
+fn choice_atoms(e: &Expr, out: &mut Vec<Expr>) -> bool {
+    let mut windowed = false;
+    e.walk_shallow(&mut |x| {
+        if let Expr::Function(f) = x {
+            if f.over.is_some() {
+                windowed = true;
+            }
+            match f.upper_name().as_str() {
+                "IF" => {
+                    if let Some(FunctionArg::Expr(c)) = f.args.first() {
+                        atom_leaves(c, out);
+                    }
+                }
+                "COALESCE" | "IFNULL" => {
+                    if let Some(FunctionArg::Expr(c)) = f.args.first() {
+                        atom_leaves(
+                            &Expr::IsNull {
+                                expr: Box::new(c.clone()),
+                                negated: false,
+                            },
+                            out,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Expr::Case {
+            operand: None,
+            branches,
+            ..
+        } = x
+        {
+            for b in branches {
+                atom_leaves(&b.condition, out);
+            }
+        }
+        true
+    });
+    !windowed
 }

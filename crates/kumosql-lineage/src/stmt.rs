@@ -444,6 +444,7 @@ impl Interp {
             }),
             open: None,
             keys: Default::default(),
+            anti: Default::default(),
         };
         let mut t = TableObj {
             kind: TKind::External,
@@ -660,6 +661,7 @@ impl Interp {
                 rows: rowsv,
                 open: None,
                 keys: Default::default(),
+                anti: Default::default(),
             };
             match groups.iter_mut().find(|x| x.id == g.id) {
                 Some(x) => {
@@ -880,6 +882,11 @@ impl Interp {
             let mut decided = Nodes::new();
             let mut any = false;
             let mut certain = false;
+            // a group whose key no FROM row has is never updated
+            let key_never = key_only
+                && update_key
+                    .as_ref()
+                    .is_some_and(|k| g.anti.contains(k) && st.unchanged(&k.1));
             for (e, rowcond) in &envs {
                 let (wv, tri) = match &u.selection {
                     Some(w) => self.truth(w, e, &st)?,
@@ -887,7 +894,7 @@ impl Interp {
                 };
                 decided.extend(wv.all());
                 decided.extend(rowcond.iter().cloned());
-                if tri == Tri::False {
+                if tri == Tri::False || key_never {
                     continue;
                 }
                 any = true;
@@ -896,6 +903,12 @@ impl Interp {
                 }
                 let mut cond = wv.all();
                 cond.extend(rowcond.iter().cloned());
+                // the new values are computed on rows where WHERE holds
+                let refined_env = match &u.selection {
+                    Some(w) => self.refine(e, w, true, &st),
+                    None => e.clone(),
+                };
+                let e = &refined_env;
                 for (k, a) in u.assignments.iter().enumerate() {
                     let mut v = match &a.value {
                         Expr::Default => {
@@ -942,7 +955,9 @@ impl Interp {
             if split {
                 g2.id = g.id ^ self.group_id(0, "updated rows");
             }
-            g2.keys.retain(|k| !assigned_cols.contains(&k.0));
+            for c in &assigned_cols {
+                g2.forget_keys(c);
+            }
             if let Some(k) = &update_key {
                 if !assigned_cols.contains(&k.0) {
                     g2.keys.insert(k.clone());
@@ -955,6 +970,10 @@ impl Interp {
                         if let Some(v) = g_old.cols.get_mut(&k.0) {
                             v.dom = crate::expr::Fact::Exact(Dom::constant("NULL")).apply(&v.dom);
                         }
+                    }
+                    // rows no FROM row matched have a key no row of the table has
+                    if st.unchanged(&k.1) {
+                        g_old.anti.insert(k.clone());
                     }
                 }
             }
@@ -1130,6 +1149,39 @@ impl Interp {
                 Some(w) => self.truth(w, &e, &st)?,
                 None => (Val::default(), Tri::True),
             };
+            if let (Some(w), Tri::Maybe) = (&d.selection, tri) {
+                if t.groups.len() + kept.len() < MAX_SPLIT_GROUPS {
+                    // the rows that stay, split on what the condition chooses on
+                    let atoms = crate::query::condition_atoms(w);
+                    let variants = self.split_row(e.clone(), &atoms, &st)?;
+                    let many = variants.len() > 1;
+                    for (k, ve) in variants.into_iter().enumerate() {
+                        let (vv, vt) = self.truth(w, &ve, &st)?;
+                        if vt == Tri::True {
+                            continue;
+                        }
+                        let mut g2 = g.clone();
+                        if many {
+                            g2.id = g.id
+                                ^ crate::rel::sig_of((
+                                    "delete variant",
+                                    self.group_id(0, "kept rows"),
+                                    k,
+                                ));
+                        }
+                        g2.rows.i.extend(vv.all());
+                        let r = self.refine(&ve, w, false, &st);
+                        let frame = r.frames.last().expect("frame");
+                        for (c, v) in frame.schema.cols.iter().zip(&frame.row.vals) {
+                            if let Some(cv) = g2.cols.get_mut(&c.name.to_lowercase()) {
+                                cv.dom = v.dom.clone();
+                            }
+                        }
+                        push_group(&mut kept, g2);
+                    }
+                    continue;
+                }
+            }
             match tri {
                 Tri::True => {}
                 Tri::False | Tri::Maybe => {
@@ -1228,6 +1280,18 @@ impl Interp {
             .and_then(|(table, salias)| {
                 key_equality(&m.on, &talias, &salias).map(|(tc, sc)| (tc, table, sc))
             });
+        if let Some(k) = &merge_key {
+            if st.unchanged(&k.1) {
+                // a group whose key no source row has matches none
+                for (gi, g) in groups.iter().enumerate() {
+                    if g.anti.contains(k) {
+                        for per in on[gi].iter_mut() {
+                            per.1 = Tri::False;
+                        }
+                    }
+                }
+            }
+        }
         let certain_tgt: Vec<bool> = groups.iter().map(certain_group).collect();
 
         let mut new_groups: Vec<RowGroup> = Vec::new();
@@ -1272,11 +1336,16 @@ impl Interp {
                     cond.extend(prev.iter().cloned());
                     cond.extend(cv.all());
                     cond.extend(s.rows.i.iter().cloned());
-                    {
+                    // the clause's values are computed on rows where ON and its condition hold
+                    let re = {
                         let mut r = self.refine(&e, &m.on, true, &st);
                         if let Some(x) = &c.condition {
                             r = self.refine(&r, x, true, &st);
                         }
+                        r
+                    };
+                    {
+                        let r = &re;
                         let frame = &r.frames[r.frames.len() - 2];
                         let acc = clause_doms
                             .entry(format!("when matched {}", ci + 1))
@@ -1304,7 +1373,7 @@ impl Interp {
                                             .unwrap_or_else(|| ColMeta::named(&a.target[0].value));
                                         self.default_value(&meta, &st)?
                                     }
-                                    x => self.eval(x, &e, &st)?,
+                                    x => self.eval(x, &re, &st)?,
                                 };
                                 v.add_i(&cond);
                                 let part =
@@ -1463,8 +1532,7 @@ impl Interp {
                     let mut gc = g2.clone();
                     gc.id = g.id ^ self.group_id(0, &clause);
                     for (_, _, target) in &sets {
-                        let col = target[0].value.to_lowercase();
-                        gc.keys.retain(|k| k.0 != col);
+                        gc.forget_keys(&target[0].value.to_lowercase());
                     }
                     if let (Some(k), true) = (&merge_key, clause.starts_with("when matched ")) {
                         if !sets
@@ -1528,7 +1596,9 @@ impl Interp {
                     .or_default()
                     .push((part, v, target));
             }
-            g2.keys.retain(|k| !by_col.contains_key(&k.0));
+            for c in by_col.keys() {
+                g2.forget_keys(c);
+            }
             for col in &all_set {
                 if !by_col.contains_key(col) {
                     if let Some(mut v) = g.col(col) {
@@ -1675,6 +1745,7 @@ impl Interp {
                         rows,
                         open: None,
                         keys,
+                        anti: Default::default(),
                     };
                     match inserted.iter_mut().find(|x| x.id == g.id) {
                         Some(x) => {
@@ -1890,6 +1961,7 @@ impl Interp {
                         .map(|g| {
                             let mut g = g.clone();
                             g.cols.remove(&lower);
+                            g.forget_keys(&lower);
                             g
                         })
                         .collect();
@@ -1923,6 +1995,16 @@ impl Interp {
                                 g.cols.remove(&f);
                                 g.cols.insert(tl.clone(), v);
                             }
+                            let rename = |k: &(String, String, String)| {
+                                if k.0 == f {
+                                    (tl.clone(), k.1.clone(), k.2.clone())
+                                } else {
+                                    k.clone()
+                                }
+                            };
+                            g.forget_keys(&tl);
+                            g.keys = g.keys.iter().map(rename).collect();
+                            g.anti = g.anti.iter().map(rename).collect();
                             g
                         })
                         .collect();
@@ -2188,6 +2270,7 @@ impl Interp {
             rows,
             open: None,
             keys: Default::default(),
+            anti: Default::default(),
         };
         let mut t = match (l.overwrite, existing) {
             (false, Some(mut t)) => {

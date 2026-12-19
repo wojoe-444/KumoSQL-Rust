@@ -266,6 +266,7 @@ impl Interp {
                 }),
                 open: Some(key.to_string()),
                 keys: Default::default(),
+                anti: Default::default(),
             };
             let mut t = TableObj {
                 kind: crate::state::TableKind::Table,
@@ -308,6 +309,7 @@ impl Interp {
             }),
             open: Some(key.to_string()),
             keys: Default::default(),
+            anti: Default::default(),
         };
         let mut t = TableObj {
             kind: crate::state::TableKind::Table,
