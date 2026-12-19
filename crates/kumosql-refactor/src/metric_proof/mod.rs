@@ -27,6 +27,8 @@
 //!
 //! See `docs/metric-consistency.md`.
 
+#![allow(clippy::result_large_err, clippy::large_enum_variant)]
+
 mod attribution;
 mod counterexample;
 mod facts;
@@ -327,8 +329,7 @@ fn decide(
         return;
     }
     // not proven: look for rows on which the two differ
-    let no_counterexample;
-    match counterexample::search(
+    let no_counterexample = match counterexample::search(
         left_sql,
         right_sql,
         &facts.applied_schema,
@@ -346,7 +347,7 @@ fn decide(
             return;
         }
         counterexample::Search::NotFound => {
-            no_counterexample = Some(typed(
+            Some(typed(
                 UnknownReasonCode::Budget,
                 ResolutionKind::RaiseLimit,
                 "metric proof: counterexample search",
@@ -354,17 +355,17 @@ fn decide(
                     "{} databases of up to {} rows per table were tried and none separates the two metrics (this does not show they are equal); raise the search bound",
                     options.search.trials, options.search.max_rows
                 ),
-            ));
+            ))
         }
-        counterexample::Search::CannotSearch(why) => {
-            no_counterexample = Some(typed(
+        counterexample::Search::Unsearchable(why) => {
+            Some(typed(
                 UnknownReasonCode::UnsupportedSyntax,
                 ResolutionKind::ReviseInput,
                 "metric proof: counterexample search",
                 why,
-            ));
+            ))
         }
-    }
+    };
     let reason = result
         .unknown_reason
         .clone()

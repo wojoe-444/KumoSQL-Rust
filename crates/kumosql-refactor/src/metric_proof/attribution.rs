@@ -216,8 +216,8 @@ fn neutralize(
         }
         DifferenceKind::RowScopeConflict => {
             let (a, b) = (
-                fragment(&d.left).ok_or_else(|| missing())?,
-                fragment(&d.right).ok_or_else(|| missing())?,
+                fragment(&d.left).ok_or_else(missing)?,
+                fragment(&d.right).ok_or_else(missing)?,
             );
             // B reads A's condition in place of its own
             let mut adjusted = right.clone();

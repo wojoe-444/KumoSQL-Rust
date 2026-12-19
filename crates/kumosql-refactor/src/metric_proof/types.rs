@@ -18,7 +18,7 @@ pub const DEFAULT_TOP: usize = 10;
 pub const MAX_TOP: usize = 10_000;
 
 /// What to assume and how to write the SQL. The default assumes nothing beyond the project.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct MetricProofOptions {
     /// Grains somebody declares (see [`kumosql_analysis::metrics::metric_definition`]).
     pub definition: MetricDefinitionOptions,
@@ -28,17 +28,6 @@ pub struct MetricProofOptions {
     pub timeout: Option<Duration>,
     /// How hard the counterexample search tries.
     pub search: SearchConfig,
-}
-
-impl Default for MetricProofOptions {
-    fn default() -> Self {
-        MetricProofOptions {
-            definition: MetricDefinitionOptions::default(),
-            gap: GapOptions::default(),
-            timeout: None,
-            search: SearchConfig::default(),
-        }
-    }
 }
 
 /// How the SQL that sizes the gap is written. The SQL is never executed.

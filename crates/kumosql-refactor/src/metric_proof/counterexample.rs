@@ -16,7 +16,7 @@ pub(crate) enum Search {
     /// The search ran within its bound and found nothing.
     NotFound,
     /// The queries could not be read, or the evaluator cannot run them.
-    CannotSearch(String),
+    Unsearchable(String),
 }
 
 pub(crate) fn search(
@@ -30,7 +30,7 @@ pub(crate) fn search(
         kumosql_sql::parse_query(left_sql),
         kumosql_sql::parse_query(right_sql),
     ) else {
-        return Search::CannotSearch("a metric query could not be parsed".into());
+        return Search::Unsearchable("a metric query could not be parsed".into());
     };
     let schema = (!schema.is_empty()).then_some(schema);
     let Some(found) = find_counterexample(&left, &right, schema, config, Comparison::Equal) else {
