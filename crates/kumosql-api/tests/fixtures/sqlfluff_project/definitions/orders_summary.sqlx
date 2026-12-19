@@ -1,0 +1,25 @@
+config {
+  type: "incremental",   // keep   this   spacing
+  schema: "${dataset_name()}",
+  bigquery: { partitionBy: "DATE(order_ts)", labels: { owner: "acme_reporting" } }
+}
+
+js {
+  const suffix = `v${1 + 1}`;
+  function tag(name) { return `${name}_${suffix}`; }
+}
+
+pre_operations {
+  DECLARE   cutoff   DATE DEFAULT CURRENT_DATE();
+}
+
+select   o.order_id,o.customer_id   ,
+  sum(o.amount) as total_amount,   count(*) as   order_count,
+  cast(o.status as string) as status, 'literal ${tag("x")} text' as note,
+  true as is_valid,   null as missing,
+  o.col_${suffix}   as dynamic_col
+from ${ref("shop", "orders")}   as o
+  left join ${ref("customers")} c on o.customer_id=c.customer_id
+where o.order_ts   >   timestamp_sub(current_timestamp(),interval 7 day) ${when(incremental(), `and o.order_ts > (select max(order_ts) from ${self()})`)}
+  and  o.region in ('north','south')   
+group by 1,2,   o.status,o.col_${suffix}

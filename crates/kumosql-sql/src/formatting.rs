@@ -71,6 +71,15 @@ pub struct FormatPreferences {
     pub indent_unit: IndentUnit,
     pub tab_space_size: usize,
     pub keyword_case: KeywordCase,
+    /// Case of built-in function names (`CP03`); `None` uses `keyword_case`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_case: Option<KeywordCase>,
+    /// Case of `TRUE`, `FALSE` and `NULL` (`CP04`); `None` uses `keyword_case`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub literal_case: Option<KeywordCase>,
+    /// Case of data type names (`CP05`); `None` uses `keyword_case`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_case: Option<KeywordCase>,
     pub comma_position: CommaPosition,
 }
 
@@ -83,6 +92,9 @@ impl Default for FormatPreferences {
             indent_unit: IndentUnit::Space,
             tab_space_size: 2,
             keyword_case: KeywordCase::Upper,
+            function_case: None,
+            literal_case: None,
+            type_case: None,
             comma_position: CommaPosition::Trailing,
         }
     }
@@ -156,6 +168,9 @@ pub fn parse_preferences(data: &serde_json::Value) -> Result<FormatPreferences> 
         "indent_unit",
         "tab_space_size",
         "keyword_case",
+        "function_case",
+        "literal_case",
+        "type_case",
         "comma_position",
     ];
     let mut unknown: Vec<&String> = map
@@ -223,6 +238,20 @@ pub fn parse_preferences(data: &serde_json::Value) -> Result<FormatPreferences> 
             "capitalise" => KeywordCase::Capitalise,
             _ => KeywordCase::Upper,
         };
+    }
+    for (key, slot) in [
+        ("function_case", &mut prefs.function_case),
+        ("literal_case", &mut prefs.literal_case),
+        ("type_case", &mut prefs.type_case),
+    ] {
+        if let Some(v) = choice(key, &["upper", "lower", "consistent", "capitalise"])? {
+            *slot = Some(match v.as_str() {
+                "lower" => KeywordCase::Lower,
+                "consistent" => KeywordCase::Consistent,
+                "capitalise" => KeywordCase::Capitalise,
+                _ => KeywordCase::Upper,
+            });
+        }
     }
     if let Some(v) = choice("comma_position", &["trailing", "leading"])? {
         prefs.comma_position = if v == "leading" {
@@ -759,10 +788,12 @@ fn recased(
         let Some(cat) = category(i) else {
             continue;
         };
-        let policy = if cat == Category::Identifier {
-            KeywordCase::Consistent
-        } else {
-            prefs.keyword_case
+        let policy = match cat {
+            Category::Identifier => KeywordCase::Consistent,
+            Category::Function => prefs.function_case.unwrap_or(prefs.keyword_case),
+            Category::Literal => prefs.literal_case.unwrap_or(prefs.keyword_case),
+            Category::Type => prefs.type_case.unwrap_or(prefs.keyword_case),
+            Category::Keyword => prefs.keyword_case,
         };
         let case = match policy {
             KeywordCase::Consistent => *first_case
@@ -2633,6 +2664,14 @@ mod tests {
             .unwrap();
         assert_eq!(y.comma_position, CommaPosition::Leading);
         assert_eq!(format_rules().len(), RULES.len());
+        let per_category = parse_preferences(
+            &serde_json::json!({"keyword_case": "upper", "function_case": "lower", "type_case": "capitalise"}),
+        )
+        .unwrap();
+        assert_eq!(per_category.function_case, Some(KeywordCase::Lower));
+        assert_eq!(per_category.literal_case, None);
+        assert_eq!(per_category.type_case, Some(KeywordCase::Capitalise));
+        assert!(parse_preferences(&serde_json::json!({"literal_case": "mixed"})).is_err());
     }
 
     #[test]
