@@ -435,3 +435,122 @@ fn an_edit_upstream_of_two_outputs_reaches_both_verdicts() {
     assert_eq!(kept["p.d.mart_large"], "unknown");
     assert!(!verification.verified());
 }
+
+fn pinned_totals() -> ReduceOptions {
+    ReduceOptions {
+        pin: vec!["mart_totals".into()],
+        ..ReduceOptions::default()
+    }
+}
+
+#[test]
+fn a_pinned_output_is_not_unchanged_when_a_model_it_reads_changes_meaning() {
+    let files = project();
+    let mut edited = files.clone();
+    edited.insert(
+        "definitions/stg_orders.sqlx".into(),
+        "config { type: \"view\" }\nSELECT id, amount, status FROM ${ref(\"orders\")} WHERE status = 'open'\n".into(),
+    );
+    let verification = verify_states(
+        files,
+        edited,
+        &["mart_totals".to_string()],
+        &pinned_totals(),
+    )
+    .unwrap();
+    let kept = labels(&verification);
+    assert_ne!(
+        kept["p.d.mart_totals"], "unchanged",
+        "{:?}",
+        verification.outputs
+    );
+    assert_ne!(
+        kept["p.d.mart_totals"], "proven",
+        "{:?}",
+        verification.outputs
+    );
+    assert_eq!(
+        kept["p.d.mart_totals"], "unknown",
+        "{:?}",
+        verification.outputs
+    );
+    assert_eq!(verification.verdict(), "unknown");
+    let reason = &verification
+        .outputs
+        .iter()
+        .find(|o| o.model == "p.d.mart_totals")
+        .unwrap()
+        .reason;
+    assert!(reason.contains("stg_orders"), "{reason}");
+}
+
+#[test]
+fn a_pinned_output_holds_when_a_model_it_reads_changes_only_in_form() {
+    let files = project();
+    let mut edited = files.clone();
+    edited.insert(
+        "definitions/stg_orders.sqlx".into(),
+        "config { type: \"view\" }\nSELECT id, amount, status FROM ${ref(\"orders\")} WHERE 'paid' = status\n".into(),
+    );
+    let verification = verify_states(
+        files,
+        edited,
+        &["mart_totals".to_string()],
+        &pinned_totals(),
+    )
+    .unwrap();
+    let kept = labels(&verification);
+    assert_ne!(
+        kept["p.d.mart_totals"], "unchanged",
+        "{:?}",
+        verification.outputs
+    );
+    assert_ne!(
+        kept["p.d.mart_totals"], "unknown",
+        "{:?}",
+        verification.outputs
+    );
+    assert_ne!(
+        verification.verdict(),
+        "unknown",
+        "{:?}",
+        verification.outputs
+    );
+
+    // and an untouched head is still unchanged
+    let same = verify_states(
+        project(),
+        project(),
+        &["mart_totals".to_string()],
+        &pinned_totals(),
+    )
+    .unwrap();
+    assert_eq!(labels(&same)["p.d.mart_totals"], "unchanged");
+}
+
+#[test]
+fn a_plan_cannot_report_a_pinned_output_unchanged_after_an_upstream_edit() {
+    // apply-plan proves the final state against the original with the same check as verify
+    let plan = parse_plan(
+        r#"{
+          "keep": ["mart_totals"],
+          "steps": [
+            {"op": "edit", "files": {"definitions/stg_orders.sqlx":
+               "config { type: \"view\" }\nSELECT id, amount, status FROM ${ref(\"orders\")} WHERE status = 'open'\n"}}
+          ]
+        }"#,
+    )
+    .unwrap();
+    let options = ReduceOptions {
+        pin: vec!["mart_totals".into()],
+        ..options()
+    };
+    let run = apply_plan(project(), &plan, &[], &options).unwrap();
+    let kept = labels(&run.verification);
+    assert_eq!(
+        kept["p.d.mart_totals"], "unknown",
+        "{:?}",
+        run.verification.outputs
+    );
+    assert!(!run.verification.verified());
+}

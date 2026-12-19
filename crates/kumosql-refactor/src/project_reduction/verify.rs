@@ -297,18 +297,22 @@ pub(super) fn verify_loaded(
                 "the head project has no such action",
             )
         } else {
-            match verdicts.get(name) {
-                Some(proof) => OutputVerdict::of(name, "kept", proof),
+            let own = match verdicts.get(name) {
+                Some(proof) => Some(OutputVerdict::of(name, "kept", proof)),
                 None if plan.fixed.contains_key(name)
                     && after_map.get(name) == tables.get(name) =>
                 {
-                    OutputVerdict::plain(
-                        name,
-                        "kept",
-                        "unchanged",
-                        "its SQL and every table it reads are as given",
-                    )
+                    Some(OutputVerdict::plain(name, "kept", "unchanged", ""))
                 }
+                None => None,
+            };
+            match own {
+                // `unchanged` says the output and everything it reads are as given. A kept
+                // action is checked as an opaque table, so what it reads is checked here.
+                Some(v) if v.label == "unchanged" => {
+                    upstream_checked(name, v, project, &reloaded, &verdicts)
+                }
+                Some(v) => v,
                 None => OutputVerdict::plain(
                     name,
                     "kept",
@@ -352,4 +356,83 @@ pub(super) fn verify_loaded(
         }
     }
     Ok(out)
+}
+
+/// The models `name` reads, through the project's graph, down to the declared sources.
+fn upstream(project: &Project, name: &str) -> BTreeSet<String> {
+    let mut seen = BTreeSet::new();
+    let mut todo: Vec<String> = project
+        .reads
+        .get(name)
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    while let Some(model) = todo.pop() {
+        if !project.sql.contains_key(&model) || model == name || !seen.insert(model.clone()) {
+            continue;
+        }
+        todo.extend(project.reads.get(&model).into_iter().flatten().cloned());
+    }
+    seen
+}
+
+/// `unchanged` holds only when the output's SQL and every model it reads, transitively, are the
+/// same text in both states. Otherwise the output is proved only if every model that changed has a
+/// holding proof against the base, and the verdict is composed from those proofs.
+fn upstream_checked(
+    name: &str,
+    own: OutputVerdict,
+    base: &Project,
+    head: &Project,
+    verdicts: &BTreeMap<String, crate::table_minimizer::ProtectedProof>,
+) -> OutputVerdict {
+    let unknown = |why: String| OutputVerdict::plain(name, "kept", "unknown", &why);
+    if base.sql.get(name) != head.sql.get(name) {
+        return unknown("its own SQL differs and is kept as written".into());
+    }
+    let changed: Vec<String> = upstream(base, name)
+        .into_iter()
+        .filter(|m| head.sql.get(m) != base.sql.get(m))
+        .collect();
+    if changed.is_empty() {
+        return OutputVerdict {
+            reason: "its SQL and every table it reads are as given".into(),
+            ..own
+        };
+    }
+    let mut assumptions = Vec::new();
+    for model in &changed {
+        match verdicts.get(model) {
+            Some(proof) if proof.holds() => assumptions.extend(proof.assumptions.clone()),
+            Some(proof) => {
+                return unknown(format!(
+                    "it reads {model}, which changed and is not proved the same: {}",
+                    proof.reason
+                ))
+            }
+            None => {
+                return unknown(format!(
+                    "it reads {model}, which changed and has no proof against the base"
+                ))
+            }
+        }
+    }
+    let assumptions = crate::util::dedup_keep_order(assumptions);
+    OutputVerdict {
+        model: name.to_string(),
+        role: "kept",
+        label: if assumptions.is_empty() {
+            "proven"
+        } else {
+            "proven_with_assumptions"
+        },
+        reason: format!(
+            "kept as written; composed from the proofs of the models it reads that changed: {}",
+            changed.join(", ")
+        ),
+        assumptions,
+        proof: Some("composed".into()),
+        chain: Vec::new(),
+    }
 }
