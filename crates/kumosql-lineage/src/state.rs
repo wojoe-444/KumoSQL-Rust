@@ -27,9 +27,19 @@ pub(crate) struct RowGroup {
     /// table column in some row of that table (as the script found the table: the fact is
     /// used only while the script has not written the table).
     pub keys: std::collections::BTreeSet<(String, String, String)>,
+    /// Anti-key facts `(column, table, table column)`: in every row the column is NULL or
+    /// equals the table column in no row of that table (used only while the script has not
+    /// written the table).
+    pub anti: std::collections::BTreeSet<(String, String, String)>,
 }
 
 impl RowGroup {
+    /// Forget the key facts about a column whose values change.
+    pub fn forget_keys(&mut self, col: &str) {
+        self.keys.retain(|k| k.0 != col);
+        self.anti.retain(|k| k.0 != col);
+    }
+
     pub fn col(&self, name: &str) -> Option<Val> {
         let key = name.to_lowercase();
         if let Some(v) = self.cols.get(&key) {
@@ -59,6 +69,12 @@ impl RowGroup {
             self.keys.intersection(&other.keys).cloned().collect();
         if keys != self.keys {
             self.keys = keys;
+            changed = true;
+        }
+        let anti: std::collections::BTreeSet<(String, String, String)> =
+            self.anti.intersection(&other.anti).cloned().collect();
+        if anti != self.anti {
+            self.anti = anti;
             changed = true;
         }
         changed

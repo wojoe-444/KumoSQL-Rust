@@ -57,6 +57,9 @@ pub(crate) struct Env {
     pub params: Vec<(String, Val)>,
     /// Inside a view or function body: script variables are not visible.
     pub no_vars: bool,
+    /// Conditions assumed to hold (`true`) or not to hold (`false`) on this path, each for the
+    /// frame depth it was assumed at.
+    pub assume: Vec<(Expr, bool, usize)>,
 }
 
 impl Env {
@@ -296,6 +299,23 @@ pub(crate) fn lit_text(lit: &Literal) -> String {
 impl Interp {
     /// Evaluate `e` in `env`.
     pub(crate) fn eval(&self, e: &Expr, env: &Env, st: &State) -> R<Val> {
+        if !env.assume.is_empty() {
+            let s = crate::interp::strip_nested(e);
+            let depth = env.frames.len();
+            if let Some((_, pos, _)) = env.assume.iter().find(|(a, _, d)| *d == depth && a == s) {
+                let mut v = self.eval_inner(e, env, st)?;
+                v.dom = if *pos {
+                    Dom::constant("TRUE")
+                } else {
+                    Dom::Consts(BTreeSet::from(["FALSE".to_string(), "NULL".to_string()]))
+                };
+                return Ok(v);
+            }
+        }
+        self.eval_inner(e, env, st)
+    }
+
+    fn eval_inner(&self, e: &Expr, env: &Env, st: &State) -> R<Val> {
         match e {
             Expr::Nested(inner) => self.eval(inner, env, st),
             Expr::Literal(Literal::Interval(i)) => {
@@ -614,7 +634,12 @@ impl Interp {
                 }
                 Ok(out)
             }
-            Expr::Cast { expr, safe, .. } => {
+            Expr::Cast {
+                expr,
+                safe,
+                data_type,
+                ..
+            } => {
                 let v = self.eval(expr, env, st)?;
                 let mut kids = vec![v.clone()];
                 for c in e.children().into_iter().skip(1) {
@@ -626,10 +651,14 @@ impl Interp {
                 let refs: Vec<&Val> = kids.iter().collect();
                 let mut out = Val::combine(refs.iter().copied());
                 out.dom = self.fold_node(e, &refs).unwrap_or_else(|| {
-                    if *safe {
+                    let nn = nonnull_if(&refs);
+                    if matches!(data_type, DataType::Int64) {
+                        // an INT64 (NULL from NULL, or from a failed SAFE_CAST)
+                        Dom::int(None, None, *safe || nn.may_be_null())
+                    } else if *safe {
                         Dom::Any
                     } else {
-                        nonnull_if(&refs)
+                        nn
                     }
                 });
                 Ok(out)
@@ -1234,7 +1263,47 @@ impl Interp {
     }
 
     /// Evaluate a condition: its value and whether it can hold.
+    /// The value and truth of a condition. When it is undecided, the row is also split on what
+    /// the condition chooses on: the condition holds on every part, on none, or on some, and
+    /// its value is what it is on the parts.
     pub(crate) fn truth(&self, e: &Expr, env: &Env, st: &State) -> R<(Val, Tri)> {
+        let (v, t) = self.truth_plain(e, env, st)?;
+        if t != Tri::Maybe || env.frames.is_empty() {
+            return Ok((v, t));
+        }
+        let atoms = crate::query::condition_atoms(e);
+        if atoms.is_empty() {
+            return Ok((v, t));
+        }
+        let variants = self.split_row(env.clone(), &atoms, st)?;
+        if variants.len() <= 1 {
+            return Ok((v, t));
+        }
+        let (mut all_true, mut all_false) = (true, true);
+        let mut joined: Option<Val> = None;
+        for ve in &variants {
+            let (vv, vt) = self.truth_plain(e, ve, st)?;
+            all_true &= vt == Tri::True;
+            all_false &= vt == Tri::False;
+            joined = Some(match joined {
+                Some(j) => j.join(&vv),
+                None => vv,
+            });
+        }
+        let mut out = joined.unwrap_or(v);
+        if all_true {
+            out.dom = Dom::constant("TRUE");
+            return Ok((out, Tri::True));
+        }
+        if all_false {
+            out.dom = Dom::Consts(BTreeSet::from(["FALSE".to_string(), "NULL".to_string()]));
+            return Ok((out, Tri::False));
+        }
+        Ok((out, Tri::Maybe))
+    }
+
+    /// [`Interp::truth`] without splitting.
+    pub(crate) fn truth_plain(&self, e: &Expr, env: &Env, st: &State) -> R<(Val, Tri)> {
         let v = self.eval(e, env, st)?;
         let t = Tri::of(&v);
         Ok((v, t))
