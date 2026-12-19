@@ -58,6 +58,49 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 
+### Analysis, verification and refactor commands
+
+`untangle` and `semantic-parity` arrived in 0.4.1; the others are new in 0.4.2. These commands expose more of the library's offline operations. Run `kumosql <command> --help` for every flag. The refactor commands are dry runs: they report proposals with `"applied": false` and write no files.
+
+| Command | What it reports |
+| --- | --- |
+| `kumosql eval [SQL]` | GoogleSQL or static SQLX evaluated in memory over JSON table rows (`--tables-json`) |
+| `kumosql sql-complexity [SQL]` | A structural complexity score and its breakdown for SQL or SQLX |
+| `kumosql sql-validate [SQL]` | Whether SQL is a single read-only `SELECT` statement |
+| `kumosql sql-script [SQL]` | GoogleSQL script statements split and classified, without echoing the SQL text |
+| `kumosql translate-duckdb [SQL]` | GoogleSQL or static SQLX translated to DuckDB SQL offline (DuckDB is never run) |
+| `kumosql ties [SQL]` | Tie-dependent operations in a query |
+| `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys |
+| `kumosql semantic-parity <legacy-sql> [replacement-sql]` | Whether a replacement query or star specification keeps the information of a legacy query, optionally masked to the columns consumers read |
+| `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
+| `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
+| `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
+| `kumosql impact <project-dir> --table TABLE` | The downstream blast radius of a table or column change |
+| `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
+| `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch` |
+| `kumosql column-docs <project-dir>` | Column documentation and its coverage |
+| `kumosql coverage <project-dir>` | Pipeline coverage metrics and optional release-gate thresholds |
+| `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project |
+| `kumosql table-profile [project-dir]` | Every model, or one SQL query, profiled with roles and source grains |
+| `kumosql duplicates <project-dir>` | Exact canonical duplicates and near-duplicate clusters |
+| `kumosql overlap <project-dir>` | Overlap between a model or SQL query and the project's models |
+| `kumosql rollups <project-dir>` | Finer-grain source tables and whether a target model or query can be derived from them |
+| `kumosql model-reuse <query> <model>` | An unconditionally proven rewrite of a query over an existing model, when one exists |
+| `kumosql view-candidates [project-dir]` | Shared join shapes across a project or a JSON SQL workload |
+| `kumosql join-order <sql> --stats FILE` | An offline join order from a query and a JSON or gzip-JSON statistics file |
+| `kumosql incremental [project-dir]` | Incremental models in a project, or one SQLX model, analyzed offline |
+| `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run) |
+| `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run) |
+| `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
+| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle; see [untangle](#untangle-groups-axes-and-noise-control) |
+| `kumosql ci-check <base> <head>` | A conservative CI conclusion comparing two local Dataform snapshots |
+| `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor |
+| `kumosql consolidate <project-dir> --table TABLE --target TARGET` | A dry-run proposal folding tables into a target (writes no files) |
+| `kumosql shared-models <project-dir>` | Dry-run repeated-CTE detection and shared-model proposals (writes no files) |
+| `kumosql minimize <tables-json> --protect NAMES` | Dry-run minimization over a JSON map of `{name: sql}` (writes no files) |
+| `kumosql reduce <project-dir> --keep NAMES` | A dry-run project reduction proposal (writes no files) |
+| `kumosql config [project-dir]` | The settings of `kumosql.yaml` after flags are applied; `--explain` shows where each came from. See [project config](#project-config) |
+
 Every command with its library function and schema is in the [command map](command-map.md). Scripts can ask a binary what it has with `kumosql capabilities`.
 
 For the same tasks in the **Rust library**, see [mining assertions](assertion-facts.md)
