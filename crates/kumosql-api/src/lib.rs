@@ -1674,6 +1674,8 @@ pub enum Request {
         name: Option<String>,
         kind: Option<String>,
         min_nodes: usize,
+        /// A YAML convention file ([`kumosql_pipeline::conventions`]) the new model must follow.
+        conventions: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Minimize {
@@ -2556,6 +2558,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             name,
             kind,
             min_nodes,
+            conventions,
             ..
         } => Output::document(
             parity_analysis::shared_models_with_schema(
@@ -2564,6 +2567,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 name.as_deref(),
                 kind.as_deref(),
                 *min_nodes,
+                conventions.as_deref(),
                 schema,
             ),
             pretty,

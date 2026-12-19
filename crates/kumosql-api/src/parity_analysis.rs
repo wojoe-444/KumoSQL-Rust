@@ -1901,6 +1901,25 @@ pub(crate) fn consolidate_with_schema(
 
 // ================================================================================ 14. shared-models
 
+/// Read a convention file (YAML, up to 256 KiB). The error names the file, never its text.
+fn load_conventions(path: &Path) -> Result<kumosql_pipeline::conventions::Conventions, CliError> {
+    let name = display_name(path);
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotFound,
+            format!("the convention file {name} cannot be read"),
+        )
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the convention file {name} is not UTF-8"),
+        )
+    })?;
+    kumosql_pipeline::conventions::Conventions::parse(&text)
+        .map_err(|detail| bad_input(format!("{name}: {detail}")))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharedModelsOutput {
     pub applied: bool,
@@ -1917,6 +1936,7 @@ pub fn shared_models(
     name: Option<&str>,
     kind: Option<&str>,
     min_nodes: usize,
+    conventions: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     shared_models_with_schema(
@@ -1925,6 +1945,7 @@ pub fn shared_models(
         name,
         kind,
         min_nodes,
+        conventions,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1935,6 +1956,7 @@ pub(crate) fn shared_models_with_schema(
     name: Option<&str>,
     kind: Option<&str>,
     min_nodes: usize,
+    conventions: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     if min_nodes < 1 {
@@ -1945,6 +1967,7 @@ pub(crate) fn shared_models_with_schema(
             return Err(bad_args("--kind must be 'view' or 'table'"));
         }
     }
+    let conventions = conventions.map(load_conventions).transpose()?;
     let pipeline = load_project(project_dir, schema)?;
     let files = read_project_files(project_dir);
     let mut groups = repeated_ctes(&pipeline, &files, min_nodes);
@@ -1964,6 +1987,8 @@ pub(crate) fn shared_models_with_schema(
                 prove: None,
                 min_nodes: Some(min_nodes),
                 admission: AdmissionPolicy::default(),
+                conventions: conventions.as_ref(),
+                schedules: None,
             };
             let extracted = extract_shared_model(&files, id, &options)
                 .map_err(|_| bad_input("could not build a shared-model patch for that group"))?;
