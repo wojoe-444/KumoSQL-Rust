@@ -210,7 +210,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 68] = [
+    pub const ALL: [Command; 69] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
