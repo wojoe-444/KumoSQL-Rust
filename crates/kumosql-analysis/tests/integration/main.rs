@@ -22,6 +22,7 @@ mod joinorder_to_sql;
 mod key_check;
 mod malloy_serving;
 mod metric_candidates;
+mod metric_diff;
 mod metrics;
 mod model_reuse;
 mod overlap_rollups;

@@ -20,12 +20,14 @@
 mod candidates;
 mod definition;
 mod derive;
+mod diff;
 mod locate;
 mod predicate;
 mod rational;
 
 pub use candidates::*;
 pub use definition::*;
+pub use diff::*;
 
 use kumosql_pipeline::table_profile::DeclaredGrains;
 use kumosql_pipeline::Pipeline;

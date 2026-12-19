@@ -83,8 +83,10 @@ schema` name is the first column.
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `metric-candidates` | `kumosql metric-candidates` | `kumosql_api::metric_candidates` | `kumosql_analysis::metrics` | `kumosql/metric-candidates/v1` |
+| `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
+| `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
 The request documents of `business-checks` and `cube-plan` have their own schemas in
@@ -103,6 +105,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `malloy-text` | Malloy source text passed inline or on stdin |
 | `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines) |
 | `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
+| `proof-record` | A kumosql/proof-record/v1 file written by prove --record |
 | `request-json` | One versioned kumosql/<command>-request/v1 JSON document |
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
 | `compiled-graph-json` | The JSON printed by dataform compile --json |
@@ -112,6 +115,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `notebook` | A Jupyter notebook, or a folder of them |
 | `malloy-run-file` | A .malloy file holding run: statements |
 | `json-input` | Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots) |
+| `git-revision` | A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder |
 
 ## Library modules and their commands
 
@@ -140,7 +144,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::key_check` | `key-check-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
-| `kumosql_analysis::metrics` | `metric-definition`, `metric-candidates` | |
+| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff`, `metric-candidates` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
 | `kumosql_analysis::reconcile_rules` | | Known-difference predicates for reconciliation; not a flag of `reconcile-sql` yet. |
@@ -167,6 +171,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::error` | | Support module: error types. |
 | `kumosql_pipeline::fact_propagation` | `facts-propagate` | |
 | `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
+| `kumosql_pipeline::git_snapshot` | | Support module: reads a git revision of a local repository, read-only, for `change-report` and `untangle`. |
 | `kumosql_pipeline::graph` | `pipeline-graph` | |
 | `kumosql_pipeline::impact` | `impact` | |
 | `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |

@@ -181,7 +181,7 @@ fn view_candidates(
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None))]
+#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None, as_of=None))]
 #[allow(clippy::too_many_arguments)]
 fn reconcile_sql(
     py: Python<'_>,
@@ -197,6 +197,7 @@ fn reconcile_sql(
     tolerance: Option<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    as_of: Option<String>,
 ) -> (i32, String) {
     let float_tolerance = match float_arg(float_tolerance) {
         Ok(v) => v,
@@ -220,6 +221,7 @@ fn reconcile_sql(
             float_relative,
             tolerance,
             schema,
+            as_of,
         },
         schema_text,
     )
@@ -507,6 +509,8 @@ fn reduce(
             new_table_type,
             max_seconds,
             timeout_seconds,
+            work_budget: None,
+            proof_cache: None,
             schema,
         },
         schema_text,
@@ -581,6 +585,31 @@ fn metric_definition(
 }
 
 #[pyfunction]
+#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), schema=None, schema_text=None))]
+fn metric_diff(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    left: String,
+    right: String,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricDiff {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            markdown: false,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn metric_candidates(
@@ -647,6 +676,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reduce, m)?)?;
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
     m.add_function(wrap_pyfunction!(metric_candidates, m)?)?;
     Ok(())
 }

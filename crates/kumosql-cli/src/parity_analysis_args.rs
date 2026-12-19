@@ -3,10 +3,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::{Common, SqlOutput};
+
+/// What `metric-diff` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MetricDiffFormat {
+    Json,
+    Markdown,
+}
 
 fn bad_args(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadArguments, message)
@@ -200,6 +207,11 @@ pub enum ParityAnalysis {
         /// Per-column tolerance spec, e.g. "amount=0.01,rate=0:1e-6".
         #[arg(long)]
         tolerance: Option<String>,
+        /// Read every base table of both sides FOR SYSTEM_TIME AS OF one timestamp: a timestamp,
+        /// auto (CURRENT_TIMESTAMP(), one value per statement) or @as_of (a query parameter you
+        /// bind).
+        #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+        as_of: Option<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -425,6 +437,14 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
+        /// Limit the rewrite search to this many units of prover work. Unlike --max-seconds it
+        /// does not depend on the machine: equal inputs and an equal budget give equal output.
+        #[arg(long, value_name = "UNITS")]
+        work_budget: Option<u64>,
+        /// Remember proofs in this folder across runs (created if missing; the only file
+        /// operation of this command). Without it nothing is cached.
+        #[arg(long, value_name = "DIR")]
+        proof_cache: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -467,6 +487,29 @@ pub enum ParityAnalysis {
         /// Output column of --model (all its columns when omitted).
         #[arg(long, requires = "model")]
         column: Option<String>,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Explain how two output columns differ as metrics: the aggregate, measure, row scope,
+    /// ratio parts, scale, NULL handling, grain, time window and fan-out, each with its file and
+    /// line on both sides. The result states whether the definitions differ; it does not prove
+    /// the values are equal.
+    MetricDiff {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Column A as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        left: String,
+        /// Column B as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        right: String,
+        /// `json` (default) prints the kumosql/metric-diff/v1 document; `markdown` a table.
+        #[arg(long, value_enum, default_value_t = MetricDiffFormat::Json)]
+        format: MetricDiffFormat,
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
@@ -532,6 +575,7 @@ impl ParityAnalysis {
             | Self::Reduce { common, .. }
             | Self::Advisor { common, .. }
             | Self::MetricDefinition { common, .. }
+            | Self::MetricDiff { common, .. }
             | Self::MetricCandidates { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -559,6 +603,7 @@ impl ParityAnalysis {
             | Self::Reduce { .. }
             | Self::Advisor { .. }
             | Self::MetricDefinition { .. }
+            | Self::MetricDiff { .. }
             | Self::MetricCandidates { .. } => false,
         }
     }
@@ -720,6 +765,7 @@ impl ParityAnalysis {
                 float_tolerance,
                 float_relative,
                 tolerance,
+                as_of,
                 common,
             } => {
                 if left == "-" && right == "-" {
@@ -747,6 +793,7 @@ impl ParityAnalysis {
                         float_tolerance: FloatArg::from_f64(float_tolerance)?,
                         float_relative: FloatArg::from_f64(float_relative)?,
                         tolerance,
+                        as_of,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -966,6 +1013,8 @@ impl ParityAnalysis {
                 new_table_type,
                 max_seconds,
                 timeout_seconds,
+                work_budget,
+                proof_cache,
                 common,
             } => (
                 Request::Reduce {
@@ -979,6 +1028,8 @@ impl ParityAnalysis {
                     new_table_type,
                     max_seconds: parse_float(max_seconds)?,
                     timeout_seconds: parse_float(timeout_seconds)?,
+                    work_budget,
+                    proof_cache,
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1045,6 +1096,24 @@ impl ParityAnalysis {
                     assume_grain,
                     // The loaded config file is added by the caller.
                     config: None,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::MetricDiff {
+                project_dir,
+                left,
+                right,
+                format,
+                assume_grain,
+                common,
+            } => (
+                Request::MetricDiff {
+                    project_dir,
+                    left,
+                    right,
+                    assume_grain,
+                    markdown: format == MetricDiffFormat::Markdown,
                     schema: common.schema,
                 },
                 common.pretty,

@@ -31,6 +31,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Scalar SQL functions in lineage](scalar-udfs.md) | Trace calls of BigQuery SQL UDFs through their bodies, supply external definitions, and review calls left as written |
 | [Project sessions](project-session.md) | Keep a Dataform project open in memory across edits, with incremental analysis |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |
+| [Proof records, replay, work budgets and the proof cache](proof-records.md) | Audit a proof, check it again offline, stop a reduction at a deterministic point and reuse proofs across runs |
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |
 | [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |
 | [Data profiling and reconciliation](data-profiling.md) | Measure columns and keys, and compare tables |

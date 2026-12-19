@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 15] = [
+pub const INPUT_FORMATS: [InputFormat; 17] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -44,6 +44,10 @@ pub const INPUT_FORMATS: [InputFormat; 15] = [
     InputFormat {
         id: "contracts",
         description: "A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report",
+    },
+    InputFormat {
+        id: "proof-record",
+        description: "A kumosql/proof-record/v1 file written by prove --record",
     },
     InputFormat {
         id: "request-json",
@@ -80,6 +84,10 @@ pub const INPUT_FORMATS: [InputFormat; 15] = [
     InputFormat {
         id: "json-input",
         description: "Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots)",
+    },
+    InputFormat {
+        id: "git-revision",
+        description: "A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder",
     },
 ];
 
@@ -143,6 +151,7 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::untangle",
             &[
                 "dataform-project",
+                "git-revision",
                 "compiled-graph-json",
                 "usage-table",
                 "table-schema",
@@ -204,7 +213,12 @@ fn entry(command: Command) -> Option<Entry> {
             "change-report",
             "change_report",
             "kumosql_refactor::change_report",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "git-revision",
+                "compiled-graph-json",
+                "table-schema",
+            ],
         ),
         Command::McpTools => e("mcp tools", "mcp_tools", "kumosql_mcp::tools", &[]),
         Command::McpCall => e(
@@ -443,6 +457,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::metrics",
             &["dataform-project", "table-schema"],
         ),
+        Command::MetricDiff => e(
+            "metric-diff",
+            "metric_diff",
+            "kumosql_analysis::metrics",
+            &["dataform-project", "table-schema"],
+        ),
         Command::MetricCandidates => e(
             "metric-candidates",
             "metric_candidates",
@@ -455,6 +475,12 @@ fn entry(command: Command) -> Option<Entry> {
             "repeated_work",
             "kumosql_analysis::repeated_work",
             &["dataform-project", "table-schema"],
+        ),
+        Command::Replay => e(
+            "replay",
+            "replay",
+            "kumosql_prover::record",
+            &["proof-record", "contracts", "table-schema"],
         ),
         Command::Capabilities => e("capabilities", "capabilities", "kumosql_api", &[]),
         Command::Error => return None,

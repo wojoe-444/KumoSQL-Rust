@@ -141,7 +141,7 @@ Every `Unknown` result carries, next to the free-text `reason` (kept for compati
 }
 ```
 
-* `code` is one of a closed list: `missing_rule` (no algebraic rule relates the two queries), `masked_template` (a `${...}` expression can expand to any SQL: compare compiled SQL), `missing_schema` (a declared column, table or type is absent, or a float aggregate needs a declared exact type), `missing_declaration` (the pair holds under facts nothing declares: the conditions are listed), `nondeterministic` (a random or clock value, `LIMIT` without a total order, or a tie-dependent window or aggregate), `unsupported_syntax` (a construct the prover does not model), `parse_error`, `statement_mismatch` (the compared units differ outside the query: statement count, written object, config block, a changed execution setting), `timeout`, `size_limit`, `budget`, `invalid_request` (the question as posed cannot be answered, for example an exact sequence comparison without `ORDER BY`, or a model that exists in one snapshot only) and `backend_unavailable`.
+* `code` is one of a closed list: `missing_rule` (no algebraic rule relates the two queries), `masked_template` (a `${...}` expression can expand to any SQL: compare compiled SQL), `missing_schema` (a declared column, table or type is absent, or a float aggregate needs a declared exact type), `missing_declaration` (the pair holds under facts nothing declares: the conditions are listed), `nondeterministic` (a random or clock value, `LIMIT` without a total order, or a tie-dependent window or aggregate), `unsupported_syntax` (a construct the prover does not model, named in the reason: for example a set operation that matches columns by name over a `*` or an unnamed column), `parse_error`, `statement_mismatch` (the compared units differ outside the query: statement count, written object, config block, a changed execution setting), `timeout`, `size_limit`, `budget`, `invalid_request` (the question as posed cannot be answered, for example an exact sequence comparison without `ORDER BY`, or a model that exists in one snapshot only) and `backend_unavailable`.
 * `location.scope` is a path through the compared unit (`query`, `statement 2`, `CTE `daily``, `derived table `d``, `WHERE`, `output column 3`, ...) and is never empty. The fragments are the SQL at that place on each side with every literal replaced by `?` and long text cut short. A report never carries the values of a query.
 * `resolution.kind` says what would settle the pair: `declaration` (declare a key, NOT NULL, a type), `schema_column`, `compiled_graph` (supply the compiled SQLX), `prover_rule` (a rule that does not exist yet), `raise_limit` or `revise_input`. A `prover_rule` resolution always names a `rule_family`. The classifier compares the two queries and names the first difference among: `filter on a grouping key above an aggregate`, `set operation rewrite`, `window function rewrite`, `DISTINCT and GROUP BY interchange`, `semi-join and subquery decorrelation`, `outer join reordering or elimination`, `inner join reordering or elimination`, `CTE inlining or derived table flattening`, `relation substitution`, `aggregate function rewrite`, `ORDER BY and LIMIT rewrite`, `scalar function rewrite` and `expression equivalence beyond the predicate solver`. `unclassified` is reported only when nothing matches (for example a pair whose structure could not be read).
 
@@ -390,6 +390,85 @@ condition, a positional (`compare_names = false`) proof or a witness. A
 planner check, a passing sample or a solver suggestion never discharges a
 premise.
 
+### Assumption categories and the admission policy
+
+`kumosql_prover::assumptions` reads an assessment without changing `assess` or
+`decide`. `assess_assumptions(left, right, &result, &options)` returns an
+`AssumptionReport`: the unchanged `ProofAssessment`, the error-preservation
+verdict (below) and the typed assumptions. Every premise belongs to one
+`AssumptionCategory`, and `Assumption` (`AssumptionReport::assumptions()`,
+JSON `assumption_details`) gives it a `category`, a stable `code`, a
+`subject` (table, column or function, or null), the verbatim `text`, and a
+`status` (`input`, `proved`, `scope` or `external`; a proved assumption also
+has `by`). The free-text `assumptions` lists stay as they were.
+
+| Category | What it covers | Codes |
+| --- | --- | --- |
+| `universal` | Only inputs on which both queries succeed are compared; runtime errors are not modeled | `runtime_errors`, `closed_evaluation` |
+| `execution` | How BigQuery runs the queries | `deterministic_routines`, `same_tie_breaking`, `float_aggregation_order`, `exact_arithmetic`, `sqlx_literal_refs` |
+| `data` | What the data and declarations say | `declared_columns`, `declared_type`, `exact_numeric_type`, `not_null`, `not_nan`, `unique_key`, `foreign_key`, `declared_fact`, `declared_facts`, `no_nan`, `using_column_types`, `qualified_name_resolution`, `contract_declaration`, `join_one_unique`, `one_hot_exclusive`, `pivot_non_null` |
+| `user` | A text the prover does not recognize (`unclassified`), or a replacement synthesized but not proved (`unverified_derivation`) | `unclassified`, `unverified_derivation` |
+
+`AssumptionPolicy` admits by category and is a plain typed value, so a
+configuration file can supply it later:
+
+```rust
+// admit: [universal, execution]; data: require_check_sql
+let policy = AssumptionPolicy::parse("universal,execution", Some("require_check_sql"))?;
+let report = assess_assumptions(left, right, &result, &options);
+let decision = report.decide(&policy); // decision.admission, decision.rules
+```
+
+* `admit` (`CategorySet`) lists categories accepted wholesale. The default is
+  none, which is the strict behavior of `AdmissionPolicy::default()`. `user`
+  admits premises the prover cannot classify and is rarely right.
+* `data` (`DataRule`) decides data assumptions when `admit.data` is off:
+  `refuse` (default), `authorize`, or `require_check_sql`. KumoSQL never runs a
+  check, so `require_check_sql` refuses (code `refused`, rule
+  `data.require_check_sql`) and the caller runs the generated check SQL (the
+  `conditions` of a conditional proof carry it) and decides again with
+  `authorize` once it passes. `admit data` equals `data: authorize`.
+* `AssumptionReport::decide` marks the premises the policy admits as discharged in
+  a copy of the assessment and runs the unchanged `decide` on it, so nothing
+  that `decide` refuses for another reason (a witness, a missing condition,
+  positions without names) is ever admitted.
+* `PolicyDecision::rules` names what admitted or refused: `proof.unconditional`,
+  `policy.premises_admitted`, `admit.universal`, `admit.execution`,
+  `admit.user`, `data.authorize`, `data.refuse`, `data.require_check_sql`,
+  `proof.witness`, `proof.conditional`, `proof.unsupported`,
+  `proof.timed_out`, `proof.inconclusive`, `scope.limited`,
+  `premise.external`, `check.refused`. JSON output carries them as
+  `admission_rules`.
+
+### Error preservation
+
+The runtime-error caveat is dropped, with no policy needed, when both queries
+fail on exactly the same inputs: they evaluate the same potentially failing
+expressions over the same rows (`AssumptionReport::error_preservation`, JSON
+`error_preservation`). The analysis (`kumosql_prover::error_preservation`) is
+structural and conservative:
+
+* CTEs are inlined, plain pass-through derived tables are merged, and table
+  qualifiers become positions, so renaming a CTE or an alias changes nothing,
+  and moving an expression into a CTE keeps it in the same scope.
+* A *failing site* is any expression node outside the list that cannot raise
+  an error (arithmetic, `CAST`, `LIKE`, a scalar subquery, any function but
+  `COUNT`/`MIN`/`MAX`/`COALESCE`/`IFNULL`/`IF`/...). Its identity is its
+  normalized operands plus its scope: the `FROM` (join conditions and derived
+  tables included), `WHERE`, `GROUP BY`, `HAVING`, `QUALIFY`, windows,
+  `DISTINCT`, `ORDER BY` and `LIMIT` of the `SELECT` that evaluates it.
+* The caveat is dropped only when both queries have the same multiset of
+  sites. A filter moved past a division or a cast moved from `WHERE` into a
+  join condition changes a scope; an expression computed on one side only
+  changes the count. In those cases the caveat stays and `error_preservation.reason`
+  says why (for example "a division is evaluated over different rows on the two
+  sides").
+* Anything not understood (recursive CTEs, pipe syntax, pivots, table functions,
+  a scalar subquery that can itself fail, `ORDER BY` or `LIMIT` expressions that
+  can fail) keeps the caveat. Operands compare as normalized syntax, so `a + b`
+  and `b + a` are different sites. When the caveat is dropped it no longer
+  appears in the JSON `assumptions` and `assumption_details`.
+
 The native filter alignment no longer lists `NAN_ASSUMPTION` for filters the
 three-valued predicate solver decides: it models NaN as unordered. Only pairs
 proved through row conditions still record it.
@@ -477,3 +556,48 @@ The [regressions](../crates/kumosql-prover/tests/equality_domains.rs) isolate
 static reasoning with conditional proofs and counterexample search disabled.
 The existing canary requires the pinned 37 of 49 pairs in standard mode
 and 43 of 49 with extended syntax.
+
+## Reconciliation SQL
+
+`kumosql_prover::build_reconcile_sql` writes read-only BigQuery SQL that compares the results of two
+queries on real data. It is a library function: it returns text, runs nothing, and the caller
+decides whether to run it. It is evidence about one snapshot of the data, never a proof.
+`ReconcileOptions::default()` returns exactly what `build_bag_verifier_sql` returns, byte for byte.
+Every generated query passes `validate_readonly_query` (one `SELECT`, no DML, at most 20,000
+characters); one that would be longer is refused with a typed error.
+
+| Option | Effect |
+| --- | --- |
+| `snapshot` (`SnapshotPin`) | Adds `FOR SYSTEM_TIME AS OF <expr>` to every base-table read of both queries. `<expr>` is a validated `TIMESTAMP '...'` literal, `CURRENT_TIMESTAMP()` (`auto`: BigQuery returns one value for every call in a statement) or the query parameter `@as_of` that the caller binds. Scripts (`DECLARE`) are not allowed by `validate_readonly_query`, so a declared variable is not used. A read that already has its own `FOR SYSTEM_TIME` keeps it; CTE references, `INFORMATION_SCHEMA` views and wildcard tables are not pinned (counted in the header); table functions are not pinned. An implicit array path such as `FROM t, t.items` is refused (write `UNNEST`). BigQuery limits time travel to the retention window (7 days by default). The pin is a separate type so other generators can reuse it. |
+| `key` | One row per key on each side joined `FULL OUTER JOIN`; one summary row counts keys per class: `match` (counted as `matched`), `value_differs`, `missing_right` (left only), `missing_left` (right only), `duplicate_key`, `null_key_left`, `null_key_right`. Also `column_differences` (keys that differ in each column) and `sample_keys` (up to `sample_limit` differing keys with their differing columns; `0` selects no key value). |
+| `tolerance` | Absolute `ABS(a - b) <= t` or relative `ABS(a - b) <= t * GREATEST(ABS(a), ABS(b))`, for columns known to be `FLOAT64` or `NUMERIC`/`BIGNUMERIC` through `column_types` (for instance `with_schema_types(&schema, "shop.orders")`). Other columns, including `INT64`, are exact. A column of unknown type is compared exactly and named in the header. The header states the tolerance and the columns it applies to. |
+
+Keyed comparison rules:
+
+* A **NULL key never matches** (the join is on `=`): such rows are their own classes and are not
+  compared.
+* A key that **repeats on a side** is `duplicate_key`; its presence and values are not compared,
+  because a key comparison is only meaningful for unique keys. The summary also counts
+  `duplicate_keys_left` and `duplicate_keys_right`.
+* Columns compare with `IS DISTINCT FROM` (two NULLs agree, a NULL and a value differ). Known
+  `ARRAY`/`STRUCT`/`JSON`/`GEOGRAPHY` columns compare as `TO_JSON_STRING`.
+* `FLOAT64`: equal values agree (so equal infinities), `NaN` agrees only with `NaN`, and an
+  infinity or `NaN` never agrees through a tolerance.
+* Key columns must be output columns of both queries (a typed error names the side and column).
+  Columns present on one side only are listed in the header and not compared. A `SELECT *` side
+  needs `columns`.
+* A tolerance without a key is refused.
+
+### Where the options are exposed
+
+* `semantic-parity` (`--as-of`, `--key`, `--float-tolerance`): when `--key` or `--float-tolerance`
+  is given, `reconciliation_sql` comes from `build_reconcile_sql` over the projected legacy query
+  and the inlined candidate, with column types taken from `--schema` (a column name whose
+  declared type differs between tables is treated as unknown). With only `--as-of`, the existing
+  reconciliation SQL, with its row counts, is kept and its reads are pinned. Options that cannot
+  be applied (a key that is not an output column, a bad timestamp) add an `unknown` entry and
+  leave `reconciliation_sql` empty rather than falling back silently.
+* `reconcile-sql` already has a key, per-column tolerances and its own NaN handling, built from
+  the schema and with known-difference rules, so it was not rebuilt on this module. It takes
+  `--as-of`, which uses the same `SnapshotPin`. `--float-tolerance` there keeps its existing
+  numeric meaning.

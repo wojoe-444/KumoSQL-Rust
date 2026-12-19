@@ -30,8 +30,11 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    metric_candidates as discover_metric_candidates, metric_definitions, model_metric_definitions,
-    MetricCandidateOptions, MetricCandidates, MetricDefinition, MetricDefinitionOptions,
+    diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
+    MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
+};
+use kumosql_analysis::metrics::{
+    metric_candidates as discover_metric_candidates, MetricCandidateOptions, MetricCandidates,
     MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
@@ -1014,6 +1017,7 @@ pub fn reconcile_sql(
     float_tolerance: f64,
     float_relative: f64,
     tolerance: Option<&str>,
+    as_of: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     reconcile_sql_with_schema(
@@ -1027,6 +1031,7 @@ pub fn reconcile_sql(
         FloatArg::from_f64(float_tolerance)?,
         FloatArg::from_f64(float_relative)?,
         tolerance,
+        as_of,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1043,6 +1048,7 @@ pub(crate) fn reconcile_sql_with_schema(
     float_tolerance: FloatArg,
     float_relative: FloatArg,
     tolerance: Option<&str>,
+    as_of: Option<&str>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     let schema = schema.ok_or_else(|| {
@@ -1062,6 +1068,10 @@ pub(crate) fn reconcile_sql_with_schema(
         float_tolerance: float_tolerance.get(),
         float_relative: float_relative.get(),
         tolerance: tolerance.map(str::to_string),
+        snapshot: as_of
+            .map(kumosql_prover::SnapshotPin::parse)
+            .transpose()
+            .map_err(|e| bad_args(e.to_string()))?,
         ..ReconcileOptions::default()
     };
     let mut executor = SchemaExecutor::new(schema);
@@ -2133,6 +2143,27 @@ pub struct ReduceOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// files.
     pub resolution: InputResolution,
+    /// The deterministic work budget the search ran under, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_budget: Option<u64>,
+    /// Units of prover work the search used, when a budget was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_units: Option<u64>,
+    /// What the proof cache did, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_cache: Option<Value>,
+}
+
+/// Limits that make a reduction reproducible, and the opt-in proof cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReduceLimits {
+    /// Units of prover work the rewrite search may use (see
+    /// [`kumosql_refactor::table_minimizer::MinimizeOptions::work_budget`]). Equal inputs and an
+    /// equal budget give equal output.
+    pub work_budget: Option<u64>,
+    /// A folder to remember proofs in across runs. It is created if missing and is the only place
+    /// a reduction writes; no folder is used unless this is given.
+    pub proof_cache: Option<std::path::PathBuf>,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2149,6 +2180,36 @@ pub fn reduce(
     timeout_seconds: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ReduceOutput>, CliError> {
+    reduce_within(
+        project_dir,
+        keep,
+        keep_assertions,
+        strict,
+        no_rewrite,
+        no_factor,
+        new_table_type,
+        max_seconds,
+        timeout_seconds,
+        &ReduceLimits::default(),
+        schema,
+    )
+}
+
+/// [`reduce`] with a work budget and a proof cache (see [`ReduceLimits`]).
+#[allow(clippy::too_many_arguments)]
+pub fn reduce_within(
+    project_dir: &Path,
+    keep: &[String],
+    keep_assertions: bool,
+    strict: bool,
+    no_rewrite: bool,
+    no_factor: bool,
+    new_table_type: &str,
+    max_seconds: Option<f64>,
+    timeout_seconds: Option<f64>,
+    limits: &ReduceLimits,
+    schema: Option<&Path>,
+) -> Result<Envelope<ReduceOutput>, CliError> {
     reduce_with_schema(
         project_dir,
         None,
@@ -2160,6 +2221,7 @@ pub fn reduce(
         new_table_type,
         max_seconds.map(FloatArg::from_f64).transpose()?,
         timeout_seconds.map(FloatArg::from_f64).transpose()?,
+        limits,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2176,6 +2238,7 @@ pub(crate) fn reduce_with_schema(
     new_table_type: &str,
     max_seconds: Option<FloatArg>,
     timeout_seconds: Option<FloatArg>,
+    limits: &ReduceLimits,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReduceOutput>, CliError> {
     if !project_dir.is_dir() {
@@ -2208,6 +2271,21 @@ pub(crate) fn reduce_with_schema(
         new_table_type: new_table_type.to_string(),
         source_columns: schema_to_sources_map(schema),
         max_seconds: max_secs,
+        work_budget: limits.work_budget,
+        proof_cache: limits
+            .proof_cache
+            .as_deref()
+            .map(|dir| {
+                kumosql_prover::ProofCache::open(crate::proofs::extended_target(dir))
+                    .map(std::sync::Arc::new)
+                    .map_err(|_| {
+                        CliError::new(
+                            ErrorKind::NotReadable,
+                            format!("cannot use {} as a proof cache folder", display_name(dir)),
+                        )
+                    })
+            })
+            .transpose()?,
         timeout,
         progress: None,
         admission: AdmissionPolicy::default(),
@@ -2253,6 +2331,9 @@ pub(crate) fn reduce_with_schema(
             notes: reduction.notes,
             evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
             timed_out,
+            work_budget: json["work_budget"].as_u64(),
+            work_units: json["work_units"].as_u64(),
+            proof_cache: json.get_mut("proof_cache").map(Value::take),
             resolution: reduction.resolution,
         },
     ))
@@ -2459,6 +2540,90 @@ fn metric_definition_of(
     options: &MetricDefinitionOptions,
 ) -> MetricDefinition {
     kumosql_analysis::metrics::metric_definition(pipeline, key, column, options)
+}
+
+// ================================================================== metric-diff
+
+/// The body of a `kumosql/metric-diff/v1` document: the diff and what could not be read of the
+/// project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricDiffOutput {
+    #[serde(flatten)]
+    pub diff: MetricDiff,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// How two output columns of a Dataform project differ as metrics. `left` and `right` are
+/// `model.column` (the model by name or key).
+pub fn metric_diff(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricDiffOutput>, CliError> {
+    metric_diff_with_schema(
+        project_dir,
+        left,
+        right,
+        assume_grain,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+/// The model key and the column as the model writes it, from `model.column`. The column is what
+/// follows the last dot.
+fn metric_column(
+    pipeline: &Pipeline,
+    flag: &str,
+    spec: &str,
+) -> Result<(String, String), CliError> {
+    let Some((model, column)) = spec.rsplit_once('.') else {
+        return Err(bad_args(format!("{flag} must be MODEL.COLUMN")));
+    };
+    let Some(key) = pipeline
+        .resolve(model)
+        .filter(|k| pipeline.models.contains_key(k))
+    else {
+        return Err(bad_args(format!(
+            "the project has no model with that name ({flag})"
+        )));
+    };
+    let Some(written) = pipeline
+        .output_columns(&key)
+        .into_iter()
+        .find(|c| c.eq_ignore_ascii_case(column))
+    else {
+        return Err(bad_args(format!(
+            "the model has no output column with that name ({flag})"
+        )));
+    };
+    Ok((key, written))
+}
+
+pub(crate) fn metric_diff_with_schema(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricDiffOutput>, CliError> {
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    let options = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let (left_key, left_column) = metric_column(&pipeline, "--left", left)?;
+    let (right_key, right_column) = metric_column(&pipeline, "--right", right)?;
+    let a = metric_definition_of(&pipeline, &left_key, &left_column, &options);
+    let b = metric_definition_of(&pipeline, &right_key, &right_column, &options);
+    Ok(Envelope::new(
+        Command::MetricDiff,
+        MetricDiffOutput {
+            diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            unread: read_gaps(&pipeline),
+        },
+    ))
 }
 
 // ================================================================== metric-candidates

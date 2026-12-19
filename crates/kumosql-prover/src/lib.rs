@@ -10,6 +10,8 @@
 //!   normalization, derived-table merging, `DISTINCT`/`GROUP BY`/set-operation algebra);
 //! * [`equivalence`]: [`prove_equivalent`], [`prove_statements`] (scripts, SQLX) and
 //!   [`build_bag_verifier_sql`];
+//! * [`reconcile`]: read-only reconciliation SQL ([`build_reconcile_sql`]): a shared snapshot pin, a
+//!   keyed per-column comparison and a numeric tolerance, on top of [`build_bag_verifier_sql`];
 //! * [`logic`]: a three-valued predicate decision procedure (difference constraints, NULLs,
 //!   `IN` lists, opaque atoms) for equivalence, implication and unsatisfiability;
 //! * [`row_conditions`]: scoped row conditions (ranges, enums, guarded nullability) read by
@@ -28,6 +30,8 @@
 //! * closed queries (no tables, parameters or functions) are compared by evaluating both, and
 //!   [`ProveOptions::extended_syntax`] reads Spark/Calcite constructs (`LEFT SEMI/ANTI JOIN`,
 //!   `VALUES` tables) as the BigQuery SQL they desugar to;
+//! * [`congruence`]: prove an edit by its changed subtrees plus an identical context, with the
+//!   shared-choice assumption and data-quality findings for unchanged unstable clauses;
 //! * [`containment`]: query containment (bags and sets);
 //! * [`sqlsolver`]: the optional external SQLSolver stage (standalone Java/JAR, bounded timeout, safe
 //!   refusal of what it cannot translate), run only by `kumosql prove-sql-sqlsolver`;
@@ -54,22 +58,26 @@
 //! Symbolic analyses keep distinct references separate and treat `${self()}` as opaque.
 //! They assume each reference resolves consistently in the same Dataform environment.
 //!
-//! Dynamic fragments such as `${when(...)}` can introduce arbitrary SQL. Only identical
+//! Dynamic fragments such as `${when(...)}` can introduce arbitrary SQL. An expression spelled identically in a scalar position on both sides can be read as a shared opaque value with [`prove_equivalent_shared`], which lists it as an assumption (see [`shared_templates`]); anything file dependent is never shared. Only identical
 //! templates passing input checks qualify for an identity proof, with an explicit assumption.
 //! Execution and external solvers require concrete SQL. For other templates compile the model
 //! before requesting those operations. SQL-producing rewrites preserve the original blocks,
 //! while returned SQL ASTs use content-derived names for uncompiled references.
 
 pub mod admission;
+pub mod assumptions;
+pub mod cache;
 pub mod canonical;
 mod closed;
 mod closed_kernel;
 mod closed_lower;
 pub mod comparison;
+pub mod congruence;
 pub mod containment;
 pub mod deadline;
 pub mod difference_surface;
 pub mod equivalence;
+pub mod error_preservation;
 pub mod eval;
 pub mod exact;
 pub mod fd;
@@ -84,9 +92,12 @@ pub mod lift_subqueries;
 pub mod logic;
 #[allow(dead_code)] // Shadow lowering has no production consumers yet.
 mod plan;
+pub mod reconcile;
+pub mod record;
 pub mod row_conditions;
 pub mod schema;
 pub mod search;
+pub mod shared_templates;
 pub mod smt;
 pub mod sqlsolver;
 mod sqlx;
@@ -97,17 +108,27 @@ pub mod util;
 pub mod value;
 pub mod verdict_reason;
 pub mod volatile;
+pub mod work;
 pub mod z3;
 
 pub use admission::{
     assess, decide, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge,
     Observation, Premise, PremiseKind, ProofAssessment, ProofOutcome, UnresolvedCause,
 };
+pub use assumptions::{
+    assess_assumptions, classify_text, Assumption, AssumptionCategory, AssumptionPolicy,
+    AssumptionReport, AssumptionStatus, CategorySet, DataRule, PolicyDecision,
+};
+pub use cache::{CacheStats, ProofCache};
 pub use canonical::{
     canonicalize_expr, canonicalize_query, canonicalize_sql, CanonError, CanonOptions, Canonical,
 };
 #[doc(hidden)]
 pub use closed::closed_kernel_decides;
+pub use congruence::{
+    prove_by_congruence, ChangedSubtree, CongruenceOptions, CongruenceResult, SharedNondeterminism,
+    SubtreeKind, CONGRUENCE_METHOD, SHARED_CHOICE_ASSUMPTION,
+};
 pub use containment::{
     assess_containment, check_containment, check_containment_with, decide_containment,
     ContainmentAssessment, ContainmentDecision, ContainmentDirection, ContainmentObservation,
@@ -118,18 +139,28 @@ pub use equivalence::{
     build_bag_verifier_sql, prove_equivalent, prove_statements, EquivalenceResult,
     EquivalenceStatus, ProveOptions, IDENTICAL_SOURCE_PREMISE,
 };
+pub use error_preservation::ErrorPreservation;
 pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
 pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
+pub use reconcile::{
+    build_reconcile_sql, AsOf, NumericTolerance, PinnedQuery, ReconcileOptions, ReconcileSql,
+    ReconcileSqlError, SnapshotPin, ToleranceMode,
+};
+pub use record::{
+    fd_rule_ids, kumosql_commit, rule_id, rule_ids, FactSource, ProofRecord, RecordFact,
+    RecordInputs, RecordStatus, KUMOSQL_VERSION, PROOF_RECORD_SCHEMA,
+};
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{
     key_comparison, ForeignKey, KeyComparison, ProverSchema, RelationKind, ScopedUniqueKey,
     TableSchema, BINARY_COLLATION_PREMISE, DECLARED_FACTS_NOTE, EXACT_VALUE_PREMISE,
 };
 pub use search::{ColType, Comparison, SearchConfig};
+pub use shared_templates::prove_equivalent_shared;
 pub use smt::{
     prove_equivalent_smt, prove_equivalent_smt_extended, Condition, ConditionKind, Counterexample,
     SmtEquivalenceResult, SmtOptions, SmtStatus,

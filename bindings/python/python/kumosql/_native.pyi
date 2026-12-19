@@ -28,6 +28,7 @@ def change_report(
     schema_text: str | None = None,
     base_compiled: _Path | None = None,
     head_compiled: _Path | None = None,
+    repo: _Path | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
@@ -90,6 +91,7 @@ def untangle(
     schema_text: str | None = None,
     compiled: _Path | None = None,
     compare_compiled: _Path | None = None,
+    repo: _Path | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -120,6 +122,12 @@ def facts(
 def checks(
     contracts: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
+def replay(
+    record: _Path,
+    contracts: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def business_checks(request: _Path) -> tuple[int, str]: ...
 def business_checks_json(json: str) -> tuple[int, str]: ...
 def cube_plan(
@@ -135,6 +143,8 @@ def prove(
     contracts: _Path | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
+    data: str | None = None,
 ) -> tuple[int, str]: ...
 def semantic_parity(
     legacy_sql: str,
@@ -146,6 +156,13 @@ def semantic_parity(
     schema: _Path | None = None,
     schema_text: str | None = None,
     same_tie_breaking: bool = False,
+    congruence: bool = False,
+    shared_choice: bool = False,
+    admit: str | None = None,
+    data: str | None = None,
+    as_of: str | None = None,
+    reconcile_key: list[str] = ...,
+    float_tolerance: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
@@ -313,6 +330,7 @@ def reconcile_sql(
     tolerance: str | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    as_of: str | None = None,
 ) -> tuple[int, str]: ...
 def fingerprint_sql(
     project_dir: _Path | None = None,
@@ -445,6 +463,14 @@ def metric_candidates(
     split_threshold: float | None = None,
     abbreviations: list[str] = ...,
     compare_within_model: bool = False,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def metric_diff(
+    project_dir: _Path,
+    left: str,
+    right: str,
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,

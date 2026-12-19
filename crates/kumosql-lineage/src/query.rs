@@ -101,7 +101,13 @@ impl Interp {
                     }
                 }
             }
-            if matches!(mode, Some(SetOpMode::Inner)) {
+            // a plain CORRESPONDING keeps the columns every branch has (INNER)
+            let plain_corresponding = mode.is_none()
+                && matches!(
+                    corresponding,
+                    Some(Corresponding::Corresponding { strict: false, .. })
+                );
+            if matches!(mode, Some(SetOpMode::Inner)) || plain_corresponding {
                 names.retain(|n| {
                     rights
                         .iter()

@@ -31,7 +31,8 @@ Malloy serving, saved data profiles and assets.
 
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
-no files.";
+no files unless you ask: `prove --record FILE` writes a proof record and `reduce --proof-cache DIR` \
+keeps a cache folder.";
 
 const AFTER_HELP: &str = "Each document starts with \"schema\": \"kumosql/<command>/v1\" and \
 \"kumosql_version\". `kumosql schema <command>` prints its JSON Schema.
@@ -130,14 +131,19 @@ enum Cmd {
     },
     /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
     Untangle {
-        /// The Dataform project folder (base snapshot when --compare is used).
+        /// The Dataform project folder, or a git revision (base snapshot when --compare is used).
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
         #[command(flatten)]
         compiled: CompiledArg,
-        /// Head Dataform project folder to compare against PROJECT_DIR.
-        #[arg(long, value_name = "DIR")]
+        /// Head Dataform project folder or git revision (`origin/main`, `HEAD`, a tag, a commit
+        /// id; `git:<name>` forces a revision) to compare against PROJECT_DIR.
+        #[arg(long, value_name = "DIR_OR_REV")]
         compare: Option<PathBuf>,
+        /// A folder inside the git repository that revisions are read from (default: the folder
+        /// side, else the current folder). Only committed files are read; nothing is written.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
         /// Compiled Dataform graph (dataform compile --json) of the --compare project.
         #[arg(long, requires = "compare", value_name = "FILE")]
         compare_compiled: Option<PathBuf>,
@@ -230,6 +236,25 @@ enum Cmd {
         /// Local table schema with column names and types.
         #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
+        #[command(flatten)]
+        admission: AdmissionArgs,
+        /// Write a replayable proof record to FILE (JSON). It holds both queries and the
+        /// declarations as written, so it is the one thing this command writes, and only when
+        /// asked. Check it with `kumosql replay`.
+        #[arg(long, value_name = "FILE")]
+        record: Option<PathBuf>,
+    },
+    /// Re-check a proof record written by `prove --record`, offline.
+    Replay {
+        /// The proof record.
+        #[arg(value_name = "RECORD")]
+        record: PathBuf,
+        /// Current contract manifest (JSON or YAML) or saved facts report to check the record
+        /// against instead of the declarations stored in it.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        #[command(flatten)]
+        common: Common,
     },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
@@ -346,6 +371,18 @@ enum Cmd {
         /// Assume ties are broken identically in both queries.
         #[arg(long)]
         same_tie_breaking: bool,
+        /// Prove by congruence: each changed subtree (a CTE body, derived table or set-operation
+        /// branch) with an identical context. Falls back to the whole-query proof and says why.
+        #[arg(long)]
+        congruence: bool,
+        /// With --congruence: state that the engine makes the same arbitrary choice for identical
+        /// inputs, so an unchanged tie-dependent clause does not block the proof.
+        #[arg(long, requires = "congruence")]
+        shared_choice: bool,
+        #[command(flatten)]
+        admission: AdmissionArgs,
+        #[command(flatten)]
+        reconcile: ReconcileArgs,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -458,6 +495,57 @@ struct Pair {
     output: SqlOutput,
 }
 
+/// Which assumptions a proof may rest on for admission (`admission_permitted`).
+#[derive(Args, Debug, Default)]
+struct AdmissionArgs {
+    /// Assumption categories to admit, comma-separated: universal (runtime errors are not
+    /// modeled), execution (deterministic functions, same tie-breaking, exact arithmetic),
+    /// data (declared columns, keys, NOT NULL, foreign keys) and user (anything unclassified).
+    /// Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+    /// What to do with data assumptions when data is not admitted: refuse (default), authorize or
+    /// require_check_sql (refuse until the generated check SQL has been run, then re-run with
+    /// --admit data).
+    #[arg(long, value_name = "RULE")]
+    data: Option<String>,
+}
+
+/// Options for `reconciliation_sql`: one snapshot, a business key, a numeric tolerance. Without
+/// them the SQL is unchanged.
+#[derive(Args, Debug, Default)]
+struct ReconcileArgs {
+    /// Read every base table of reconciliation_sql FOR SYSTEM_TIME AS OF one timestamp: a
+    /// timestamp (2026-01-31 or 2026-01-31 10:00:00 UTC), auto (CURRENT_TIMESTAMP(), one value
+    /// per statement) or @as_of (a query parameter you bind).
+    #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+    as_of: Option<String>,
+    /// Business key column(s), comma-separated: reconciliation_sql then joins the two sides on
+    /// the key and reports missing, duplicate, NULL-key and per-column differences.
+    #[arg(long = "key", value_delimiter = ',', value_name = "COLUMNS")]
+    reconcile_key: Vec<String>,
+    /// Tolerance for FLOAT64 and NUMERIC columns (needs --key): abs:VALUE, rel:VALUE or a bare
+    /// absolute VALUE, e.g. rel:1e-6. Columns of unknown type are compared exactly.
+    #[arg(long, value_name = "abs:V|rel:V")]
+    float_tolerance: Option<String>,
+}
+
+impl ReconcileArgs {
+    fn flags(self) -> kumosql_api::ReconcileFlags {
+        kumosql_api::ReconcileFlags {
+            as_of: self.as_of,
+            key: self.reconcile_key,
+            float_tolerance: self.float_tolerance,
+        }
+    }
+}
+
+impl AdmissionArgs {
+    fn policy(&self) -> Result<kumosql_api::AssumptionPolicy, CliError> {
+        kumosql_api::admission_policy(self.admit.as_deref(), self.data.as_deref())
+    }
+}
+
 #[derive(Args, Debug)]
 struct SqlOutput {
     /// Run offline (the only mode).
@@ -516,6 +604,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
+        | Cmd::Replay { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
         Cmd::Malloy(args) => match &mut args.sub {
@@ -691,6 +780,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             project_dir,
             compiled,
             compare,
+            repo,
             compare_compiled,
             usage,
             generated_tags,
@@ -702,6 +792,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                 compiled: compiled.compiled,
                 compare_dir: compare,
                 compare_compiled,
+                repo,
                 usage,
                 generated_tags,
                 generated_paths,
@@ -825,7 +916,10 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             pair,
             contracts,
             schema,
+            record,
+            admission,
         } => {
+            let admission = admission.policy()?;
             let (left, right) = inputs(pair.left, pair.right)?;
             (
                 Request::ProveWithContracts {
@@ -834,10 +928,24 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     left,
                     right,
                     same_tie_breaking: pair.same_tie_breaking,
+                    record,
+                    admission,
                 },
                 pair.output.pretty,
             )
         }
+        Cmd::Replay {
+            record,
+            contracts,
+            common,
+        } => (
+            Request::Replay {
+                record,
+                contracts,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
         Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
         Cmd::Lineage {
             sql,
@@ -944,8 +1052,13 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             same_tie_breaking,
+            congruence,
+            shared_choice,
+            admission,
+            reconcile,
             output,
         } => {
+            let admission = admission.policy()?;
             if legacy_sql == "-" && replacement_sql.as_deref() == Some("-") {
                 return Err(CliError::new(
                     ErrorKind::BadArguments,
@@ -966,6 +1079,10 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     contracts,
                     schema,
                     same_tie_breaking,
+                    congruence,
+                    shared_choice,
+                    admission,
+                    reconcile: reconcile.flags(),
                 },
                 output.pretty,
             )
@@ -1040,10 +1157,32 @@ fn emit(output: &Output) -> ExitCode {
     ExitCode::from(u8::try_from(output.exit_code).unwrap_or(1))
 }
 
+/// The stack of the thread that parses the arguments. Building the parser for every command
+/// needs more than the 1 MiB main-thread stack Windows gives a process; the request itself runs
+/// on its own, larger stack in the library.
+const CLI_STACK_BYTES: usize = 32 * 1024 * 1024;
+
 fn main() -> ExitCode {
     // A panic message could quote what was being read; the library turns a panic into an
     // `internal` error document instead.
     std::panic::set_hook(Box::new(|_| {}));
+    match std::thread::Builder::new()
+        .name("kumosql".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(cli_main)
+    {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::from(1)),
+        Err(_) => {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "kumosql: could not start the command thread"
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cli_main() -> ExitCode {
     // kumosql.yaml first: its values become the defaults of the arguments.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let (explicit, no_config) = config_args::scan_flags(&args);

@@ -17,8 +17,31 @@ pub enum Local {
     },
     /// Compare two local Dataform snapshots without applying changes.
     ChangeReport {
-        base: PathBuf,
-        head: PathBuf,
+        /// The base: a Dataform project folder or a git revision (`origin/main`, `HEAD~2`, a tag,
+        /// a commit id; `git:<name>` forces a revision). Also `--base`.
+        #[arg(
+            value_name = "BASE",
+            required_unless_present = "base_flag",
+            conflicts_with = "base_flag"
+        )]
+        base: Option<PathBuf>,
+        /// The head: a folder or a git revision, as BASE. Also `--head`.
+        #[arg(
+            value_name = "HEAD",
+            required_unless_present = "head_flag",
+            conflicts_with = "head_flag"
+        )]
+        head: Option<PathBuf>,
+        /// The base as a flag, instead of the first argument.
+        #[arg(long = "base", value_name = "FOLDER_OR_REV")]
+        base_flag: Option<PathBuf>,
+        /// The head as a flag, instead of the second argument.
+        #[arg(long = "head", value_name = "FOLDER_OR_REV")]
+        head_flag: Option<PathBuf>,
+        /// A folder inside the git repository that revisions are read from (default: the folder
+        /// side, else the current folder). Only committed files are read; nothing is written.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
         /// Compiled Dataform graph (dataform compile --json) of BASE.
         #[arg(long, value_name = "FILE")]
         base_compiled: Option<PathBuf>,
@@ -89,13 +112,17 @@ impl Local {
             Self::ChangeReport {
                 base,
                 head,
+                base_flag,
+                head_flag,
+                repo,
                 base_compiled,
                 head_compiled,
                 common,
             } => (
                 Request::ChangeReport {
-                    base,
-                    head,
+                    base: base.or(base_flag).unwrap_or_default(),
+                    head: head.or(head_flag).unwrap_or_default(),
+                    repo,
                     base_compiled,
                     head_compiled,
                     schema: common.schema,
