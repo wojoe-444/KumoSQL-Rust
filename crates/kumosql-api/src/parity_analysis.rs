@@ -96,65 +96,34 @@ fn bad_input(message: impl Into<String>) -> CliError {
 }
 
 fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let meta = std::fs::metadata(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {} could not be read", display_name(path)),
-        )
-    })?;
-    if meta.len() > MAX_PARITY_INPUT_BYTES as u64 {
-        return Err(bad_input(format!(
-            "the {role} {} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit",
-            display_name(path)
-        )));
-    }
-    let bytes = std::fs::read(path).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the {role} {} could not be read", display_name(path)),
-        )
-    })?;
-    String::from_utf8(bytes).map_err(|_| {
-        bad_input(format!(
-            "the {role} {} is not UTF-8 text",
-            display_name(path)
-        ))
-    })
+    crate::input::read_bounded_file_strict_utf8(path, role, MAX_PARITY_INPUT_BYTES as u64)
 }
 
 fn check_bounded_text(text: &str, role: &str) -> Result<(), CliError> {
-    if text.len() > MAX_PARITY_INPUT_BYTES {
-        return Err(bad_input(format!(
-            "{role} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit"
-        )));
-    }
-    Ok(())
+    crate::input::check_byte_limit(
+        text.len() as u64,
+        MAX_PARITY_INPUT_BYTES as u64,
+        ErrorKind::BadInput,
+        || format!("{role} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit"),
+    )
 }
 
 /// Read bounded UTF-8 JSON/SQL text from a reader (used by CLI stdin).
 pub fn read_parity_text(reader: impl std::io::Read, role: &str) -> Result<String, CliError> {
-    use std::io::Read;
-    let mut text = String::new();
-    reader
-        .take(MAX_PARITY_INPUT_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| bad_input(format!("expected UTF-8 text for {role}")))?;
-    check_bounded_text(&text, role)?;
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        MAX_PARITY_INPUT_BYTES as u64,
+        ErrorKind::BadInput,
+        || format!("expected UTF-8 text for {role}"),
+        || format!("{role} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit"),
+    )
 }
 
 fn parse_timeout(seconds: Option<FloatArg>, flag: &str) -> Result<Option<Duration>, CliError> {
-    let Some(secs) = seconds else {
-        return Ok(None);
-    };
-    let val = secs.get();
-    if !val.is_finite() || val <= 0.0 || val > 3600.0 {
-        return Err(bad_args(format!(
-            "{flag} must be a positive number up to 3600"
-        )));
-    }
-    Ok(Some(Duration::from_secs_f64(val)))
+    Ok(
+        crate::input::parse_bounded_seconds(seconds.map(FloatArg::get), 3600.0, flag)?
+            .map(Duration::from_secs_f64),
+    )
 }
 
 fn parse_assume_grain(specs: &[String], pipeline: &Pipeline) -> Result<Vec<GrainClaim>, CliError> {
@@ -1510,12 +1479,17 @@ pub fn join_order(
                     format!("the stats file {} could not be read", display_name(path)),
                 )
             })?;
-            if meta.len() > MAX_PARITY_INPUT_BYTES as u64 {
-                return Err(bad_input(format!(
-                    "the stats file {} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit",
-                    display_name(path)
-                )));
-            }
+            crate::input::check_byte_limit(
+                meta.len(),
+                MAX_PARITY_INPUT_BYTES as u64,
+                ErrorKind::BadInput,
+                || {
+                    format!(
+                        "the stats file {} exceeds the {MAX_PARITY_INPUT_BYTES}-byte limit",
+                        display_name(path)
+                    )
+                },
+            )?;
             Statistics::load(path).map_err(|_| {
                 bad_input(format!(
                     "the stats file {} is not valid join-order statistics",
@@ -2038,18 +2012,11 @@ pub(crate) fn minimize_with_schema(
         _ => return Err(bad_args("give exactly one of tables file and JSON text")),
     };
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
-    let max_secs = match max_seconds {
-        Some(v) => {
-            let secs = v.get();
-            if !secs.is_finite() || secs <= 0.0 || secs > 3600.0 {
-                return Err(bad_args(
-                    "--max-seconds must be a positive number up to 3600",
-                ));
-            }
-            Some(secs)
-        }
-        None => None,
-    };
+    let max_secs = crate::input::parse_bounded_seconds(
+        max_seconds.map(FloatArg::get),
+        3600.0,
+        "--max-seconds",
+    )?;
     let options = MinimizeOptions {
         sources: schema_to_sources_map(schema),
         max_seconds: max_secs,
@@ -2176,18 +2143,12 @@ pub(crate) fn reduce_with_schema(
         return Err(bad_args("--new-table-type must be 'view' or 'table'"));
     }
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
-    let max_secs = match max_seconds {
-        Some(v) => {
-            let secs = v.get();
-            if !secs.is_finite() || secs <= 0.0 || secs > 3600.0 {
-                return Err(bad_args(
-                    "--max-seconds must be a positive number up to 3600",
-                ));
-            }
-            secs
-        }
-        None => 300.0,
-    };
+    let max_secs = crate::input::parse_bounded_seconds(
+        max_seconds.map(FloatArg::get),
+        3600.0,
+        "--max-seconds",
+    )?
+    .unwrap_or(300.0);
     let options = ReduceOptions {
         keep_assertions,
         strict,

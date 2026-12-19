@@ -7,7 +7,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::error::ErrorKind as ClapErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind as ClapErrorKind};
 use clap::{Args, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Request, SqlInput};
@@ -886,6 +886,45 @@ fn emit(output: &Output) -> ExitCode {
     ExitCode::from(u8::try_from(output.exit_code).unwrap_or(1))
 }
 
+/// Build a deterministic error message from clap error metadata without ever
+/// echoing user-supplied tokens (`e.render()`, `InvalidValue`,
+/// `InvalidSubcommand`, or unknown-flag names).
+fn sanitize_clap_error(e: &clap::Error) -> String {
+    let first_arg = std::env::args_os().nth(1);
+    let sensitive_cmd = first_arg
+        .as_deref()
+        .and_then(|a| a.to_str())
+        .and_then(Command::from_name)
+        .is_some_and(Command::takes_sensitive_inline_input);
+    if sensitive_cmd {
+        return "invalid query arguments".to_string();
+    }
+    match e.kind() {
+        ClapErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => {
+            "a command is required".to_string()
+        }
+        ClapErrorKind::InvalidSubcommand => "unrecognized command".to_string(),
+        ClapErrorKind::MissingSubcommand => "a subcommand is required".to_string(),
+        ClapErrorKind::UnknownArgument => "unknown argument".to_string(),
+        ClapErrorKind::InvalidValue => {
+            if let Some(ContextValue::Strings(valid)) = e.get(ContextKind::ValidValue) {
+                if !valid.is_empty() {
+                    return format!("invalid value (possible values: {})", valid.join(", "));
+                }
+            }
+            "invalid value".to_string()
+        }
+        ClapErrorKind::ValueValidation => "invalid value for argument".to_string(),
+        ClapErrorKind::WrongNumberOfValues
+        | ClapErrorKind::TooManyValues
+        | ClapErrorKind::TooFewValues => "wrong number of values for argument".to_string(),
+        ClapErrorKind::NoEquals => "expected '=' for argument value".to_string(),
+        ClapErrorKind::ArgumentConflict => "conflicting arguments".to_string(),
+        ClapErrorKind::MissingRequiredArgument => "missing required argument".to_string(),
+        _ => "invalid arguments".to_string(),
+    }
+}
+
 fn main() -> ExitCode {
     // A panic message could quote what was being read; the library turns a panic into an
     // `internal` error document instead.
@@ -901,74 +940,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             let pretty = std::env::args_os().any(|a| a == "--pretty");
-            let rendered = e.render().to_string();
-            // Clap can quote a whole unexpected argument, including a query.
-            let first_arg = std::env::args_os().nth(1);
-            let cmd_name = first_arg.as_deref().and_then(|a| a.to_str());
-            let message = if matches!(
-                cmd_name,
-                Some(
-                    "fix"
-                        | "format"
-                        | "rewrite"
-                        | "prove"
-                        | "check"
-                        | "lineage"
-                        | "query-containment"
-                        | "semantic-parity"
-                        | "sql-complexity"
-                        | "sql-validate"
-                        | "sql-script"
-                        | "translate-duckdb"
-                        | "eval"
-                        | "simplify-fd"
-                        | "ties"
-                )
-            ) || parity_analysis_args::is_sql_command(cmd_name)
-            {
-                "invalid query arguments".to_string()
-            } else if std::env::args_os().any(|arg| {
-                matches!(
-                    arg.to_string_lossy().split('=').next(),
-                    Some(
-                        "--text"
-                            | "--target-sql"
-                            | "--buffer"
-                            | "--bindings-json"
-                            | "--tables-json"
-                            | "--fds-json"
-                            | "--facts-json"
-                            | "--thresholds-json"
-                            | "--sql"
-                            | "--sqlx"
-                            | "--left"
-                            | "--right"
-                            | "--where"
-                            | "--normalize"
-                            | "--unique-keys"
-                            | "--not-null"
-                    )
-                )
-            }) {
-                // Argument parser diagnostics can quote the supplied SQL or Malloy.
-                "invalid arguments for inline input".to_string()
-            } else if e.kind() == ClapErrorKind::DisplayHelpOnMissingArgumentOrSubcommand {
-                "a command is required".to_string()
-            } else {
-                // The first paragraph: the error and its details (missing arguments, possible
-                // values), without the usage block. `CliError` joins it onto one line.
-                let first = rendered
-                    .trim()
-                    .split("\n\n")
-                    .next()
-                    .unwrap_or("bad arguments")
-                    .trim();
-                first
-                    .strip_prefix("error:")
-                    .unwrap_or(first)
-                    .trim()
-                    .to_string()
-            };
+            let message = sanitize_clap_error(&e);
             let error = CliError::new(
                 ErrorKind::BadArguments,
                 format!("{message} (see kumosql --help)"),

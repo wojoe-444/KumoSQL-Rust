@@ -1801,30 +1801,33 @@ impl Planner<'_> {
     }
 }
 
-/// Run each `swap-datasource` patch a workbook needs, one after another, in memory; the result
-/// names the file's hash before and after.
-fn patch_chain(file: &Path, entries: &[Map<String, Value>]) -> Result<Value, String> {
-    let original = std::fs::read(file).map_err(|e| format!("cannot be read ({e})"))?;
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let mut bytes = original.clone();
+/// Run each `swap-datasource` patch a workbook needs, one after another, in memory,
+/// deduplicating `(datasource, table, new)` entries in both execution and the emitted
+/// `"patches"` array. Returns `(patched_bytes, summary)`.
+fn run_patch_chain(
+    original: &[u8],
+    name: &str,
+    entries: &[Map<String, Value>],
+) -> Result<(Vec<u8>, Value), String> {
+    let mut bytes = original.to_vec();
     let mut values_changed = 0;
     let mut changes: Vec<String> = Vec::new();
     let mut datasources: Vec<String> = Vec::new();
-    let mut done: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut patches: Vec<Value> = Vec::new();
+    let mut done: BTreeSet<(String, String, String)> = BTreeSet::new();
     for entry in entries {
         let datasource = entry["datasource"].as_str().unwrap_or("").to_string();
-        let table = format!(
-            "{}={}",
-            entry["table"].as_str().unwrap_or(""),
-            entry["new"].as_str().unwrap_or("")
-        );
-        if !done.insert((datasource.clone(), table.clone())) {
+        let table_old = entry["table"].as_str().unwrap_or("");
+        let table_new = entry["new"].as_str().unwrap_or("");
+        if !done.insert((
+            datasource.clone(),
+            table_old.to_string(),
+            table_new.to_string(),
+        )) {
             continue;
         }
-        let book = crate::bi_workbook::read_workbook(&bytes, &name)
+        let table = format!("{table_old}={table_new}");
+        let book = crate::bi_workbook::read_workbook(&bytes, name)
             .map_err(|e| format!("workbook not read: {e}"))?;
         let patch = Patch::SwapDatasource {
             datasource: datasource.clone(),
@@ -1843,14 +1846,37 @@ fn patch_chain(file: &Path, entries: &[Map<String, Value>]) -> Result<Value, Str
         values_changed += result.values_changed;
         changes.extend(result.changes);
         datasources.push(datasource);
+        patches.push(json!({
+            "datasource": entry["datasource"],
+            "table": entry["table"],
+            "new": entry["new"],
+        }));
         bytes = result.patched;
     }
-    Ok(
-        json!({"file": posix(file), "s": entries[0]["s"], "path": entries[0]["path"], "datasources": datasources,
-              "sha256": R::sha256(&original), "sha256_after": R::sha256(&bytes),
-              "values_changed": values_changed, "changes": changes.into_iter().take(20).collect::<Vec<_>>(),
-              "patches": entries.iter().map(|e| json!({"datasource": e["datasource"], "table": e["table"], "new": e["new"]})).collect::<Vec<_>>()}),
-    )
+    let summary = json!({
+        "s": entries[0]["s"],
+        "path": entries[0]["path"],
+        "datasources": datasources,
+        "sha256": R::sha256(original),
+        "sha256_after": R::sha256(&bytes),
+        "values_changed": values_changed,
+        "changes": changes.into_iter().take(20).collect::<Vec<_>>(),
+        "patches": patches,
+    });
+    Ok((bytes, summary))
+}
+
+/// Run each `swap-datasource` patch a workbook needs, one after another, in memory; the result
+/// names the file's hash before and after.
+fn patch_chain(file: &Path, entries: &[Map<String, Value>]) -> Result<Value, String> {
+    let original = std::fs::read(file).map_err(|e| format!("cannot be read ({e})"))?;
+    let name = file
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (_, mut summary) = run_patch_chain(&original, &name, entries)?;
+    summary["file"] = json!(posix(file));
+    Ok(summary)
 }
 
 /// The rename plan of `pairs` from the index's reference records; reads every planned file to
@@ -2166,8 +2192,12 @@ pub fn apply_plan(plan: &Value) -> Value {
         if entries.is_empty() {
             continue;
         }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
         // run the same verified patches again on the file as it is now: the result must be the planned one
-        let again = match patch_chain(&path, &entries) {
+        let (bytes, again) = match run_patch_chain(&data, &name, &entries) {
             Ok(v) => v,
             Err(reason) => {
                 refused.push(with_reason(&label, reason));
@@ -2180,45 +2210,6 @@ pub fn apply_plan(plan: &Value) -> Value {
                 "the workbook patch no longer gives the planned result".into(),
             ));
             continue;
-        }
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let mut bytes = data;
-        for p in &entries {
-            let book = match crate::bi_workbook::read_workbook(&bytes, &name) {
-                Ok(b) => b,
-                Err(e) => {
-                    refused.push(with_reason(&label, format!("workbook not read: {e}")));
-                    break;
-                }
-            };
-            let patch = Patch::SwapDatasource {
-                datasource: p["datasource"].as_str().unwrap_or("").to_string(),
-                project: None,
-                dataset: None,
-                billing_project: None,
-                tables: vec![format!(
-                    "{}={}",
-                    p["table"].as_str().unwrap_or(""),
-                    p["new"].as_str().unwrap_or("")
-                )],
-                columns: Vec::new(),
-            };
-            match wp::run(&book, &patch) {
-                Ok(result) => bytes = result.patched,
-                Err(e) => {
-                    refused.push(with_reason(
-                        &label,
-                        format!("the workbook patch was refused: {e}"),
-                    ));
-                    break;
-                }
-            }
-        }
-        if Some(R::sha256(&bytes).as_str()) != entry["sha256_after"].as_str() {
-            continue; // refused above
         }
         prepared.push(Prepared {
             label,

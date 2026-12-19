@@ -265,16 +265,13 @@ impl Item {
 // ------------------------------------------------------------------ SQL text
 
 fn ident(name: &str) -> Result<String, ProfileError> {
-    if name.chars().any(|c| "`\\\n\r\0".contains(c)) {
-        return Err(invalid(
-            "a column name with a backtick, backslash or line break cannot be profiled",
-        ));
-    }
-    Ok(format!("`{name}`"))
+    kumosql_sql::quote_backtick_ident_strict(name).map_err(|_| {
+        invalid("a column name with a backtick, backslash or line break cannot be profiled")
+    })
 }
 
 fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
+    kumosql_sql::quote_string_literal(text)
 }
 
 /// The filter re-rendered from its parse tree: one boolean expression, no subquery, no comment.

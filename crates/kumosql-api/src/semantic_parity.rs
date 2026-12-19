@@ -2,7 +2,6 @@
 //! schemas, and contracts locally, then delegates analysis to `kumosql_analysis::semantic_parity`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read;
 use std::path::Path;
 
 use kumosql_analysis::semantic_parity::{
@@ -13,12 +12,10 @@ use kumosql_assets::bi_workbook::{open_workbook, FieldView, WorkbookView};
 use kumosql_contracts::ProverBridge;
 use kumosql_facts::{AdmissionContext, SelectionPolicy};
 use kumosql_pipeline::SchemaFile;
-use kumosql_prover::{ProverSchema, TableSchema};
+use kumosql_prover::ProverSchema;
 use serde::Deserialize;
 
-use crate::{
-    display_name, proofs::load_contracts, require_file, CliError, Command, Envelope, ErrorKind,
-};
+use crate::{display_name, proofs::load_contracts, CliError, Command, Envelope, ErrorKind};
 
 /// Upper bound on star specification and JSON workbook files (8 MiB).
 pub const MAX_STAR_BYTES: u64 = 8 * 1024 * 1024;
@@ -39,28 +36,9 @@ enum JsonWorkbookColumns {
     Object { columns: Vec<String> },
 }
 
-fn read_bounded_utf8(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
-        .map_err(|_| {
-            CliError::new(
-                ErrorKind::NotReadable,
-                format!("cannot read the {role} {} as UTF-8", display_name(path)),
-            )
-        })?;
-    if text.len() as u64 > limit {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            format!("the {role} {} exceeds {limit} bytes", display_name(path)),
-        ));
-    }
-    Ok(text)
-}
-
 fn load_star(path: &Path) -> Result<ParityTarget, CliError> {
-    let text = read_bounded_utf8(path, "star specification file", MAX_STAR_BYTES)?;
+    let text =
+        crate::input::read_bounded_file(path, "star specification file", MAX_STAR_BYTES, true)?;
     let spec: StarSpec = serde_json::from_str(&text).map_err(|_| {
         CliError::new(
             ErrorKind::BadInput,
@@ -202,8 +180,8 @@ pub fn extract_workbook_columns(path: &Path) -> Result<Vec<String>, String> {
             Ok(collect_tableau_columns(&book.view()))
         }
         "json" => {
-            let text =
-                read_bounded_utf8(path, "workbook file", MAX_STAR_BYTES).map_err(|e| e.message)?;
+            let text = crate::input::read_bounded_file(path, "workbook file", MAX_STAR_BYTES, true)
+                .map_err(|e| e.message)?;
             let parsed: JsonWorkbookColumns = serde_json::from_str(&text).map_err(|_| {
                 format!(
                     "the workbook {} is not valid JSON column list",
@@ -232,24 +210,7 @@ fn build_prover_schema(
     schema: Option<&SchemaFile>,
     contracts: Option<&Path>,
 ) -> Result<(Option<ProverSchema>, Vec<String>), CliError> {
-    let mut tables = ProverSchema::new();
-    if let Some(catalog) = schema {
-        for (name, fields) in &catalog.tables {
-            let types = fields.iter().filter_map(|f| {
-                let t = f.field_type.as_ref()?;
-                let t = if f.is_repeated() {
-                    format!("ARRAY<{t}>")
-                } else {
-                    t.clone()
-                };
-                Some((&f.name, t))
-            });
-            tables.add_table(
-                name,
-                TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
-            );
-        }
-    }
+    let mut tables = crate::input::schema_file_to_prover_schema(schema);
     let mut contract_notes = Vec::new();
     if let Some(contracts_path) = contracts {
         let set = load_contracts(contracts_path)?;

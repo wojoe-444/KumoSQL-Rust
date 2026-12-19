@@ -105,27 +105,17 @@ impl Entry {
 }
 
 fn nondeterministic(expr: &Expr) -> bool {
-    let mut found = false;
-    let mut copy = expr.clone();
-    kumosql_sql::ast::walk_expr_mut(&mut copy, true, &mut |e| {
-        if let Expr::Function(f) = e {
-            if NONDETERMINISTIC.contains(&f.name.base_name().to_uppercase().as_str()) {
-                found = true;
-            }
-        }
-    });
-    found
+    kumosql_sql::expr_any(expr, true, |e| {
+        matches!(
+            e,
+            Expr::Function(f)
+                if NONDETERMINISTIC.contains(&f.name.base_name().to_uppercase().as_str())
+        )
+    })
 }
 
 fn has(expr: &Expr, test: &dyn Fn(&Expr) -> bool) -> bool {
-    let mut found = false;
-    let mut copy = expr.clone();
-    kumosql_sql::ast::walk_expr_mut(&mut copy, false, &mut |e| {
-        if test(e) {
-            found = true;
-        }
-    });
-    found || test(expr)
+    kumosql_sql::expr_any(expr, false, test)
 }
 
 fn is_subquery(e: &Expr) -> bool {
@@ -370,13 +360,14 @@ impl Compare<'_> {
     fn translate(&self, entry: &Entry) -> (Expr, BTreeSet<String>) {
         let mut node = entry.node.clone().unwrap_or(Expr::Default);
         let mut refs: Vec<(Vec<String>, Option<ColumnRef>)> = Vec::new();
-        kumosql_sql::ast::walk_expr_mut(&mut node.clone(), false, &mut |e| {
+        let _ = kumosql_sql::walk_expr_cf(&node, false, &mut |e| {
             if let Some(parts) = column_parts(e) {
                 let lower: Vec<String> = parts.iter().map(|s| s.to_lowercase()).collect();
                 if !refs.iter().any(|(p, _)| *p == lower) {
                     refs.push((lower, self.origin(entry, &parts)));
                 }
             }
+            std::ops::ControlFlow::<()>::Continue(())
         });
         // two names that end at the same table column are two row sets (a self join): neither is read as that column
         let taken: Vec<ColumnRef> = refs.iter().filter_map(|(_, r)| r.clone()).collect();
@@ -526,20 +517,18 @@ fn gather(p: &Project, refs: &[ColumnRef]) -> Gathered {
 
 fn kind_of(found: &ColumnFilter, node: Option<&Expr>) -> &'static str {
     let negated_sub = |e: &Expr| -> Option<bool> {
-        let mut result = None;
-        let mut copy = e.clone();
-        let mut check = |x: &mut Expr| match x {
-            Expr::InSubquery { negated, .. } => result = result.or(Some(*negated)),
+        match kumosql_sql::walk_expr_cf(e, false, &mut |x| match x {
+            Expr::InSubquery { negated, .. } => std::ops::ControlFlow::Break(*negated),
             Expr::UnaryOp {
                 op: UnaryOperator::Not,
                 expr,
-            } if matches!(expr.unnested(), Expr::Exists(_)) => result = result.or(Some(true)),
-            Expr::Exists(_) => result = result.or(Some(false)),
-            _ => {}
-        };
-        kumosql_sql::ast::walk_expr_mut(&mut copy, false, &mut check);
-        check(&mut e.clone());
-        result
+            } if matches!(expr.unnested(), Expr::Exists(_)) => std::ops::ControlFlow::Break(true),
+            Expr::Exists(_) => std::ops::ControlFlow::Break(false),
+            _ => std::ops::ControlFlow::Continue(()),
+        }) {
+            std::ops::ControlFlow::Break(negated) => Some(negated),
+            std::ops::ControlFlow::Continue(()) => None,
+        }
     };
     match found.kind {
         FilterKind::Exists | FilterKind::InSubquery => match node.and_then(negated_sub) {

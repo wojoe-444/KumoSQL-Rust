@@ -121,7 +121,8 @@ impl CmpOp {
         }
     }
 
-    fn symbol(self) -> &'static str {
+    /// SQL operator spelling for this comparison.
+    pub fn symbol(self) -> &'static str {
         match self {
             CmpOp::Eq => "=",
             CmpOp::Ne => "<>",
@@ -499,6 +500,103 @@ impl Predicate {
                 }
                 Ok(())
             }
+        }
+    }
+}
+
+/// Dialect/policy hook for rendering a [`Predicate`] into SQL text.
+pub trait PredicateSqlFormat {
+    /// Error returned when a column, value, or empty `IN` list cannot be rendered.
+    type Error;
+
+    /// Render a column reference.
+    fn column(&self, name: &Column) -> Result<String, Self::Error>;
+
+    /// Render a literal value.
+    fn value(&self, value: &Value) -> Result<String, Self::Error>;
+
+    /// Render an empty `IN ()` list. Defaults to `"FALSE"` (matching three-valued semantics).
+    fn empty_in(&self, _term: &Term) -> Result<String, Self::Error> {
+        Ok("FALSE".to_owned())
+    }
+
+    /// Whether atomic predicates (`a = b`, `a IS NULL`, `a IN (...)`, `NOT x`) are wrapped in
+    /// outer parentheses. Defaults to `true`.
+    fn parenthesize_atoms(&self) -> bool {
+        true
+    }
+
+    /// Whether a single-operand `AND`/`OR` renders its child without adding extra parentheses.
+    fn unwrap_single_junction(&self) -> bool {
+        false
+    }
+}
+
+impl Predicate {
+    /// Render this predicate as SQL using the caller's dialect/escaping policy.
+    pub fn render_sql<F: PredicateSqlFormat>(&self, fmt: &F) -> Result<String, F::Error> {
+        fn render_term<F: PredicateSqlFormat>(t: &Term, fmt: &F) -> Result<String, F::Error> {
+            match t {
+                Term::Column { name } => fmt.column(name),
+                Term::Value { value } => fmt.value(value),
+            }
+        }
+        let wrap = |s: String| {
+            if fmt.parenthesize_atoms() {
+                format!("({s})")
+            } else {
+                s
+            }
+        };
+        Ok(match self {
+            Predicate::True => "TRUE".to_owned(),
+            Predicate::False => "FALSE".to_owned(),
+            Predicate::Compare { cmp, left, right } => wrap(format!(
+                "{} {} {}",
+                render_term(left, fmt)?,
+                cmp.symbol(),
+                render_term(right, fmt)?
+            )),
+            Predicate::IsNull { term } => wrap(format!("{} IS NULL", render_term(term, fmt)?)),
+            Predicate::In { term, values } => {
+                if values.is_empty() {
+                    fmt.empty_in(term)?
+                } else {
+                    let list: Result<Vec<String>, F::Error> =
+                        values.iter().map(|v| fmt.value(v)).collect();
+                    wrap(format!(
+                        "{} IN ({})",
+                        render_term(term, fmt)?,
+                        list?.join(", ")
+                    ))
+                }
+            }
+            Predicate::Not { operand } => {
+                if fmt.parenthesize_atoms() {
+                    format!("(NOT {})", operand.render_sql(fmt)?)
+                } else {
+                    format!("NOT ({})", operand.render_sql(fmt)?)
+                }
+            }
+            Predicate::And { operands } => render_junction(operands, "AND", "TRUE", fmt)?,
+            Predicate::Or { operands } => render_junction(operands, "OR", "FALSE", fmt)?,
+        })
+    }
+}
+
+fn render_junction<F: PredicateSqlFormat>(
+    operands: &[Predicate],
+    word: &str,
+    empty: &str,
+    fmt: &F,
+) -> Result<String, F::Error> {
+    match operands {
+        [] => Ok(empty.to_owned()),
+        [only] if fmt.unwrap_single_junction() => only.render_sql(fmt),
+        many => {
+            let parts: Result<Vec<String>, F::Error> =
+                many.iter().map(|o| o.render_sql(fmt)).collect();
+            Ok(format!("({})", parts?.join(&format!(" {word} "))))
         }
     }
 }

@@ -295,16 +295,17 @@ impl Rewrite<'_> {
     }
 
     fn go(&mut self, e: &mut Expr) -> bool {
-        match e {
+        use kumosql_sql::{visit_expr_mut_top_down, TopDown};
+        visit_expr_mut_top_down(e, false, &mut |e| match e {
             Expr::Function(f) if is_aggregate_call(f) => {
                 let Some(FunctionArg::Expr(arg)) = f.args.first() else {
-                    return false;
+                    return TopDown::Break(());
                 };
                 let Some(p) = self.column(arg) else {
-                    return false;
+                    return TopDown::Break(());
                 };
                 let Role::Aggregate(kind) = self.roles[p] else {
-                    return false;
+                    return TopDown::Break(());
                 };
                 let fits = f.args.len() == 1
                     && is_plain_call(f)
@@ -313,7 +314,7 @@ impl Rewrite<'_> {
                         ("SUM", Kind::Count { .. }) | ("MIN", Kind::Min) | ("MAX", Kind::Max)
                     );
                 if !fits {
-                    return false;
+                    return TopDown::Break(());
                 }
                 let read = compound(self.alias, &self.new_names[p]);
                 match kind {
@@ -331,9 +332,9 @@ impl Rewrite<'_> {
                         self.used.insert(p);
                     }
                 }
-                true
+                TopDown::Skip
             }
-            Expr::Identifier(id) => !id.value.eq_ignore_ascii_case(self.alias),
+            Expr::Identifier(id) if id.value.eq_ignore_ascii_case(self.alias) => TopDown::Break(()),
             Expr::CompoundIdentifier(parts)
                 if parts
                     .first()
@@ -342,13 +343,14 @@ impl Rewrite<'_> {
                 match self.column(e) {
                     Some(p) if self.roles[p] == Role::Key => {
                         self.used.insert(p);
-                        true
+                        TopDown::Skip
                     }
-                    _ => false,
+                    _ => TopDown::Break(()),
                 }
             }
-            _ => children_mut(e).into_iter().all(|child| self.go(child)),
-        }
+            _ => TopDown::Descend,
+        })
+        .is_continue()
     }
 }
 

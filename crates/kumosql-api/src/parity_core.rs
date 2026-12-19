@@ -16,7 +16,7 @@ use kumosql_eval::datetime::{parse_date, parse_datetime, parse_time, parse_times
 use kumosql_eval::numeric::{BigNumeric, Numeric};
 use kumosql_eval::{evaluate, Database, EvalFailure, EvalOptions, EvalType, Table, Value};
 use kumosql_facts::propagation::{Propagator, SkippedStep, StepReport};
-use kumosql_facts::{AdmissionContext, FactGraph, PolicyKind, SelectionPolicy, Status, Timestamp};
+use kumosql_facts::{AdmissionContext, FactGraph, PolicyKind, Status, Timestamp};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::coverage::{Coverage, Thresholds};
 use kumosql_pipeline::fact_propagation::propagate_pipeline;
@@ -58,63 +58,7 @@ pub const MAX_PARITY_JSON_BYTES: usize = 8 * 1024 * 1024;
 
 // ================================================================================ shared enums
 
-/// Contract admission policy selector shared by `contracts-admit` and `facts-propagate`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
-#[serde(rename_all = "snake_case")]
-pub enum AdmitPolicy {
-    Strict,
-    #[default]
-    Analysis,
-    Contractual,
-    Exploratory,
-}
-
-impl AdmitPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            AdmitPolicy::Strict => "strict",
-            AdmitPolicy::Analysis => "analysis",
-            AdmitPolicy::Contractual => "contractual",
-            AdmitPolicy::Exploratory => "exploratory",
-        }
-    }
-
-    pub fn parse(text: &str) -> Result<Self, CliError> {
-        match text.trim() {
-            "strict" => Ok(AdmitPolicy::Strict),
-            "analysis" => Ok(AdmitPolicy::Analysis),
-            "contractual" => Ok(AdmitPolicy::Contractual),
-            "exploratory" => Ok(AdmitPolicy::Exploratory),
-            _ => Err(CliError::new(
-                ErrorKind::BadArguments,
-                "expected policy to be strict, analysis, contractual, or exploratory",
-            )),
-        }
-    }
-
-    fn to_selection_policy(
-        self,
-        max_age_seconds: Option<i64>,
-    ) -> Result<SelectionPolicy, CliError> {
-        let mut policy = match self {
-            AdmitPolicy::Strict => SelectionPolicy::strict(),
-            AdmitPolicy::Analysis => SelectionPolicy::analysis(),
-            AdmitPolicy::Contractual => SelectionPolicy::contractual(),
-            AdmitPolicy::Exploratory => SelectionPolicy::exploratory(),
-        };
-        if let Some(seconds) = max_age_seconds {
-            if seconds < 0 {
-                return Err(CliError::new(
-                    ErrorKind::BadArguments,
-                    "max_age_seconds must be non-negative",
-                ));
-            }
-            policy = policy.with_max_observation_age(seconds);
-        }
-        Ok(policy)
-    }
-}
+pub use crate::input::ContractPolicy as AdmitPolicy;
 
 /// Representative aggregate choice for `simplify-fd`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -227,34 +171,24 @@ pub enum JsonInput {
 /// Read bounded UTF-8 JSON text from a reader without quoting input contents on error.
 pub fn read_bounded_json(reader: impl Read, role: &str) -> Result<String, CliError> {
     let limit = MAX_PARITY_JSON_BYTES as u64;
-    let mut text = String::new();
-    reader
-        .take(limit + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| {
-            CliError::new(
-                ErrorKind::NotReadable,
-                format!("cannot read {role} as UTF-8"),
-            )
-        })?;
-    if text.len() as u64 > limit {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            format!("{role} exceeds the {limit}-byte limit"),
-        ));
-    }
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        limit,
+        ErrorKind::NotReadable,
+        || format!("cannot read {role} as UTF-8"),
+        || format!("{role} exceeds the {limit}-byte limit"),
+    )
 }
 
 fn load_json_input(input: &JsonInput, role: &str) -> Result<String, CliError> {
     match input {
         JsonInput::Text(text) => {
-            if text.len() > MAX_PARITY_JSON_BYTES {
-                return Err(CliError::new(
-                    ErrorKind::BadInput,
-                    format!("{role} exceeds the {MAX_PARITY_JSON_BYTES}-byte limit"),
-                ));
-            }
+            crate::input::check_byte_limit(
+                text.len() as u64,
+                MAX_PARITY_JSON_BYTES as u64,
+                ErrorKind::BadInput,
+                || format!("{role} exceeds the {MAX_PARITY_JSON_BYTES}-byte limit"),
+            )?;
             Ok(text.clone())
         }
         JsonInput::File(path) => {
@@ -1053,7 +987,7 @@ pub(crate) fn facts_propagate_with_schema(
         .map(crate::proofs::load_contracts)
         .transpose()?
         .unwrap_or_default();
-    let sel_policy = policy.to_selection_policy(max_age_seconds)?;
+    let sel_policy = policy.to_selection_policy_with_max_age(max_age_seconds)?;
     let bridge = ProverBridge::from_contracts(&set, sel_policy, &admission_ctx(now));
     let mut graph = FactGraph::new();
     let mut assumed_facts = BTreeSet::new();
@@ -1177,7 +1111,7 @@ pub(crate) fn contracts_admit_loaded(
     now: Option<i64>,
     max_age_seconds: Option<i64>,
 ) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
-    let sel_policy = policy.to_selection_policy(max_age_seconds)?;
+    let sel_policy = policy.to_selection_policy_with_max_age(max_age_seconds)?;
     let bridge = ProverBridge::from_contracts(set, sel_policy, &admission_ctx(now));
     let converted = bridge
         .converted()
@@ -1258,24 +1192,17 @@ fn build_prover_schema(
     facts: &BTreeMap<String, TableFactsSpec>,
 ) -> ProverSchema {
     let mut out = ProverSchema::new();
-    let mut tables: BTreeMap<String, TableSchema> = BTreeMap::new();
-    if let Some(catalog) = schema {
-        for (name, fields) in &catalog.tables {
-            let types = fields.iter().filter_map(|f| {
-                let t = f.field_type.as_ref()?;
-                let t = if f.is_repeated() {
-                    format!("ARRAY<{t}>")
-                } else {
-                    t.clone()
-                };
-                Some((&f.name, t))
-            });
-            tables.insert(
-                name.clone(),
-                TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
-            );
-        }
-    }
+    let mut tables: BTreeMap<String, TableSchema> = schema
+        .map(|catalog| {
+            catalog
+                .tables
+                .iter()
+                .map(|(name, fields)| {
+                    (name.clone(), crate::input::table_schema_from_fields(fields))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     for (name, spec) in facts {
         let entry = tables
             .entry(name.clone())

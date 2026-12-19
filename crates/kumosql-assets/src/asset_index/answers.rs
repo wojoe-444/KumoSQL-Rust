@@ -27,6 +27,7 @@ use super::references::{decode_text, file_name_references, scan_text, NameBook, 
 use super::store::{iso, parse_time_text, project_of, AssetIndex, DefinitionRow, RefRow};
 use crate::answer::{clip, Answer, ToolError};
 use crate::bi_workbook::tableau::py_repr;
+use crate::json::J;
 
 /// Projects named one by one in a coverage gap; the rest are counted.
 pub const NAMED_PROJECTS: usize = 4;
@@ -459,7 +460,7 @@ impl<'a> Asker<'a> {
         answer
             .fields
             .get("table")
-            .and_then(Value::as_str)
+            .and_then(J::as_str)
             .unwrap_or("")
             .to_string()
     }

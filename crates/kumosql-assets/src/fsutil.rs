@@ -1,53 +1,23 @@
 //! Small file helpers shared by every writer in this crate: whole-file atomic replacement and
 //! path spelling.
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::{Path, PathBuf};
-
-use rand::Rng;
 
 /// Write `data` to a new file beside `target`, flush it to disk, then rename it over `target`, so a
 /// reader sees the old file or the new one, never half of one. The temporary file is removed when
 /// anything fails.
 pub fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
-    let parent = match target.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
-        _ => PathBuf::from("."),
-    };
-    let name = target
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "file".into());
-    let mut rng = rand::thread_rng();
-    let mut attempt = 0;
-    let (temporary, mut file) = loop {
-        let candidate = parent.join(format!(".{name}.{:016x}.tmp", rng.gen::<u64>()));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => break (candidate, file),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
-                attempt += 1;
-            }
-            Err(e) => return Err(e),
-        }
-    };
-    let written = (|| {
-        file.write_all(data)?;
-        file.sync_all()?;
-        drop(file);
-        if let Ok(meta) = fs::metadata(target) {
-            let _ = fs::set_permissions(&temporary, meta.permissions());
-        }
-        fs::rename(&temporary, target)
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+    kumosql_core::write_atomic_with(
+        target,
+        data,
+        kumosql_core::AtomicWriteOptions {
+            create_parents: false,
+            sync: true,
+            unix_mode: None,
+            preserve_permissions: true,
+        },
+    )
 }
 
 /// A path with forward slashes, as recorded in plans and indexes.

@@ -20,6 +20,7 @@
 //! The JSON Schema of every document is embedded ([`Command::json_schema`]) and versioned with
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
+mod input;
 mod proofs;
 pub use proofs::{
     checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
@@ -92,333 +93,124 @@ pub const EXIT_INPUT: i32 = 2;
 
 // ================================================================================ commands
 
-/// A document kind: one per subcommand, plus the error document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
-pub enum Command {
-    Actions,
-    Malloy,
-    MalloyResolve,
-    Transforms,
-    Untangle,
-    Serve,
-    Containment,
-    ToSqlx,
-    Fix,
-    Format,
-    Rewrite,
-    Prove,
-    Check,
-    Lineage,
-    QueryContainment,
-    Assets,
-    ChangeReport,
-    McpTools,
-    McpCall,
-    Facts,
-    Checks,
-    BusinessChecks,
-    CubePlan,
-    SemanticParity,
-    SqlComplexity,
-    SqlValidate,
-    SqlScript,
-    TranslateDuckdb,
-    Eval,
-    FactsPropagate,
-    ContractsAdmit,
-    SimplifyFd,
-    Ties,
-    PipelineGraph,
-    Impact,
-    SchemaChange,
-    ProjectChecks,
-    ColumnDocs,
-    Coverage,
-    WarehouseLineage,
-    TableProfile,
-    Duplicates,
-    Overlap,
-    Rollups,
-    ModelReuse,
-    ViewCandidates,
-    ReconcileSql,
-    FingerprintSql,
-    KeyCheckSql,
-    JoinOrder,
-    Incremental,
-    CiCheck,
-    Consolidate,
-    SharedModels,
-    Minimize,
-    Reduce,
-    Advisor,
-    Error,
+macro_rules! define_commands {
+    (
+        $(
+            $variant:ident => ($name:literal, $sensitive_inline:expr)
+        ),* $(,)?
+    ) => {
+        /// A document kind: one per subcommand, plus the error document.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+        pub enum Command {
+            $($variant,)*
+        }
+
+        impl Command {
+            /// Every document kind, in the order the help lists them.
+            pub const ALL: [Command; 0 $(+ { let _ = stringify!($variant); 1 })*] = [
+                $(Command::$variant,)*
+            ];
+
+            /// The name accepted by `kumosql schema`.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Command::$variant => $name,)*
+                }
+            }
+
+            /// The command named `name` (as [`Command::name`] spells it).
+            pub fn from_name(name: &str) -> Option<Command> {
+                match name {
+                    $($name => Some(Command::$variant),)*
+                    _ => None,
+                }
+            }
+
+            /// The document's `schema` value: `kumosql/<name>/v1`.
+            pub fn schema_id(self) -> &'static str {
+                match self {
+                    $(Command::$variant => concat!("kumosql/", $name, "/v1"),)*
+                }
+            }
+
+            /// The JSON Schema (draft 2020-12) of the document, as shipped in `schemas/v1/`.
+            pub fn json_schema(self) -> &'static str {
+                match self {
+                    $(Command::$variant => include_str!(concat!("../schemas/v1/", $name, ".schema.json")),)*
+                }
+            }
+
+            /// Whether the CLI accepts potentially sensitive inline text (SQL, SQLX, Malloy, or
+            /// inline JSON payloads) for this command.
+            pub const fn takes_sensitive_inline_input(self) -> bool {
+                match self {
+                    $(Command::$variant => $sensitive_inline,)*
+                }
+            }
+        }
+    };
 }
 
-impl Command {
-    /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 58] = [
-        Command::Actions,
-        Command::Malloy,
-        Command::MalloyResolve,
-        Command::Transforms,
-        Command::Untangle,
-        Command::Serve,
-        Command::Containment,
-        Command::ToSqlx,
-        Command::Fix,
-        Command::Format,
-        Command::Rewrite,
-        Command::Prove,
-        Command::Check,
-        Command::Lineage,
-        Command::QueryContainment,
-        Command::Assets,
-        Command::ChangeReport,
-        Command::McpTools,
-        Command::McpCall,
-        Command::Facts,
-        Command::Checks,
-        Command::BusinessChecks,
-        Command::CubePlan,
-        Command::SemanticParity,
-        Command::SqlComplexity,
-        Command::SqlValidate,
-        Command::SqlScript,
-        Command::TranslateDuckdb,
-        Command::Eval,
-        Command::FactsPropagate,
-        Command::ContractsAdmit,
-        Command::SimplifyFd,
-        Command::Ties,
-        Command::PipelineGraph,
-        Command::Impact,
-        Command::SchemaChange,
-        Command::ProjectChecks,
-        Command::ColumnDocs,
-        Command::Coverage,
-        Command::WarehouseLineage,
-        Command::TableProfile,
-        Command::Duplicates,
-        Command::Overlap,
-        Command::Rollups,
-        Command::ModelReuse,
-        Command::ViewCandidates,
-        Command::ReconcileSql,
-        Command::FingerprintSql,
-        Command::KeyCheckSql,
-        Command::JoinOrder,
-        Command::Incremental,
-        Command::CiCheck,
-        Command::Consolidate,
-        Command::SharedModels,
-        Command::Minimize,
-        Command::Reduce,
-        Command::Advisor,
-        Command::Error,
-    ];
-
-    /// The name accepted by `kumosql schema`.
-    pub fn name(self) -> &'static str {
-        match self {
-            Command::Actions => "actions",
-            Command::Malloy => "malloy",
-            Command::MalloyResolve => "malloy-resolve",
-            Command::Transforms => "transforms",
-            Command::Untangle => "untangle",
-            Command::Serve => "serve",
-            Command::Containment => "containment",
-            Command::ToSqlx => "to-sqlx",
-            Command::Fix => "fix",
-            Command::Format => "format",
-            Command::Rewrite => "rewrite",
-            Command::Prove => "prove",
-            Command::Check => "check",
-            Command::Lineage => "lineage",
-            Command::QueryContainment => "query-containment",
-            Command::Assets => "assets",
-            Command::ChangeReport => "change-report",
-            Command::McpTools => "mcp-tools",
-            Command::McpCall => "mcp-call",
-            Command::Facts => "facts",
-            Command::Checks => "checks",
-            Command::BusinessChecks => "business-checks",
-            Command::CubePlan => "cube-plan",
-            Command::SemanticParity => "semantic-parity",
-            Command::SqlComplexity => "sql-complexity",
-            Command::SqlValidate => "sql-validate",
-            Command::SqlScript => "sql-script",
-            Command::TranslateDuckdb => "translate-duckdb",
-            Command::Eval => "eval",
-            Command::FactsPropagate => "facts-propagate",
-            Command::ContractsAdmit => "contracts-admit",
-            Command::SimplifyFd => "simplify-fd",
-            Command::Ties => "ties",
-            Command::PipelineGraph => "pipeline-graph",
-            Command::Impact => "impact",
-            Command::SchemaChange => "schema-change",
-            Command::ProjectChecks => "project-checks",
-            Command::ColumnDocs => "column-docs",
-            Command::Coverage => "coverage",
-            Command::WarehouseLineage => "warehouse-lineage",
-            Command::TableProfile => "table-profile",
-            Command::Duplicates => "duplicates",
-            Command::Overlap => "overlap",
-            Command::Rollups => "rollups",
-            Command::ModelReuse => "model-reuse",
-            Command::ViewCandidates => "view-candidates",
-            Command::ReconcileSql => "reconcile-sql",
-            Command::FingerprintSql => "fingerprint-sql",
-            Command::KeyCheckSql => "key-check-sql",
-            Command::JoinOrder => "join-order",
-            Command::Incremental => "incremental",
-            Command::CiCheck => "ci-check",
-            Command::Consolidate => "consolidate",
-            Command::SharedModels => "shared-models",
-            Command::Minimize => "minimize",
-            Command::Reduce => "reduce",
-            Command::Advisor => "advisor",
-            Command::Error => "error",
-        }
-    }
-
-    /// The command named `name` (as [`Command::name`] spells it).
-    pub fn from_name(name: &str) -> Option<Command> {
-        Command::ALL.into_iter().find(|c| c.name() == name)
-    }
-
-    /// The document's `schema` value: `kumosql/<name>/v1`.
-    pub fn schema_id(self) -> &'static str {
-        match self {
-            Command::Actions => "kumosql/actions/v1",
-            Command::Malloy => "kumosql/malloy/v1",
-            Command::MalloyResolve => "kumosql/malloy-resolve/v1",
-            Command::Transforms => "kumosql/transforms/v1",
-            Command::Untangle => "kumosql/untangle/v1",
-            Command::Serve => "kumosql/serve/v1",
-            Command::Containment => "kumosql/containment/v1",
-            Command::ToSqlx => "kumosql/to-sqlx/v1",
-            Command::Fix => "kumosql/fix/v1",
-            Command::Format => "kumosql/format/v1",
-            Command::Rewrite => "kumosql/rewrite/v1",
-            Command::Prove => "kumosql/prove/v1",
-            Command::Check => "kumosql/check/v1",
-            Command::Lineage => "kumosql/lineage/v1",
-            Command::QueryContainment => "kumosql/query-containment/v1",
-            Command::Assets => "kumosql/assets/v1",
-            Command::ChangeReport => "kumosql/change-report/v1",
-            Command::McpTools => "kumosql/mcp-tools/v1",
-            Command::McpCall => "kumosql/mcp-call/v1",
-            Command::Facts => "kumosql/facts/v1",
-            Command::Checks => "kumosql/checks/v1",
-            Command::BusinessChecks => "kumosql/business-checks/v1",
-            Command::CubePlan => "kumosql/cube-plan/v1",
-            Command::SemanticParity => "kumosql/semantic-parity/v1",
-            Command::SqlComplexity => "kumosql/sql-complexity/v1",
-            Command::SqlValidate => "kumosql/sql-validate/v1",
-            Command::SqlScript => "kumosql/sql-script/v1",
-            Command::TranslateDuckdb => "kumosql/translate-duckdb/v1",
-            Command::Eval => "kumosql/eval/v1",
-            Command::FactsPropagate => "kumosql/facts-propagate/v1",
-            Command::ContractsAdmit => "kumosql/contracts-admit/v1",
-            Command::SimplifyFd => "kumosql/simplify-fd/v1",
-            Command::Ties => "kumosql/ties/v1",
-            Command::PipelineGraph => "kumosql/pipeline-graph/v1",
-            Command::Impact => "kumosql/impact/v1",
-            Command::SchemaChange => "kumosql/schema-change/v1",
-            Command::ProjectChecks => "kumosql/project-checks/v1",
-            Command::ColumnDocs => "kumosql/column-docs/v1",
-            Command::Coverage => "kumosql/coverage/v1",
-            Command::WarehouseLineage => "kumosql/warehouse-lineage/v1",
-            Command::TableProfile => "kumosql/table-profile/v1",
-            Command::Duplicates => "kumosql/duplicates/v1",
-            Command::Overlap => "kumosql/overlap/v1",
-            Command::Rollups => "kumosql/rollups/v1",
-            Command::ModelReuse => "kumosql/model-reuse/v1",
-            Command::ViewCandidates => "kumosql/view-candidates/v1",
-            Command::ReconcileSql => "kumosql/reconcile-sql/v1",
-            Command::FingerprintSql => "kumosql/fingerprint-sql/v1",
-            Command::KeyCheckSql => "kumosql/key-check-sql/v1",
-            Command::JoinOrder => "kumosql/join-order/v1",
-            Command::Incremental => "kumosql/incremental/v1",
-            Command::CiCheck => "kumosql/ci-check/v1",
-            Command::Consolidate => "kumosql/consolidate/v1",
-            Command::SharedModels => "kumosql/shared-models/v1",
-            Command::Minimize => "kumosql/minimize/v1",
-            Command::Reduce => "kumosql/reduce/v1",
-            Command::Advisor => "kumosql/advisor/v1",
-            Command::Error => "kumosql/error/v1",
-        }
-    }
-
-    /// The JSON Schema (draft 2020-12) of the document, as shipped in `schemas/v1/`.
-    pub fn json_schema(self) -> &'static str {
-        match self {
-            Command::Actions => include_str!("../schemas/v1/actions.schema.json"),
-            Command::Malloy => include_str!("../schemas/v1/malloy.schema.json"),
-            Command::MalloyResolve => include_str!("../schemas/v1/malloy-resolve.schema.json"),
-            Command::Transforms => include_str!("../schemas/v1/transforms.schema.json"),
-            Command::Untangle => include_str!("../schemas/v1/untangle.schema.json"),
-            Command::Serve => include_str!("../schemas/v1/serve.schema.json"),
-            Command::Containment => include_str!("../schemas/v1/containment.schema.json"),
-            Command::ToSqlx => include_str!("../schemas/v1/to-sqlx.schema.json"),
-            Command::Fix => include_str!("../schemas/v1/fix.schema.json"),
-            Command::Format => include_str!("../schemas/v1/format.schema.json"),
-            Command::Rewrite => include_str!("../schemas/v1/rewrite.schema.json"),
-            Command::Prove => include_str!("../schemas/v1/prove.schema.json"),
-            Command::Check => include_str!("../schemas/v1/check.schema.json"),
-            Command::Lineage => include_str!("../schemas/v1/lineage.schema.json"),
-            Command::QueryContainment => {
-                include_str!("../schemas/v1/query-containment.schema.json")
-            }
-            Command::Assets => include_str!("../schemas/v1/assets.schema.json"),
-            Command::ChangeReport => include_str!("../schemas/v1/change-report.schema.json"),
-            Command::McpTools => include_str!("../schemas/v1/mcp-tools.schema.json"),
-            Command::McpCall => include_str!("../schemas/v1/mcp-call.schema.json"),
-            Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
-            Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
-            Command::BusinessChecks => include_str!("../schemas/v1/business-checks.schema.json"),
-            Command::CubePlan => include_str!("../schemas/v1/cube-plan.schema.json"),
-            Command::SemanticParity => include_str!("../schemas/v1/semantic-parity.schema.json"),
-            Command::SqlComplexity => include_str!("../schemas/v1/sql-complexity.schema.json"),
-            Command::SqlValidate => include_str!("../schemas/v1/sql-validate.schema.json"),
-            Command::SqlScript => include_str!("../schemas/v1/sql-script.schema.json"),
-            Command::TranslateDuckdb => include_str!("../schemas/v1/translate-duckdb.schema.json"),
-            Command::Eval => include_str!("../schemas/v1/eval.schema.json"),
-            Command::FactsPropagate => include_str!("../schemas/v1/facts-propagate.schema.json"),
-            Command::ContractsAdmit => include_str!("../schemas/v1/contracts-admit.schema.json"),
-            Command::SimplifyFd => include_str!("../schemas/v1/simplify-fd.schema.json"),
-            Command::Ties => include_str!("../schemas/v1/ties.schema.json"),
-            Command::PipelineGraph => include_str!("../schemas/v1/pipeline-graph.schema.json"),
-            Command::Impact => include_str!("../schemas/v1/impact.schema.json"),
-            Command::SchemaChange => include_str!("../schemas/v1/schema-change.schema.json"),
-            Command::ProjectChecks => include_str!("../schemas/v1/project-checks.schema.json"),
-            Command::ColumnDocs => include_str!("../schemas/v1/column-docs.schema.json"),
-            Command::Coverage => include_str!("../schemas/v1/coverage.schema.json"),
-            Command::WarehouseLineage => {
-                include_str!("../schemas/v1/warehouse-lineage.schema.json")
-            }
-            Command::TableProfile => include_str!("../schemas/v1/table-profile.schema.json"),
-            Command::Duplicates => include_str!("../schemas/v1/duplicates.schema.json"),
-            Command::Overlap => include_str!("../schemas/v1/overlap.schema.json"),
-            Command::Rollups => include_str!("../schemas/v1/rollups.schema.json"),
-            Command::ModelReuse => include_str!("../schemas/v1/model-reuse.schema.json"),
-            Command::ViewCandidates => include_str!("../schemas/v1/view-candidates.schema.json"),
-            Command::ReconcileSql => include_str!("../schemas/v1/reconcile-sql.schema.json"),
-            Command::FingerprintSql => include_str!("../schemas/v1/fingerprint-sql.schema.json"),
-            Command::KeyCheckSql => include_str!("../schemas/v1/key-check-sql.schema.json"),
-            Command::JoinOrder => include_str!("../schemas/v1/join-order.schema.json"),
-            Command::Incremental => include_str!("../schemas/v1/incremental.schema.json"),
-            Command::CiCheck => include_str!("../schemas/v1/ci-check.schema.json"),
-            Command::Consolidate => include_str!("../schemas/v1/consolidate.schema.json"),
-            Command::SharedModels => include_str!("../schemas/v1/shared-models.schema.json"),
-            Command::Minimize => include_str!("../schemas/v1/minimize.schema.json"),
-            Command::Reduce => include_str!("../schemas/v1/reduce.schema.json"),
-            Command::Advisor => include_str!("../schemas/v1/advisor.schema.json"),
-            Command::Error => include_str!("../schemas/v1/error.schema.json"),
-        }
-    }
+define_commands! {
+    Actions => ("actions", false),
+    Malloy => ("malloy", true),
+    MalloyResolve => ("malloy-resolve", true),
+    Transforms => ("transforms", false),
+    Untangle => ("untangle", false),
+    Serve => ("serve", true),
+    Containment => ("containment", false),
+    ToSqlx => ("to-sqlx", false),
+    Fix => ("fix", true),
+    Format => ("format", true),
+    Rewrite => ("rewrite", true),
+    Prove => ("prove", true),
+    Check => ("check", true),
+    Lineage => ("lineage", true),
+    QueryContainment => ("query-containment", true),
+    Assets => ("assets", false),
+    ChangeReport => ("change-report", false),
+    McpTools => ("mcp-tools", false),
+    McpCall => ("mcp-call", false),
+    Facts => ("facts", false),
+    Checks => ("checks", false),
+    BusinessChecks => ("business-checks", false),
+    CubePlan => ("cube-plan", false),
+    SemanticParity => ("semantic-parity", true),
+    SqlComplexity => ("sql-complexity", true),
+    SqlValidate => ("sql-validate", true),
+    SqlScript => ("sql-script", true),
+    TranslateDuckdb => ("translate-duckdb", true),
+    Eval => ("eval", true),
+    FactsPropagate => ("facts-propagate", false),
+    ContractsAdmit => ("contracts-admit", false),
+    SimplifyFd => ("simplify-fd", true),
+    Ties => ("ties", true),
+    PipelineGraph => ("pipeline-graph", false),
+    Impact => ("impact", false),
+    SchemaChange => ("schema-change", false),
+    ProjectChecks => ("project-checks", false),
+    ColumnDocs => ("column-docs", false),
+    Coverage => ("coverage", true),
+    WarehouseLineage => ("warehouse-lineage", false),
+    TableProfile => ("table-profile", true),
+    Duplicates => ("duplicates", false),
+    Overlap => ("overlap", true),
+    Rollups => ("rollups", true),
+    ModelReuse => ("model-reuse", true),
+    ViewCandidates => ("view-candidates", false),
+    ReconcileSql => ("reconcile-sql", true),
+    FingerprintSql => ("fingerprint-sql", true),
+    KeyCheckSql => ("key-check-sql", true),
+    JoinOrder => ("join-order", true),
+    Incremental => ("incremental", true),
+    CiCheck => ("ci-check", false),
+    Consolidate => ("consolidate", false),
+    SharedModels => ("shared-models", false),
+    Minimize => ("minimize", false),
+    Reduce => ("reduce", false),
+    Advisor => ("advisor", false),
+    Error => ("error", false),
 }
 
 // ================================================================================ documents
@@ -687,25 +479,21 @@ pub fn load_schema(path: Option<&Path>) -> Result<Option<SchemaFile>, CliError> 
 pub use kumosql_pipeline::schema_file::MAX_BYTES as MAX_SCHEMA_BYTES;
 
 fn check_schema_size(bytes: u64) -> Result<(), CliError> {
-    if bytes > MAX_SCHEMA_BYTES {
-        return Err(CliError::new(
-            ErrorKind::BadSchemaFile,
-            format!("schema exceeds the {MAX_SCHEMA_BYTES}-byte limit"),
-        ));
-    }
-    Ok(())
+    input::check_byte_limit(bytes, MAX_SCHEMA_BYTES, ErrorKind::BadSchemaFile, || {
+        format!("schema exceeds the {MAX_SCHEMA_BYTES}-byte limit")
+    })
 }
 
 /// Read schema text from a bounded stream without echoing input on failure.
 pub fn read_schema_text(reader: impl std::io::Read) -> Result<String, CliError> {
-    use std::io::Read;
-    let mut text = String::new();
-    reader
-        .take(MAX_SCHEMA_BYTES + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| CliError::new(ErrorKind::BadSchemaFile, "expected UTF-8 schema text"))?;
-    check_schema_size(text.len() as u64)?;
-    Ok(text)
+    input::read_bounded_utf8_with_kinds(
+        reader,
+        MAX_SCHEMA_BYTES,
+        ErrorKind::BadSchemaFile,
+        || "expected UTF-8 schema text".to_string(),
+        ErrorKind::BadSchemaFile,
+        || format!("schema exceeds the {MAX_SCHEMA_BYTES}-byte limit"),
+    )
 }
 
 /// Load one optional schema from a path or inline DDL, JSON, YAML or column snapshot text.

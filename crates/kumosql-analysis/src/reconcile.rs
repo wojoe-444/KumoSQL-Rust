@@ -75,16 +75,13 @@ impl From<ProfileError> for ReconcileError {
 }
 
 fn ident(name: &str) -> Result<String, ReconcileError> {
-    if name.chars().any(|c| "`\\\n\r\0".contains(c)) {
-        return Err(invalid(
-            "a column name with a backtick, backslash or line break cannot be compared",
-        ));
-    }
-    Ok(format!("`{name}`"))
+    kumosql_sql::quote_backtick_ident_strict(name).map_err(|_| {
+        invalid("a column name with a backtick, backslash or line break cannot be compared")
+    })
 }
 
 fn q(name: &str) -> String {
-    format!("`{name}`")
+    kumosql_sql::quote_backtick_ident_escaped(name)
 }
 
 fn readonly(sql: &str, what: &str) -> Result<(), ReconcileError> {

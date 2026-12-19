@@ -13,14 +13,11 @@
 //! over the saved one, so a reader sees the old file or the new one and never half of either.
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 /// The saved index's format: 2 since the job SQL, view types and hop logic joined the pipeline
 /// (KumoSQL #958, #963, #970), so a file saved before is not read as one of this version.
@@ -121,7 +118,7 @@ pub fn choose_dir(requested: Option<&Path>, project: Option<&Path>) -> Option<Pa
 }
 
 pub fn sha(text: &[u8]) -> String {
-    hex::encode(Sha256::digest(text))
+    kumosql_core::sha256_bytes_hex(text)
 }
 
 /// The saved index file of a project: `<dir>/<hash of its path>.json`.
@@ -148,20 +145,6 @@ pub fn stat(path: &Path) -> Option<(u64, u64)> {
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0);
     Some((meta.len(), modified))
-}
-
-fn hash_file(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buffer).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buffer[..n]);
-    }
-    Some(hex::encode(hasher.finalize()))
 }
 
 /// Every watched file under `root` (or `root` itself when it is a file), plus `extra` files and
@@ -284,7 +267,7 @@ pub fn file_states(
                 continue;
             }
         }
-        if let Some(hash) = hash_file(path) {
+        if let Ok(hash) = kumosql_core::sha256_file_hex(path) {
             read += 1;
             out.insert(
                 name.clone(),
@@ -351,32 +334,29 @@ pub fn read(path: &Path) -> Option<SavedIndex> {
     (saved.format == FORMAT && saved.kumosql == kumosql_core::VERSION).then_some(saved)
 }
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
-
 /// Write the saved index atomically (a private temporary file renamed over the saved one) and
 /// make sure the folder has a `.gitignore` of `*`.
 pub fn write(path: &Path, saved: &SavedIndex) -> std::io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)?;
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
         std::fs::write(&ignore, "*\n")?;
     }
     let text = serde_json::to_string(saved).map_err(std::io::Error::other)?;
-    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let temp = dir.join(format!(
-        ".{}.{}.{unique}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("index"),
-        std::process::id()
-    ));
-    std::fs::write(&temp, text)?;
-    match std::fs::rename(&temp, path) {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            let _ = std::fs::remove_file(&temp);
-            Err(error)
-        }
-    }
+    kumosql_core::write_atomic_with(
+        path,
+        text.as_bytes(),
+        kumosql_core::AtomicWriteOptions {
+            create_parents: true,
+            sync: false,
+            unix_mode: None,
+            preserve_permissions: false,
+        },
+    )
 }
 
 pub fn now_ns() -> u64 {

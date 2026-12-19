@@ -54,7 +54,7 @@ use kumosql_facts::propagation::{
     ProjectStep, PropagationPlan, PropagationReport, Propagator, Step, TransferGuarantee,
     UnionStep, ValueTransform,
 };
-use kumosql_facts::{col, lit, Column, FactGraph, Predicate, Term, Value};
+use kumosql_facts::{col, lit, CmpOp, Column, FactGraph, Predicate, Term, Value};
 use kumosql_prover::comparison::{self, Domain, Guarantee};
 use kumosql_prover::schema::base_type;
 use kumosql_sql::ast::{self, *};
@@ -503,7 +503,7 @@ impl<'a> Planner<'a> {
         if let Some(w) = &s.where_clause {
             let mut rest: Vec<&Expr> = Vec::new();
             let mut subqueries: Vec<(JoinKind, SubqueryShape<'_>)> = Vec::new();
-            for c in conjunct_exprs(w) {
+            for c in w.split_conjuncts() {
                 match subquery_conjunct(c) {
                     Conjunct::Plain => {
                         if contains_subquery(c) {
@@ -966,7 +966,7 @@ impl<'a> Planner<'a> {
             };
             match constraint {
                 JoinConstraint::On(e) => {
-                    for c in conjunct_exprs(e) {
+                    for c in e.split_conjuncts() {
                         let pair = match c.unnested() {
                             Expr::BinaryOp {
                                 left,
@@ -1290,24 +1290,288 @@ fn expr_facts(expr: &Expr, scope: &Scope, inside: &HashSet<usize>) -> (Vec<Colum
 
 // ------------------------------------------------------------------------ predicates
 
-fn conjunct_exprs(e: &Expr) -> Vec<&Expr> {
+/// Controls which SQL predicate forms [`translate_predicate`] accepts beyond the core
+/// relational/3VL subset shared by fact propagation and assertion mining.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PredicateTranslateOptions {
+    /// Translate `IS [NOT] TRUE` and `IS [NOT] FALSE` (as `x = b AND x IS NOT NULL`).
+    /// `IS [NOT] UNKNOWN` is always declined.
+    pub allow_is_bool: bool,
+    /// Translate bare `BOOL` literals and bare column references at predicate position, as well
+    /// as literal subjects in `IS NULL` and `IN`.
+    pub allow_bare_bool: bool,
+    /// Translate empty `IN ()` lists instead of declining them.
+    pub allow_empty_in: bool,
+    /// Parse hexadecimal integer literals (`0x...` / `0X...`) in addition to decimal integers.
+    pub allow_hex_int: bool,
+}
+
+/// Structured reason why [`translate_predicate`] declined an expression.
+/// Names construct kinds only — never raw SQL or literal values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PredicateDecline<E = ()> {
+    /// The caller-supplied column resolver rejected a column expression.
+    Column(E),
+    /// The expression construct is not supported under the active [`PredicateTranslateOptions`].
+    Unsupported(&'static str),
+}
+
+const PROPAGATION_PREDICATE_OPTIONS: PredicateTranslateOptions = PredicateTranslateOptions {
+    allow_is_bool: false,
+    allow_bare_bool: false,
+    allow_empty_in: false,
+    allow_hex_int: false,
+};
+
+fn expr_kind_label(e: &Expr) -> &'static str {
+    match e {
+        Expr::Function(_) => "a function call",
+        Expr::Case { .. } => "a CASE expression",
+        Expr::Cast { .. } => "a cast",
+        Expr::Like { .. } | Expr::LikeQuantified { .. } => "LIKE",
+        Expr::BinaryOp { .. } | Expr::UnaryOp { .. } => "arithmetic or an unsupported operator",
+        Expr::Subquery(_) | Expr::Exists(_) | Expr::InSubquery { .. } | Expr::ArraySubquery(_) => {
+            "a subquery"
+        }
+        Expr::InUnnest { .. } => "IN UNNEST",
+        Expr::Parameter(_) => "a query parameter",
+        Expr::FieldAccess { .. } | Expr::Subscript { .. } => "a nested field or array element",
+        Expr::Extract { .. } => "EXTRACT",
+        Expr::Struct { .. } | Expr::Tuple(_) | Expr::Array { .. } => "a struct or array value",
+        Expr::Literal(Literal::Float(_) | Literal::Numeric(_) | Literal::BigNumeric(_)) => {
+            "a floating point or numeric literal"
+        }
+        Expr::Literal(
+            Literal::Date(_) | Literal::Datetime(_) | Literal::Time(_) | Literal::Timestamp(_),
+        ) => "a date or time literal",
+        Expr::Literal(_) => "a literal of an unsupported type",
+        _ => "an unsupported expression",
+    }
+}
+
+fn parse_int_literal(text: &str, negative: bool, allow_hex: bool) -> Option<i64> {
+    let digits = text.trim();
+    let magnitude: i128 = if let Some(hex) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        if !allow_hex {
+            return None;
+        }
+        i128::from_str_radix(hex, 16).ok()?
+    } else {
+        digits.parse::<i128>().ok()?
+    };
+    let value = if negative { -magnitude } else { magnitude };
+    i64::try_from(value).ok()
+}
+
+fn translate_literal<E>(
+    e: &Expr,
+    options: PredicateTranslateOptions,
+) -> Result<Option<Value>, PredicateDecline<E>> {
+    Ok(match e.unnested() {
+        Expr::Literal(Literal::Null) => Some(Value::Null),
+        Expr::Literal(Literal::Bool(b)) => Some(Value::Bool(*b)),
+        Expr::Literal(Literal::Int(text)) => Some(Value::Int(
+            parse_int_literal(text, false, options.allow_hex_int)
+                .ok_or(PredicateDecline::Unsupported("an integer outside INT64"))?,
+        )),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => match expr.unnested() {
+            Expr::Literal(Literal::Int(text)) => Some(Value::Int(
+                parse_int_literal(text, true, options.allow_hex_int)
+                    .ok_or(PredicateDecline::Unsupported("an integer outside INT64"))?,
+            )),
+            _ => None,
+        },
+        Expr::Literal(Literal::String(s)) => Some(Value::Str(s.value.clone())),
+        _ => None,
+    })
+}
+
+fn translate_term<E, F: FnMut(&Expr) -> Result<Column, E>>(
+    e: &Expr,
+    options: PredicateTranslateOptions,
+    resolve_column: &mut F,
+) -> Result<Term, PredicateDecline<E>> {
+    let inner = e.unnested();
+    if let Some(value) = translate_literal(inner, options)? {
+        return Ok(lit(value));
+    }
+    resolve_column(inner)
+        .map(col)
+        .map_err(PredicateDecline::Column)
+}
+
+fn translate_subject<E, F: FnMut(&Expr) -> Result<Column, E>>(
+    e: &Expr,
+    options: PredicateTranslateOptions,
+    resolve_column: &mut F,
+) -> Result<Term, PredicateDecline<E>> {
+    let inner = e.unnested();
+    if !options.allow_bare_bool
+        && !matches!(inner, Expr::Identifier(_) | Expr::CompoundIdentifier(_))
+    {
+        return Err(PredicateDecline::Unsupported(expr_kind_label(inner)));
+    }
+    translate_term(inner, options, resolve_column)
+}
+
+fn cmp_of(op: BinaryOperator) -> Option<CmpOp> {
+    Some(match op {
+        BinaryOperator::Eq => CmpOp::Eq,
+        BinaryOperator::NotEq => CmpOp::Ne,
+        BinaryOperator::Lt => CmpOp::Lt,
+        BinaryOperator::LtEq => CmpOp::Le,
+        BinaryOperator::Gt => CmpOp::Gt,
+        BinaryOperator::GtEq => CmpOp::Ge,
+        _ => return None,
+    })
+}
+
+/// Translate a SQL condition into an exact [`Predicate`] under SQL three-valued logic.
+///
+/// `resolve_column` maps an unnested column expression to a [`Column`], or returns a caller error
+/// `E`. Declines with [`PredicateDecline`] without quoting source text or literal values.
+pub fn translate_predicate<E>(
+    e: &Expr,
+    options: PredicateTranslateOptions,
+    resolve_column: &mut impl FnMut(&Expr) -> Result<Column, E>,
+) -> Result<Predicate, PredicateDecline<E>> {
+    translate_predicate_inner(e, options, resolve_column)
+}
+
+fn translate_predicate_inner<E, F: FnMut(&Expr) -> Result<Column, E>>(
+    e: &Expr,
+    options: PredicateTranslateOptions,
+    resolve_column: &mut F,
+) -> Result<Predicate, PredicateDecline<E>> {
     match e.unnested() {
+        Expr::Literal(Literal::Bool(b)) if options.allow_bare_bool => Ok(if *b {
+            Predicate::True
+        } else {
+            Predicate::False
+        }),
         Expr::BinaryOp {
             left,
             op: BinaryOperator::And,
             right,
-        } => {
-            let mut v = conjunct_exprs(left);
-            v.extend(conjunct_exprs(right));
-            v
+        } => Ok(Predicate::all([
+            translate_predicate_inner(left, options, resolve_column)?,
+            translate_predicate_inner(right, options, resolve_column)?,
+        ])),
+        Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Or,
+            right,
+        } => Ok(Predicate::any([
+            translate_predicate_inner(left, options, resolve_column)?,
+            translate_predicate_inner(right, options, resolve_column)?,
+        ])),
+        Expr::BinaryOp { left, op, right } => match cmp_of(*op) {
+            Some(cmp) => Ok(Predicate::compare(
+                cmp,
+                translate_term(left, options, resolve_column)?,
+                translate_term(right, options, resolve_column)?,
+            )),
+            None => Err(PredicateDecline::Unsupported(
+                "arithmetic or an unsupported operator",
+            )),
+        },
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => Ok(translate_predicate_inner(expr, options, resolve_column)?.negate()),
+        Expr::IsNull { expr, negated } => {
+            let p = Predicate::is_null(translate_subject(expr, options, resolve_column)?);
+            Ok(if *negated { p.negate() } else { p })
         }
-        other => vec![other],
+        Expr::IsDistinctFrom {
+            left,
+            right,
+            negated,
+        } => Ok(Predicate::compare(
+            if *negated {
+                CmpOp::NotDistinct
+            } else {
+                CmpOp::Distinct
+            },
+            translate_term(left, options, resolve_column)?,
+            translate_term(right, options, resolve_column)?,
+        )),
+        Expr::InList {
+            expr,
+            list,
+            negated,
+        } => {
+            let mut values = Vec::with_capacity(list.len());
+            for item in list {
+                match translate_literal(item, options)? {
+                    Some(v) => values.push(v),
+                    None => {
+                        return Err(PredicateDecline::Unsupported(
+                            "an IN list holding something but literals",
+                        ));
+                    }
+                }
+            }
+            if values.is_empty() && !options.allow_empty_in {
+                return Err(PredicateDecline::Unsupported("an empty IN list"));
+            }
+            let p = Predicate::in_list(translate_subject(expr, options, resolve_column)?, values);
+            Ok(if *negated { p.negate() } else { p })
+        }
+        Expr::Between {
+            expr,
+            negated,
+            low,
+            high,
+        } => {
+            let subject = translate_term(expr, options, resolve_column)?;
+            let p = Predicate::all([
+                Predicate::ge(
+                    subject.clone(),
+                    translate_term(low, options, resolve_column)?,
+                ),
+                Predicate::le(subject, translate_term(high, options, resolve_column)?),
+            ]);
+            Ok(if *negated { p.negate() } else { p })
+        }
+        // `x IS TRUE` is a two-valued test: a NULL is not TRUE. `x = TRUE AND x IS NOT NULL` is
+        // FALSE on NULL where `x = TRUE` alone would be UNKNOWN.
+        Expr::IsBool {
+            expr,
+            value: Some(wanted),
+            negated,
+        } if options.allow_is_bool => {
+            let subject = translate_term(expr, options, resolve_column)?;
+            let p = Predicate::all([
+                Predicate::eq(subject.clone(), lit(*wanted)),
+                Predicate::is_not_null(subject),
+            ]);
+            Ok(if *negated { p.negate() } else { p })
+        }
+        Expr::IsBool { value: None, .. } => Err(PredicateDecline::Unsupported("IS UNKNOWN")),
+        Expr::IsBool { value: Some(_), .. } => {
+            Err(PredicateDecline::Unsupported("IS TRUE or IS FALSE"))
+        }
+        // A bare boolean column in a condition: TRUE exactly when the column is TRUE.
+        other @ (Expr::Identifier(_) | Expr::CompoundIdentifier(_)) if options.allow_bare_bool => {
+            Ok(Predicate::eq(
+                col(resolve_column(other).map_err(PredicateDecline::Column)?),
+                lit(true),
+            ))
+        }
+        other => Err(PredicateDecline::Unsupported(expr_kind_label(other))),
     }
 }
 
 /// The modeled part of a `WHERE`/`HAVING` condition and whether it is all of it.
 fn predicate_of(e: &Expr, resolve: &dyn Fn(&Expr) -> Option<String>) -> (Predicate, bool) {
-    predicate_of_conjuncts(&conjunct_exprs(e), resolve)
+    predicate_of_conjuncts(&e.split_conjuncts(), resolve)
 }
 
 /// [`predicate_of`] for a list of conjuncts.
@@ -1333,116 +1597,11 @@ fn predicate_of_conjuncts(
     )
 }
 
-fn to_term(e: &Expr, resolve: &dyn Fn(&Expr) -> Option<String>) -> Option<Term> {
-    match e.unnested() {
-        Expr::Literal(Literal::Null) => Some(lit(Value::Null)),
-        Expr::Literal(Literal::Bool(b)) => Some(lit(*b)),
-        Expr::Literal(Literal::Int(n)) => n.parse::<i64>().ok().map(lit),
-        Expr::Literal(Literal::String(s)) => Some(lit(s.value.clone())),
-        Expr::UnaryOp {
-            op: UnaryOperator::Minus,
-            expr,
-        } => match expr.unnested() {
-            Expr::Literal(Literal::Int(n)) => {
-                n.parse::<i64>().ok().and_then(|n| n.checked_neg()).map(lit)
-            }
-            _ => None,
-        },
-        Expr::Identifier(_) | Expr::CompoundIdentifier(_) => resolve(e).map(col),
-        _ => None,
-    }
-}
-
-fn to_column_term(e: &Expr, resolve: &dyn Fn(&Expr) -> Option<String>) -> Option<Term> {
-    match e.unnested() {
-        Expr::Identifier(_) | Expr::CompoundIdentifier(_) => resolve(e).map(col),
-        _ => None,
-    }
-}
-
 fn to_predicate(e: &Expr, resolve: &dyn Fn(&Expr) -> Option<String>) -> Option<Predicate> {
-    match e.unnested() {
-        Expr::BinaryOp { left, op, right } => match op {
-            BinaryOperator::And => Some(Predicate::all([
-                to_predicate(left, resolve)?,
-                to_predicate(right, resolve)?,
-            ])),
-            BinaryOperator::Or => Some(Predicate::any([
-                to_predicate(left, resolve)?,
-                to_predicate(right, resolve)?,
-            ])),
-            BinaryOperator::Eq
-            | BinaryOperator::NotEq
-            | BinaryOperator::Lt
-            | BinaryOperator::LtEq
-            | BinaryOperator::Gt
-            | BinaryOperator::GtEq => {
-                let (l, r) = (to_term(left, resolve)?, to_term(right, resolve)?);
-                Some(match op {
-                    BinaryOperator::Eq => Predicate::eq(l, r),
-                    BinaryOperator::NotEq => Predicate::ne(l, r),
-                    BinaryOperator::Lt => Predicate::lt(l, r),
-                    BinaryOperator::LtEq => Predicate::le(l, r),
-                    BinaryOperator::Gt => Predicate::gt(l, r),
-                    _ => Predicate::ge(l, r),
-                })
-            }
-            _ => None,
-        },
-        Expr::UnaryOp {
-            op: UnaryOperator::Not,
-            expr,
-        } => Some(to_predicate(expr, resolve)?.negate()),
-        Expr::IsNull { expr, negated } => {
-            let p = Predicate::is_null(to_column_term(expr, resolve)?);
-            Some(if *negated { p.negate() } else { p })
-        }
-        Expr::IsDistinctFrom {
-            left,
-            right,
-            negated,
-        } => {
-            let (l, r) = (to_term(left, resolve)?, to_term(right, resolve)?);
-            Some(if *negated {
-                Predicate::not_distinct(l, r)
-            } else {
-                Predicate::distinct(l, r)
-            })
-        }
-        Expr::InList {
-            expr,
-            list,
-            negated,
-        } => {
-            let term = to_column_term(expr, resolve)?;
-            let mut values = Vec::new();
-            for item in list {
-                match to_term(item, resolve)? {
-                    Term::Value { value } => values.push(value),
-                    Term::Column { .. } => return None,
-                }
-            }
-            if values.is_empty() {
-                return None;
-            }
-            let p = Predicate::in_list(term, values);
-            Some(if *negated { p.negate() } else { p })
-        }
-        Expr::Between {
-            expr,
-            negated,
-            low,
-            high,
-        } => {
-            let t = to_term(expr, resolve)?;
-            let p = Predicate::all([
-                Predicate::ge(t.clone(), to_term(low, resolve)?),
-                Predicate::le(t, to_term(high, resolve)?),
-            ]);
-            Some(if *negated { p.negate() } else { p })
-        }
-        _ => None,
-    }
+    translate_predicate(e, PROPAGATION_PREDICATE_OPTIONS, &mut |expr| {
+        resolve(expr).map(Column::new).ok_or(())
+    })
+    .ok()
 }
 
 // ------------------------------------------------------------------------ value transforms
@@ -1897,7 +2056,7 @@ impl Planner<'_> {
         }
 
         let (mut left_conds, mut right_conds, mut residual) = (Vec::new(), Vec::new(), Vec::new());
-        for c in sel.where_clause.iter().flat_map(conjunct_exprs) {
+        for c in sel.where_clause.iter().flat_map(Expr::split_conjuncts) {
             if let Expr::BinaryOp {
                 left,
                 op: BinaryOperator::Eq,

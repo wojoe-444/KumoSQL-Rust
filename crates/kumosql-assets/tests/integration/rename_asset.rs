@@ -1015,6 +1015,107 @@ fn a_workbook_changed_after_the_plan_refuses_the_apply() {
     ); // nothing else was written either
 }
 
+#[test]
+fn a_workbook_self_join_with_duplicate_relations_is_patched_once_and_accepts_duplicate_entries() {
+    let original_xml = String::from_utf8(workbook_fixture()).unwrap();
+    let custom_sql_start = original_xml
+        .find(
+            "<relation connection='bigquery.1m3v0f50x1mtbo1d4k6pq0t5o5s4' name='Customer Segments'",
+        )
+        .unwrap();
+    let custom_sql_end = original_xml[custom_sql_start..]
+        .find("</relation>")
+        .map(|off| custom_sql_start + off + "</relation>".len())
+        .unwrap();
+    let mut self_join_xml = String::new();
+    self_join_xml.push_str(&original_xml[..custom_sql_start]);
+    self_join_xml.push_str(
+        "<relation connection='bigquery.1m3v0f50x1mtbo1d4k6pq0t5o5s4' name='orders_prev' table='[acme-analytics.sales].[orders]' type='table' />",
+    );
+    self_join_xml.push_str(&original_xml[custom_sql_end..]);
+
+    let make_self_join_repo = || {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().to_path_buf();
+        let folder = base.join("books");
+        std::fs::create_dir_all(&folder).unwrap();
+        let twb = folder.join("self_join.twb");
+        std::fs::write(&twb, &self_join_xml).unwrap();
+        let index = base.join("assets.json");
+        let mut opened = AssetIndex::open(&index, None).unwrap();
+        I::ingest_workbooks(&mut opened, &[folder]).unwrap();
+        I::rescan_references(&mut opened).unwrap();
+        (dir, twb, index)
+    };
+
+    let options = PlanOptions {
+        edit_workbooks: true,
+        ..PlanOptions::default()
+    };
+
+    // 1. Fresh plan deduplicates workbook_patches[0]["patches"] and apply updates both relations.
+    let (_dir1, twb1, index1) = make_self_join_repo();
+    let opened1 = AssetIndex::open_read_only(&index1).unwrap();
+    let plan1 = make_plan(&opened1, &pairs(&WORKBOOK_PAIRS), options).unwrap();
+    assert_eq!(plan1["ready"], true, "{}", render_plan(&plan1, 50));
+    let patches = plan1["workbook_patches"][0]["patches"].as_array().unwrap();
+    assert_eq!(
+        patches.len(),
+        1,
+        "expected deduplicated patches: {patches:?}"
+    );
+    let applied1 = apply_plan(&plan1);
+    assert_eq!(
+        applied1["applied"],
+        true,
+        "{}",
+        render_apply(&applied1, &plan1)
+    );
+    assert_eq!(applied1["refused"], json!([]));
+    let after1 = std::fs::read_to_string(&twb1).unwrap();
+    assert_eq!(
+        after1
+            .matches("table='[acme-analytics.sales].[orders_v2]'")
+            .count(),
+        2
+    );
+    assert!(!after1.contains("table='[acme-analytics.sales].[orders]'"));
+
+    // 2. Plan whose workbook_patches[0]["patches"] explicitly contains duplicates still applies cleanly.
+    let (_dir2, twb2, index2) = make_self_join_repo();
+    let opened2 = AssetIndex::open_read_only(&index2).unwrap();
+    let mut plan2 = make_plan(&opened2, &pairs(&WORKBOOK_PAIRS), options).unwrap();
+    assert_eq!(plan2["ready"], true, "{}", render_plan(&plan2, 50));
+    let dup = plan2["workbook_patches"][0]["patches"][0].clone();
+    plan2["workbook_patches"][0]["patches"]
+        .as_array_mut()
+        .unwrap()
+        .push(dup);
+    assert_eq!(
+        plan2["workbook_patches"][0]["patches"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let applied2 = apply_plan(&plan2);
+    assert_eq!(
+        applied2["applied"],
+        true,
+        "{}",
+        render_apply(&applied2, &plan2)
+    );
+    assert_eq!(applied2["refused"], json!([]));
+    let after2 = std::fs::read_to_string(&twb2).unwrap();
+    assert_eq!(
+        after2
+            .matches("table='[acme-analytics.sales].[orders_v2]'")
+            .count(),
+        2
+    );
+    assert!(!after2.contains("table='[acme-analytics.sales].[orders]'"));
+}
+
 // -------------------------------------------------------------------------------------- names and usage
 
 #[test]

@@ -1,6 +1,5 @@
 //! Local assertion mining, contract admission, query comparison and check rendering.
 
-use std::io::Read;
 use std::path::Path;
 
 use kumosql_analysis::assertion_facts::{mine_pipeline, MiningReport};
@@ -14,13 +13,11 @@ use kumosql_contracts::{
 use kumosql_facts::{AdmissionContext, Fact, FactId, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::SchemaFile;
-use kumosql_prover::{
-    Condition, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
-};
+use kumosql_prover::{Condition, EquivalenceResult, EquivalenceStatus, ProveOptions};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind};
+use crate::{load_project, load_schema, CliError, Command, Envelope, ErrorKind};
 
 /// The manifest entries correspond to the mined claims in order, including disabled claims.
 #[derive(Debug, Serialize)]
@@ -71,26 +68,6 @@ pub(crate) fn facts_with_schema(
     ))
 }
 
-fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
-    require_file(path, role)?;
-    let mut text = String::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
-        .map_err(|_| {
-            CliError::new(
-                ErrorKind::NotReadable,
-                format!("cannot read the {role} as UTF-8"),
-            )
-        })?;
-    if text.len() as u64 > limit {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            format!("the {role} exceeds {limit} bytes"),
-        ));
-    }
-    Ok(text)
-}
-
 /// A saved facts report is only a container. Only its strict manifest supplies evidence.
 pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
     let invalid = || {
@@ -99,7 +76,12 @@ pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
             "expected a valid kumosql/contracts/v1 manifest or facts report",
         )
     };
-    let text = read_text(path, "contracts file", (MAX_MANIFEST_BYTES * 4) as u64)?;
+    let text = crate::input::read_bounded_file(
+        path,
+        "contracts file",
+        (MAX_MANIFEST_BYTES * 4) as u64,
+        false,
+    )?;
     if let Ok(mut doc) = serde_json::from_str::<Value>(&text) {
         if doc["schema"] == Command::Facts.schema_id() {
             let manifest = doc
@@ -233,25 +215,7 @@ pub(crate) fn prove_with_contracts_and_schema(
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
-    let mut tables = ProverSchema::new();
-    if let Some(catalog) = schema {
-        for (name, fields) in &catalog.tables {
-            // Preserve unknown types. A repeated field is not its element type.
-            let types = fields.iter().filter_map(|f| {
-                let t = f.field_type.as_ref()?;
-                let t = if f.is_repeated() {
-                    format!("ARRAY<{t}>")
-                } else {
-                    t.clone()
-                };
-                Some((&f.name, t))
-            });
-            tables.add_table(
-                name,
-                TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
-            );
-        }
-    }
+    let tables = crate::input::schema_file_to_prover_schema(schema);
     let set = contracts
         .map(load_contracts)
         .transpose()?

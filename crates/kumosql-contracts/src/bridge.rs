@@ -69,9 +69,9 @@ use crate::attribution::{self, ClaimEffect, ClaimRole};
 use crate::authorization::{quoted, ClaimKind, ClaimNote};
 use crate::manifest::ContractSet;
 use kumosql_facts::{
-    admit, AdmissionContext, AdmissionReport, Assumption, CmpOp, Conditions, EvidenceTable, Fact,
-    FactGraph, FactId, Matching, PolicyKind, Predicate, Reason, ReasonCode, SelectionPolicy,
-    Status, Term, UnknownHandling, Value,
+    admit, AdmissionContext, AdmissionReport, Assumption, Conditions, EvidenceTable, Fact,
+    FactGraph, FactId, Matching, PolicyKind, Predicate, PredicateSqlFormat, Reason, ReasonCode,
+    SelectionPolicy, Status, Term, UnknownHandling, Value,
 };
 use kumosql_prover::schema::normalize_table_key;
 use kumosql_prover::{
@@ -902,84 +902,54 @@ fn push_conjuncts(p: &Predicate, out: &mut Vec<String>) -> Option<()> {
     Some(())
 }
 
-fn scope_sql(p: &Predicate) -> Option<String> {
-    Some(match p {
-        Predicate::True => "TRUE".to_owned(),
-        Predicate::False => "FALSE".to_owned(),
-        Predicate::Compare { cmp, left, right } => {
-            let (l, r) = (scope_term_sql(left)?, scope_term_sql(right)?);
-            match cmp {
-                CmpOp::Eq => format!("{l} = {r}"),
-                CmpOp::Ne => format!("{l} <> {r}"),
-                CmpOp::Lt => format!("{l} < {r}"),
-                CmpOp::Le => format!("{l} <= {r}"),
-                CmpOp::Gt => format!("{l} > {r}"),
-                CmpOp::Ge => format!("{l} >= {r}"),
-                CmpOp::NotDistinct => format!("{l} IS NOT DISTINCT FROM {r}"),
-                CmpOp::Distinct => format!("{l} IS DISTINCT FROM {r}"),
-            }
-        }
-        Predicate::IsNull { term } => format!("{} IS NULL", scope_term_sql(term)?),
-        Predicate::In { term, values } => {
-            if values.is_empty() {
-                return None;
-            }
-            let list: Option<Vec<String>> = values.iter().map(scope_value_sql).collect();
-            format!("{} IN ({})", scope_term_sql(term)?, list?.join(", "))
-        }
-        Predicate::Not { operand } => format!("NOT ({})", scope_sql(operand)?),
-        Predicate::And { operands } => {
-            if operands.is_empty() {
-                return Some("TRUE".to_owned());
-            }
-            let parts: Option<Vec<String>> = operands.iter().map(scope_sql).collect();
-            format!("({})", parts?.join(" AND "))
-        }
-        Predicate::Or { operands } => {
-            if operands.is_empty() {
-                return Some("FALSE".to_owned());
-            }
-            let parts: Option<Vec<String>> = operands.iter().map(scope_sql).collect();
-            format!("({})", parts?.join(" OR "))
-        }
-    })
-}
+struct ScopeSqlFormat;
 
-fn scope_term_sql(t: &Term) -> Option<String> {
-    match t {
-        Term::Column { name } => {
-            let n = name.as_str();
-            if n.is_empty() || n.chars().any(char::is_control) {
-                return None;
-            }
-            Some(format!("`{}`", n.replace('\\', "\\\\").replace('`', "\\`")))
+impl PredicateSqlFormat for ScopeSqlFormat {
+    type Error = ();
+
+    fn column(&self, name: &kumosql_facts::Column) -> Result<String, Self::Error> {
+        let n = name.as_str();
+        if n.is_empty() || n.chars().any(char::is_control) {
+            return Err(());
         }
-        Term::Value { value } => scope_value_sql(value),
+        Ok(format!("`{}`", n.replace('\\', "\\\\").replace('`', "\\`")))
     }
-}
 
-fn scope_value_sql(v: &Value) -> Option<String> {
-    match v {
-        Value::Null => Some("NULL".to_owned()),
-        Value::Bool(b) => Some(if *b { "TRUE" } else { "FALSE" }.to_owned()),
-        Value::Int(i) => Some(i.to_string()),
-        Value::Str(s) => {
-            let mut out = String::from("'");
-            for c in s.chars() {
-                match c {
-                    '\\' => out.push_str("\\\\"),
-                    '\'' => out.push_str("\\'"),
-                    '\n' => out.push_str("\\n"),
-                    '\r' => out.push_str("\\r"),
-                    '\t' => out.push_str("\\t"),
-                    c if c.is_control() => return None,
-                    c => out.push(c),
+    fn value(&self, v: &Value) -> Result<String, Self::Error> {
+        match v {
+            Value::Null => Ok("NULL".to_owned()),
+            Value::Bool(b) => Ok(if *b { "TRUE" } else { "FALSE" }.to_owned()),
+            Value::Int(i) => Ok(i.to_string()),
+            Value::Str(s) => {
+                let mut out = String::from("'");
+                for c in s.chars() {
+                    match c {
+                        '\\' => out.push_str("\\\\"),
+                        '\'' => out.push_str("\\'"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        c if c.is_control() => return Err(()),
+                        c => out.push(c),
+                    }
                 }
+                out.push('\'');
+                Ok(out)
             }
-            out.push('\'');
-            Some(out)
         }
     }
+
+    fn empty_in(&self, _term: &Term) -> Result<String, Self::Error> {
+        Err(())
+    }
+
+    fn parenthesize_atoms(&self) -> bool {
+        false
+    }
+}
+
+fn scope_sql(p: &Predicate) -> Option<String> {
+    p.render_sql(&ScopeSqlFormat).ok()
 }
 
 fn lower(columns: &[kumosql_facts::Column]) -> Option<Vec<String>> {
@@ -1107,51 +1077,24 @@ fn classify(fact: &Fact, description: &str) -> Result<ProverFact, (CarryReason, 
     }
 }
 
+struct ProverPredicateFormat;
+
+impl PredicateSqlFormat for ProverPredicateFormat {
+    type Error = String;
+
+    fn column(&self, name: &kumosql_facts::Column) -> Result<String, Self::Error> {
+        quote_column(name.as_str())
+    }
+
+    fn value(&self, value: &Value) -> Result<String, Self::Error> {
+        value_sql(value)
+    }
+}
+
 /// A fact predicate as SQL over bare, quoted column names. Every operator keeps its three-valued
 /// meaning (`IN` with a NULL, `NOT` of UNKNOWN); an empty `IN` list is FALSE as in the facts.
 fn predicate_sql(p: &Predicate) -> Result<String, String> {
-    fn term(t: &Term) -> Result<String, String> {
-        Ok(match t {
-            Term::Column { name } => quote_column(name.as_str())?,
-            Term::Value { value } => value_sql(value)?,
-        })
-    }
-    Ok(match p {
-        Predicate::True => "TRUE".to_owned(),
-        Predicate::False => "FALSE".to_owned(),
-        Predicate::Compare { cmp, left, right } => {
-            let op = match cmp {
-                CmpOp::Eq => "=",
-                CmpOp::Ne => "<>",
-                CmpOp::Lt => "<",
-                CmpOp::Le => "<=",
-                CmpOp::Gt => ">",
-                CmpOp::Ge => ">=",
-                CmpOp::NotDistinct => "IS NOT DISTINCT FROM",
-                CmpOp::Distinct => "IS DISTINCT FROM",
-            };
-            format!("({} {op} {})", term(left)?, term(right)?)
-        }
-        Predicate::IsNull { term: t } => format!("({} IS NULL)", term(t)?),
-        Predicate::In { term: t, values } => {
-            if values.is_empty() {
-                "FALSE".to_owned()
-            } else {
-                let items: Result<Vec<String>, String> = values.iter().map(value_sql).collect();
-                format!("({} IN ({}))", term(t)?, items?.join(", "))
-            }
-        }
-        Predicate::Not { operand } => format!("(NOT {})", predicate_sql(operand)?),
-        Predicate::And { operands } if operands.is_empty() => "TRUE".to_owned(),
-        Predicate::Or { operands } if operands.is_empty() => "FALSE".to_owned(),
-        Predicate::And { operands } => join(operands, "AND")?,
-        Predicate::Or { operands } => join(operands, "OR")?,
-    })
-}
-
-fn join(operands: &[Predicate], op: &str) -> Result<String, String> {
-    let parts: Result<Vec<String>, String> = operands.iter().map(predicate_sql).collect();
-    Ok(format!("({})", parts?.join(&format!(" {op} "))))
+    p.render_sql(&ProverPredicateFormat)
 }
 
 fn quote_column(name: &str) -> Result<String, String> {
@@ -1186,30 +1129,15 @@ pub(crate) struct Mention {
 }
 
 fn mentions_of(id: &FactId, fact: &Fact) -> Vec<Mention> {
-    fn filter_columns(p: &Predicate, out: &mut Vec<String>) {
-        fn term(t: &Term, out: &mut Vec<String>) {
-            if let Term::Column { name } = t {
-                out.push(name.as_str().to_owned());
-            }
-        }
-        match p {
-            Predicate::True | Predicate::False => {}
-            Predicate::Compare { left, right, .. } => {
-                term(left, out);
-                term(right, out);
-            }
-            Predicate::IsNull { term: t } | Predicate::In { term: t, .. } => term(t, out),
-            Predicate::Not { operand } => filter_columns(operand, out),
-            Predicate::And { operands } | Predicate::Or { operands } => {
-                for o in operands {
-                    filter_columns(o, out);
-                }
-            }
-        }
-    }
     let mention = |scope: &kumosql_facts::Scope, named: &[&kumosql_facts::Column]| {
         let mut columns: Vec<String> = named.iter().map(|c| c.as_str().to_owned()).collect();
-        filter_columns(&scope.filter, &mut columns);
+        columns.extend(
+            scope
+                .filter
+                .columns()
+                .into_iter()
+                .map(|c| c.as_str().to_owned()),
+        );
         Mention {
             fact: id.clone(),
             relation: scope.relation.as_str().to_owned(),
@@ -1245,7 +1173,12 @@ fn mentions_of(id: &FactId, fact: &Fact) -> Vec<Mention> {
         )],
         Fact::RowPredicate(r) => {
             let mut m = mention(&r.scope, &[]);
-            filter_columns(&r.predicate, &mut m.columns);
+            m.columns.extend(
+                r.predicate
+                    .columns()
+                    .into_iter()
+                    .map(|c| c.as_str().to_owned()),
+            );
             vec![m]
         }
         // a custom fact never reaches the schema, but its spelling of a table still counts

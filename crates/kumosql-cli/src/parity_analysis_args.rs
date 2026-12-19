@@ -1,6 +1,5 @@
 //! Argument parsing for the offline `kumosql-analysis` and `kumosql-refactor` commands.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use clap::Subcommand;
@@ -16,31 +15,14 @@ fn read_stdin(role: &str) -> Result<String, CliError> {
     read_parity_text(std::io::stdin().lock(), role)
 }
 
-fn parse_string_map(raw: Option<String>, flag: &str) -> Result<BTreeMap<String, String>, CliError> {
-    let Some(text) = raw else {
-        return Ok(BTreeMap::new());
+macro_rules! parse_json_arg {
+    ($raw:expr, $flag:expr) => {
+        match $raw {
+            None => Ok(Default::default()),
+            Some(text) => serde_json::from_str(&text)
+                .map_err(|_| bad_args(format!("{} must be a valid JSON object", $flag))),
+        }
     };
-    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
-}
-
-fn parse_string_list_map(
-    raw: Option<String>,
-    flag: &str,
-) -> Result<BTreeMap<String, Vec<String>>, CliError> {
-    let Some(text) = raw else {
-        return Ok(BTreeMap::new());
-    };
-    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
-}
-
-fn parse_unique_keys_map(
-    raw: Option<String>,
-    flag: &str,
-) -> Result<BTreeMap<String, Vec<Vec<String>>>, CliError> {
-    let Some(text) = raw else {
-        return Ok(BTreeMap::new());
-    };
-    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
 }
 
 fn parse_float(value: Option<f64>) -> Result<Option<FloatArg>, CliError> {
@@ -610,8 +592,8 @@ impl ParityAnalysis {
                         model,
                         model_name,
                         identity,
-                        unique_keys: parse_unique_keys_map(unique_keys, "--unique-keys")?,
-                        not_null: parse_string_list_map(not_null, "--not-null")?,
+                        unique_keys: parse_json_arg!(unique_keys, "--unique-keys")?,
+                        not_null: parse_json_arg!(not_null, "--not-null")?,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -710,7 +692,7 @@ impl ParityAnalysis {
                     columns,
                     label,
                     where_clause,
-                    normalize: parse_string_map(normalize, "--normalize")?,
+                    normalize: parse_json_arg!(normalize, "--normalize")?,
                     keys,
                     limit,
                     schema: common.schema,
@@ -940,21 +922,4 @@ impl ParityAnalysis {
             ),
         })
     }
-}
-
-pub fn is_sql_command(name: Option<&str>) -> bool {
-    matches!(
-        name,
-        Some(
-            "table-profile"
-                | "overlap"
-                | "rollups"
-                | "model-reuse"
-                | "reconcile-sql"
-                | "fingerprint-sql"
-                | "key-check-sql"
-                | "join-order"
-                | "incremental"
-        )
-    )
 }

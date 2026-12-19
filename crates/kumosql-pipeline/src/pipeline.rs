@@ -833,7 +833,7 @@ impl Pipeline {
                 };
                 long.ends_with(short)
                     && kn[0].starts_with(&prefix)
-                    && glob_match(&last.to_lowercase(), &kn[0])
+                    && kumosql_core::glob_match(&last.to_lowercase(), &kn[0])
             })
             .cloned()
             .collect();
@@ -1610,16 +1610,6 @@ pub fn reference_decorator(reference: &str) -> Option<String> {
     let last = text.rsplit('.').next()?;
     let cut = last.find(['$', '@'])?;
     (cut > 0).then(|| last[cut..].to_string())
-}
-
-fn glob_match(pattern: &str, text: &str) -> bool {
-    let regex = format!(
-        "^{}$",
-        regex::escape(pattern)
-            .replace("\\*", ".*")
-            .replace("\\?", ".")
-    );
-    regex::Regex::new(&regex).is_ok_and(|r| r.is_match(text))
 }
 
 // ------------------------------------------------------------------------ hops

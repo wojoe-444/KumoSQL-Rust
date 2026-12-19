@@ -29,7 +29,6 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use kumosql_sql::ast::{Ident, ObjectName, Statement, TableFactor};
 use kumosql_sql::token::{Punct, TokenKind};
@@ -103,10 +102,6 @@ pub struct PatchResult {
     pub warnings: Vec<String>,
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    hex::encode(Sha256::digest(data))
-}
-
 impl PatchResult {
     /// The JSON report (`--json`): the change, the checks, the diffs and both hashes.
     pub fn report(&self, max_diff_lines: Option<usize>) -> Value {
@@ -119,7 +114,8 @@ impl PatchResult {
             "values_changed": self.values_changed, "changes": self.changes, "view_diff": self.view_diff,
             "xml_diff": diff, "xml_diff_lines": self.xml_diff.len(),
             "checks": self.checks, "warnings": self.warnings,
-            "sha256_before": sha256_hex(&self.original), "sha256_after": sha256_hex(&self.patched),
+            "sha256_before": kumosql_core::sha256_bytes_hex(&self.original),
+            "sha256_after": kumosql_core::sha256_bytes_hex(&self.patched),
         })
     }
 

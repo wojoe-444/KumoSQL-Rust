@@ -13,24 +13,23 @@ use crate::{containment_report, load_schema, CliError, ContainmentOutput, Envelo
 pub const MAX_CONTAINMENT_BYTES: usize = 8 * 1024 * 1024;
 
 fn bounded(text: &str) -> Result<(), CliError> {
-    if text.len() > MAX_CONTAINMENT_BYTES {
-        return Err(CliError::new(
-            ErrorKind::BadInput,
-            "containment JSON exceeds the 8 MiB limit",
-        ));
-    }
-    Ok(())
+    crate::input::check_byte_limit(
+        text.len() as u64,
+        MAX_CONTAINMENT_BYTES as u64,
+        ErrorKind::BadInput,
+        || "containment JSON exceeds the 8 MiB limit".to_string(),
+    )
 }
 
 /// Read at most one byte beyond the limit to distinguish oversize input from EOF.
 pub fn read_containment_json(reader: impl Read) -> Result<String, CliError> {
-    let mut text = String::new();
-    reader
-        .take(MAX_CONTAINMENT_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| CliError::new(ErrorKind::BadInput, "expected UTF-8 containment JSON"))?;
-    bounded(&text)?;
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        MAX_CONTAINMENT_BYTES as u64,
+        ErrorKind::BadInput,
+        || "expected UTF-8 containment JSON".to_string(),
+        || "containment JSON exceeds the 8 MiB limit".to_string(),
+    )
 }
 
 /// Compare two selectors in a v1 profile, profile list or {"profiles": [...]} document.

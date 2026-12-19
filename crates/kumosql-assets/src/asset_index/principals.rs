@@ -24,8 +24,6 @@
 //! ([`stricter`]). Git authors are names from the repository's own history; they are shown by name,
 //! never with an e-mail address, in every mode.
 
-use sha2::{Digest, Sha256};
-
 pub const MODES: &[&str] = &["show", "redact", "hide"];
 
 fn strictness(mode: &str) -> Option<u8> {
@@ -67,16 +65,12 @@ pub fn normalise(principal: &str) -> String {
     text.to_string()
 }
 
-fn sha256_hex(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
-}
-
 /// What the index keeps for `principal` under `storage` (`raw` or `hashed`).
 pub fn stored(principal: &str, storage: &str, salt: &str) -> String {
     if principal.is_empty() || storage != "hashed" {
         return principal.to_string();
     }
-    let digest = sha256_hex(&format!("{salt}\0{}", principal.to_lowercase()));
+    let digest = kumosql_core::sha256_hex(&format!("{salt}\0{}", principal.to_lowercase()));
     format!("sha256:{}", &digest[..32])
 }
 
@@ -110,7 +104,7 @@ pub fn shown(principal: &str, principal_kind: &str, mode: &str, salt: &str) -> O
     if mode == "show" || principal_kind == "service_account" {
         return Some(principal.to_string());
     }
-    let digest = sha256_hex(&format!("{salt}\0shown\0{}", principal.to_lowercase()));
+    let digest = kumosql_core::sha256_hex(&format!("{salt}\0shown\0{}", principal.to_lowercase()));
     let digest = &digest[..8];
     match principal.rsplit_once('@') {
         Some((_, domain)) => Some(format!("user:{digest}@{domain}")),

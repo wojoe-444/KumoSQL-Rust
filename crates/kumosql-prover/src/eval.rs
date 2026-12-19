@@ -1205,7 +1205,9 @@ impl Evaluator<'_> {
                 let p = self.eval(pattern, env)?;
                 match (x, p) {
                     (Value::Null, _) | (_, Value::Null) => Ok(Value::Null),
-                    (Value::Str(s), Value::Str(p)) => Ok(Value::Bool(like(&s, &p) != *negated)),
+                    (Value::Str(s), Value::Str(p)) => {
+                        Ok(Value::Bool(self.like(&s, &p)? != *negated))
+                    }
                     _ => unsupported("LIKE on bytes or non-strings"),
                 }
             }
@@ -1822,28 +1824,74 @@ fn literal(lit: &Literal) -> R<Value> {
     })
 }
 
-fn like(s: &str, p: &str) -> bool {
-    let s: Vec<char> = s.chars().collect();
-    let mut pat: Vec<(char, bool)> = Vec::new(); // (char, literal)
-    let mut chars = p.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            if let Some(n) = chars.next() {
+impl Evaluator<'_> {
+    fn like(&self, s: &str, p: &str) -> R<bool> {
+        let s: Vec<char> = s.chars().collect();
+        let mut pat: Vec<(char, bool)> = Vec::new(); // (char, literal)
+        let mut chars = p.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                let Some(n) = chars.next() else {
+                    return runtime("LIKE pattern ends with a backslash");
+                };
                 pat.push((n, true));
+            } else {
+                pat.push((c, false));
             }
-        } else {
-            pat.push((c, false));
         }
-    }
-    fn go(s: &[char], p: &[(char, bool)]) -> bool {
-        match p.first() {
-            None => s.is_empty(),
-            Some(('%', false)) => (0..=s.len()).any(|i| go(&s[i..], &p[1..])),
-            Some(('_', false)) => !s.is_empty() && go(&s[1..], &p[1..]),
-            Some((c, _)) => s.first() == Some(c) && go(&s[1..], &p[1..]),
+        let mut si = 0usize;
+        let mut pi = 0usize;
+        let mut star: Option<usize> = None;
+        let mut match_si = 0usize;
+        let mut steps = 0usize;
+        while si < s.len() {
+            steps += 1;
+            if steps == 64 {
+                self.spend(64)?;
+                steps = 0;
+            }
+            match pat.get(pi) {
+                Some(('%', false)) => {
+                    star = Some(pi);
+                    pi += 1;
+                    match_si = si;
+                }
+                Some(('_', false)) => {
+                    si += 1;
+                    pi += 1;
+                }
+                Some((c, _)) if *c == s[si] => {
+                    si += 1;
+                    pi += 1;
+                }
+                _ => match star {
+                    Some(star_pi) => {
+                        match_si += 1;
+                        si = match_si;
+                        pi = star_pi + 1;
+                    }
+                    None => {
+                        if steps > 0 {
+                            self.spend(steps)?;
+                        }
+                        return Ok(false);
+                    }
+                },
+            }
         }
+        while matches!(pat.get(pi), Some(('%', false))) {
+            steps += 1;
+            if steps == 64 {
+                self.spend(64)?;
+                steps = 0;
+            }
+            pi += 1;
+        }
+        if steps > 0 {
+            self.spend(steps)?;
+        }
+        Ok(pi == pat.len())
     }
-    go(&s, &pat)
 }
 
 fn cast(v: Value, t: &DataType) -> R<Value> {
@@ -2197,10 +2245,43 @@ mod tests {
 
     #[test]
     fn like_patterns() {
-        assert!(like("abc", "a%"));
-        assert!(like("abc", "_b_"));
-        assert!(!like("abc", "b%"));
-        assert!(like("a%c", "a\\%c"));
+        let db = db();
+        let ev = |budget| Evaluator {
+            db: &db,
+            ctes: RefCell::new(Vec::new()),
+            budget: Cell::new(budget),
+        };
+        let e = ev(400_000);
+        assert_eq!(e.like("abc", "a%"), Ok(true));
+        assert_eq!(e.like("abc", "_b_"), Ok(true));
+        assert_eq!(e.like("abc", "b%"), Ok(false));
+        assert_eq!(e.like("a%c", "a\\%c"), Ok(true));
+        assert_eq!(e.like("a_c", "a\\_c"), Ok(true));
+        assert_eq!(e.like("axc", "a\\_c"), Ok(false));
+        assert_eq!(e.like("a\\c", "a\\\\c"), Ok(true));
+        assert_eq!(e.like("", "%%%"), Ok(true));
+        assert_eq!(e.like("abcbc", "%bc"), Ok(true));
+
+        // Trailing unescaped backslash is a runtime error.
+        assert!(matches!(e.like("abc", "abc\\"), Err(EvalError::Runtime(_))));
+        assert!(matches!(
+            e.like("abc", "abc\\\\\\"),
+            Err(EvalError::Runtime(_))
+        ));
+
+        // Pathological multi-% mismatch finishes quickly without exponential blowup.
+        let s = format!("{}b", "a".repeat(80));
+        let p = format!("{}c", "a%".repeat(25));
+        assert_eq!(e.like(&s, &p), Ok(false));
+
+        // Exhausted step budget aborts LIKE.
+        let tiny = ev(10);
+        assert!(matches!(tiny.like(&s, &p), Err(EvalError::Unsupported(_))));
+        let zero = ev(0);
+        assert!(matches!(
+            zero.like("abc", "a%"),
+            Err(EvalError::Unsupported(_))
+        ));
     }
 
     #[test]

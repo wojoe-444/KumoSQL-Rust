@@ -152,10 +152,8 @@ pub fn cache_dir() -> PathBuf {
 
 /// The cached clone of a remote and branch.
 pub fn cache_path(remote: &str, branch: Option<&str>) -> PathBuf {
-    let digest = hex::encode(Sha256::digest(
-        format!("{remote}\0{}", branch.unwrap_or("")).as_bytes(),
-    ));
-    cache_dir().join(&digest[..20])
+    let digest = kumosql_core::sha256_domain_prefix(remote, branch.unwrap_or(""), 20);
+    cache_dir().join(digest)
 }
 
 /// Most calls a [`GitTrace`] keeps; later ones are only counted.
@@ -760,15 +758,13 @@ impl SnapshotStore {
 
     fn save<T: Serialize>(&self, kind: &str, key: &str, value: &T) -> Result<PathBuf> {
         let path = self.file(kind, key)?;
-        std::fs::create_dir_all(&self.dir)?;
         let snapshot = Snapshot {
             version: CACHE_VERSION.into(),
             kumosql: kumosql_core::VERSION.into(),
             value,
         };
-        let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&snapshot)?)?;
-        std::fs::rename(&tmp, &path)?;
+        let bytes = serde_json::to_vec(&snapshot)?;
+        kumosql_core::write_atomic(&path, &bytes)?;
         self.prune(kind);
         Ok(path)
     }

@@ -2,12 +2,22 @@
 //! redaction, timing, and persistent local state for KumoSQL-Rust.
 
 pub mod error;
+pub mod fs;
+pub mod glob;
+pub mod hash;
 pub mod identity;
 pub mod paths;
 pub mod redact;
 pub mod state;
+pub mod text;
 pub mod version;
 
 pub use error::{KumoError, Result};
+pub use fs::{write_atomic, write_atomic_with, AtomicWriteOptions};
+pub use glob::glob_match;
+pub use hash::{
+    sha256_bytes_hex, sha256_domain_prefix, sha256_file_hex, sha256_hex, sha256_prefix,
+};
 pub use identity::{normalize_table_reference, IdentityResolution, NodeIdentity};
+pub use text::{clip_ellipsis, truncate_chars};
 pub use version::{VERSION, VERSION_COMMIT};

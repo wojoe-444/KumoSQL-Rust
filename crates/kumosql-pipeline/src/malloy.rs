@@ -187,6 +187,442 @@ pub struct MalloySources {
     pub imports: Vec<String>,
 }
 
+/// A token produced by [`lex_malloy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MalloyTokenKind {
+    Word,
+    /// A backticked identifier.
+    Quoted,
+    Str,
+    Num,
+    Punct,
+    /// `@2024-01-01` and the like.
+    At,
+}
+
+/// One token from the char-by-char Malloy lexer ([`lex_malloy`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MalloyToken {
+    pub kind: MalloyTokenKind,
+    pub text: String,
+    pub line: usize,
+}
+
+impl MalloyToken {
+    pub fn is(&self, text: &str) -> bool {
+        matches!(self.kind, MalloyTokenKind::Punct | MalloyTokenKind::Word) && self.text == text
+    }
+
+    pub fn word(&self) -> bool {
+        matches!(self.kind, MalloyTokenKind::Word | MalloyTokenKind::Quoted)
+    }
+
+    pub fn word_is(&self, text: &str) -> bool {
+        self.kind == MalloyTokenKind::Word && self.text.eq_ignore_ascii_case(text)
+    }
+
+    /// How a reason may name the token: words and punctuation as written, never string contents.
+    pub fn describe(&self) -> String {
+        match self.kind {
+            MalloyTokenKind::Str => "a string".into(),
+            MalloyTokenKind::Num => "a number".into(),
+            MalloyTokenKind::At => "a time literal".into(),
+            _ => format!("`{}`", self.text.chars().take(40).collect::<String>()),
+        }
+    }
+}
+
+const PUNCT2: [&str; 8] = ["->", "::", "!=", ">=", "<=", "!~", "=>", "<>"];
+const CONTINUES_AFTER: [&str; 22] = [
+    ",", "=", "!=", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "(", "and", "or", "not", "is",
+    "when", "else", "pick", "?", "::",
+];
+const CONTINUES_BEFORE: [&str; 20] = [
+    "=", "!=", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "and", "or", "when", "else", "pick",
+    "?", "::", "{", ".",
+];
+
+/// Tokenize Malloy source text char-by-char, preserving strings (unescaped), backticked names,
+/// numbers (with decimals and exponents), `@` time literals, and two-character punctuation.
+pub fn lex_malloy(text: &str) -> Result<Vec<MalloyToken>, String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let mut line = 1;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        if c == '\n' {
+            line += 1;
+            i += 1;
+        } else if c.is_whitespace() {
+            i += 1;
+        } else if (c == '/' && next == Some('/')) || (c == '-' && next == Some('-')) || c == '#' {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            let start = line;
+            i += 2;
+            loop {
+                if i + 1 >= chars.len() {
+                    return Err(format!("a comment opened on line {start} never closes"));
+                }
+                if chars[i] == '\n' {
+                    line += 1;
+                }
+                if chars[i] == '*' && chars[i + 1] == '/' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+        } else if c == '\'' || c == '"' {
+            let start = line;
+            let triple = next == Some(c) && chars.get(i + 2) == Some(&c);
+            let mut value = String::new();
+            i += if triple { 3 } else { 1 };
+            loop {
+                if i >= chars.len() || (!triple && chars[i] == '\n') {
+                    return Err(format!("a string opened on line {start} never closes"));
+                }
+                let ch = chars[i];
+                if triple {
+                    if ch == c && chars.get(i + 1) == Some(&c) && chars.get(i + 2) == Some(&c) {
+                        i += 3;
+                        break;
+                    }
+                } else if ch == c {
+                    i += 1;
+                    break;
+                }
+                if ch == '\\' && i + 1 < chars.len() {
+                    let e = chars[i + 1];
+                    value.push(match e {
+                        'n' => '\n',
+                        't' => '\t',
+                        'r' => '\r',
+                        other => other,
+                    });
+                    i += 2;
+                    continue;
+                }
+                if ch == '\n' {
+                    line += 1;
+                }
+                value.push(ch);
+                i += 1;
+            }
+            out.push(MalloyToken {
+                kind: MalloyTokenKind::Str,
+                text: value,
+                line: start,
+            });
+        } else if c == '`' {
+            let start = i + 1;
+            let mut j = start;
+            while j < chars.len() && chars[j] != '`' && chars[j] != '\n' {
+                j += 1;
+            }
+            if j >= chars.len() || chars[j] != '`' {
+                return Err(format!("a backticked name on line {line} never closes"));
+            }
+            out.push(MalloyToken {
+                kind: MalloyTokenKind::Quoted,
+                text: chars[start..j].iter().collect(),
+                line,
+            });
+            i = j + 1;
+        } else if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.push(MalloyToken {
+                kind: MalloyTokenKind::Word,
+                text: chars[start..i].iter().collect(),
+                line,
+            });
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && chars[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
+                i += 1;
+                while i < chars.len() && chars[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+            if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
+                let mut j = i + 1;
+                if j < chars.len() && (chars[j] == '+' || chars[j] == '-') {
+                    j += 1;
+                }
+                if j < chars.len() && chars[j].is_ascii_digit() {
+                    while j < chars.len() && chars[j].is_ascii_digit() {
+                        j += 1;
+                    }
+                    i = j;
+                }
+            }
+            out.push(MalloyToken {
+                kind: MalloyTokenKind::Num,
+                text: chars[start..i].iter().collect(),
+                line,
+            });
+        } else if c == '@' {
+            let start = i;
+            i += 1;
+            while i < chars.len()
+                && !chars[i].is_whitespace()
+                && !matches!(chars[i], ')' | ',' | '}' | ']' | '(' | '{')
+            {
+                i += 1;
+            }
+            out.push(MalloyToken {
+                kind: MalloyTokenKind::At,
+                text: chars[start..i].iter().collect(),
+                line,
+            });
+        } else {
+            let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
+            if PUNCT2.contains(&two.as_str()) {
+                out.push(MalloyToken {
+                    kind: MalloyTokenKind::Punct,
+                    text: two,
+                    line,
+                });
+                i += 2;
+            } else {
+                out.push(MalloyToken {
+                    kind: MalloyTokenKind::Punct,
+                    text: c.to_string(),
+                    line,
+                });
+                i += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn bracket_depths<T>(tokens: &[T], punct: impl Fn(&T) -> Option<&str>) -> Option<Vec<i32>> {
+    let mut depth = 0;
+    let mut out = Vec::with_capacity(tokens.len());
+    for t in tokens {
+        if matches!(punct(t), Some(")" | "]" | "}")) {
+            depth -= 1;
+            if depth < 0 {
+                return None;
+            }
+        }
+        out.push(depth);
+        if matches!(punct(t), Some("(" | "[" | "{")) {
+            depth += 1;
+        }
+    }
+    (depth == 0).then_some(out)
+}
+
+/// Bracket depth before each token; `None` when brackets or braces do not balance.
+pub fn brace_depths(tokens: &[MalloyToken]) -> Option<Vec<i32>> {
+    bracket_depths(tokens, |t| {
+        (t.kind == MalloyTokenKind::Punct).then_some(t.text.as_str())
+    })
+}
+
+/// The index of the bracket closing the one at `open`.
+pub fn find_closing(tokens: &[MalloyToken], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (i, t) in tokens.iter().enumerate().skip(open) {
+        if t.kind != MalloyTokenKind::Punct {
+            continue;
+        }
+        match t.text.as_str() {
+            "(" | "[" | "{" => depth += 1,
+            ")" | "]" | "}" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Split a list at depth-0 commas and semicolons, and at line breaks that cannot continue an
+/// expression.
+pub fn split_malloy_items(tokens: &[MalloyToken]) -> Vec<Vec<MalloyToken>> {
+    let depth = brace_depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
+    let mut items: Vec<Vec<MalloyToken>> = Vec::new();
+    let mut current: Vec<MalloyToken> = Vec::new();
+    for (i, t) in tokens.iter().enumerate() {
+        if depth[i] == 0 && (t.is(",") || t.is(";")) {
+            if !current.is_empty() {
+                items.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+        if depth[i] == 0 && !current.is_empty() {
+            let prev = &tokens[i - 1];
+            let breaks = t.line > prev.line
+                && !(matches!(prev.kind, MalloyTokenKind::Punct | MalloyTokenKind::Word)
+                    && CONTINUES_AFTER.contains(&prev.text.to_ascii_lowercase().as_str()))
+                && !(matches!(t.kind, MalloyTokenKind::Punct | MalloyTokenKind::Word)
+                    && CONTINUES_BEFORE.contains(&t.text.to_ascii_lowercase().as_str()));
+            if breaks {
+                items.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(t.clone());
+    }
+    if !current.is_empty() {
+        items.push(current);
+    }
+    items
+}
+
+/// Split a block body at depth-0 `keyword:` marks (not `::`): `(keyword, body)` in order, and
+/// whatever precedes the first mark under an empty keyword.
+pub fn split_malloy_properties(tokens: &[MalloyToken]) -> Vec<(String, Vec<MalloyToken>)> {
+    let depth = brace_depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
+    let marks: Vec<usize> = (0..tokens.len())
+        .filter(|&i| {
+            depth[i] == 0
+                && tokens[i].kind == MalloyTokenKind::Word
+                && tokens.get(i + 1).is_some_and(|n| n.is(":"))
+                && !(i > 0 && tokens[i - 1].is("."))
+        })
+        .collect();
+    let mut out = Vec::new();
+    let first = marks.first().copied().unwrap_or(tokens.len());
+    if first > 0 {
+        let lead: Vec<MalloyToken> = tokens[..first]
+            .iter()
+            .filter(|t| !t.is(";"))
+            .cloned()
+            .collect();
+        if !lead.is_empty() {
+            out.push((String::new(), lead));
+        }
+    }
+    for (n, &m) in marks.iter().enumerate() {
+        let end = marks.get(n + 1).copied().unwrap_or(tokens.len());
+        out.push((
+            tokens[m].text.to_ascii_lowercase(),
+            tokens[(m + 2).min(end)..end].to_vec(),
+        ));
+    }
+    out
+}
+
+/// `name is rest` or `rest`.
+pub fn parse_named_entry(item: &[MalloyToken]) -> (Option<String>, &[MalloyToken]) {
+    if item.len() >= 2 && item[0].word() && item[1].word_is("is") {
+        (Some(item[0].text.clone()), &item[2..])
+    } else {
+        (None, item)
+    }
+}
+
+fn find_statement_starts<T>(
+    tokens: &[T],
+    depths: &[i32],
+    as_word: impl Fn(&T) -> Option<&str>,
+    is_punct: impl Fn(&T, &str) -> bool,
+) -> Vec<usize> {
+    (0..tokens.len())
+        .filter(|&i| {
+            let Some(word) = as_word(&tokens[i]) else {
+                return false;
+            };
+            depths[i] == 0
+                && STATEMENTS.contains(&word)
+                && (word == "import" || tokens.get(i + 1).is_some_and(|n| is_punct(n, ":")))
+                && !(i > 0 && is_punct(&tokens[i - 1], "."))
+        })
+        .collect()
+}
+
+/// Top-level statements: `(keyword, line, tokens after the colon)`.
+pub fn parse_malloy_statements(
+    tokens: &[MalloyToken],
+) -> Result<Vec<(String, usize, Vec<MalloyToken>)>, String> {
+    let depth = brace_depths(tokens).ok_or("brackets or braces that do not balance")?;
+    let starts = find_statement_starts(
+        tokens,
+        &depth,
+        |t| (t.kind == MalloyTokenKind::Word).then_some(t.text.as_str()),
+        |t, s| t.is(s),
+    );
+    Ok(starts
+        .iter()
+        .enumerate()
+        .map(|(n, &s)| {
+            let end = starts.get(n + 1).copied().unwrap_or(tokens.len());
+            let skip = if tokens[s].text == "import" { 1 } else { 2 };
+            (
+                tokens[s].text.clone(),
+                tokens[s].line,
+                tokens[(s + skip).min(end)..end]
+                    .iter()
+                    .filter(|t| !t.is(";"))
+                    .cloned()
+                    .collect(),
+            )
+        })
+        .collect())
+}
+
+/// Remove a leading connection prefix from a Malloy `table('conn:dataset.table')` path.
+pub fn strip_table_prefix(path: &str) -> Option<String> {
+    let trimmed = path.trim();
+    let stripped = trimmed.rsplit(':').next().unwrap_or(trimmed).trim();
+    (!stripped.is_empty()).then(|| stripped.to_string())
+}
+
+/// Depth-first topological order over an import graph (imports before importers).
+/// Back-edges into the active path are returned as `(importer, imported)` pairs to cut.
+pub fn import_order(
+    roots: impl IntoIterator<Item = String>,
+    deps: impl Fn(&str) -> Vec<String>,
+) -> (Vec<String>, BTreeSet<(String, String)>) {
+    fn visit(
+        name: &str,
+        deps: &impl Fn(&str) -> Vec<String>,
+        order: &mut Vec<String>,
+        done: &mut BTreeSet<String>,
+        visiting: &mut BTreeSet<String>,
+        cut: &mut BTreeSet<(String, String)>,
+    ) {
+        if done.contains(name) || visiting.contains(name) {
+            return;
+        }
+        visiting.insert(name.to_string());
+        for target in deps(name) {
+            if visiting.contains(&target) {
+                cut.insert((name.to_string(), target));
+            } else {
+                visit(&target, deps, order, done, visiting, cut);
+            }
+        }
+        visiting.remove(name);
+        done.insert(name.to_string());
+        order.push(name.to_string());
+    }
+    let mut order = Vec::new();
+    let mut done = BTreeSet::new();
+    let mut visiting = BTreeSet::new();
+    let mut cut = BTreeSet::new();
+    for root in roots {
+        visit(&root, &deps, &mut order, &mut done, &mut visiting, &mut cut);
+    }
+    (order, cut)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Token {
     pub(crate) kind: &'static str,
@@ -282,21 +718,49 @@ pub(crate) fn tokens(text: &str, unknown: &mut Vec<(String, String)>) -> Vec<Tok
 }
 
 pub(crate) fn depths(tokens: &[Token]) -> Option<Vec<i32>> {
-    let mut depth = 0;
-    let mut out = Vec::with_capacity(tokens.len());
-    for t in tokens {
-        if t.kind == "punct" && [")", "]", "}"].contains(&t.text.as_str()) {
-            depth -= 1;
-            if depth < 0 {
-                return None;
-            }
-        }
-        out.push(depth);
-        if t.kind == "punct" && ["(", "[", "{"].contains(&t.text.as_str()) {
-            depth += 1;
-        }
+    bracket_depths(tokens, |t| (t.kind == "punct").then_some(t.text.as_str()))
+}
+
+pub(crate) fn statement_starts(tokens: &[Token], depths: &[i32]) -> Vec<usize> {
+    find_statement_starts(
+        tokens,
+        depths,
+        |t| (t.kind == "word").then_some(t.text.as_str()),
+        |t, s| t.is(s),
+    )
+}
+
+pub(crate) fn source_head_and_brace(tokens: &[Token]) -> (Vec<Token>, Option<usize>) {
+    let depth = depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
+    let brace = (0..tokens.len()).find(|&i| depth[i] == 0 && tokens[i].is("{"));
+    let head = tokens[2..brace.unwrap_or(tokens.len())]
+        .iter()
+        .filter(|t| {
+            !(t.kind == "word" && ["extend", "include", "refine"].contains(&t.text.as_str()))
+                && !t.is("+")
+        })
+        .cloned()
+        .collect();
+    (head, brace)
+}
+
+pub(crate) fn block_inner(block: &[Token]) -> &[Token] {
+    if block.len() >= 2 && block.last().is_some_and(|t| t.is("}")) {
+        &block[1..block.len() - 1]
+    } else {
+        &block[1.min(block.len())..]
     }
-    (depth == 0).then_some(out)
+}
+
+pub(crate) fn block_starts(inner: &[Token], depths: &[i32]) -> Vec<usize> {
+    (0..inner.len())
+        .filter(|&i| {
+            depths[i] == 0
+                && inner[i].kind == "word"
+                && BLOCK_KEYWORDS.contains(&inner[i].text.as_str())
+                && inner.get(i + 1).is_some_and(|n| n.is(":"))
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -326,16 +790,7 @@ pub fn read_malloy(text: &str, known: &BTreeMap<String, MalloySource>) -> Malloy
         ));
         return result;
     };
-    let starts: Vec<usize> = (0..tokens.len())
-        .filter(|&i| {
-            let t = &tokens[i];
-            depth[i] == 0
-                && t.kind == "word"
-                && STATEMENTS.contains(&t.text.as_str())
-                && (t.text == "import" || tokens.get(i + 1).is_some_and(|n| n.is(":")))
-                && !(i > 0 && tokens[i - 1].is("."))
-        })
-        .collect();
+    let starts = statement_starts(&tokens, &depth);
     let mut raw: BTreeMap<String, Raw> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
     for (n, &start) in starts.iter().enumerate() {
@@ -387,12 +842,8 @@ pub(crate) fn base(head: &[Token]) -> (&'static str, String) {
     for (i, t) in head.iter().enumerate() {
         if t.is("table") && head.get(i + 1).is_some_and(|n| n.is("(")) {
             if let Some(path) = head.get(i + 2).filter(|p| p.kind == "string") {
-                let path = path.text.trim();
-                if !path.is_empty() {
-                    return (
-                        "table",
-                        path.rsplit(':').next().unwrap_or(path).trim().to_string(),
-                    );
+                if let Some(table) = strip_table_prefix(&path.text) {
+                    return ("table", table);
                 }
             }
         }
@@ -452,16 +903,7 @@ fn read_source(
         return;
     }
     let name = tokens[0].text.clone();
-    let depth = depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
-    let brace = (0..tokens.len()).find(|&i| depth[i] == 0 && tokens[i].is("{"));
-    let head: Vec<Token> = tokens[2..brace.unwrap_or(tokens.len())]
-        .iter()
-        .filter(|t| {
-            !(t.kind == "word" && ["extend", "include", "refine"].contains(&t.text.as_str()))
-                && !t.is("+")
-        })
-        .cloned()
-        .collect();
+    let (head, brace) = source_head_and_brace(tokens);
     let mut entry = Raw {
         sql: sql_text(&head),
         ..Raw::default()
@@ -508,6 +950,15 @@ pub(crate) fn starts_line(tokens: &[Token], i: usize) -> bool {
 }
 
 pub(crate) fn split(keyword: &str, body: &[Token]) -> Vec<(Option<String>, Vec<Token>)> {
+    split_with_boundary(keyword, body, false)
+}
+
+pub(crate) fn split_with_boundary(
+    keyword: &str,
+    body: &[Token],
+    require_boundary: bool,
+) -> Vec<(Option<String>, Vec<Token>)> {
+    let check_boundary = require_boundary && !keyword.starts_with("join_");
     let depth = depths(body).unwrap_or_else(|| vec![0; body.len()]);
     let mut marks: Vec<usize> = (0..body.len())
         .filter(|&i| {
@@ -515,6 +966,7 @@ pub(crate) fn split(keyword: &str, body: &[Token]) -> Vec<(Option<String>, Vec<T
                 && body[i].kind == "word"
                 && body.get(i + 1).is_some_and(|n| n.is("is"))
                 && !(i > 0 && body[i - 1].is("."))
+                && (!check_boundary || i == 0 || body[i - 1].is(",") || starts_line(body, i))
         })
         .collect();
     if marks.is_empty() && keyword.starts_with("join_") {
@@ -724,20 +1176,9 @@ fn record_texts(
 }
 
 fn read_block(entry: &mut Raw, block: &[Token], source: &str) {
-    let inner: &[Token] = if block.last().is_some_and(|t| t.is("}")) {
-        &block[1..block.len() - 1]
-    } else {
-        &block[1.min(block.len())..]
-    };
+    let inner = block_inner(block);
     let depth = depths(inner).unwrap_or_else(|| vec![0; inner.len()]);
-    let starts: Vec<usize> = (0..inner.len())
-        .filter(|&i| {
-            depth[i] == 0
-                && inner[i].kind == "word"
-                && BLOCK_KEYWORDS.contains(&inner[i].text.as_str())
-                && inner.get(i + 1).is_some_and(|n| n.is(":"))
-        })
-        .collect();
+    let starts = block_starts(inner, &depth);
     let reshapes = starts
         .iter()
         .any(|&i| ["rename", "accept", "except"].contains(&inner[i].text.as_str()));

@@ -19,6 +19,7 @@ pub mod answer;
 pub mod asset_index;
 pub mod bi_workbook;
 pub mod fsutil;
+pub mod json;
 pub mod notebook_text;
 
 pub use asset_index::{

@@ -717,9 +717,10 @@ fn repeatable(arg: &Expr, registry: &UdfRegistry) -> bool {
 
 /// Call `f` on `expr` and every expression inside it, subqueries excluded.
 fn walk_shared(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
-    // `walk_expr_mut` is the complete expression walk; a copy keeps `expr` untouched.
-    let mut copy = expr.clone();
-    walk_expr_mut(&mut copy, false, &mut |e| f(e));
+    let _ = crate::expr_walk::walk_expr_cf(expr, false, &mut |e| {
+        f(e);
+        std::ops::ControlFlow::<()>::Continue(())
+    });
 }
 
 #[cfg(test)]

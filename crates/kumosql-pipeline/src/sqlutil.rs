@@ -9,43 +9,23 @@ use std::sync::OnceLock;
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql_compact};
 use regex::Regex;
-use sha2::{Digest, Sha256};
 
 /// The first 16 hex characters of the SHA-256 of `text`: a short stable digest.
 pub fn digest16(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))[..16].to_string()
+    kumosql_core::sha256_prefix(text.as_bytes(), 16)
 }
 
 /// A digest of `text` with `len` hex characters (at most 64).
 pub fn digest(text: &str, len: usize) -> String {
-    let full = hex::encode(Sha256::digest(text.as_bytes()));
-    full[..len.min(full.len())].to_string()
+    kumosql_core::sha256_prefix(text.as_bytes(), len)
 }
 
 /// Date parts that GoogleSQL spells as bare words inside function calls.
-pub const DATE_PARTS: [&str; 21] = [
-    "MICROSECOND",
-    "MILLISECOND",
-    "NANOSECOND",
-    "SECOND",
-    "MINUTE",
-    "HOUR",
-    "DAY",
-    "DAYOFWEEK",
-    "DAYOFYEAR",
-    "WEEK",
-    "ISOWEEK",
-    "MONTH",
-    "QUARTER",
-    "YEAR",
-    "ISOYEAR",
-    "DATE",
-    "TIME",
-    "DATETIME",
-    "DECADE",
-    "CENTURY",
-    "MILLENNIUM",
-];
+pub use kumosql_sql::catalog::DATE_PARTS;
+
+fn is_date_part_name(name: &str) -> bool {
+    kumosql_sql::catalog::is_date_part(name)
+}
 
 /// The argument position of the date part of a function, when it has one.
 pub fn date_part_position(upper_name: &str) -> Option<usize> {
@@ -59,49 +39,14 @@ pub fn date_part_position(upper_name: &str) -> Option<usize> {
 /// Whether `e` is a date-part word (`MONTH`, `WEEK(MONDAY)`).
 pub fn is_date_part(e: &Expr) -> bool {
     match e {
-        Expr::Identifier(i) => DATE_PARTS.contains(&i.value.to_ascii_uppercase().as_str()),
+        Expr::Identifier(i) => is_date_part_name(&i.value),
         Expr::Function(f) => matches!(f.upper_name().as_str(), "WEEK" | "ISOWEEK"),
         _ => false,
     }
 }
 
 /// Aggregates (BigQuery's built-in aggregate functions).
-pub const AGGREGATES: &[&str] = &[
-    "ANY_VALUE",
-    "APPROX_COUNT_DISTINCT",
-    "APPROX_QUANTILES",
-    "APPROX_TOP_COUNT",
-    "APPROX_TOP_SUM",
-    "ARRAY_AGG",
-    "ARRAY_CONCAT_AGG",
-    "AVG",
-    "BIT_AND",
-    "BIT_OR",
-    "BIT_XOR",
-    "CORR",
-    "COUNT",
-    "COUNTIF",
-    "COVAR_POP",
-    "COVAR_SAMP",
-    "GROUPING",
-    "HLL_COUNT.INIT",
-    "HLL_COUNT.MERGE",
-    "HLL_COUNT.MERGE_PARTIAL",
-    "LOGICAL_AND",
-    "LOGICAL_OR",
-    "MAX",
-    "MAX_BY",
-    "MIN",
-    "MIN_BY",
-    "STDDEV",
-    "STDDEV_POP",
-    "STDDEV_SAMP",
-    "STRING_AGG",
-    "SUM",
-    "VARIANCE",
-    "VAR_POP",
-    "VAR_SAMP",
-];
+pub use kumosql_sql::catalog::BIGQUERY_AGGREGATES as AGGREGATES;
 
 /// The function name without a `SAFE.` prefix, upper case.
 pub fn base_function_name(f: &Function) -> String {
@@ -114,7 +59,7 @@ pub fn base_function_name(f: &Function) -> String {
 
 /// Whether a call is an aggregate (and not a window call).
 pub fn is_aggregate_call(f: &Function) -> bool {
-    f.over.is_none() && AGGREGATES.contains(&base_function_name(f).as_str())
+    f.over.is_none() && kumosql_sql::catalog::is_aggregate_name(&f.upper_name())
 }
 
 /// Whether a call is a window call (`... OVER (...)`).
@@ -152,125 +97,7 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
 /// Mutable direct sub-expressions of an expression (subquery bodies excluded), in the same
 /// order as [`children`].
 pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
-    let mut out: Vec<&mut Expr> = Vec::new();
-    match e {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Parameter(_)
-        | Expr::Default
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_) => {}
-        Expr::Literal(Literal::Interval(i)) => out.push(&mut i.value),
-        Expr::Literal(_) => {}
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => out.push(expr),
-        Expr::NamedArg { value, .. } => out.push(value),
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            out.push(left);
-            out.push(right);
-        }
-        Expr::InList { expr, list, .. } => {
-            out.push(expr);
-            out.extend(list.iter_mut());
-        }
-        Expr::InSubquery { expr, .. } => out.push(expr),
-        Expr::InUnnest { expr, array, .. } => {
-            out.push(expr);
-            out.push(array);
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            out.push(expr);
-            out.push(low);
-            out.push(high);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            out.push(expr);
-            out.push(pattern);
-        }
-        Expr::LikeQuantified { expr, patterns, .. } => {
-            out.push(expr);
-            match patterns {
-                LikePatterns::List(list) => out.extend(list.iter_mut()),
-                LikePatterns::Unnest(x) => out.push(x),
-                LikePatterns::Subquery(_) => {}
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(o) = operand {
-                out.push(o);
-            }
-            for b in branches {
-                out.push(&mut b.condition);
-                out.push(&mut b.result);
-            }
-            if let Some(x) = else_result {
-                out.push(x);
-            }
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            out.push(expr);
-            out.extend(format.iter_mut().map(|b| b.as_mut()));
-            out.extend(time_zone.iter_mut().map(|b| b.as_mut()));
-        }
-        Expr::Extract {
-            part,
-            expr,
-            time_zone,
-        } => {
-            out.push(part);
-            out.push(expr);
-            out.extend(time_zone.iter_mut().map(|b| b.as_mut()));
-        }
-        Expr::Struct { fields, .. } => out.extend(fields.iter_mut().map(|f| &mut f.expr)),
-        Expr::Tuple(items)
-        | Expr::Array {
-            elements: items, ..
-        } => out.extend(items.iter_mut()),
-        Expr::Subscript { expr, index, .. } => {
-            out.push(expr);
-            out.push(index);
-        }
-        Expr::Function(func) => {
-            let func = func.as_mut();
-            for a in &mut func.args {
-                if let FunctionArg::Expr(x) = a {
-                    out.push(x);
-                }
-            }
-            if let Some(h) = &mut func.having {
-                out.push(&mut h.expr);
-            }
-            out.extend(func.order_by.iter_mut().map(|o| &mut o.expr));
-            if let Some(l) = &mut func.limit {
-                out.push(l);
-            }
-            if let Some(WindowType::Spec(spec)) = &mut func.over {
-                out.extend(spec.partition_by.iter_mut());
-                out.extend(spec.order_by.iter_mut().map(|o| &mut o.expr));
-            }
-        }
-        Expr::ScalarWith { bindings, body } => {
-            out.extend(bindings.iter_mut().map(|(_, x)| x));
-            out.push(body);
-        }
-        Expr::Lambda { body, .. } => out.push(body),
-    }
-    out
+    e.children_mut()
 }
 
 /// Every node of an expression, pre-order, not entering subqueries.
@@ -502,7 +329,7 @@ pub fn upper_functions(e: &mut Expr) {
             // A date part is a keyword, not a column: `DATE_TRUNC(d, month)` reads `MONTH`.
             if let Some(position) = date_part_position(&f.upper_name()) {
                 if let Some(FunctionArg::Expr(Expr::Identifier(i))) = f.args.get_mut(position) {
-                    if DATE_PARTS.contains(&i.value.to_ascii_uppercase().as_str()) && !i.quoted {
+                    if is_date_part_name(&i.value) && !i.quoted {
                         i.value = i.value.to_ascii_uppercase();
                     }
                 }
