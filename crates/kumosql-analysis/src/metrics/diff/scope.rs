@@ -142,6 +142,7 @@ fn clause_name(origin: PredicateOrigin) -> &'static str {
         PredicateOrigin::Qualify => "QUALIFY",
         PredicateOrigin::Having => "HAVING",
         PredicateOrigin::Aggregate => "the aggregate",
+        PredicateOrigin::DataSourceFilter => "a data source filter",
     }
 }
 

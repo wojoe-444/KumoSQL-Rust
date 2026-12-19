@@ -67,6 +67,9 @@ pub enum PredicateOrigin {
     Having,
     /// The predicate inside an aggregate (`COUNTIF(p)`, `SUM(IF(p, x, 0))`).
     Aggregate,
+    /// A filter of a BI data source (a Tableau data-source filter): it limits the rows every
+    /// field of the data source reads, like a `WHERE` the warehouse model does not have.
+    DataSourceFilter,
 }
 
 /// A condition over source columns, with where it was written.

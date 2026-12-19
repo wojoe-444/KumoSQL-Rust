@@ -1,0 +1,8 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  SAFE_DIVIDE(SUM(refund_amount), SUM(net_amount)) AS refund_rate
+FROM ${ref("orders")}

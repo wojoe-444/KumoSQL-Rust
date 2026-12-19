@@ -1,4 +1,5 @@
 mod asset_index;
+mod bi_metrics;
 mod bi_workbook;
 mod flexible_inputs;
 mod memory_documents;

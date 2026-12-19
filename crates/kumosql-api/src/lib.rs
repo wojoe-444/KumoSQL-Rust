@@ -1754,6 +1754,9 @@ pub enum Request {
         abbreviations: Vec<String>,
         compare_within_model: bool,
         assume_grain: Vec<String>,
+        /// Workbook files or folders of workbooks (`.twb`, `.twbx`) whose calculated fields are
+        /// compared with the warehouse columns; read from files only.
+        assets: Vec<PathBuf>,
         /// The loaded config file, for its `metrics` section.
         config: Option<LoadedConfig>,
         schema: Option<PathBuf>,
@@ -2703,6 +2706,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             abbreviations,
             compare_within_model,
             assume_grain,
+            assets,
             config,
             ..
         } => Output::document(
@@ -2717,6 +2721,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     abbreviations: abbreviations.clone(),
                     compare_within_model: *compare_within_model,
                     assume_grain: assume_grain.clone(),
+                    assets: assets.clone(),
                     config: config.as_ref().map(|c| c.settings.metrics.clone()),
                 },
                 schema,

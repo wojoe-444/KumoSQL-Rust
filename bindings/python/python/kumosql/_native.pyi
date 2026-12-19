@@ -500,6 +500,7 @@ def metric_candidates(
     abbreviations: list[str] = ...,
     compare_within_model: bool = False,
     assume_grain: list[str] = ...,
+    assets: list[_Path] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
