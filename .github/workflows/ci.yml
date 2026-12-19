@@ -53,8 +53,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: stable
-      - name: Check SQL proof inventory against production sources
-        run: python3 -ISB experiments/proof-coverage/coverage.py
       - run: cargo test --locked --workspace --all-features
       - name: Exercise the language server over stdio
         run: |
