@@ -75,6 +75,7 @@ pub mod shared_logic;
 pub mod source_grain;
 pub mod table_roles;
 pub mod untangle;
+pub mod untangle_drift;
 pub mod untangle_groups;
 pub mod untangle_noise;
 pub mod value_containment;
