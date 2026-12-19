@@ -496,6 +496,15 @@ pub enum ParityAnalysis {
         /// does not depend on the machine: equal inputs and an equal budget give equal output.
         #[arg(long, value_name = "UNITS")]
         work_budget: Option<u64>,
+        /// Limit the rewrite search to this many prover checks (candidate moves checked), counted
+        /// over the whole search including a run it resumes. Whole checks make resuming exact: a
+        /// run stopped at n checks and resumed with --max-attempts m equals one run with m.
+        #[arg(long, value_name = "CHECKS")]
+        max_attempts: Option<u64>,
+        /// Continue the search from this state file when it exists, and write the state it ends
+        /// in to it (a local file with the SQL the search reached; written only with this flag).
+        #[arg(long, value_name = "STATE_FILE")]
+        resume: Option<PathBuf>,
         /// Remember proofs in this folder across runs (created if missing; the only file
         /// operation of this command). Without it nothing is cached.
         #[arg(long, value_name = "DIR")]
@@ -1133,6 +1142,8 @@ impl ParityAnalysis {
                 max_seconds,
                 timeout_seconds,
                 work_budget,
+                max_attempts,
+                resume,
                 proof_cache,
                 include_generated,
                 keep_file,
@@ -1155,6 +1166,8 @@ impl ParityAnalysis {
                     max_seconds: parse_float(max_seconds)?,
                     timeout_seconds: parse_float(timeout_seconds)?,
                     work_budget,
+                    max_attempts,
+                    resume,
                     proof_cache,
                     include_generated,
                     keep_args: kumosql_api::ReduceKeepArgs {

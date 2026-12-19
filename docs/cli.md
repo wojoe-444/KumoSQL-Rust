@@ -146,7 +146,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md) and `reduce --proof-cache DIR` keeps a cache folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` keeps a cache folder and `reduce --resume FILE` writes a search state file. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -366,6 +366,14 @@ The output lists what happened to each assertion, additively in `kumosql/reduce/
 - `dropped_assertions`: `model`, `path`, `why`, a `code` (`checks_nothing`, `checks_unneeded_tables`, `table_removed`) and the tables it `checks`.
 - `assertion_mode`: `guarding` or `strict`.
 - `fact_dependencies` (when a source declares a key or NOT NULL column): each fact, who supplies it (`supplied_by`: assertions whose mined fact states it, or the declaration alone), the kept outputs whose proofs may rest on it (`used_by_proofs`) and `stripped`. A fact stated by an assertion that is dropped or disabled is removed before the search, so no move rests on it.
+
+### Reduce: composed proofs and resuming
+
+`reduce` proves a move one model at a time. A model that an edit changed (or the reader after a fold) is proved equal to its previous version with every model it reads left as an opaque table that both sides read by name, and a model whose SQL is as given over equal inputs is equal by congruence. A kept output at the end of a long chain is then proved without expanding the chain into it, so a move deep in a chain is no longer refused with "the SQL grew too large". Composition never applies to a model whose output columns (names or order) changed, to a model with nondeterministic SQL, to a reader that was edited without its own local proof (a fold changes what the reader reads, so the reader is proved against itself with the folded body inlined), or to a proof that is not admitted; those are proved by inlining as before, or rejected. Local proofs use the same declared facts and admission policy as any other proof, and their assumptions appear in the output.
+
+Each entry of `checks` (additively in `kumosql/reduce/v1`) of a proved output has `proof`: `direct` (one proof against the original) or `composed`, and for `composed` a `chain` of the local proofs it rests on, upstream first: `{model, link: "local_proof" | "unchanged_query_over_equal_inputs", reason}`. An unchanged output has no `proof`.
+
+`--max-attempts CHECKS` limits the search by the number of prover checks (candidate moves checked), over the whole search including a resumed run, and stops with `stopped: "attempt limit"`; the report has `attempt_budget`. `--resume STATE_FILE` continues the search from `STATE_FILE` when it exists and writes the state the search ends in to it. A run stopped after `n` checks and resumed with `--max-attempts m` gives the same patch and report as one run with `--max-attempts m`; the report adds `resume: {resumed, complete}`. The state file is a local side effect, written only with `--resume`: it holds the SQL the search reached (keep it out of version control), is deterministic (sorted keys, no timestamps or absolute paths) and is refused if it belongs to other tables or options. Whatever it holds, the patch is proved against the project on disk. `--work-budget` and `--max-seconds` apply to each run separately: they do not make a resume exact, `--max-attempts` does. Running independent subgraphs in parallel is not done.
 
 ### Malloy from text or stdin
 

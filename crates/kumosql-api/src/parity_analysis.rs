@@ -2227,6 +2227,12 @@ pub struct ReduceOutput {
     /// Units of prover work the search used, when a budget was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_units: Option<u64>,
+    /// The limit on prover checks the search ran under, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_budget: Option<u64>,
+    /// With a state file: `{resumed, complete}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Value>,
     /// What the proof cache did, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof_cache: Option<Value>,
@@ -2239,8 +2245,16 @@ pub struct ReduceLimits {
     /// [`kumosql_refactor::table_minimizer::MinimizeOptions::work_budget`]). Equal inputs and an
     /// equal budget give equal output.
     pub work_budget: Option<u64>,
-    /// A folder to remember proofs in across runs. It is created if missing and is the only place
-    /// a reduction writes; no folder is used unless this is given.
+    /// A limit on the rewrite search in prover checks over the whole search, a resumed run
+    /// included (see [`kumosql_refactor::project_reduction::ReduceOptions::max_attempts`]).
+    pub max_attempts: Option<u64>,
+    /// A state file: the search continues from it when it exists and writes its final state to
+    /// it (see [`kumosql_refactor::project_reduction::resume`]). It holds the SQL the search
+    /// reached. No file is read or written unless this is given.
+    pub resume: Option<std::path::PathBuf>,
+    /// A folder to remember proofs in across runs. It is created if missing and is, with the
+    /// state file above, the only place a reduction writes; no folder is used unless this is
+    /// given.
     pub proof_cache: Option<std::path::PathBuf>,
     /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). Without it a
     /// file whose header marks it as generated is left as written.
@@ -2362,6 +2376,8 @@ pub(crate) fn reduce_with_schema(
         source_columns: schema_to_sources_map(schema),
         max_seconds: max_secs,
         work_budget: limits.work_budget,
+        max_attempts: limits.max_attempts,
+        resume: limits.resume.clone(),
         proof_cache: limits
             .proof_cache
             .as_deref()
@@ -2438,6 +2454,8 @@ pub(crate) fn reduce_with_schema(
             timed_out,
             work_budget: json["work_budget"].as_u64(),
             work_units: json["work_units"].as_u64(),
+            attempt_budget: json["attempt_budget"].as_u64(),
+            resume: json.get_mut("resume").map(Value::take),
             proof_cache: json.get_mut("proof_cache").map(Value::take),
             resolution: reduction.resolution,
             generated: reduction.generated,

@@ -30,6 +30,12 @@ use crate::pipeline_equivalence::{
 };
 use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, ReplaceError};
 
+mod compose;
+mod search_state;
+
+pub use compose::Provenance;
+pub use search_state::{Branch, SearchState};
+
 pub const MAX_SQL_CHARS: usize = 200_000;
 
 /// The input cannot be minimized as given.
@@ -102,6 +108,9 @@ pub struct ProtectedProof {
     /// Whether the table's new SQL may replace the old automatically: `unchanged` is admitted
     /// without a proof, `proved` only with an admitted proof ([`MinimizeOptions::admission`]).
     pub admission: Admission,
+    /// How a `proved` table was proved: directly, or by composing local proofs of the models
+    /// upstream of it (see [`Provenance`]). Empty for the other statuses.
+    pub provenance: Provenance,
 }
 
 impl ProtectedProof {
@@ -120,7 +129,13 @@ impl ProtectedProof {
             },
             reason,
             assumptions,
+            provenance: Provenance::default(),
         }
+    }
+
+    fn with_provenance(mut self, provenance: Provenance) -> Self {
+        self.provenance = provenance;
+        self
     }
 
     fn with_admission(mut self, admission: Admission) -> Self {
@@ -134,8 +149,13 @@ impl ProtectedProof {
     }
 
     pub fn to_json(&self) -> Value {
-        json!({"table": self.table, "status": self.status, "reason": self.reason,
-               "assumptions": self.assumptions, "admission": self.admission})
+        let mut out = json!({"table": self.table, "status": self.status, "reason": self.reason,
+               "assumptions": self.assumptions, "admission": self.admission});
+        if !self.provenance.method.is_empty() {
+            out["proof"] = json!(self.provenance.method);
+            out["chain"] = json!(self.provenance.chain);
+        }
+        out
     }
 }
 
@@ -167,6 +187,8 @@ pub struct TableMinimization {
     /// Units of prover work the search used (see [`MinimizeOptions::work_budget`]). Counts what a
     /// proof taken from [`MinimizeOptions::proof_cache`] would have used.
     pub work_units: u64,
+    /// Where the search stopped: enough to continue it (see [`MinimizeOptions::resume`]).
+    pub search: SearchState,
 }
 
 impl TableMinimization {
@@ -205,6 +227,16 @@ pub struct MinimizeOptions {
     /// what it had proved; a proof the budget cut short is not a proof. The final check of the
     /// answer is not budgeted. `None` (the default) is no limit.
     pub work_budget: Option<u64>,
+    /// A deterministic limit on the search counted in prover checks (candidate moves checked,
+    /// plus the one check of the all-folded alternative), over the whole search including any
+    /// run it resumes. The search stops with `stopped: "attempt limit"` and keeps what it had
+    /// proved. Unlike `work_budget` it counts whole checks, so a search interrupted at `n` checks
+    /// and resumed (see `resume`) with a limit of `m` gives the result of one run with a limit of
+    /// `m`. `None` (the default) is no limit.
+    pub max_attempts: Option<u64>,
+    /// Continue a search from the [`SearchState`] of an earlier result (`TableMinimization::search`).
+    /// It must belong to the same tables, protected set and options, or the search is refused.
+    pub resume: Option<SearchState>,
     /// Remember proofs across runs in this cache. A hit counts the work its proof took against
     /// `work_budget`.
     pub proof_cache: Option<std::sync::Arc<ProofCache>>,
@@ -309,6 +341,8 @@ struct Setup {
     forms: RefCell<BTreeMap<String, Vec<String>>>,
     reads_cache: RefCell<BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
     new_tables: RefCell<BTreeMap<String, String>>,
+    /// How the last successful check proved each table it proved (see [`Provenance`]).
+    provenance: RefCell<BTreeMap<String, Provenance>>,
 }
 
 impl Setup {
@@ -637,6 +671,7 @@ fn prepare(
         forms: RefCell::default(),
         reads_cache: RefCell::default(),
         new_tables: RefCell::default(),
+        provenance: RefCell::default(),
     };
     // cycles
     let keys: Vec<String> = setup.original.keys().cloned().collect();
@@ -1272,13 +1307,41 @@ fn check_proved(
         }
     }
     let mut assumptions = Vec::new();
+    let composition = compose::compose(setup, state, &before, &after, &keys);
     for key in &keys {
         if setup.unchanged(state, key) {
             continue;
         }
         let narrowed: Option<Vec<String>> =
             (after.get(key) != before.get(key)).then(|| after[key].clone());
+        if narrowed.is_none() && composition.composes(key) {
+            // equal by composition: every model on the way is proved locally or unchanged
+            let mut entries = Vec::new();
+            for (model, link) in composition.chain(setup, state, key) {
+                if let compose::Link::Local {
+                    assumptions: local,
+                    admission,
+                    ..
+                } = link
+                {
+                    for a in local {
+                        crate::util::push_unique(&mut assumptions, a.clone());
+                    }
+                    admissions.push(admission.clone());
+                }
+                entries.push(compose::chain_entry(setup, &model, link));
+            }
+            setup.provenance.borrow_mut().insert(
+                key.clone(),
+                Provenance {
+                    method: "composed".into(),
+                    chain: entries,
+                },
+            );
+            continue;
+        }
         let common = shared(setup, state);
+        let composed_stop = composition.stop();
         let mut outcome: Checked = (
             false,
             Vec::new(),
@@ -1288,14 +1351,17 @@ fn check_proved(
         // a proof that was found but not admitted is the reason reported, unless another route
         // is admitted
         let mut refused: Option<Checked> = None;
-        let stops: Vec<BTreeSet<String>> = if common.is_empty() {
-            vec![BTreeSet::new()]
-        } else {
-            vec![common, BTreeSet::new()]
-        };
+        let mut stops: Vec<BTreeSet<String>> = vec![composed_stop];
+        for stop in [common, BTreeSet::new()] {
+            if !stops.contains(&stop) {
+                stops.push(stop);
+            }
+        }
+        let mut proved_with: Option<BTreeSet<String>> = None;
         for stop in stops {
             outcome = prove_expanded(setup, state, key, &before, &stop, narrowed.as_deref());
             if outcome.0 {
+                proved_with = Some(stop);
                 break;
             }
             if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
@@ -1307,6 +1373,45 @@ fn check_proved(
             admissions.push(outcome.3);
             return (false, Vec::new(), outcome.2);
         }
+        // the models this proof read by name: when some were proved locally, so is it composed
+        let used: Vec<(String, &compose::Link)> = composition
+            .chain(setup, state, key)
+            .into_iter()
+            .filter(|(model, _)| {
+                model != key && proved_with.as_ref().is_some_and(|s| s.contains(model))
+            })
+            .collect();
+        let mut entries = Vec::new();
+        for (model, link) in &used {
+            if let compose::Link::Local {
+                assumptions: local,
+                admission,
+                ..
+            } = link
+            {
+                for a in local {
+                    crate::util::push_unique(&mut assumptions, a.clone());
+                }
+                admissions.push(admission.clone());
+            }
+            entries.push(compose::chain_entry(setup, model, link));
+        }
+        let method = if used.is_empty() {
+            "direct"
+        } else {
+            entries.push(json!({
+                "model": setup.user_name(key), "link": "local_proof",
+                "reason": setup.label(&outcome.2),
+            }));
+            "composed"
+        };
+        setup.provenance.borrow_mut().insert(
+            key.clone(),
+            Provenance {
+                method: method.into(),
+                chain: entries,
+            },
+        );
         for a in outcome.1 {
             crate::util::push_unique(&mut assumptions, a);
         }
@@ -2187,6 +2292,14 @@ fn answer_proofs(
                 "proved equal to the original by the prover",
                 assumptions,
             )
+            .with_provenance(
+                setup
+                    .provenance
+                    .borrow()
+                    .get(key)
+                    .cloned()
+                    .unwrap_or_default(),
+            )
             .with_admission(admission),
         );
     }
@@ -2209,17 +2322,46 @@ pub fn minimize_tables(
     let max_seconds = options.max_seconds.unwrap_or(120.0);
     let max_steps = options.max_steps.unwrap_or(200);
     let start = setup.original.clone();
+    let problem = search_state::problem_digest(&setup, options);
     let mut tried = 0usize;
     let mut rejected = 0usize;
     let mut rejected_moves: Vec<Value> = Vec::new();
     let mut steps = 0usize;
     let mut stop = String::new();
+    let mut phase = "main".to_string();
+    let mut main_branch = Branch {
+        tables: start.clone(),
+        moves: Vec::new(),
+    };
+    let mut folded_branch: Option<Branch> = None;
+    let mut skip = 0usize;
+    if let Some(saved) = &options.resume {
+        if saved.problem != problem {
+            return Err(err(
+                "the saved search state belongs to other tables or options",
+            ));
+        }
+        search_state::restore_names(&setup, &saved.added_tables);
+        phase = saved.phase.clone();
+        main_branch = saved.main.clone();
+        folded_branch = saved.folded.clone();
+        skip = saved.skip;
+        steps = saved.steps;
+        tried = saved.tried;
+        rejected = saved.rejected;
+        rejected_moves = saved.rejected_moves.clone();
+    }
     let better = |a: (f64, usize), b: (f64, usize)| {
         if options.lower_score_only {
             a.0 < b.0
         } else {
             a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
         }
+    };
+    let attempts_used = |tried: usize| {
+        options
+            .max_attempts
+            .is_some_and(|limit| tried as u64 >= limit)
     };
     let mut attempt = |label: &str,
                        candidate: &BTreeMap<String, String>,
@@ -2237,20 +2379,28 @@ pub fn minimize_tables(
         }
         ok
     };
+    // Descend from `state` while a step lowers the cost. `skip` candidates of the first round
+    // were rejected before an earlier stop; `position` is where a stop left the current round.
     let mut descend = |state: BTreeMap<String, String>,
                        path: Vec<String>,
+                       skip: usize,
+                       position: &mut usize,
                        stop: &mut String,
                        steps: &mut usize,
                        tried: &mut usize,
                        rejected: &mut usize| {
         let mut state = state;
         let mut path = path;
+        let mut skip = skip;
         loop {
+            *position = 0;
             if stop.is_empty() {
                 if work::remaining() == Some(0) {
                     *stop = "work limit".into();
                 } else if started.elapsed().as_secs_f64() > max_seconds {
                     *stop = "time limit".into();
+                } else if attempts_used(*tried) {
+                    *stop = "attempt limit".into();
                 } else if *steps >= max_steps {
                     *stop = "step limit".into();
                 }
@@ -2282,13 +2432,23 @@ pub fn minimize_tables(
                     .then(a.1.cmp(&b.1))
             });
             let mut moved = false;
-            for (cost, label, candidate) in candidates {
+            for (index, (cost, label, candidate)) in candidates.into_iter().enumerate() {
+                if index < skip {
+                    continue;
+                }
                 if work::remaining() == Some(0) {
                     *stop = "work limit".into();
+                    *position = index;
                     return (state, path);
                 }
                 if started.elapsed().as_secs_f64() > max_seconds {
                     *stop = "time limit".into();
+                    *position = index;
+                    return (state, path);
+                }
+                if attempts_used(*tried) {
+                    *stop = "attempt limit".into();
+                    *position = index;
                     return (state, path);
                 }
                 if attempt(&label, &candidate, tried, rejected) {
@@ -2306,42 +2466,93 @@ pub fn minimize_tables(
                     break;
                 }
             }
+            skip = 0;
             if !moved {
                 return (state, path);
             }
         }
     };
-    let (mut best_state, mut best_path) = descend(
-        start.clone(),
-        Vec::new(),
-        &mut stop,
-        &mut steps,
-        &mut tried,
-        &mut rejected,
-    );
-    if stop.is_empty() {
-        if let Some((label, folded)) = fold_all(&setup, &start) {
-            tried += 1;
-            let (ok, _, why, _) = check(&setup, &folded, None);
-            if ok {
-                let (other_state, other_path) = descend(
-                    folded,
-                    vec![label],
-                    &mut stop,
-                    &mut steps,
-                    &mut tried,
-                    &mut rejected,
-                );
-                if better(setup.cost(&other_state), setup.cost(&best_state)) {
-                    best_state = other_state;
-                    best_path = other_path;
-                }
-            } else {
-                rejected += 1;
-                let _ = why;
-            }
+    let mut position = 0usize;
+    if phase == "main" {
+        let (tables, moves) = descend(
+            main_branch.tables.clone(),
+            main_branch.moves.clone(),
+            skip,
+            &mut position,
+            &mut stop,
+            &mut steps,
+            &mut tried,
+            &mut rejected,
+        );
+        main_branch = Branch { tables, moves };
+        if stop.is_empty() {
+            phase = "fold".into();
+            skip = 0;
+        } else {
+            skip = position;
         }
     }
+    if phase == "fold" && stop.is_empty() {
+        if attempts_used(tried) {
+            stop = "attempt limit".into();
+        } else if let Some((label, folded)) = fold_all(&setup, &start) {
+            tried += 1;
+            let (ok, _, _, _) = check(&setup, &folded, None);
+            if ok {
+                folded_branch = Some(Branch {
+                    tables: folded,
+                    moves: vec![label],
+                });
+                phase = "folded".into();
+                skip = 0;
+            } else {
+                rejected += 1;
+                phase = "done".into();
+            }
+        } else {
+            phase = "done".into();
+        }
+    }
+    if phase == "folded" && stop.is_empty() {
+        let branch = folded_branch.take().expect("a folded branch to continue");
+        let (tables, moves) = descend(
+            branch.tables,
+            branch.moves,
+            skip,
+            &mut position,
+            &mut stop,
+            &mut steps,
+            &mut tried,
+            &mut rejected,
+        );
+        folded_branch = Some(Branch { tables, moves });
+        if stop.is_empty() {
+            phase = "done".into();
+            skip = 0;
+        } else {
+            skip = position;
+        }
+    }
+    let (mut best_state, mut best_path) = (main_branch.tables.clone(), main_branch.moves.clone());
+    if let Some(other) = &folded_branch {
+        if better(setup.cost(&other.tables), setup.cost(&best_state)) {
+            best_state = other.tables.clone();
+            best_path = other.moves.clone();
+        }
+    }
+    let search = SearchState {
+        version: search_state::SEARCH_STATE_VERSION,
+        problem,
+        phase,
+        main: main_branch,
+        folded: folded_branch,
+        skip,
+        steps,
+        tried,
+        rejected,
+        rejected_moves: rejected_moves.clone(),
+        added_tables: search_state::added_tables(&setup),
+    };
     let work_units = work::used().wrapping_sub(work_start);
     drop(work_scope);
     let mut result_state = best_state;
@@ -2414,6 +2625,7 @@ pub fn minimize_tables(
         unscored,
         timed_out_proofs: setup.timed_out.get(),
         work_units,
+        search,
     })
 }
 
@@ -2612,6 +2824,14 @@ pub fn verify_tables(
             check(&setup, &state, Some(std::slice::from_ref(&key)));
         let proof = if ok {
             ProtectedProof::new(&user, "proved", "proved equal to the original", assumptions)
+                .with_provenance(
+                    setup
+                        .provenance
+                        .borrow()
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default(),
+                )
                 .with_admission(admission)
         } else {
             ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())

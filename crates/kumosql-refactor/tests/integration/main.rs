@@ -1,4 +1,5 @@
 mod change_reports;
+mod composed_proofs;
 mod congruence;
 mod costs_and_advisor;
 mod crosswalk_equivalence;

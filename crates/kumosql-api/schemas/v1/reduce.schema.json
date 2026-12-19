@@ -115,6 +115,17 @@
     "preview": { "description": "True when the run only planned (--preview): nothing was proved and no patch is offered.", "type": "boolean" },
     "work_budget": { "type": "integer", "minimum": 0 },
     "work_units": { "type": "integer", "minimum": 0 },
+    "attempt_budget": { "description": "The limit on prover checks the rewrite search ran under (--max-attempts), counted over the whole search including a resumed run.", "type": "integer", "minimum": 0 },
+    "resume": {
+      "description": "With --resume STATE_FILE: whether an earlier state was continued, and whether the search ended on its own (complete) rather than at a limit.",
+      "type": "object",
+      "required": ["resumed", "complete"],
+      "additionalProperties": false,
+      "properties": {
+        "resumed": { "type": "boolean" },
+        "complete": { "type": "boolean" }
+      }
+    },
     "proof_cache": {
       "type": "object",
       "required": ["lookups", "hits", "misses", "stored", "hit_rate"],
@@ -259,7 +270,22 @@
         "role": { "type": "string" },
         "label": { "type": "string" },
         "reason": { "type": "string" },
-        "assumptions": { "$ref": "#/$defs/strings" }
+        "assumptions": { "$ref": "#/$defs/strings" },
+        "proof": { "description": "How a proved output was proved: direct (one proof of the output against its original, inlining what it reads) or composed (a proof of each edited model against its previous version over equal inputs, joined by congruence; see chain). Left out for an unchanged output.", "enum": ["direct", "composed"] },
+        "chain": {
+          "description": "With proof composed: the local proofs the proof rests on, upstream first. Empty for a direct proof.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["model", "link", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "model": { "type": "string" },
+              "link": { "description": "local_proof: an edited model proved equal to its previous version over equal inputs. unchanged_query_over_equal_inputs: a model whose SQL is as given and whose inputs are each equal.", "enum": ["local_proof", "unchanged_query_over_equal_inputs"] },
+              "reason": { "type": "string" }
+            }
+          }
+        }
       }
     },
     "before_after": {
