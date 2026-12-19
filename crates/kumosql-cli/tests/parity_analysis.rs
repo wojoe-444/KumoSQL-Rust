@@ -551,6 +551,47 @@ fn reduce_under_a_work_budget_is_reproducible_and_reuses_a_proof_cache() {
 }
 
 #[test]
+fn reduce_resumes_from_a_state_file_and_records_how_each_output_was_proved() {
+    let project = parity_fixtures().join("project");
+    let p = project.to_str().unwrap();
+    let schema = parity_fixtures().join("schema.json");
+    let s = schema.to_str().unwrap();
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_resume_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let state = dir.join("state.json");
+    let st = state.to_str().unwrap();
+    let before = snapshot_tree(&project);
+    let run = |extra: &[&str]| {
+        let mut args = vec!["reduce", p, "--keep", "sales_daily", "--schema", s];
+        args.extend_from_slice(extra);
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        let mut doc = assert_valid(Command::Reduce, &out);
+        let map = doc.as_object_mut().unwrap();
+        for key in ["seconds", "resume", "attempt_budget"] {
+            map.remove(key);
+        }
+        doc
+    };
+    let whole = run(&["--max-attempts", "1000"]);
+    assert!(!state.exists(), "no state file without --resume");
+    // stop after one check, then continue with the total of 1000
+    let cut = run(&["--max-attempts", "1", "--resume", st]);
+    assert!(state.exists());
+    let resumed = run(&["--max-attempts", "1000", "--resume", st]);
+    assert_eq!(resumed, whole);
+    assert!(cut["verified"].as_bool().unwrap(), "{cut}");
+    for check in whole["checks"].as_array().unwrap() {
+        if check["label"] != "unchanged" {
+            assert!(["direct", "composed"].contains(&check["proof"].as_str().unwrap()));
+        }
+    }
+    assert_eq!(before, snapshot_tree(&project));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn reduce_keeps_usage_export_tables_previews_and_reuses_the_keep_set() {
     let dir = std::env::temp_dir().join(format!("kumosql_cli_keep_set_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

@@ -99,6 +99,8 @@ The project functions `actions`, `transforms`, `untangle`, `change_report` and `
 | `metric_definition(project_dir, ...)` | `kumosql metric-definition` |
 | `metric_candidates(project_dir, ...)` | `kumosql metric-candidates` (no config file: pass thresholds and `abbreviations` directly) |
 | `metric_proof(project_dir, left=..., right=..., top=None, tolerance=None, snapshot=None)` | `kumosql metric-proof` |
+| `metric_consistency(project_dir, top=None, min_score=None, prove=False, max_age_days=None, as_of=None, baseline=None, fail_on=(), data_dir=None)` | `kumosql metrics consistency` (JSON only, no config file; a tripped gate is `document["gate"]["tripped"]`, where the command line exits with status 3) |
+| `metric_acknowledge(project_dir, left=..., right=..., explanation=..., evidence=None, renew=False, as_of=None, data_dir=None)` | `kumosql metrics acknowledge` (writes `crosswalk.json` in `data_dir`) |
 | `metric_diff(project_dir, left=..., right=...)` | `kumosql metric-diff` (JSON only) |
 | `duplicate_drift(project_dir, timeout_seconds=None)` | `kumosql duplicate-drift` |
 | `job_lineage_compare(project_dir, job_lineage, mapping=None, window_start=None, window_end=None, examples=None)` | `kumosql job-lineage-compare` |

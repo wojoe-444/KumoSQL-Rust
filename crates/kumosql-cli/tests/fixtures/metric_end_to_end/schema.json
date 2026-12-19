@@ -1,0 +1,13 @@
+{
+  "proj.raw.orders": {"fields": [
+    {"name": "order_id", "type": "INT64"},
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "region", "type": "STRING"},
+    {"name": "status", "type": "STRING"}
+  ]},
+  "proj.raw.customers": {"fields": [
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "is_test", "type": "BOOL"},
+    {"name": "signup_country", "type": "STRING"}
+  ]}
+}

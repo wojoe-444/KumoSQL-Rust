@@ -20,6 +20,7 @@ use kumosql_cli::{
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
+mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
 
@@ -33,8 +34,8 @@ Malloy serving, saved data profiles and assets.
 
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
-no files unless you ask: `prove --record FILE` writes a proof record and `reduce --proof-cache DIR` \
-keeps a cache folder.";
+no files unless you ask: `prove --record FILE` writes a proof record, `reduce --proof-cache DIR` \
+keeps a cache folder and `reduce --resume FILE` writes a search state file.";
 
 const AFTER_HELP: &str = "Each document starts with \"schema\": \"kumosql/<command>/v1\" and \
 \"kumosql_version\". `kumosql schema <command>` prints its JSON Schema.
@@ -349,6 +350,9 @@ enum Cmd {
     Local(local_args::Local),
     #[command(flatten)]
     ParityAnalysis(parity_analysis_args::ParityAnalysis),
+    /// Metric consistency: the ranked report of metric clusters and acknowledgements of intended
+    /// differences (`metrics consistency`, `metrics acknowledge`).
+    Metrics(metrics_args::MetricsArgs),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -916,6 +920,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
                 None => return Ok(None),
             }
         }
+        Cmd::Metrics(args) => {
+            let common = args.common_mut();
+            (&mut common.schema, common.pretty, false)
+        }
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format { .. }
@@ -1305,6 +1313,13 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             let (mut request, pretty) = cmd.request()?;
             if let Request::MetricCandidates { config: loaded, .. } = &mut request {
                 *loaded = config.cloned();
+            }
+            (request, pretty)
+        }
+        Cmd::Metrics(args) => {
+            let (mut request, pretty) = args.request()?;
+            if let Request::MetricConsistency { params, .. } = &mut request {
+                params.candidates.config = config.map(|c| c.settings.metrics.clone());
             }
             (request, pretty)
         }

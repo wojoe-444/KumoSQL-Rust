@@ -528,6 +528,8 @@ fn reduce(
             max_seconds,
             timeout_seconds,
             work_budget: None,
+            max_attempts: None,
+            resume: None,
             proof_cache: None,
             include_generated,
             keep_args: kumosql_api::ReduceKeepArgs {
@@ -715,6 +717,109 @@ fn metric_proof(
 }
 
 #[pyfunction]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), assets=Vec::new(), top=None, min_score=None, prove=false, max_age_days=None, as_of=None, baseline=None, fail_on=Vec::new(), data_dir=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_consistency(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    select: Vec<String>,
+    tags: Vec<String>,
+    folders: Vec<String>,
+    candidate_threshold: Option<f64>,
+    split_threshold: Option<f64>,
+    abbreviations: Vec<String>,
+    compare_within_model: bool,
+    assume_grain: Vec<String>,
+    assets: Vec<PathBuf>,
+    top: Option<usize>,
+    min_score: Option<f64>,
+    prove: bool,
+    max_age_days: Option<u32>,
+    as_of: Option<String>,
+    baseline: Option<PathBuf>,
+    fail_on: Vec<String>,
+    data_dir: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    for value in [candidate_threshold, split_threshold, min_score]
+        .into_iter()
+        .flatten()
+    {
+        if let Err(e) = float_arg(value) {
+            return e;
+        }
+    }
+    run(
+        py,
+        Request::MetricConsistency {
+            project_dir,
+            params: kumosql_api::MetricConsistencyParams {
+                candidates: kumosql_api::MetricCandidateParams {
+                    select,
+                    tags,
+                    folders,
+                    candidate_threshold,
+                    split_threshold,
+                    abbreviations,
+                    compare_within_model,
+                    assume_grain,
+                    config: None,
+                    assets,
+                },
+                top,
+                min_score,
+                prove,
+                max_age_days,
+                as_of,
+                baseline,
+                fail_on,
+                data_dir,
+            },
+            format: kumosql_api::ConsistencyFormat::Json,
+            json_link: None,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, left, right, explanation, evidence=None, renew=false, as_of=None, data_dir=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_acknowledge(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    left: String,
+    right: String,
+    explanation: String,
+    evidence: Option<String>,
+    renew: bool,
+    as_of: Option<String>,
+    data_dir: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricAcknowledge {
+            project_dir,
+            params: kumosql_api::MetricAcknowledgeParams {
+                left,
+                right,
+                explanation,
+                evidence,
+                renew,
+                as_of,
+                data_dir,
+            },
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None))]
 fn duplicate_drift(
     py: Python<'_>,
@@ -793,6 +898,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
     m.add_function(wrap_pyfunction!(metric_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(metric_proof, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_consistency, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_acknowledge, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
     m.add_function(wrap_pyfunction!(job_lineage_compare, m)?)?;
     Ok(())

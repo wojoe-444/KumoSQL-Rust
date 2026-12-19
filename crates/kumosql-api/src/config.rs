@@ -59,7 +59,7 @@ pub struct Protected {
     pub names: Vec<String>,
 }
 
-/// Settings of the metric commands (`metric-candidates`).
+/// Settings of the metric commands (`metric-candidates`, `metrics consistency`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MetricsConfig {
@@ -73,6 +73,11 @@ pub struct MetricsConfig {
     /// The score (0 to 1) below which a pair is a weak link when a group is split.
     #[serde(default)]
     pub split_threshold: Option<f64>,
+    /// An acknowledged metric difference (a crosswalk `differs` entry) verified more than this
+    /// many days ago is stale: reported, and no longer suppressing (`metrics consistency`,
+    /// `--max-age-days`).
+    #[serde(default)]
+    pub acknowledgement_max_age_days: Option<u32>,
 }
 
 impl MetricsConfig {
@@ -453,7 +458,7 @@ pub(crate) fn splice_member(
     value: &impl Serialize,
     pretty: bool,
 ) -> Output {
-    if output.exit_code != crate::EXIT_OK {
+    if output.exit_code != crate::EXIT_OK && output.exit_code != crate::EXIT_GATE {
         return output;
     }
     let text = &output.stdout;

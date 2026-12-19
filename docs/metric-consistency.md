@@ -1,8 +1,189 @@
 # Metric consistency
 
-Two output columns can carry the same name and different meanings: one counts refunds that were not fraud, the other counts all of them; one is computed over only the last 90 days; one joins a table that can repeat its rows. KumoSQL reads the SQL and states what each output column is, in one canonical form that two columns can be compared by. It reports what it read. It does not judge whether a difference matters.
+Two output columns can carry the same name and different meanings: one counts refunds that were not fraud, the other counts all of them; one is computed over only the last 90 days; one joins a table that can repeat its rows. And one metric can be written in three models under three names (`refund_rate`, `pct_refunded`, `refund_pct`), each a little different. KumoSQL reads the SQL, states what each output column is in one canonical form, finds the columns that are probably the same metric, and explains how their definitions differ. It reports what it read. It does not judge which definition is right, or whether a difference matters to you.
 
-Everything runs locally and offline. No SQL is executed.
+## Overview
+
+The feature is a pipeline of five steps. Each step is a command and a library function of its own, and each feeds the next:
+
+| Step | Command | Result |
+| --- | --- | --- |
+| 1. [Definition](#metric-definitions) | `kumosql metric-definition` | What one output column computes: aggregate, measure, condition, ratio, scale, row scope, grain, null handling. BI calculated fields are definitions too ([BI calculated fields](#bi-calculated-fields)). |
+| 2. [Candidates](#candidate-discovery) | `kumosql metric-candidates` | Clusters of columns that are **probably** the same metric, from names, descriptions, definitions and readers. |
+| 3. [Diff](#logic-diff) | `kumosql metric-diff` | The typed differences between two definitions, each with a severity, the fragment on both sides (file and line) and one sentence. |
+| 4. [Proof](#prove-counterexample-and-gap-sql) | `kumosql metric-proof` | For two columns: proven `equivalent` under listed facts, `different` with source rows that show it, or `unknown`. Plus read-only SQL that sizes the gap. |
+| 5. [Report](#report-acknowledgements-and-ci) | `kumosql metrics consistency` | The clusters ranked, a suggested canonical member, the diff of every other member against it, acknowledgements of intended differences, and a CI gate. |
+
+**What is and is not a proof.** Only step 4 proves anything, and only about the two metric queries under the facts the project declares (the result lists them). Everything else describes what was written:
+
+- A *candidate* is a guess from names, descriptions and shared sources. It never says two columns are equal.
+- *Equal definitions* (`equal_definitions`, `semantic_eq`, a pair `identical`) mean the two columns are written in forms of one meaning, such as `COUNTIF(p)`, `SUM(IF(p, 1, 0))` and `COUNT(CASE WHEN p THEN 1 END)`. This is not a proof that the values are equal, and the prover has no rule that relates those forms: `metric-proof` answers `unknown` for them, never `equivalent`.
+- A *difference* is a difference between two written definitions. It is not proof that the values differ in your data; `metric-proof` and its gap SQL are the way to find out.
+- Whatever cannot be read or decided is reported `unresolved` or `unknown` with a reason. It is never dropped, and never reported as equal.
+
+**Offline and read-only.** Everything runs on your machine. KumoSQL contacts no service, and nothing about your project, your SQL or your data goes anywhere: there is no network call, no telemetry and no central service. **No SQL is executed.** The SQL that `metric-proof` writes (gap SQL, one query per difference) is checked to be read-only, printed, and left for you to read and, if you choose, run in your own project. The only command of the group that writes a file is `metrics acknowledge`, which adds a dated entry to the crosswalk in your data folder.
+
+## Worked example
+
+The fixture `crates/kumosql-cli/tests/fixtures/metric_end_to_end` is a small Dataform project (all names invented) with two raw tables, `raw.orders` and `raw.customers`, and one metric, the refund rate, computed in three models that have drifted. Two unrelated metrics sit next to them.
+
+```text
+definitions/
+  orders.sqlx, customers.sqlx    declarations of raw.orders and raw.customers
+  stg_customers.sqlx             core.stg_customers (unique key: customer_id)
+  stg_orders.sqlx                core.stg_orders: orders of real customers
+  finance_refunds.sqlx           column refund_rate
+  ops_refunds.sqlx               column pct_refunded
+  marketing_refunds.sqlx         column refund_pct
+  order_volume.sqlx              column order_count        (unrelated)
+  customer_signups.sqlx          column signup_count       (unrelated)
+```
+
+The three models, abridged (the `config` blocks carry the column descriptions, for example `refund_rate: "Share of orders that were refunded, by region"`):
+
+```sql
+-- finance_refunds.sqlx: counts distinct orders
+SELECT region,
+  SAFE_DIVIDE(
+    COUNT(DISTINCT IF(status = 'refunded', order_id, NULL)),
+    COUNT(DISTINCT order_id)) AS refund_rate
+FROM ${ref("orders")} GROUP BY region
+
+-- ops_refunds.sqlx: counts rows, and reads stg_orders, which drops test accounts
+--   (stg_orders joins stg_customers and has WHERE NOT c.is_test)
+SELECT region,
+  SAFE_DIVIDE(COUNTIF(status = 'refunded'), COUNT(*)) AS pct_refunded
+FROM ${ref("stg_orders")} GROUP BY region
+
+-- marketing_refunds.sqlx: counts rows, multiplied by 100
+SELECT region,
+  100 * SAFE_DIVIDE(COUNTIF(status = 'refunded'), COUNT(*)) AS refund_pct
+FROM ${ref("orders")} GROUP BY region
+```
+
+### The report
+
+```text
+kumosql metrics consistency project --schema schema.json --format markdown
+```
+
+```text
+## Metric consistency
+
+1 cluster(s) of probably-equal metrics; 1 divergent, 6 open difference(s), 0 acknowledged, 0 stale acknowledgement(s).
+
+### 1. `finance_refunds.refund_rate` (`mc-e7da77fe9f70`, divergent)
+
+Rank score **2.3688** = reach 1 (0 model reader(s) + 0 external consumer(s) + 1) x severity high (weight 3; 6 high, 0 medium, 0 low open) x confidence 0.7896 (meaning-backed).
+
+Suggested canonical: `finance_refunds.refund_rate` - tied with 0 reader(s) and the same assertions; the smallest id.
+
+| Member | Readers | Assertions | Against canonical |
+|---|---|---|---|
+| `finance_refunds.refund_rate` | 0 | no | canonical |
+| `marketing_refunds.refund_pct` | 0 | no | divergent |
+| `ops_refunds.pct_refunded` | 0 | no | divergent |
+
+- `marketing_refunds.refund_pct` (divergent): **ratio_numerator** (high) - The numerators differ: A aggregates distinct values ('COUNT(DISTINCT orders.order_id)') while B aggregates every row ('COUNT(*)'), so repeated values count once in A only.
+- `marketing_refunds.refund_pct` (divergent): **ratio_denominator** (high) - The denominators differ: A aggregates distinct values ('COUNT(DISTINCT orders.order_id)') while B aggregates every row ('COUNT(*)'), so repeated values count once in A only.
+- `marketing_refunds.refund_pct` (divergent): **scale** (high) - A multiplies the value by 1; B multiplies it by 100 (a percentage against a fraction, or another unit).
+- `ops_refunds.pct_refunded` (divergent): **row_scope_missing** (high) - B excludes rows unless 'EXISTS_MATCH(customers.customer_id = orders.customer_id)' (an inner join of 'stg_orders'); A does not.
+- `ops_refunds.pct_refunded` (divergent): **ratio_numerator** (high) - The numerators differ: A aggregates distinct values ('COUNT(DISTINCT orders.order_id)') while B aggregates every row ('COUNT(*)'), so repeated values count once in A only.
+- `ops_refunds.pct_refunded` (divergent): **ratio_denominator** (high) - The denominators differ: A aggregates distinct values ('COUNT(DISTINCT orders.order_id)') while B aggregates every row ('COUNT(*)'), so repeated values count once in A only.
+
+The full report is the `kumosql/metric-consistency/v1` JSON document: run `kumosql metrics consistency --format json`.
+```
+
+The report finds **one cluster with three members**. `order_count` and `signup_count` are metrics too, but their names, descriptions and definitions are too different from the refund rates to score as candidates, so they join nothing. With nobody reading any member, no tie is broken by readers or assertions, so the canonical member is the smallest id, `finance_refunds.refund_rate`; the other two are diffed against it. The report lists the top-level kind of each difference. The two ratio parts hide a `distinct_vs_rows` difference, which the diff below names.
+
+The same report as JSON (`kumosql/metric-consistency/v1`, `--format json`; abridged to the cluster, its ranking and the first pair):
+
+```json
+{
+  "schema": "kumosql/metric-consistency/v1",
+  "summary": { "clusters_total": 1, "divergent_clusters": 1, "open_divergences": 6, "acknowledged_divergences": 0 },
+  "clusters": [
+    {
+      "id": "mc-e7da77fe9f70",
+      "rank": 1,
+      "status": "divergent",
+      "ranking": {
+        "reach": { "value": 1, "model_readers": 0, "external_consumers": 0 },
+        "severity": { "aggregate": "max", "level": "high", "weight": 3, "high": 6, "medium": 0, "low": 0 },
+        "confidence": { "score": 0.7896, "label": "meaning_backed" },
+        "score": 2.3688
+      },
+      "canonical": {
+        "id": { "kind": "column", "model": "proj.core.finance_refunds", "column": "refund_rate" },
+        "rule": "id_order",
+        "reason": "tied with 0 reader(s) and the same assertions; the smallest id"
+      },
+      "members": [ "... finance_refunds.refund_rate, marketing_refunds.refund_pct, ops_refunds.pct_refunded ..." ],
+      "pairs": [
+        {
+          "canonical": { "kind": "column", "model": "proj.core.finance_refunds", "column": "refund_rate" },
+          "member": { "kind": "column", "model": "proj.core.marketing_refunds", "column": "refund_pct" },
+          "candidate_score": 0.7344,
+          "status": "divergent",
+          "divergences": [
+            { "difference": "ratio_numerator", "severity": "high" },
+            { "difference": "ratio_denominator", "severity": "high" },
+            { "difference": "scale", "severity": "high" }
+          ],
+          "diff": { "...": "the metric-diff document of the pair" }
+        },
+        { "member": { "model": "proj.core.ops_refunds", "column": "pct_refunded" }, "status": "divergent", "...": "..." }
+      ]
+    }
+  ]
+}
+```
+
+### The three differences
+
+`diff` in each pair is the `metric-diff` document. For the finance and ops columns:
+
+```text
+kumosql metric-diff project --schema schema.json --left finance_refunds.refund_rate --right ops_refunds.pct_refunded --format markdown
+```
+
+| Kind | Severity | A | B | Explanation |
+| --- | --- | --- | --- | --- |
+| row_scope_missing | high | - | `EXISTS_MATCH(customers.customer_id = orders.customer_id)` (definitions/stg_orders.sqlx:13) in `stg_orders` | B excludes rows unless `EXISTS_MATCH(customers.customer_id = orders.customer_id)` (an inner join of `stg_orders`); A does not. |
+| row_scope_missing | high | - | `NOT (customers.is_test)` (definitions/stg_orders.sqlx:14) in `stg_orders` | B excludes rows unless `NOT (customers.is_test)` (WHERE of `stg_orders`); A does not. |
+| ratio_numerator | high | `COUNT(DISTINCT orders.order_id) FILTER (WHERE orders.status = 'refunded')` (definitions/finance_refunds.sqlx:12) in `finance_refunds` | `COUNT(*) FILTER (WHERE orders.status = 'refunded')` (definitions/ops_refunds.sqlx:11) in `ops_refunds` | The numerators differ: A aggregates distinct values (`COUNT(DISTINCT orders.order_id)`) while B aggregates every row (`COUNT(*)`), so repeated values count once in A only. |
+| numerator > distinct_vs_rows | high | `COUNT(DISTINCT orders.order_id)` (definitions/finance_refunds.sqlx:12) in `finance_refunds` | `COUNT(*)` (definitions/ops_refunds.sqlx:11) in `ops_refunds` | A aggregates distinct values (`COUNT(DISTINCT orders.order_id)`) while B aggregates every row (`COUNT(*)`), so repeated values count once in A only. |
+| ratio_denominator | high | `COUNT(DISTINCT orders.order_id)` (definitions/finance_refunds.sqlx:13) in `finance_refunds` | `COUNT(*)` (definitions/ops_refunds.sqlx:11) in `ops_refunds` | The denominators differ: A aggregates distinct values (`COUNT(DISTINCT orders.order_id)`) while B aggregates every row (`COUNT(*)`), so repeated values count once in A only. |
+| denominator > distinct_vs_rows | high | `COUNT(DISTINCT orders.order_id)` (definitions/finance_refunds.sqlx:13) in `finance_refunds` | `COUNT(*)` (definitions/ops_refunds.sqlx:11) in `ops_refunds` | A aggregates distinct values (`COUNT(DISTINCT orders.order_id)`) while B aggregates every row (`COUNT(*)`), so repeated values count once in A only. |
+
+- **Distinct against rows** (`distinct_vs_rows`): finance counts distinct orders, ops counts rows. The difference sits inside the ratio's numerator and denominator, so the diff lists it nested under `ratio_numerator` and `ratio_denominator` (`numerator > distinct_vs_rows`). The finance model's numerator is also conditional (`FILTER (WHERE status = 'refunded')`), and both sides have the same condition, so it is not reported as a difference.
+- **An extra filter** (`row_scope_missing`): ops reads `stg_orders`, which keeps only orders of customers that exist in `stg_customers` and are not test accounts. Both conditions are reported with the model that wrote them (`stg_orders`) and the file and line, although the SQL that reads them is in `ops_refunds`. Swapping A and B turns `row_scope_missing` into `row_scope_extra`.
+- **A scale** (`scale`): the marketing column multiplies by 100.
+
+The pair of the marketing column has the same two `distinct_vs_rows` differences and, in place of the filters, the scale:
+
+| Kind | Severity | A | B | Explanation |
+| --- | --- | --- | --- | --- |
+| scale | high | `multiplier 1` (definitions/finance_refunds.sqlx:11) in `finance_refunds` | `multiplier 100` (definitions/marketing_refunds.sqlx:11) in `marketing_refunds` | A multiplies the value by 1; B multiplies it by 100 (a percentage against a fraction, or another unit). |
+
+### Proving or sizing the gap
+
+```text
+kumosql metric-proof project --schema schema.json --left finance_refunds.refund_rate --right ops_refunds.pct_refunded
+```
+
+The document says `verdict.status` is `different`: `"on 1 source row(s) the two metrics return different values"`, and carries the source rows (`counterexample`), the SQL that sizes the gap on your real tables (`gap_sql`) and one query per difference that can be turned off alone (`attribution`). The SQL is printed and is not run. See [Prove, counterexample and gap SQL](#prove-counterexample-and-gap-sql).
+
+### Keeping it fixed: the CI gate
+
+```text
+kumosql metrics consistency project --schema schema.json --format json > baseline.json   # on the main branch
+kumosql metrics consistency project --schema schema.json --baseline baseline.json --fail-on new-metric-divergence
+```
+
+A project where the three models are written in the same form is no problem for the gate. Rewrite them as `COUNTIF(status = 'refunded')`, `SUM(IF(status = 'refunded', 1, 0))` and `COUNT(CASE WHEN status = 'refunded' THEN 1 END)`, each over `COUNT(*)` of the same table, and the report still finds the cluster of three, with `status` `consistent`, no `divergences`, every pair `identical`, and exit status 0 with the same `--fail-on`. The drifted project against a baseline without the cluster exits with status 3 and the stderr line `kumosql: gate new-metric-divergence failed: 6 new metric divergence(s) not in the baseline`. An intended difference, such as the percentage in `refund_pct`, is recorded with `kumosql metrics acknowledge` and stops failing the gate; see [Acknowledging a known difference](#acknowledging-a-known-difference).
+
+The tests `crates/kumosql-analysis/tests/integration/metric_consistency.rs` (module `end_to_end`) and `crates/kumosql-cli/tests/metric_end_to_end.rs` run exactly this project.
 
 ## Metric definitions
 
@@ -276,3 +457,72 @@ All SQL is checked with `validate_readonly_query` before it is returned, and is 
 - The prover has no rule that relates `COUNTIF(p)` to `SUM(IF(p, 1, 0))`, or `COUNT(*)` to `COUNT(DISTINCT id)` under a unique key; such pairs are `unknown`, never `different`, and never `equivalent`.
 - The counterexample search is bounded (`SearchConfig`: trials and rows per table); a `different` is always a verified one, an `unknown` is open.
 - The proof covers the values the two metric queries return at the shared grain. It does not model runtime errors, and it says nothing about the real data beyond the facts it lists.
+
+## Report, acknowledgements and CI
+
+`kumosql metrics consistency [<project>]` (`kumosql_analysis::metrics::metric_consistency`, schema `kumosql/metric-consistency/v1`) turns the candidate clusters and the logic diff into one ranked report. Everything runs locally and offline: **no SQL is executed** and nothing is contacted. A cluster is a group of candidate metrics, not a claim that their values are equal, and a divergence is a difference between two written definitions, not proof that the values differ.
+
+```text
+kumosql metrics consistency [<project>] [--select GLOB] [--top N] [--min-score S]
+    [--format json|markdown|sarif] [--prove] [--json-link URL]
+    [--baseline FILE --fail-on new-metric-divergence]
+    [--max-age-days N] [--as-of YYYY-MM-DD] [--data-dir DIR] [--assets PATH]
+```
+
+The selection and threshold flags are those of `metric-candidates`. The project argument may come from `project_dir` in the config file.
+
+### Ranking
+
+Clusters are ordered by `score = reach x severity x confidence`, rounded to four decimals, highest first; ties go to a cluster backed by meaning, then to the higher confidence, then to the id. Every cluster carries all three inputs in `ranking`, not only the top ones:
+
+- **Reach** is `1 + model_readers + external_consumers`: the distinct models that read any member, and the distinct consumers outside the project (BI sheets, dashboards and workbooks of `--assets`; a library caller passes more through `MetricCandidateInput.consumers`).
+- **Severity** is the worst open difference between the canonical member and any other member (high 3, medium 2, low 1, none 0), with the counts of each level. A difference that is acknowledged or proven equal is not open; a part that could not be read (`unresolved`) is not counted as a difference here: the diff lists it as a difference of kind `unresolved`, and the report gives the pair the status `unresolved` and does not count it as an open divergence.
+- **Confidence** is the candidate score of the cluster, from 0 to 1, with its label (`meaning_backed` or `name_only`).
+
+Each cluster names a **suggested canonical member**: the most read member, then the one whose model declares assertions (not null, unique key, row conditions), then the smaller id. The `rule` and a `reason` say which step decided. It is a suggestion for where to look first, not a statement of which definition is right. `pairs` holds the diff of every other member against the canonical one, in the format of `metric-diff`, with the status of the pair: `identical`, `divergent`, `unresolved`, `acknowledged`, `stale_acknowledgement` or `proven_equivalent`. `COUNTIF(p)` against `SUM(IF(p, 1, 0))` is no divergence.
+
+`--top N` and `--min-score S` limit `clusters` and say what they left out in `summary`. The flat `divergences` list always holds every divergence of every cluster, whatever was shown, so a report is a complete baseline.
+
+`--prove` adds the [`metric-proof`](#prove-counterexample-and-gap-sql) verdict of each open pair of warehouse columns (each proof is limited to 30 seconds). A proof never upgrades an `unknown`: an `equivalent` verdict marks the pair `proven_equivalent`, a `different` one is shown beside the diff, and `unknown` keeps its typed reason. A pair that involves a BI field has no warehouse query to prove and stays `unknown`.
+
+### Acknowledging a known difference
+
+Some metrics are meant to differ (a percentage against a fraction, a net against a gross). Record that in the crosswalk instead of arguing with the report each time:
+
+```text
+kumosql metrics acknowledge <model.column> <model.column> <project> --explanation TEXT [--evidence TEXT] [--renew] [--as-of YYYY-MM-DD] [--data-dir DIR]
+```
+
+This writes a `differs` entry with today's date as `verified_at` to `crosswalk.json` in the data folder (`KUMOSQL_HOME`, `--data-dir` or the platform folder), through the same code and write safeguards as the equivalence store: only a `kumosql` command writes to your real data folder, the columns must exist in the project, and a column has one entry per table pair (`--renew` replaces the entry of exactly this pair). The report reads the same file.
+
+A pair covered by a fresh entry is `acknowledged`: the report shows the explanation, the evidence and the age, and the pair is **excluded from the gate**. An acknowledged pair never fails a gate. A cluster whose every difference is acknowledged has status `acknowledged`.
+
+Expiry is opt-in. With `--max-age-days N` (or `metrics.acknowledgement_max_age_days` in the config file, which the flag beats) an entry older than N days, or an entry with no `verified_at`, is **stale**: it is listed under `acknowledgements.stale` with its age, the pair gets the status `stale_acknowledgement`, and it **no longer suppresses**: the divergence is open again and can trip the gate. Without a maximum age nothing expires. An entry whose column is no longer an output column of its model is listed under `acknowledgements.orphaned` (`column_not_found`). The report ages entries at `--as-of` (default: today), so a CI run can be reproduced.
+
+The crosswalk lives in the data folder, not in the project. For CI, check a crosswalk folder into the repository and pass `--data-dir`.
+
+### The CI gate
+
+`--baseline FILE` takes a previous `kumosql/metric-consistency/v1` document and adds a `gate` to the report. A divergence is identified by its pair (the two metrics, in either order) and its kind of difference. It is **new** when that identity is not in the baseline and the pair is not acknowledged. With `--fail-on new-metric-divergence` a new divergence makes the command exit with status **3** after printing the whole document (and, for the Markdown format, naming the gate at the top); stderr gets one line. `--fail-on` without `--baseline` is an input error (status 2). Without `--fail-on` the `gate` is reported and the status stays 0.
+
+```text
+kumosql metrics consistency . --format json > baseline.json          # on the main branch
+kumosql metrics consistency . --baseline baseline.json --fail-on new-metric-divergence --format markdown
+```
+
+The baseline is a complete list of the divergences of its run, so the gate does not depend on `--top`. Pairs are compared with the canonical member of their cluster; when a change makes another member canonical, the pairs change and may read as new until the baseline is refreshed.
+
+### Pull request comment and SARIF
+
+`--format markdown` prints a comment of at most 60,000 characters (GitHub's limit is 65,536): the top clusters first, then a note of how many were left out. It links the full report with `--json-link URL` (an `http://` or `https://` URL, for example the CI artifact), and without a link it says that the full report is the JSON document and how to produce it. `--format sarif` prints SARIF 2.1.0 with one result per open divergence, located at the member's definition.
+
+### In a change report
+
+`kumosql change-report` adds `metric_consistency.findings`: a **new member** of a cluster (or a new cluster), and a member whose definition now **diverges** from another member of its cluster. Each finding names the cluster and the new kinds of difference (against which member, with severity and explanation); differences the base project already had are not reported. A change that touches no metric has an empty list.
+
+### Limits
+
+- Divergences are differences between written definitions under the logic diff's rules; see [limits](#limits-2). The report does not know which side is right, and a cluster only groups metrics that look alike.
+- Differences are taken against the suggested canonical member, not between every pair of members.
+- Consumers outside the project are known only from `--assets` and from callers of the library; the report does not read BI tools it was not given.
+- A baseline written by a different version of the tool keeps its meaning only while the difference kinds are unchanged.
