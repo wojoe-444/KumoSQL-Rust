@@ -145,8 +145,8 @@ fn two_workbooks_defining_the_same_caption_differently_are_reported_together() {
         "{:?}",
         kinds(&diff)
     );
-    assert_eq!(a.definition.aggregate.as_ref().unwrap().distinct, true);
-    assert_eq!(b.definition.aggregate.as_ref().unwrap().distinct, false);
+    assert!(a.definition.aggregate.as_ref().unwrap().distinct);
+    assert!(!b.definition.aggregate.as_ref().unwrap().distinct);
 }
 
 #[test]
@@ -442,7 +442,7 @@ fn a_workbook_that_is_not_one_is_reported_not_dropped() {
 #[test]
 fn workbook_files_are_found_in_folders_in_sorted_order_and_nothing_else_is_read() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bi_metrics");
-    let found = read_bi_assets(&[dir.clone()], Path::new("/nowhere")).unwrap();
+    let found = read_bi_assets(std::slice::from_ref(&dir), Path::new("/nowhere")).unwrap();
     let names: Vec<&str> = found.iter().map(|a| a.path.as_str()).collect();
     assert!(names.windows(2).all(|w| w[0] < w[1]), "{names:?}");
     assert!(
