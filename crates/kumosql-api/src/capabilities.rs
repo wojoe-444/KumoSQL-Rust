@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 19] = [
+pub const INPUT_FORMATS: [InputFormat; 20] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -44,6 +44,10 @@ pub const INPUT_FORMATS: [InputFormat; 19] = [
     InputFormat {
         id: "contracts",
         description: "A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report",
+    },
+    InputFormat {
+        id: "documented-keys",
+        description: "Markdown files with YAML front matter, or YAML files, holding a keys mapping of table names to key columns, or a folder of them",
     },
     InputFormat {
         id: "proof-record",
@@ -492,6 +496,17 @@ fn entry(command: Command) -> Option<Entry> {
             &["dataform-project", "table-schema"],
         ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
+        Command::Assertions => e(
+            "assertions",
+            "assertions",
+            "kumosql_analysis::assertion_audit",
+            &[
+                "dataform-project",
+                "documented-keys",
+                "contracts",
+                "table-schema",
+            ],
+        ),
         Command::RepeatedWork => e(
             "repeated-work",
             "repeated_work",

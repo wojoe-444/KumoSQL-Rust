@@ -3,13 +3,15 @@
 //! The translation is exact under SQL's three-valued logic or it refuses: a comparison, `IS
 //! [NOT] NULL`, `IS [NOT] DISTINCT FROM`, `[NOT] IN (literals)`, `[NOT] BETWEEN`, `IS [NOT]
 //! TRUE|FALSE`, a bare boolean column, `AND`, `OR` and `NOT` over columns of one table and
-//! `INT64`, `STRING`, `BOOL` and `NULL` literals. Anything else (a function, arithmetic, a cast,
-//! `LIKE`, a subquery, a float or date literal, a nested field) is refused, never approximated.
+//! `INT64`, `STRING`, `BOOL` and `NULL` literals, and `+` / `-` over columns and `INT64` literals as
+//! the operands of a comparison (`a + b = c`, `a - b >= 0`). Anything else (a function, `*`, `/`, a
+//! cast, `LIKE`, a subquery, a float or date literal, a nested field) is refused, never
+//! approximated.
 //!
 //! Refusals name the kind of construct, never its text, so a diagnostic cannot leak a sensitive
 //! literal or expression.
 
-use kumosql_facts::{col, lit, CmpOp, Column, Predicate, Term, Value};
+use kumosql_facts::{col, lit, ArithOp, CmpOp, Column, Predicate, Term, Value};
 use kumosql_sql::ast::{BinaryOperator, Expr, Literal, UnaryOperator};
 
 use super::{Decline, UnminedCode};
@@ -141,7 +143,36 @@ fn term(e: &Expr, cols: &Columns<'_>) -> Result<Term, Decline> {
     if let Some(value) = literal_value(e)? {
         return Ok(lit(value));
     }
+    if let Expr::BinaryOp {
+        left,
+        op: op @ (BinaryOperator::Plus | BinaryOperator::Minus),
+        right,
+    } = e.unnested()
+    {
+        let op = if *op == BinaryOperator::Plus {
+            ArithOp::Add
+        } else {
+            ArithOp::Sub
+        };
+        return Ok(Term::arith(
+            op,
+            arith_operand(left, cols)?,
+            arith_operand(right, cols)?,
+        ));
+    }
     Ok(col(column_name(e, cols)?))
+}
+
+/// An operand of `+` or `-`: a column, an `INT64` literal or a nested sum or difference. A
+/// `STRING`, `BOOL` or `NULL` operand is refused, so a fact never rests on arithmetic the
+/// reference semantics does not give a meaning.
+fn arith_operand(e: &Expr, cols: &Columns<'_>) -> Result<Term, Decline> {
+    match term(e, cols)? {
+        Term::Value { value } if !matches!(value, Value::Int(_)) => Err(unsupported(
+            "arithmetic on a literal that is not an integer",
+        )),
+        t => Ok(t),
+    }
 }
 
 fn cmp_of(op: BinaryOperator) -> Option<CmpOp> {

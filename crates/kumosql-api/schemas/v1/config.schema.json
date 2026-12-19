@@ -49,6 +49,7 @@
         },
         "suppressions": { "type": ["string", "null"] },
         "known_differences": { "type": ["string", "null"] },
+        "documented_keys": { "type": "array", "items": { "type": "string" } },
         "metrics": {
           "type": "object",
           "required": ["abbreviations", "candidate_threshold", "split_threshold"],
@@ -78,6 +79,7 @@
         "score_weights": { "$ref": "#/$defs/origin" },
         "suppressions": { "$ref": "#/$defs/origin" },
         "known_differences": { "$ref": "#/$defs/origin" },
+        "documented_keys": { "$ref": "#/$defs/origin" },
         "metrics": { "$ref": "#/$defs/origin" }
       }
     }
