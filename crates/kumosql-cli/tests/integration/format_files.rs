@@ -72,7 +72,8 @@ fn format_on_a_folder_prints_a_diff_checks_and_writes() {
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(doc["mode"], "diff");
     assert_eq!(doc["changed"], true);
-    assert!(doc["diff"].as_str().unwrap().contains("+SELECT"));
+    // SQLFluff's default capitalisation is "consistent": the lowercase source stays lowercase.
+    assert!(doc["diff"].as_str().unwrap().contains("+select"));
     assert_eq!(dir.read("definitions/orders.sqlx"), source);
 
     let (doc, stderr, code) = dir.run(&["format", "definitions", "--check"]);
@@ -108,7 +109,10 @@ fn fix_on_a_file_and_the_flag_rules() {
     valid(Command::Fix, &doc);
     assert_eq!(code, Some(0));
     assert_eq!(doc["files"][0]["applied"][0], "AM05");
-    assert!(dir.read("definitions/orders.sqlx").contains("INNER JOIN"));
+    assert!(dir
+        .read("definitions/orders.sqlx")
+        .to_lowercase()
+        .contains("inner join"));
 
     // The flags need a path, and --write cannot be combined with --check.
     for args in [
