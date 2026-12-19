@@ -29,7 +29,8 @@ deterministic. The first line is
 its checks. Besides `modules`, `mutations` and `refusals`, the registry names
 `spec` (Lean files the theorems refer to that do not depend on the generated
 modules, compiled once), `support` (files that import the modules, such as a
-denotation, recompiled against each mutant) and `proofs` (the theorem file).
+denotation, recompiled against each mutant) and `proofs` (the theorem files; each
+mutation names a theorem declared in exactly one of them).
 
 * **Drift.** Every registered module must equal, byte for byte, what `--kernel`
   generates from the current Rust. A Lean file that starts with the
@@ -40,7 +41,9 @@ denotation, recompiled against each mutant) and `proofs` (the theorem file).
   modules must still elaborate, and the named theorem must then fail. Lean
   reports every failing declaration, and each error is attributed to the
   theorem above its line. Each refusal is an out-of-subset edit that must make
-  the translator stop with the expected message.
+  the translator stop with the expected message. A mutation names a theorem
+  declared in exactly one registered theorem file, and only that file is
+  compiled against the mutant.
   `python check_kernel.py --challenge` runs them standalone.
 
 ## Module rules
@@ -322,8 +325,46 @@ returns a verdict blocked by what blocks either and assuming what either assumes
 gate never admits what the kernel does not. `crates/kumosql-prover/tests/gate_kernel.rs`
 reaches every source, with and without `same_tie_breaking`.
 
+### Theorems
+
+[`GateKernelProofs.lean`](../sql-foundations/kernel/GateKernelProofs.lean) states the
+generated gate against the specification:
+
+* **Catalog.** `volatile_blocked`, `per_statement_disclosed`, `approximate_blocked`,
+  `ordered_tied` and `safe_volatile` check the kernel's `classify` on every name the
+  specification's catalog lists (`by decide`).
+* **What admission means.** `query_clear` and `gate_admits`: an admitted query has only
+  admitted sites; an admitted statement has no blocked kind, no table function, only
+  admitted sites outside its queries, and every query, column default, view body and
+  nested statement admitted. `query_routine` and `gate_assumes`: a routine call, a `CALL`,
+  and every part's assumptions are recorded. `query_same_ties`: `same_tie_breaking` only
+  moves tie notes to `SameTies` assumptions.
+* **Refinement.** `query_gate_sound` and `gate_sound`: a specification term the summary
+  records (`RecQ`, `RecS`, the lowering's contract), which the generated gate admits
+  without `same_tie_breaking`, is clean (`CleanQ`, `CleanS`). `query_gate_determinate`
+  and `gate_determinate` then give one outcome through the specification's
+  `query_determinate` and `exec_determinate`. Each recorded assumption maps to a named
+  hypothesis (`Guards`): `ROUTINE_ASSUMPTION` to `Routines`, `VIEWS_PREMISE` to
+  `ViewsClean`, `DEFAULTS_PREMISE` to `DefaultsClean`. The per-statement functions are
+  covered by the shared run. `Catalog` is the external trust point, derived from the
+  specification's `Faithful` by `catalog_of_faithful`.
+* **Controls.** `upper_admitted` and an `example` apply `gate_sound` to an admitted
+  statement, and `rand_blocked` shows `RAND()` blocks with or without
+  `same_tie_breaking`. Fourteen `gate_kernel.rs` mutations in `kernel_mutations.json` each
+  make a named theorem fail.
+
 Open correspondence items, stated rather than hidden:
 
+* **Float aggregation.** The gate admits `SUM` and `AVG` over `FLOAT64` with no assumption
+  on the identical-statement path. The specification classes floating-point summation as
+  order-dependent, so `catalog_of_faithful` needs the aggregates to read no floating-point
+  values (`exact`).
+* **The query gate does not read view bodies.** Only the statement gate does.
+  `query_gate_sound` assumes every view body clean with no recorded assumption.
+* **Tie-dependent constructs are outside the refinement.** Ordered aggregates, windows,
+  `LIMIT`, `ARRAY(SELECT ...)` and `FOR ... IN` are decided from the tie analysis's
+  reports. `RecS` covers `INSERT`, `UPDATE`, `DELETE`, blocks, `CALL` and no-ops.
+* **`header_gate`** has no refinement theorem.
 * **Lowering is trusted.** The AST walk that records sites uses the same `Visitor` hooks as
   `volatile::Scanner` and `scan_shallow`, and the translator refuses traits. The agreement
   assertion checks the walk against the earlier scan. It does not prove it.

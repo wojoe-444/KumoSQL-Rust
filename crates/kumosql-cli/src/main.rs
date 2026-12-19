@@ -310,6 +310,28 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Find repeated logic and repeated table scans across the models of a Dataform project.
+    RepeatedWork {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Minimum AST node count for a candidate SELECT.
+        #[arg(long, default_value_t = 12)]
+        min_nodes: usize,
+        /// Minimum Jaccard similarity for similar logic (0 to 1).
+        #[arg(long, default_value_t = 0.7)]
+        similarity: f64,
+        /// A table read by at least this many models is a repeated scan (2 or more).
+        #[arg(long, default_value_t = 3)]
+        min_readers: usize,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List this build's commands, their output schemas, input formats and optional features.
+    Capabilities {
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     #[command(flatten)]
     ParityCore(parity_core_args::ParityCore),
     /// Print the JSON Schema of a command's output document.
@@ -427,6 +449,7 @@ fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
 fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
+        | Cmd::RepeatedWork { common, .. }
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
@@ -494,6 +517,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
         | Cmd::CubePlan { .. }
+        | Cmd::Capabilities { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -868,9 +892,40 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 output.pretty,
             )
         }
+        Cmd::RepeatedWork {
+            project_dir,
+            min_nodes,
+            similarity,
+            min_readers,
+            common,
+        } => (
+            Request::RepeatedWork {
+                project_dir,
+                min_nodes,
+                similarity: kumosql_cli::FloatArg::from_f64(similarity)?,
+                min_readers,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Capabilities { output } => (
+            Request::Capabilities {
+                features: compiled_features(),
+            },
+            output.pretty,
+        ),
         Cmd::ParityCore(inner) => inner.request()?,
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
+}
+
+/// The optional Cargo features this binary was built with.
+fn compiled_features() -> Vec<String> {
+    let mut features = Vec::new();
+    if cfg!(feature = "lsp") {
+        features.push("lsp".to_string());
+    }
+    features
 }
 
 fn emit(output: &Output) -> ExitCode {

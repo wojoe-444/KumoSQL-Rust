@@ -203,13 +203,15 @@ theorem flatten_unionD (xs ys zs : List (Bag α)) (nested : Bag α)
     · exact ind_pos _
   omega
 
-/-- INTERSECT ALL inside INTERSECT ALL flattens. -/
+/-- INTERSECT ALL inside INTERSECT ALL flattens over one row type. Rust does
+    not apply it: see coerced_intersect_all_counterexample. -/
 theorem flatten_interAll (xs ys zs : List (Bag α)) (hy : ys ≠ []) :
     interAll (xs ++ interAll ys :: zs) = interAll (xs ++ ys ++ zs) := funext fun x => by
   simp only [interAll, at_mid, at_app3]
   exact meet_flatten _ _ _ (by simpa [at_] using hy)
 
-/-- INTERSECT DISTINCT inside INTERSECT DISTINCT flattens. -/
+/-- INTERSECT DISTINCT inside INTERSECT DISTINCT flattens over one row type.
+    Rust does not apply it: see coerced_intersect_counterexample. -/
 theorem flatten_interD (xs ys zs : List (Bag α)) (hy : ys ≠ []) :
     interD (xs ++ interD ys :: zs) = interD (xs ++ ys ++ zs) := funext fun x => by
   simp only [interD, at_mid, at_app3]
@@ -297,6 +299,59 @@ theorem except_counterexample : exceptD one zero 0 ≠ exceptD zero one 0 := by 
 /-- Sorting branches whose names differ would change the output names. -/
 theorem names_counterexample :
     named [(["a"], one), (["b"], one)] ≠ named [(["b"], one), (["a"], one)] := by decide
+
+/-! The bags above share one row type. In BigQuery a nested set operation
+    compares its rows in the supertype of its own branches, and only its result
+    is coerced to the enclosing operation's supertype. That coercion need not be
+    injective: INT64 2^53 + 1 and 2^53 differ, and both become the FLOAT64 2^53.
+    `push c dom b` coerces a bag supported on `dom` along `c`. Flattening a
+    UNION survives the coercion (it only adds or deduplicates rows), and so does
+    swapping the two operands of one INTERSECT, whose supertype is symmetric.
+    Regrouping an INTERSECT does not, so Rust keeps a nested INTERSECT as
+    written (regression test an_intersect_is_not_regrouped_across_branch_types). -/
+
+def push (c : Nat → Nat) (dom : List Nat) (b : Bag Nat) : Bag Nat :=
+  fun y => total ((dom.filter (fun x => c x == y)).map b)
+
+/-- 2^53 + 1 as an INT64, coded 1. -/
+private def above : Bag Nat := fun x => if x = 1 then 1 else 0
+/-- 2^53 as an INT64 or a FLOAT64, coded 0. -/
+private def exact : Bag Nat := fun x => if x = 0 then 1 else 0
+/-- The coercion to FLOAT64 rounds both codes to 2^53. -/
+private def toFloat : Nat → Nat := fun _ => 0
+
+/-- `f INTERSECT DISTINCT (a INTERSECT DISTINCT k)` returns no row where
+    `(f INTERSECT DISTINCT a) INTERSECT DISTINCT k` returns 2^53. -/
+theorem coerced_intersect_counterexample :
+    interD [exact, push toFloat [0, 1] (interD [above, exact])] 0 ≠
+      interD [exact, push toFloat [0, 1] above, push toFloat [0, 1] exact] 0 := by decide
+
+/-- The same for INTERSECT ALL. -/
+theorem coerced_intersect_all_counterexample :
+    interAll [exact, push toFloat [0, 1] (interAll [above, exact])] 0 ≠
+      interAll [exact, push toFloat [0, 1] above, push toFloat [0, 1] exact] 0 := by decide
+
+theorem total_map_add (l : List Nat) (f g : Nat → Nat) :
+    total (l.map fun x => f x + g x) = total (l.map f) + total (l.map g) := by
+  induction l with
+  | nil => rfl
+  | cons x xs ih => simp only [List.map, total, ih]; omega
+
+/-- The coercion distributes over UNION ALL, whatever it merges, so a nested
+    UNION still flattens across branch types. -/
+theorem push_unionAll (c : Nat → Nat) (dom : List Nat) (a b : Bag Nat) :
+    push c dom (unionAll [a, b]) = unionAll [push c dom a, push c dom b] := funext fun y => by
+  simp only [push, unionAll, at_, List.map, total, Nat.add_zero]
+  exact total_map_add _ _ _
+
+/-- What Rust still does with a nested INTERSECT: it sorts the operands of
+    each INTERSECT, the nested one under its coercion, and never regroups. -/
+theorem coerced_intersect_sorted (c : Nat → Nat) (dom : List Nat) (x a b : Bag Nat) :
+    interD [x, push c dom (interD [a, b])] = interD [push c dom (interD [b, a]), x] ∧
+      interAll [x, push c dom (interAll [a, b])] =
+        interAll [push c dom (interAll [b, a]), x] := by
+  rw [sort_interD (List.Perm.swap b a []), sort_interAll (List.Perm.swap b a [])]
+  exact ⟨sort_interD (List.Perm.swap _ _ []), sort_interAll (List.Perm.swap _ _ [])⟩
 
 /-! ## R-REL-11: GROUP BY and DISTINCT without declared keys -/
 
@@ -607,6 +662,11 @@ theorem key_aggregate_counterexample :
 #print axioms mixed_intersect_counterexample
 #print axioms except_counterexample
 #print axioms names_counterexample
+#print axioms coerced_intersect_counterexample
+#print axioms coerced_intersect_all_counterexample
+#print axioms total_map_add
+#print axioms push_unionAll
+#print axioms coerced_intersect_sorted
 #print axioms distinctL_nodup
 #print axioms count_nodup
 #print axioms perm_of_nodup

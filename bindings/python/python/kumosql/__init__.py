@@ -1349,3 +1349,29 @@ def metric_definition(
             *_schema_args(schema, schema_text),
         )
     )
+
+
+def repeated_work(
+    project_dir: StrPath,
+    *,
+    min_nodes: int = 12,
+    similarity: float = 0.7,
+    min_readers: int = 3,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Find repeated logic and repeated table scans across a Dataform project."""
+    return _document(
+        _native.repeated_work(
+            project_dir,
+            min_nodes,
+            similarity,
+            min_readers,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def capabilities() -> dict[str, Any]:
+    """List the commands, output schemas, input formats and optional features of this build."""
+    return _document(_native.capabilities())

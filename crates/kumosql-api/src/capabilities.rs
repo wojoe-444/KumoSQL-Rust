@@ -1,0 +1,633 @@
+//! `kumosql capabilities`: what this build can do, generated from the command registry.
+//!
+//! The list of commands is [`Command::ALL`]. Every command has exactly one [`entry`], a
+//! match with no wildcard arm, so adding a [`Command`] without describing it does not compile.
+//! `docs/command-map.md` repeats the same table and a test keeps the two equal.
+//!
+//! The document is stable across patch releases: a patch release never removes or renames a
+//! command, an input format id, or a field, and the `commands` list changes only with a new
+//! command. Only `kumosql_version` changes between two builds of the same feature set.
+
+use serde::Serialize;
+
+use crate::{Command, Envelope};
+
+/// An input format id and what it accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InputFormat {
+    pub id: &'static str,
+    pub description: &'static str,
+}
+
+/// The input formats a command can read, by [`InputFormat::id`].
+pub const INPUT_FORMATS: [InputFormat; 15] = [
+    InputFormat {
+        id: "sql",
+        description: "SQL or SQLX text, a local file, or - for stdin",
+    },
+    InputFormat {
+        id: "dataform-project",
+        description: "A Dataform project folder of SQLX, SQL and JavaScript files",
+    },
+    InputFormat {
+        id: "malloy-dir",
+        description: "A folder of .malloy files",
+    },
+    InputFormat {
+        id: "malloy-text",
+        description: "Malloy source text passed inline or on stdin",
+    },
+    InputFormat {
+        id: "table-schema",
+        description: "Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines)",
+    },
+    InputFormat {
+        id: "contracts",
+        description: "A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report",
+    },
+    InputFormat {
+        id: "request-json",
+        description: "One versioned kumosql/<command>-request/v1 JSON document",
+    },
+    InputFormat {
+        id: "profiles-json",
+        description: "Saved data profiles (one profile, a list, or {\"profiles\": [...]})",
+    },
+    InputFormat {
+        id: "compiled-graph-json",
+        description: "The JSON printed by dataform compile --json",
+    },
+    InputFormat {
+        id: "job-history",
+        description: "A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them",
+    },
+    InputFormat {
+        id: "usage-table",
+        description: "A table usage file (CSV or JSON)",
+    },
+    InputFormat {
+        id: "tableau-workbook",
+        description: "A Tableau .twb or .twbx workbook, or a JSON column list",
+    },
+    InputFormat {
+        id: "notebook",
+        description: "A Jupyter notebook, or a folder of them",
+    },
+    InputFormat {
+        id: "malloy-run-file",
+        description: "A .malloy file holding run: statements",
+    },
+    InputFormat {
+        id: "json-input",
+        description: "Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots)",
+    },
+];
+
+/// One command of the registry.
+#[derive(Debug, Clone, Copy)]
+struct Entry {
+    /// What follows `kumosql` on the command line, without arguments.
+    invocation: &'static str,
+    /// The `kumosql_api` function that runs it.
+    api_function: &'static str,
+    /// The library module or crate holding the analysis the function wraps.
+    library_module: &'static str,
+    /// Input format ids, from [`INPUT_FORMATS`].
+    inputs: &'static [&'static str],
+}
+
+const fn e(
+    invocation: &'static str,
+    api_function: &'static str,
+    library_module: &'static str,
+    inputs: &'static [&'static str],
+) -> Entry {
+    Entry {
+        invocation,
+        api_function,
+        library_module,
+        inputs,
+    }
+}
+
+/// The registry row of `command`. [`Command::Error`] has no command line and returns `None`.
+fn entry(command: Command) -> Option<Entry> {
+    Some(match command {
+        Command::Actions => e(
+            "actions",
+            "actions",
+            "kumosql_pipeline::actions",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Malloy => e(
+            "malloy",
+            "malloy",
+            "kumosql_pipeline::malloy_model",
+            &["malloy-dir", "malloy-text", "table-schema"],
+        ),
+        Command::MalloyResolve => e(
+            "malloy resolve",
+            "malloy_resolve",
+            "kumosql_pipeline::malloy_model",
+            &["malloy-dir", "malloy-text", "table-schema"],
+        ),
+        Command::Transforms => e(
+            "transforms",
+            "transforms",
+            "kumosql_pipeline::transforms",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Untangle => e(
+            "untangle",
+            "untangle",
+            "kumosql_analysis::untangle",
+            &["dataform-project", "usage-table", "table-schema"],
+        ),
+        Command::Serve => e(
+            "serve",
+            "serve",
+            "kumosql_analysis::malloy_serving",
+            &[
+                "malloy-run-file",
+                "malloy-text",
+                "dataform-project",
+                "sql",
+                "table-schema",
+            ],
+        ),
+        Command::Containment => e(
+            "containment",
+            "containment",
+            "kumosql_analysis::value_containment",
+            &["profiles-json", "json-input", "table-schema"],
+        ),
+        Command::ToSqlx => e("to-sqlx", "to_sqlx", "kumosql_pipeline::to_sqlx", &["sql"]),
+        Command::Fix => e(
+            "fix",
+            "fix_sql",
+            "kumosql_rewrite",
+            &["sql", "table-schema", "json-input"],
+        ),
+        Command::Format => e("format", "format_sql", "kumosql_sql::formatting", &["sql"]),
+        Command::Rewrite => e("rewrite", "rewrite", "kumosql_rewrite", &["sql"]),
+        Command::Prove => e(
+            "prove",
+            "prove_with_contracts",
+            "kumosql_prover",
+            &["sql", "contracts", "table-schema"],
+        ),
+        Command::Check => e("check", "check", "kumosql_types", &["sql"]),
+        Command::Lineage => e(
+            "lineage",
+            "lineage",
+            "kumosql_pipeline::lineage",
+            &["sql", "compiled-graph-json", "job-history", "table-schema"],
+        ),
+        Command::QueryContainment => e(
+            "query-containment",
+            "query_containment",
+            "kumosql_prover",
+            &["sql"],
+        ),
+        Command::Assets => e(
+            "assets",
+            "scan_assets",
+            "kumosql_assets::asset_index",
+            &["tableau-workbook", "notebook"],
+        ),
+        Command::ChangeReport => e(
+            "change-report",
+            "change_report",
+            "kumosql_refactor::change_report",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::McpTools => e("mcp tools", "mcp_tools", "kumosql_mcp::tools", &[]),
+        Command::McpCall => e(
+            "mcp call",
+            "mcp_call",
+            "kumosql_mcp::tools",
+            &["dataform-project", "json-input", "table-schema"],
+        ),
+        Command::Facts => e(
+            "facts",
+            "facts",
+            "kumosql_analysis::assertion_facts",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Checks => e("checks", "checks", "kumosql_checks", &["contracts"]),
+        Command::BusinessChecks => e(
+            "business-checks",
+            "business_checks",
+            "kumosql_checks",
+            &["request-json"],
+        ),
+        Command::CubePlan => e(
+            "cube-plan",
+            "cube_plan_with_contracts",
+            "kumosql_analysis::cube_plan",
+            &["request-json", "contracts"],
+        ),
+        Command::SemanticParity => e(
+            "semantic-parity",
+            "semantic_parity",
+            "kumosql_analysis::semantic_parity",
+            &[
+                "sql",
+                "json-input",
+                "tableau-workbook",
+                "contracts",
+                "table-schema",
+            ],
+        ),
+        Command::SqlComplexity => e(
+            "sql-complexity",
+            "sql_complexity",
+            "kumosql_sql::formatting",
+            &["sql"],
+        ),
+        Command::SqlValidate => e(
+            "sql-validate",
+            "sql_validate",
+            "kumosql_sql::validation",
+            &["sql"],
+        ),
+        Command::SqlScript => e("sql-script", "sql_script", "kumosql_sql::scripts", &["sql"]),
+        Command::TranslateDuckdb => e(
+            "translate-duckdb",
+            "translate_duckdb",
+            "kumosql_duckdb::translate",
+            &["sql", "json-input"],
+        ),
+        Command::Eval => e("eval", "eval_sql", "kumosql_eval", &["sql", "json-input"]),
+        Command::FactsPropagate => e(
+            "facts-propagate",
+            "facts_propagate",
+            "kumosql_pipeline::fact_propagation",
+            &["dataform-project", "contracts"],
+        ),
+        Command::ContractsAdmit => e(
+            "contracts-admit",
+            "contracts_admit",
+            "kumosql_contracts",
+            &["contracts"],
+        ),
+        Command::SimplifyFd => e(
+            "simplify-fd",
+            "simplify_fd",
+            "kumosql_prover::fd_rewrite",
+            &["sql", "json-input", "table-schema"],
+        ),
+        Command::Ties => e(
+            "ties",
+            "ties",
+            "kumosql_prover::tie_determinism",
+            &["sql", "json-input", "table-schema"],
+        ),
+        Command::PipelineGraph => e(
+            "pipeline-graph",
+            "pipeline_graph",
+            "kumosql_pipeline::graph",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Impact => e(
+            "impact",
+            "impact",
+            "kumosql_pipeline::impact",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::SchemaChange => e(
+            "schema-change",
+            "schema_change",
+            "kumosql_pipeline::schema_change",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::ProjectChecks => e(
+            "project-checks",
+            "project_checks",
+            "kumosql_pipeline::project_checks",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::ColumnDocs => e(
+            "column-docs",
+            "column_docs",
+            "kumosql_pipeline::column_docs",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Coverage => e(
+            "coverage",
+            "coverage",
+            "kumosql_pipeline::coverage",
+            &["dataform-project", "json-input", "table-schema"],
+        ),
+        Command::WarehouseLineage => e(
+            "warehouse-lineage",
+            "warehouse_lineage",
+            "kumosql_pipeline::lineage_table",
+            &["job-history", "dataform-project", "table-schema"],
+        ),
+        Command::TableProfile => e(
+            "table-profile",
+            "table_profile",
+            "kumosql_pipeline::table_profile",
+            &["dataform-project", "sql", "table-schema"],
+        ),
+        Command::Duplicates => e(
+            "duplicates",
+            "duplicates",
+            "kumosql_analysis::duplicates",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Overlap => e(
+            "overlap",
+            "overlap",
+            "kumosql_analysis::overlap",
+            &["dataform-project", "sql", "table-schema"],
+        ),
+        Command::Rollups => e(
+            "rollups",
+            "rollups",
+            "kumosql_analysis::rollups",
+            &["dataform-project", "sql", "table-schema"],
+        ),
+        Command::ModelReuse => e(
+            "model-reuse",
+            "model_reuse",
+            "kumosql_analysis::model_reuse",
+            &["sql", "table-schema"],
+        ),
+        Command::ViewCandidates => e(
+            "view-candidates",
+            "view_candidates",
+            "kumosql_analysis::view_candidates",
+            &["dataform-project", "json-input", "table-schema"],
+        ),
+        Command::ReconcileSql => e(
+            "reconcile-sql",
+            "reconcile_sql",
+            "kumosql_analysis::reconcile",
+            &["sql", "table-schema"],
+        ),
+        Command::FingerprintSql => e(
+            "fingerprint-sql",
+            "fingerprint_sql",
+            "kumosql_analysis::fingerprint",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::KeyCheckSql => e(
+            "key-check-sql",
+            "key_check_sql",
+            "kumosql_analysis::key_check",
+            &["sql", "table-schema"],
+        ),
+        Command::JoinOrder => e(
+            "join-order",
+            "join_order",
+            "kumosql_analysis::joinorder",
+            &["sql", "json-input"],
+        ),
+        Command::Incremental => e(
+            "incremental",
+            "incremental",
+            "kumosql_analysis::incremental",
+            &["dataform-project", "sql", "table-schema"],
+        ),
+        Command::CiCheck => e(
+            "ci-check",
+            "ci_check_report",
+            "kumosql_refactor::ci_check",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Consolidate => e(
+            "consolidate",
+            "consolidate",
+            "kumosql_refactor::consolidate",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::SharedModels => e(
+            "shared-models",
+            "shared_models",
+            "kumosql_refactor::shared_models",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Minimize => e(
+            "minimize",
+            "minimize",
+            "kumosql_refactor::table_minimizer",
+            &["json-input", "table-schema"],
+        ),
+        Command::Reduce => e(
+            "reduce",
+            "reduce",
+            "kumosql_refactor::project_reduction",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Advisor => e(
+            "advisor",
+            "advisor",
+            "kumosql_refactor::advisor",
+            &[
+                "dataform-project",
+                "job-history",
+                "json-input",
+                "table-schema",
+            ],
+        ),
+        Command::MetricDefinition => e(
+            "metric-definition",
+            "metric_definition",
+            "kumosql_analysis::metrics",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::RepeatedWork => e(
+            "repeated-work",
+            "repeated_work",
+            "kumosql_analysis::repeated_work",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::Capabilities => e("capabilities", "capabilities", "kumosql_api", &[]),
+        Command::Error => return None,
+    })
+}
+
+/// A command with a JSON document and a schema.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommandCapability {
+    /// The name `kumosql schema` takes.
+    pub name: &'static str,
+    /// What follows `kumosql` on the command line, without arguments.
+    pub invocation: &'static str,
+    /// The document's `schema` value.
+    pub schema: &'static str,
+    /// The number in the `schema` value (`1` for `.../v1`).
+    pub schema_version: u32,
+    /// The `kumosql_api` function that runs it.
+    pub api_function: &'static str,
+    /// The library module or crate holding the analysis.
+    pub library_module: &'static str,
+    /// Input format ids, from the document's `input_formats`.
+    pub inputs: Vec<&'static str>,
+}
+
+/// A command that does not print a versioned report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OtherCommand {
+    pub name: &'static str,
+    pub invocation: &'static str,
+    /// The Cargo feature that provides it, when it is optional.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub feature: Option<&'static str>,
+    /// Whether this build has it.
+    pub available: bool,
+}
+
+/// The body of a `kumosql/capabilities/v1` document.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Capabilities {
+    /// Optional Cargo features this build has, sorted.
+    pub features: Vec<String>,
+    /// Every command that prints a versioned report, in the order of [`Command::ALL`].
+    pub commands: Vec<CommandCapability>,
+    /// Commands without a report schema (`schema` prints one; `lsp` serves an editor).
+    pub other_commands: Vec<OtherCommand>,
+    /// The input format ids the `commands` use.
+    pub input_formats: Vec<InputFormat>,
+}
+
+/// The invocation of `command` (what follows `kumosql`), or `None` for the error document.
+pub fn invocation(command: Command) -> Option<&'static str> {
+    entry(command).map(|e| e.invocation)
+}
+
+/// The `kumosql_api` function that runs `command`, or `None` for the error document.
+pub fn api_function(command: Command) -> Option<&'static str> {
+    entry(command).map(|e| e.api_function)
+}
+
+/// The library module behind `command`, or `None` for the error document.
+pub fn library_module(command: Command) -> Option<&'static str> {
+    entry(command).map(|e| e.library_module)
+}
+
+/// Optional Cargo features a host can have; `features` names outside this list are ignored.
+pub const OPTIONAL_FEATURES: [&str; 1] = ["lsp"];
+
+/// The capabilities of a host built with the optional Cargo `features` (such as `lsp`).
+/// Unknown names are ignored; the result lists each known feature once, sorted.
+pub fn capabilities(features: &[&str]) -> Envelope<Capabilities> {
+    let mut have: Vec<String> = OPTIONAL_FEATURES
+        .iter()
+        .filter(|f| features.contains(f))
+        .map(|f| f.to_string())
+        .collect();
+    have.sort();
+    let commands = Command::ALL
+        .into_iter()
+        .filter_map(|command| {
+            let entry = entry(command)?;
+            let schema = command.schema_id();
+            let version = schema
+                .rsplit('/')
+                .next()
+                .and_then(|v| v.strip_prefix('v'))
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1);
+            Some(CommandCapability {
+                name: command.name(),
+                invocation: entry.invocation,
+                schema,
+                schema_version: version,
+                api_function: entry.api_function,
+                library_module: entry.library_module,
+                inputs: entry.inputs.to_vec(),
+            })
+        })
+        .collect();
+    let other_commands = vec![
+        OtherCommand {
+            name: "schema",
+            invocation: "schema",
+            feature: None,
+            available: true,
+        },
+        OtherCommand {
+            name: "lsp",
+            invocation: "lsp",
+            feature: Some("lsp"),
+            available: have.iter().any(|f| f == "lsp"),
+        },
+    ];
+    Envelope::new(
+        Command::Capabilities,
+        Capabilities {
+            features: have,
+            commands,
+            other_commands,
+            input_formats: INPUT_FORMATS.to_vec(),
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_command_but_error_is_listed_in_order() {
+        let doc = capabilities(&[]);
+        let names: Vec<&str> = doc.report.commands.iter().map(|c| c.name).collect();
+        let expected: Vec<&str> = Command::ALL
+            .into_iter()
+            .filter(|c| *c != Command::Error)
+            .map(Command::name)
+            .collect();
+        assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn inputs_use_declared_formats_and_are_sorted_free_of_duplicates() {
+        let doc = capabilities(&[]);
+        let ids: Vec<&str> = INPUT_FORMATS.iter().map(|f| f.id).collect();
+        for command in &doc.report.commands {
+            let mut seen = std::collections::BTreeSet::new();
+            for input in &command.inputs {
+                assert!(ids.contains(input), "{}: {input}", command.name);
+                assert!(seen.insert(*input), "{}: {input} twice", command.name);
+            }
+        }
+        let used: std::collections::BTreeSet<&str> = doc
+            .report
+            .commands
+            .iter()
+            .flat_map(|c| c.inputs.iter().copied())
+            .collect();
+        for id in ids {
+            assert!(used.contains(id), "input format {id} is used by no command");
+        }
+    }
+
+    #[test]
+    fn features_are_known_sorted_and_deduplicated() {
+        assert!(capabilities(&[]).report.features.is_empty());
+        let doc = capabilities(&["lsp", "lsp", "unknown"]);
+        assert_eq!(doc.report.features, ["lsp"]);
+        assert!(doc
+            .report
+            .other_commands
+            .iter()
+            .any(|c| c.name == "lsp" && c.available));
+        let none = capabilities(&[]);
+        assert!(none
+            .report
+            .other_commands
+            .iter()
+            .any(|c| c.name == "lsp" && !c.available));
+    }
+
+    #[test]
+    fn schema_versions_come_from_the_schema_id() {
+        for command in capabilities(&[]).report.commands {
+            assert_eq!(command.schema_version, 1, "{}", command.name);
+            assert!(command.schema.ends_with("/v1"));
+        }
+    }
+}
