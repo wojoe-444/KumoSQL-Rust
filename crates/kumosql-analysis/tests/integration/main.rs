@@ -20,6 +20,7 @@ mod joinorder_python_parity;
 mod joinorder_stats_file;
 mod joinorder_to_sql;
 mod key_check;
+mod known_differences;
 mod malloy_serving;
 mod metric_diff;
 mod metrics;

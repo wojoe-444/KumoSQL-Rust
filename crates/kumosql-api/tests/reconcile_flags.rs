@@ -71,6 +71,7 @@ fn semantic_parity_key_and_tolerance() {
         as_of: Some("auto".into()),
         key: vec!["id".into()],
         float_tolerance: Some("rel:1e-6".into()),
+        ..Default::default()
     });
     assert_eq!(code, 0, "{doc}");
     let sql = doc["reconciliation_sql"].as_str().unwrap();
@@ -118,6 +119,9 @@ fn reconcile(as_of: Option<&str>) -> Value {
             tolerance: None,
             schema: Some(schema()),
             as_of: as_of.map(str::to_string),
+            known_differences: None,
+            old_model: None,
+            new_model: None,
         },
         false,
     );

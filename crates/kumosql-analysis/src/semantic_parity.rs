@@ -154,6 +154,10 @@ pub enum ParityStatus {
     ParityWithAssumptions,
     /// One or more typed breaks were detected, or a checked counterexample refuted parity.
     Broken,
+    /// The pair differs, but only inside documented known differences (see
+    /// [`crate::known_differences`]); the entry ids are in [`ParityReport::known_differences`].
+    /// Never equivalent: nothing is admitted on its strength.
+    KnownDifference,
     /// Parity could neither be proven nor refuted without guessing.
     Unknown,
 }
@@ -190,6 +194,9 @@ pub struct ParityReport {
     /// How the congruence mode fared (present only when it was requested).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub congruence: Option<ParityCongruence>,
+    /// What a known-differences file did to the verdict (present only when one was given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub known_differences: Option<crate::known_differences::KnownDifferenceReport>,
 }
 
 /// One subtree a congruence proof compared.
@@ -298,6 +305,7 @@ impl ParityReport {
             unknown_reason: Some(synthesis_reason(&reason)),
             unknown: vec![reason],
             congruence: None,
+            known_differences: None,
         }
     }
 }
@@ -893,6 +901,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             unknown_reason: None,
             unknown: ctx.unknown,
             congruence: None,
+            known_differences: None,
         };
     }
 
@@ -923,6 +932,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
                 ctx.unknown
             },
             congruence: None,
+            known_differences: None,
         };
     };
 
@@ -1118,6 +1128,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             }),
         unknown: ctx.unknown,
         congruence,
+        known_differences: None,
     }
 }
 

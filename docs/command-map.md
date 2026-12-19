@@ -117,6 +117,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `malloy-run-file` | A .malloy file holding run: statements |
 | `json-input` | Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots) |
 | `git-revision` | A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder |
+| `known-differences` | A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner) |
 
 ## Library modules and their commands
 
@@ -143,12 +144,13 @@ means adding a command or writing down why not.
 | `kumosql_analysis::join_sql` | `key-check-sql` | |
 | `kumosql_analysis::joinorder` | `join-order` | |
 | `kumosql_analysis::key_check` | `key-check-sql` | |
+| `kumosql_analysis::known_differences` | `semantic-parity`, `reconcile-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
 | `kumosql_analysis::metrics` | `metric-definition`, `metric-diff` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
-| `kumosql_analysis::reconcile_rules` | | Known-difference predicates for reconciliation; not a flag of `reconcile-sql` yet. |
+| `kumosql_analysis::reconcile_rules` | | Support module: named known-difference predicates for a reconciliation (the predicate checker `known_differences` entries reuse); not a flag of `reconcile-sql`, whose file is `--known-differences`. |
 | `kumosql_analysis::repeated_work` | `repeated-work` | |
 | `kumosql_analysis::rollups` | `rollups` | |
 | `kumosql_analysis::semantic_parity` | `semantic-parity` | |
