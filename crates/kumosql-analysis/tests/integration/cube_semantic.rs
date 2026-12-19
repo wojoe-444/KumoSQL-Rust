@@ -98,15 +98,12 @@ fn reason(t: &Translation, output: &str, name: &str) -> ReasonCode {
 }
 
 fn request(t: &Translation) -> CubePlanRequest {
-    CubePlanRequest {
-        request: CUBE_PLAN_REQUEST.into(),
-        tables: t.tables.clone(),
-        outputs: t.outputs.clone(),
-        pinned: Vec::new(),
-        existing: Vec::new(),
-        cost: Default::default(),
-        shortcuts: Vec::new(),
-    }
+    serde_json::from_value(serde_json::json!({
+        "request": CUBE_PLAN_REQUEST,
+        "tables": t.tables,
+        "outputs": t.outputs,
+    }))
+    .unwrap()
 }
 
 #[test]

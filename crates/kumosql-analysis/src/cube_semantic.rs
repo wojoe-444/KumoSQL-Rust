@@ -1436,11 +1436,11 @@ impl<'a> Engine<'a> {
                 join.alias
             ))
         };
-        let toks: Vec<Tok> = join.condition.iter().map(|t| to_tok(t)).collect();
+        let toks: Vec<Tok> = join.condition.tokens.iter().map(|t| to_tok(t)).collect();
         if toks.is_empty() {
             return Err(unreadable());
         }
-        if join.with_key {
+        if join.condition.with_key {
             let Some(parts) = dotted(&toks) else {
                 return Err(unreadable());
             };
