@@ -358,7 +358,7 @@ pub fn parse_rules(data: &Json) -> Result<Vec<KnownDiffRule>, RuleError> {
     Ok(rules)
 }
 
-fn yaml_to_json(v: serde_yaml::Value) -> Json {
+pub(crate) fn yaml_to_json(v: serde_yaml::Value) -> Json {
     match v {
         serde_yaml::Value::Null => Json::Null,
         serde_yaml::Value::Bool(b) => json!(b),

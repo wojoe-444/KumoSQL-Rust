@@ -94,8 +94,10 @@ The project functions `actions`, `transforms`, `untangle`, `change_report` and `
 | `mcp_tools()` | `kumosql mcp tools` |
 | `capabilities()` | `kumosql capabilities` |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` |
+| `infer_schema(project_dir, schema=None)` | `kumosql infer-schema` |
 | `metric_definition(project_dir, ...)` | `kumosql metric-definition` |
 | `metric_diff(project_dir, left=..., right=...)` | `kumosql metric-diff` (JSON only) |
+| `duplicate_drift(project_dir, timeout_seconds=None)` | `kumosql duplicate-drift` |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` |
 | `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
 | `checks(contracts, schema=None)` | `kumosql checks <contracts>` |
@@ -116,6 +118,8 @@ changes = kumosql.change_report("base", "head")["changes"]
 schemas = {t["name"]: t["inputSchema"] for t in kumosql.mcp_tools()["tools"]}
 result = kumosql.mcp_call("dataform", "describe_table", {"table": "summary"})["result"]
 ```
+
+`semantic_parity` and `reconcile_sql` take `known_differences` (a path to a [known-differences file](known-differences.md)), `old_model` and `new_model`.
 
 Both scans accept one file or a folder and use the `assets` schema. Look at `unknown` for gaps. Notebook scans inspect SQL magic cells without running them. The `change-report` document compares two Dataform folders or git revisions without editing either one. A revision is read with the local `git` program, read-only (see [comparing git revisions](cli.md#comparing-git-revisions)); `untangle` takes `compare` and `repo` the same way. `untangle` also takes `group_by`, `top` (or `all_findings=True`), `min_nodes`, `kinds`, `suppressions` and `today`, and the config keys `tag_groups` and `score_weights` as arguments, because Python does not read `kumosql.yaml` (see [untangle](cli.md#untangle-groups-axes-and-noise-control)); the default is the top 50 findings. Pass a dictionary of JSON arguments to `mcp_call`. The default is an empty object. The `mcp-tools` and `mcp-call` documents cover only the [local tool subset](cli.md#discover-and-call-local-mcp-tools). Calls never start a server or use saved profiles or crosswalks. Successful answers can include project SQL expressions.
 

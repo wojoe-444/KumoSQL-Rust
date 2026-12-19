@@ -99,6 +99,11 @@ pub struct Pipeline {
     /// [`crate::generated_files`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub generated_files: Vec<crate::generated_files::GeneratedFile>,
+    /// Each definition a later file of the same table replaced, in the order they were replaced
+    /// (file, key and text kept); the definition that stayed is in [`Pipeline::models`]. Not
+    /// serialized: it holds the files' text.
+    #[serde(skip)]
+    pub replaced_definitions: Vec<Model>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -131,6 +136,7 @@ impl Clone for Pipeline {
             script_columns: self.script_columns.clone(),
             compiled_keys: self.compiled_keys.clone(),
             generated_files: self.generated_files.clone(),
+            replaced_definitions: self.replaced_definitions.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }

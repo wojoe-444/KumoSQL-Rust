@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/duplicate-drift.schema.json",
+  "title": "kumosql duplicate-drift",
+  "description": "How the definitions of each table defined by more than one file compare. Each group lists every file in load order, the kept file and the rule that picked it, and a class: identical (the same text), equivalent (equal after layout, comments and keyword case are set aside, or proved to return the same rows) or drifted (anything else, with a unified diff). A pair the prover could not decide is drifted with proof unknown, never equivalent.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "rule", "rule_text", "summary", "groups", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/duplicate-drift/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "rule": { "description": "The rule that picks the kept file of every group.", "const": "last_loaded_wins" },
+    "rule_text": { "type": "string", "minLength": 1 },
+    "summary": {
+      "type": "object",
+      "required": ["groups", "identical", "equivalent", "drifted", "drifted_undecided"],
+      "additionalProperties": false,
+      "properties": {
+        "groups": { "type": "integer", "minimum": 0 },
+        "identical": { "type": "integer", "minimum": 0 },
+        "equivalent": { "type": "integer", "minimum": 0 },
+        "drifted": { "type": "integer", "minimum": 0 },
+        "drifted_undecided": { "description": "Of the drifted groups, those where no pair is certain to differ: the prover neither proved the queries equal nor showed them different, and no setting differs.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "groups": { "type": "array", "items": { "$ref": "#/$defs/group" } },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "class": { "enum": ["identical", "equivalent", "drifted"] },
+    "group": {
+      "type": "object",
+      "required": ["target", "kept", "rule", "files", "class", "pairs"],
+      "additionalProperties": false,
+      "properties": {
+        "target": { "description": "The table key every file defines.", "type": "string", "minLength": 1 },
+        "kept": { "description": "The file whose definition the project uses.", "type": "string", "minLength": 1 },
+        "rule": { "const": "last_loaded_wins" },
+        "files": {
+          "description": "Every file of the group in load order; the last one is kept.",
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["file", "role", "order", "sha256"],
+            "additionalProperties": false,
+            "properties": {
+              "file": { "type": "string", "minLength": 1 },
+              "role": { "enum": ["kept", "replaced"] },
+              "order": { "type": "integer", "minimum": 1 },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+            }
+          }
+        },
+        "class": { "description": "The worst class of the pairs.", "$ref": "#/$defs/class" },
+        "pairs": { "description": "Each replaced file compared with the kept one, in load order.", "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/pair" } }
+      }
+    },
+    "pair": {
+      "type": "object",
+      "required": ["replaced", "kept", "class", "how", "proof", "reason", "settings_differ"],
+      "additionalProperties": false,
+      "properties": {
+        "replaced": { "type": "string" },
+        "kept": { "type": "string" },
+        "class": { "$ref": "#/$defs/class" },
+        "how": { "enum": ["byte_identical", "normalized_equal", "proved_equivalent", "settings_differ", "queries_differ"] },
+        "proof": { "enum": ["not_tried", "proven", "not_equivalent", "unknown"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "settings_differ": { "description": "The settings that differ, by name (type, disabled, description, tags, partition_by, cluster_by, require_partition_filter, non_null, unique_keys, row_conditions, pre_operations, post_operations, incremental_query).", "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "columns": {
+          "description": "Output column names only one side has; absent when the names are not known for both queries or are the same.",
+          "type": "object",
+          "required": ["only_in_replaced", "only_in_kept"],
+          "additionalProperties": false,
+          "properties": {
+            "only_in_replaced": { "type": "array", "items": { "type": "string" } },
+            "only_in_kept": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "diff": { "description": "A unified diff of the two files (replaced, then kept); only for a drifted pair.", "type": "string" },
+        "diff_truncated": { "description": "The diff was cut after 400 lines.", "const": true }
+      }
+    }
+  }
+}

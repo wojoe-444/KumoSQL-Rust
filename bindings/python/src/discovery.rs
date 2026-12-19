@@ -47,6 +47,24 @@ fn repeated_work(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, schema=None, schema_text=None))]
+fn infer_schema(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::InferSchema {
+            project_dir,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 fn error_document(error: CliError) -> (i32, String) {
     let output = Output::error(&error, false);
     (output.exit_code, output.stdout)
@@ -55,5 +73,6 @@ fn error_document(error: CliError) -> (i32, String) {
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(capabilities, m)?)?;
     m.add_function(wrap_pyfunction!(repeated_work, m)?)?;
+    m.add_function(wrap_pyfunction!(infer_schema, m)?)?;
     Ok(())
 }
