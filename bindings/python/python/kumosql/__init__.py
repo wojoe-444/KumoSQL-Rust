@@ -98,6 +98,7 @@ __all__ = [
     "metric_consistency",
     "metric_acknowledge",
     "duplicate_drift",
+    "job_lineage_compare",
     "transforms",
     "untangle",
 ]
@@ -1555,7 +1556,7 @@ def reduce(
     project_dir: StrPath,
     keep: Sequence[str],
     *,
-    keep_assertions: bool = False,
+    keep_assertions: bool | str = False,
     strict: bool = False,
     no_rewrite: bool = False,
     no_factor: bool = False,
@@ -1579,6 +1580,10 @@ def reduce(
     A file whose header marks it as generated is left as written unless ``include_generated``
     is true.
 
+    ``keep_assertions`` is ``False`` (the default: an assertion goes only when it checks nothing a
+    kept action reads, and the result says why), ``True`` (the same) or ``"strict"`` (no assertion
+    is dropped). The result lists ``retained_assertions`` with what keeps each one.
+
     ``keep`` may contain ``"auto"``: it keeps every action that only assertions read (or nothing
     reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
     ``kumosql assets`` report) and every action matching ``protect_schemas`` or ``protect_names``
@@ -1588,6 +1593,8 @@ def reduce(
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
+        raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
     for name, value in (
         ("usage", usage),
         ("allow_delete", allow_delete),
@@ -1616,6 +1623,7 @@ def reduce(
             None if protect_schemas is None else list(protect_schemas),
             None if protect_names is None else list(protect_names),
             bool(preview),
+            keep_assertions == "strict",
         )
     )
 
@@ -1909,6 +1917,44 @@ def duplicate_drift(
         _native.duplicate_drift(
             project_dir,
             timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def job_lineage_compare(
+    project_dir: StrPath,
+    job_lineage: StrPath | Sequence[StrPath],
+    *,
+    mapping: Mapping[str, str] | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Compare a staged table of what jobs read with the project's lineage, in both directions.
+
+    ``job_lineage`` is one export file or several (CSV or JSON lines). ``mapping`` names the export
+    column of each field (``job_id``, ``table``, ``column``, ``user``, ``time``, ``destination``).
+    ``window_start`` (inclusive) and ``window_end`` (exclusive) are dates or timestamps. The result
+    lists reads no model of the project explains and project edges no job exercised, with counts
+    and at most ``examples`` examples each. User names are never returned.
+    """
+    files = (
+        [job_lineage]
+        if isinstance(job_lineage, (str, os.PathLike))
+        else list(job_lineage)
+    )
+    pairs = [f"{field}={column}" for field, column in (mapping or {}).items()]
+    return _document(
+        _native.job_lineage_compare(
+            project_dir,
+            files,
+            pairs,
+            window_start,
+            window_end,
+            examples,
             *_schema_args(schema, schema_text),
         )
     )

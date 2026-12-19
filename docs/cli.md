@@ -58,6 +58,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN` | A [logic diff](metric-consistency.md#logic-diff) of two output columns: typed differences (aggregate, measure, row scope, ratio parts, scale, NULL handling, grain, time window, fan-out) with severity, file and line on both sides, as JSON or a Markdown table |
 | `kumosql assertions <project-dir> [--documented-keys PATH]... [--contracts FILE]` | [Every declared assertion](assertion-audit.md): the facts it gave or a reason code, each documented key with its assertion status, and expected checks against declared ones as matched, missing, extra or weaker |
 | `kumosql duplicate-drift <project-dir> [--timeout-seconds N]` | For each table that more than one file defines: every file in load order, the kept file and the rule that picked it, and a class (`identical`, `equivalent` or `drifted`) with a unified diff for the drifted ones, plus a count of groups by class. See [duplicate definitions](pipeline-analysis.md#duplicate-definitions) |
+| `kumosql job-lineage-compare <project-dir> --job-lineage FILE [--map FIELD=COLUMN] [--from T --to T]` | A staged table of what jobs read (CSV or JSON lines) against the project's lineage, both ways: reads no model explains and project edges no job exercised in the window, with counts and bounded examples. See [job-lineage table](job-lineage-compare.md) |
 | `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
@@ -356,6 +357,19 @@ A root is never deleted, rewritten away or folded into another action. If only a
 The output has `keep_set`: `{explicit, auto_roots: {no_readers, usage_exports, protected}}`. Save that member to a file and pass it back with `--keep-file` to repeat the run with the same roots, or edit it first.
 
 `--preview` plans only: it proves nothing, offers no patch and sets `verified: false` and `preview: true`. `deletion_groups` lists every deletion and fold by reason, each with its evidence: `no_readers` (nothing reads it), `only_assertion_readers`, `unneeded_by_kept_outputs` (read only by actions that also go), `folded` (merged into another action, found by the rewrite search, so planned rather than proved), `assertion_dropped` and `declaration_unused`. Each item gives its readers and whether a usage export names it. Add `--no-rewrite` to skip the rewrite search: the preview is then instant and lists deletions only. `deletion_groups` is also in a normal run's output.
+
+### Reduce: assertions
+
+An assertion is a guard, so `reduce` keeps every standalone assertion that checks a table a kept action reads: a declared source a kept model joins, a model, or a kept output itself, also when the reduction folds the intermediate in between. Everything such an assertion reads stays with it, and one that reads a table with a declared key or NOT NULL column stays as written. An assertion goes only when it checks nothing a kept action reads. A table with `assertions` in its config that a kept action reads is not folded away.
+
+`--keep-assertions strict` never drops any assertion, standalone or in a table's config. The bare `--keep-assertions` is the default behaviour.
+
+The output lists what happened to each assertion, additively in `kumosql/reduce/v1`:
+
+- `retained_assertions`: `model`, `path`, `kind`, `handling` (`as_written` or `proved_same_rows`) and `kept_by`, the dependencies that keep it (`checks_kept_input` with the `table` and the actions that `read_by` it, `checks_kept_action`, `config_assertions_on_kept_table`, `named`, `supplies_fact` and `strict_mode`).
+- `dropped_assertions`: `model`, `path`, `why`, a `code` (`checks_nothing`, `checks_unneeded_tables`, `table_removed`) and the tables it `checks`.
+- `assertion_mode`: `guarding` or `strict`.
+- `fact_dependencies` (when a source declares a key or NOT NULL column): each fact, who supplies it (`supplied_by`: assertions whose mined fact states it, or the declaration alone), the kept outputs whose proofs may rest on it (`used_by_proofs`) and `stripped`. A fact stated by an assertion that is dropped or disabled is removed before the search, so no move rests on it.
 
 ### Malloy from text or stdin
 

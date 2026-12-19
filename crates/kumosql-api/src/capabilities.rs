@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 22] = [
+pub const INPUT_FORMATS: [InputFormat; 23] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -68,6 +68,10 @@ pub const INPUT_FORMATS: [InputFormat; 22] = [
     InputFormat {
         id: "job-history",
         description: "A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them",
+    },
+    InputFormat {
+        id: "job-lineage-table",
+        description: "A staged table of what jobs read, one row per job, referenced table and column (CSV or JSON lines; Parquet is not read), with a configurable column mapping for job id, table, column, user, time and destination",
     },
     InputFormat {
         id: "usage-table",
@@ -524,6 +528,12 @@ fn entry(command: Command) -> Option<Entry> {
             "duplicate_drift",
             "kumosql_refactor::duplicate_drift",
             &["dataform-project", "table-schema"],
+        ),
+        Command::JobLineageCompare => e(
+            "job-lineage-compare",
+            "job_lineage_compare",
+            "kumosql_pipeline::job_reads",
+            &["dataform-project", "table-schema", "job-lineage-table"],
         ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::Assertions => e(

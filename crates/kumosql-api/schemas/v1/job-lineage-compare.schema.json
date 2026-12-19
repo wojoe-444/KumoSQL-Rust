@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/job-lineage-compare.schema.json",
+  "title": "kumosql job-lineage-compare",
+  "description": "A staged table of what jobs read (one row per job, referenced table and column; CSV or JSON lines) compared with the lineage of a project, in both directions inside a window the caller names: tables and columns jobs read that no model of the project reads (unexplained_reads), and table and column edges of the project that no job exercised (unexercised_edges). Counts are complete; lists of examples are bounded by example_limit. User names are never written; only distinct-user counts are. Nothing is read but the files named, nothing is written, and the document holds no clock time.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "window", "window_description", "example_limit", "input", "unexplained_reads", "unexercised_edges", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/job-lineage-compare/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "window": {
+      "description": "The window the caller gave, as RFC 3339 UTC with microseconds. start is inclusive, end exclusive; a missing bound is open.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "start": { "type": "string", "minLength": 1 },
+        "end": { "type": "string", "minLength": 1 }
+      }
+    },
+    "window_description": { "description": "The window in words: between A and B, since A, before B or in the loaded history.", "type": "string", "minLength": 1 },
+    "example_limit": { "type": "integer", "minimum": 0, "maximum": 1000 },
+    "input": {
+      "type": "object",
+      "required": ["sources", "formats", "mapping", "rows", "rows_in_window", "rows_outside_window", "rows_without_time", "skipped", "jobs", "tables_read", "columns_read"],
+      "additionalProperties": false,
+      "properties": {
+        "sources": { "description": "File names read (no folders), sorted.", "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "formats": { "type": "array", "items": { "enum": ["csv", "json", "jsonl"] } },
+        "mapping": { "$ref": "#/$defs/resolved_mapping" },
+        "rows": { "description": "Rows kept: one per job, table and column read.", "type": "integer", "minimum": 0 },
+        "rows_in_window": { "type": "integer", "minimum": 0 },
+        "rows_outside_window": { "type": "integer", "minimum": 0 },
+        "rows_without_time": { "description": "Rows with no readable time, left out because the window has a bound.", "type": "integer", "minimum": 0 },
+        "skipped": {
+          "description": "Rows left out before the window, by reason.",
+          "type": "object",
+          "additionalProperties": { "type": "integer", "minimum": 1 },
+          "propertyNames": { "enum": ["no_job_id", "no_table", "system_table", "anonymous_table"] }
+        },
+        "jobs": { "description": "Distinct job ids among the rows compared.", "type": "integer", "minimum": 0 },
+        "distinct_users": { "description": "Distinct users among the rows compared; absent without a user column. Names are not written.", "type": "integer", "minimum": 0 },
+        "tables_read": { "type": "integer", "minimum": 0 },
+        "columns_read": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "unexplained_reads": {
+      "type": "object",
+      "required": ["tables", "columns_compared", "columns", "columns_unverifiable"],
+      "additionalProperties": false,
+      "properties": {
+        "tables": { "$ref": "#/$defs/table_findings" },
+        "columns_compared": { "description": "Whether the export has a column to compare.", "type": "boolean" },
+        "columns": { "$ref": "#/$defs/column_findings" },
+        "columns_unverifiable": { "description": "Columns of explained tables left out because a model that reads the table could not be traced completely.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "unexercised_edges": {
+      "type": "object",
+      "required": ["matching", "tables", "columns_compared", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "matching": { "description": "by_source: an edge is exercised when a job read its source. by_destination: the job must also have written the edge's model (a row with no destination matches every model).", "enum": ["by_source", "by_destination"] },
+        "tables": {
+          "type": "object",
+          "required": ["total", "exercised", "unexercised", "examples"],
+          "additionalProperties": false,
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "exercised": { "type": "integer", "minimum": 0 },
+            "unexercised": { "type": "integer", "minimum": 0 },
+            "examples": { "description": "In name order; at most example_limit.", "type": "array", "items": { "$ref": "#/$defs/table_edge" } }
+          }
+        },
+        "columns_compared": { "type": "boolean" },
+        "columns": {
+          "type": "object",
+          "required": ["total", "exercised", "unexercised", "examples"],
+          "additionalProperties": false,
+          "properties": {
+            "total": { "type": "integer", "minimum": 0 },
+            "exercised": { "type": "integer", "minimum": 0 },
+            "unexercised": { "type": "integer", "minimum": 0 },
+            "examples": { "description": "In name order; at most example_limit.", "type": "array", "items": { "$ref": "#/$defs/column_edge" } }
+          }
+        }
+      }
+    },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "column_mapping": {
+      "description": "The column mapping: which export column holds each field. Written on the command line as repeated --map field=COLUMN. A field left out uses its default column; a default column the file lacks leaves an optional field absent, while a column named here and missing from the file is an error. Column names match exactly, then ignoring case; a dotted name (a.b) reads a nested JSON field.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "job_id": { "description": "Required. The job id. Default column: job_id.", "type": "string", "minLength": 1 },
+        "table": { "description": "Required. The table the job read: dotted text (project.dataset.table, dataset.table), or an object with project_id, dataset_id and table_id, or a JSON array of either. Default column: referenced_table.", "type": "string", "minLength": 1 },
+        "column": { "description": "The column read: text, or a JSON array of text. Empty means the whole table. Without this column only tables are compared. Default column: referenced_column.", "type": "string", "minLength": 1 },
+        "user": { "description": "Who ran the job. Used only to count distinct users; never written. Default column: user_email.", "type": "string", "minLength": 1 },
+        "time": { "description": "When the job ran (RFC 3339, BigQuery's YYYY-MM-DD HH:MM:SS UTC form, or epoch seconds, milliseconds or microseconds). Needed for a window. Default column: creation_time.", "type": "string", "minLength": 1 },
+        "destination": { "description": "The table the job wrote. With it an edge counts as exercised only when a job read the edge's source and wrote its model. Default column: destination_table.", "type": "string", "minLength": 1 }
+      }
+    },
+    "job_lineage_row": {
+      "description": "One row of the staged table as the command reads it, after the mapping: a job that read a table, or one column of it. In CSV every value is text; in JSON lines a table may be an object or an array and a column an array. Rows without a job id or a table, rows that read INFORMATION_SCHEMA views and rows that read anonymous (underscore-prefixed) datasets are left out and counted under input.skipped.",
+      "type": "object",
+      "required": ["job_id", "table"],
+      "properties": {
+        "job_id": { "type": ["string", "number"] },
+        "table": { "type": ["string", "object", "array"] },
+        "column": { "type": ["string", "array", "null"] },
+        "user": { "type": ["string", "null"] },
+        "time": { "type": ["string", "number", "null"] },
+        "destination": { "type": ["string", "object", "null"] }
+      }
+    },
+    "resolved_mapping": {
+      "description": "The export columns actually read, after the defaults and the file's header were applied; null where the file has no such column.",
+      "type": "object",
+      "required": ["job_id", "table"],
+      "additionalProperties": false,
+      "properties": {
+        "job_id": { "type": "string", "minLength": 1 },
+        "table": { "type": "string", "minLength": 1 },
+        "column": { "type": ["string", "null"] },
+        "user": { "type": ["string", "null"] },
+        "time": { "type": ["string", "null"] },
+        "destination": { "type": ["string", "null"] }
+      }
+    },
+    "table_findings": {
+      "type": "object",
+      "required": ["count", "by_kind", "examples"],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "by_kind": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "propertyNames": { "enum": ["unknown_to_repository", "not_read_by_repository"] } },
+        "examples": {
+          "description": "Most jobs first, then by name; at most example_limit.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["table", "kind", "jobs"],
+            "additionalProperties": false,
+            "properties": {
+              "table": { "type": "string", "minLength": 1 },
+              "kind": { "description": "unknown_to_repository: not a model or source of the project and read by none of its models. not_read_by_repository: a model or source that no model reads.", "enum": ["unknown_to_repository", "not_read_by_repository"] },
+              "jobs": { "type": "integer", "minimum": 1 },
+              "users": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "column_findings": {
+      "type": "object",
+      "required": ["count", "by_kind", "examples"],
+      "additionalProperties": false,
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "by_kind": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 }, "propertyNames": { "enum": ["column_not_read_by_repository"] } },
+        "examples": {
+          "description": "Most jobs first, then by name; at most example_limit. Columns are shown in lower case.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["table", "column", "kind", "jobs"],
+            "additionalProperties": false,
+            "properties": {
+              "table": { "type": "string", "minLength": 1 },
+              "column": { "type": "string", "minLength": 1 },
+              "kind": { "description": "A column of a table some model reads, that no model reads.", "const": "column_not_read_by_repository" },
+              "jobs": { "type": "integer", "minimum": 1 },
+              "users": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    },
+    "table_edge": {
+      "type": "object",
+      "required": ["source", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "description": "The table the model reads.", "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 }
+      }
+    },
+    "column_edge": {
+      "type": "object",
+      "required": ["source_table", "source_column", "model", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "source_table": { "type": "string", "minLength": 1 },
+        "source_column": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "column": { "description": "The output column built from the source column.", "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}

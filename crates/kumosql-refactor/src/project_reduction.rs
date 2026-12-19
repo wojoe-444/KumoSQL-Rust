@@ -15,6 +15,9 @@
 //! rewrites only its SQL, with `ref()` written as the project already writes it. Before it is
 //! returned, the patched project is loaded again (in memory) and every kept output re-proved.
 //!
+//! Assertions are guards and are not dropped lightly: one that checks a table a kept action reads
+//! stays (see [`AssertionMode`]), and the output names what keeps it or why it went.
+//!
 //! **Nothing is written**: [`ProjectReduction::apply`] is the only function that edits files, and only
 //! when the caller asks for it explicitly (and the reduction verified).
 //!
@@ -34,7 +37,10 @@ use kumosql_sql::sqlx::SqlxSectionKind;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
+mod assertions;
 pub mod keep_set;
+
+pub use assertions::AssertionMode;
 
 use crate::sqltools::{cte_names, print, single_query};
 use crate::table_minimizer::{minimize_tables, verify_tables, MinimizeOptions, TableMinimization};
@@ -118,6 +124,14 @@ pub struct ProjectReduction {
     pub fixed: Vec<Value>,
     pub checks: BTreeMap<String, Value>,
     pub dropped_assertions: Vec<Value>,
+    /// Every assertion that stays, with the dependency that keeps it:
+    /// `{model, path, kind, kept_by, handling}`.
+    pub retained_assertions: Vec<Value>,
+    /// `guarding` or `strict` (see [`AssertionMode`]).
+    pub assertion_mode: String,
+    /// Each declared key and NOT NULL column the reduction may prove with, who supplies it (an
+    /// assertion or the declaration) and which kept outputs' proofs may rest on it.
+    pub fact_dependencies: Vec<Value>,
     pub moves: Vec<String>,
     pub rejected_moves: Vec<Value>,
     pub tried: usize,
@@ -288,7 +302,9 @@ impl ProjectReduction {
             "score": {"before": self.score_before, "after": self.score_after},
             "actions": {"before": self.actions_before, "after": self.actions_after},
             "removed": self.removed, "changed": self.changed, "added": self.added, "fixed": self.fixed,
-            "dropped_assertions": self.dropped_assertions, "moves": self.moves,
+            "dropped_assertions": self.dropped_assertions,
+            "retained_assertions": self.retained_assertions,
+            "assertion_mode": self.assertion_mode, "moves": self.moves,
             "rejected_moves": self.rejected_moves, "tried": self.tried, "rejected": self.rejected,
             "files": self.files.iter().map(|f| json!({"path": f.path, "action": f.action})).collect::<Vec<_>>(),
             "changed_files": self.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
@@ -304,6 +320,9 @@ impl ProjectReduction {
             for (name, value) in extra {
                 target.insert(name.clone(), value.clone());
             }
+        }
+        if !self.fact_dependencies.is_empty() {
+            out["fact_dependencies"] = json!(self.fact_dependencies);
         }
         if !self.generated.is_empty() {
             out["generated"] = json!(self.generated);
@@ -1508,8 +1527,12 @@ fn columns_of(project: &Project, key: &str) -> Option<Vec<String>> {
 /// Options of [`reduce_project`].
 #[derive(Clone)]
 pub struct ReduceOptions {
-    /// Keep every assertion over needed tables, proved unchanged.
+    /// Kept for compatibility: assertions over needed tables are always kept now (see
+    /// [`ReduceOptions::assertions`]).
     pub keep_assertions: bool,
+    /// What may be dropped: by default only an assertion that guards nothing a kept action reads;
+    /// with [`AssertionMode::Strict`] none.
+    pub assertions: AssertionMode,
     /// Every surviving table must stay proved equal on the columns it keeps.
     pub strict: bool,
     /// `false`: only delete what the kept outputs do not need.
@@ -1559,6 +1582,7 @@ impl Default for ReduceOptions {
     fn default() -> Self {
         ReduceOptions {
             keep_assertions: false,
+            assertions: AssertionMode::default(),
             strict: false,
             rewrite: true,
             factor: true,
@@ -1585,6 +1609,11 @@ struct Plan {
     fixed_why: BTreeMap<String, String>,
     operation_why: BTreeMap<String, String>,
     dropped_assertions: Vec<Value>,
+    retained_assertions: Vec<Value>,
+    assertion_mode: AssertionMode,
+    facts: Vec<assertions::DeclaredFact>,
+    /// Declared facts left out of the search because no running assertion that states them stays.
+    stripped_facts: Vec<String>,
     tables: Vec<(String, String)>,
     fixed: BTreeMap<String, Option<Vec<String>>>,
     checked: Vec<String>,
@@ -1831,13 +1860,54 @@ fn plan(
     let generated = project.pipeline.generated_files.clone();
     // a generated file stays as written, so everything it reads stays too
     let roots: Vec<String> = kept.iter().chain(leave.keys()).cloned().collect();
-    let (mut needed, operation_why) = needed(project, &roots);
+    let strict_assertions = options.assertions == AssertionMode::Strict;
+    let table_reads = project.pipeline.table_reads();
+    let reads_of = |key: &str| -> BTreeSet<String> {
+        let mut reads = table_reads.get(key).cloned().unwrap_or_default();
+        reads.extend(project.reads.get(key).cloned().unwrap_or_default());
+        reads
+    };
+    let is_assertion = |key: &str| {
+        models
+            .get(key)
+            .is_some_and(|m| m.kind == ModelKind::Assertion)
+    };
+    // An assertion that guards a table a kept action reads stays, and so does everything it
+    // reads; that can bring in more kept tables, so repeat until nothing more is kept.
+    let mut guarding: BTreeSet<String> = BTreeSet::new();
+    let (mut needed, mut operation_why);
+    loop {
+        let mut all: Vec<String> = roots.clone();
+        all.extend(guarding.iter().cloned());
+        if strict_assertions {
+            // every table with assertions in its config stays too
+            all.extend(
+                models
+                    .keys()
+                    .filter(|k| has_config_assertions(project, k))
+                    .cloned(),
+            );
+        }
+        (needed, operation_why) = self::needed(project, &all);
+        let set = assertions::read_set(&needed, &is_assertion, &reads_of);
+        let before = guarding.len();
+        for (key, model) in models {
+            if model.kind != ModelKind::Assertion || needed.contains(key) {
+                continue;
+            }
+            if strict_assertions || !assertions::guards(&reads_of(key), &set).is_empty() {
+                guarding.insert(key.clone());
+            }
+        }
+        if guarding.len() == before {
+            break;
+        }
+    }
     let mut fixed_why: BTreeMap<String, String> = needed
         .iter()
         .map(|k| (k.clone(), fixed_reason(project, &leave, k)))
         .filter(|(_, v)| !v.is_empty())
         .collect();
-    let mut dropped_assertions = Vec::new();
     let mut protected: Vec<String> = kept
         .iter()
         .filter(|k| !fixed_why.contains_key(*k))
@@ -1853,56 +1923,122 @@ fn plan(
                 .cloned(),
         )
         .collect();
-    let mut assertions_kept: BTreeMap<String, &str> = BTreeMap::new();
+    // the declared keys and NOT NULL columns a proof may rest on, and who supplies each
+    let mut sources = sources_of(project, &options.source_columns);
+    let facts = assertions::declared_facts(&project.pipeline, &sources);
+    let retained_keys: BTreeSet<String> =
+        needed.iter().filter(|k| is_assertion(k)).cloned().collect();
+    let stripped = assertions::strip_unbacked(&mut sources, &facts, &retained_keys);
+    let fact_tables: BTreeSet<String> = sources
+        .iter()
+        .filter(|(_, spec)| spec.get("key").is_some() || spec.get("not_null").is_some())
+        .map(|(k, _)| k.to_lowercase())
+        .collect();
+    let set = assertions::read_set(&needed, &is_assertion, &reads_of);
+    let mut dropped_assertions = Vec::new();
+    let mut retained_assertions = Vec::new();
     for (key, model) in models {
-        if model.kind != ModelKind::Assertion || kept.contains(key) {
+        if model.kind != ModelKind::Assertion {
             continue;
         }
-        let reads = project.reads.get(key).cloned().unwrap_or_default();
-        if needed.contains(key) {
-            assertions_kept.insert(
-                key.clone(),
-                if fixed_why.contains_key(key) {
-                    "unchanged"
-                } else {
-                    "protected"
-                },
-            );
-        } else if !reads.is_empty()
-            && reads.is_subset(&needed)
-            && (options.keep_assertions || reads.is_subset(&stable))
-        {
-            let how = if options.keep_assertions && !reads.is_subset(&stable) {
-                "protected"
-            } else {
-                "unchanged"
-            };
-            assertions_kept.insert(key.clone(), how);
-            needed.insert(key.clone());
+        let path = patch_path(project, key, model.path.as_deref());
+        let checks = reads_of(key);
+        if !needed.contains(key) {
+            let (why, code) = assertions::drop_reason(&checks);
+            let tables: Vec<String> = checks.iter().map(|t| t.to_lowercase()).collect();
+            dropped_assertions.push(json!({
+                "model": key, "path": path, "why": why, "code": code, "checks": tables,
+            }));
+            continue;
+        }
+        let mut kept_by = assertions::guards(&checks, &set);
+        if strict_assertions {
+            kept_by.push(assertions::Dependency::Strict);
+        }
+        let named: Vec<String> = if kept.contains(key) {
+            Vec::new()
         } else {
-            let gone: Vec<&String> = reads.iter().filter(|r| !needed.contains(*r)).collect();
-            let changing: Vec<&String> = reads.iter().filter(|r| !stable.contains(*r)).collect();
-            let why = if let Some(g) = gone.first() {
-                format!("reads {g}, which is no longer in the project")
-            } else if let Some(c) = changing.first() {
-                format!("reads {c}, which the reduction may rewrite")
+            needed
+                .iter()
+                .filter(|n| {
+                    !is_assertion(n) && project.reads.get(*n).is_some_and(|r| r.contains(key))
+                })
+                .cloned()
+                .collect()
+        };
+        if kept.contains(key) || !named.is_empty() || kept_by.is_empty() {
+            kept_by.push(assertions::Dependency::Named { read_by: named });
+        }
+        let supplies: Vec<assertions::Dependency> = facts
+            .iter()
+            .filter(|f| f.assertions.contains(key))
+            .map(|f| assertions::Dependency::SuppliesFact {
+                table: f.table.clone(),
+                fact: f.fact.clone(),
+            })
+            .collect();
+        let touches_facts = !supplies.is_empty()
+            || checks
+                .iter()
+                .any(|t| fact_tables.contains(&t.to_lowercase()));
+        kept_by.extend(supplies);
+        kept_by.sort();
+        kept_by.dedup();
+        let reads = project.reads.get(key).cloned().unwrap_or_default();
+        let handling = if !fixed_why.contains_key(key) && !kept.contains(key) {
+            if touches_facts {
+                // a proof under the fact an assertion checks would weaken the check itself
+                fixed_why.insert(
+                    key.clone(),
+                    "assertion over a table with declared facts stays as written".into(),
+                );
+                "as_written"
+            } else if reads.is_subset(&stable) {
+                fixed_why.insert(
+                    key.clone(),
+                    "assertion over actions that stay as they are".into(),
+                );
+                "as_written"
             } else {
-                "reads nothing the kept outputs need".to_string()
-            };
-            let path = patch_path(project, key, model.path.as_deref());
-            dropped_assertions.push(json!({"model": key, "path": path, "why": why}));
-            needed.remove(key);
-        }
+                protected.push(key.clone());
+                "proved_same_rows"
+            }
+        } else if fixed_why.contains_key(key) {
+            "as_written"
+        } else {
+            "proved_same_rows"
+        };
+        retained_assertions.push(json!({
+            "model": key, "path": path, "kind": "assertion",
+            "kept_by": kept_by.iter().map(assertions::Dependency::to_json).collect::<Vec<_>>(),
+            "handling": handling,
+        }));
     }
-    for (key, how) in assertions_kept {
-        let reason = fixed_reason(project, &leave, &key);
-        if !reason.is_empty() {
-            fixed_why.insert(key, reason);
-        } else if how == "protected" && !protected.contains(&key) {
-            protected.push(key);
-        } else if how == "unchanged" {
-            fixed_why.insert(key, "assertion over actions that stay as they are".into());
-        }
+    // a table with assertions in its config that a kept action reads stays: the assertions run
+    // with the table, so folding it away would drop them
+    for key in needed.iter().filter(|k| has_config_assertions(project, k)) {
+        let model = &models[key];
+        let handling = if fixed_why.contains_key(key) {
+            "as_written"
+        } else {
+            if !protected.contains(key) {
+                protected.push(key.clone());
+            }
+            "proved_same_rows"
+        };
+        let table = key.to_lowercase();
+        let kept_by = if strict_assertions {
+            assertions::Dependency::Strict
+        } else {
+            assertions::Dependency::ConfigAssertions {
+                table,
+                read_by: set.get(&key.to_lowercase()).cloned().unwrap_or_default(),
+            }
+        };
+        retained_assertions.push(json!({
+            "model": key, "path": patch_path(project, key, model.path.as_deref()),
+            "kind": "config_assertions", "kept_by": [kept_by.to_json()], "handling": handling,
+        }));
     }
     // actions read from JavaScript stay as they are
     for key in needed.iter() {
@@ -1970,11 +2106,15 @@ fn plan(
         fixed_why,
         operation_why,
         dropped_assertions,
+        retained_assertions,
+        assertion_mode: options.assertions,
+        facts,
+        stripped_facts: stripped,
         tables,
         fixed,
         checked,
         keep_columns,
-        sources: sources_of(project, &options.source_columns),
+        sources,
         admission: options.admission,
         cache: options.proof_cache.clone(),
         generated_paths,
@@ -2200,7 +2340,7 @@ fn build_with_state(
             } else {
                 format!("its table was {why}")
             };
-            dropped.push(json!({"model": model, "path": null, "config": true, "why": format!("config assertions: {text}")}));
+            dropped.push(json!({"model": model, "path": null, "config": true, "code": "table_removed", "why": format!("config assertions: {text}")}));
         }
     }
     for entry in removed.iter().chain(dropped.iter()) {
@@ -2287,6 +2427,42 @@ fn build_with_state(
         .into_iter()
         .filter(|(k, _)| plan.kept.contains(k))
         .collect();
+    result.assertion_mode = plan.assertion_mode.as_str().to_string();
+    result.retained_assertions = plan.retained_assertions.clone();
+    let proof_notes: BTreeMap<String, Vec<String>> = result
+        .proofs
+        .iter()
+        .map(|(k, p)| {
+            let notes = p["assumptions"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            (k.clone(), notes)
+        })
+        .collect();
+    let table_reads = project.pipeline.table_reads();
+    result.fact_dependencies = assertions::used_by(
+        &plan.facts,
+        &proof_notes,
+        &plan.stripped_facts,
+        plan.admission.authorized_facts,
+        &|key| {
+            assertions::closure(key, &|k| {
+                let mut reads = table_reads.get(k).cloned().unwrap_or_default();
+                reads.extend(project.reads.get(k).cloned().unwrap_or_default());
+                reads
+            })
+        },
+    );
+    for fact in &plan.stripped_facts {
+        result.notes.push(format!(
+            "declared fact {fact} was not used: no running assertion that states it stays"
+        ));
+    }
     removed.sort_by(|a, b| a["model"].as_str().cmp(&b["model"].as_str()));
     result.changed.sort();
     // findings about a generated file name the spec that owns it

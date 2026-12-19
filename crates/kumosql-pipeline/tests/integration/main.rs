@@ -18,6 +18,7 @@ mod impact;
 mod inline_sql;
 mod jaffle_shop;
 mod job_lineage;
+mod job_reads;
 mod job_writers;
 mod join_types;
 mod lineage;

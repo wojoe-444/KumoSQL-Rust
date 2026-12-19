@@ -48,6 +48,7 @@ METRIC_DIFF = FIXTURES / "metric_diff"
 METRIC_CANDIDATES = FIXTURES / "metric_candidates"
 METRIC_PROOF = FIXTURES / "metric_proof"
 DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
+JOB_LINEAGE = FIXTURES / "job_lineage"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
 PARITY_KNOWN = PARITY / "known_differences.yaml"
@@ -861,6 +862,45 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             DUPLICATE_DRIFT / "schema.json",
         ],
     ),
+    (
+        "job-lineage-compare",
+        lambda: kumosql.job_lineage_compare(
+            JOB_LINEAGE / "project",
+            JOB_LINEAGE / "jobs.jsonl",
+            mapping={
+                "job_id": "id",
+                "table": "tbl",
+                "column": "cols",
+                "user": "who",
+                "time": "ts",
+            },
+            window_start="2026-11-01",
+            window_end="2026-12-01",
+            schema=JOB_LINEAGE / "schema.json",
+        ),
+        [
+            "job-lineage-compare",
+            JOB_LINEAGE / "project",
+            "--job-lineage",
+            JOB_LINEAGE / "jobs.jsonl",
+            "--map",
+            "job_id=id",
+            "--map",
+            "table=tbl",
+            "--map",
+            "column=cols",
+            "--map",
+            "user=who",
+            "--map",
+            "time=ts",
+            "--from",
+            "2026-11-01",
+            "--to",
+            "2026-12-01",
+            "--schema",
+            JOB_LINEAGE / "schema.json",
+        ],
+    ),
 ]
 
 
@@ -1306,6 +1346,7 @@ def test_json_schema_returns_dicts() -> None:
         "metric-consistency",
         "metric-acknowledge",
         "duplicate-drift",
+        "job-lineage-compare",
         "config",
         "assertions",
         "repeated-work",

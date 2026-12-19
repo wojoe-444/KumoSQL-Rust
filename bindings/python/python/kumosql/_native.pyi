@@ -489,6 +489,7 @@ def reduce(
     protect_schemas: list[str] | None = None,
     protect_names: list[str] | None = None,
     preview: bool = False,
+    strict_assertions: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -593,6 +594,16 @@ def metric_diff(
 def duplicate_drift(
     project_dir: _Path,
     timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def job_lineage_compare(
+    project_dir: _Path,
+    job_lineage: list[_Path],
+    mapping: list[str] = ...,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

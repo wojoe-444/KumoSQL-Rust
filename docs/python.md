@@ -102,6 +102,7 @@ The project functions `actions`, `transforms`, `untangle`, `change_report` and `
 | `metric_acknowledge(project_dir, left=..., right=..., explanation=..., evidence=None, renew=False, as_of=None, data_dir=None)` | `kumosql metrics acknowledge` (writes `crosswalk.json` in `data_dir`) |
 | `metric_diff(project_dir, left=..., right=...)` | `kumosql metric-diff` (JSON only) |
 | `duplicate_drift(project_dir, timeout_seconds=None)` | `kumosql duplicate-drift` |
+| `job_lineage_compare(project_dir, job_lineage, mapping=None, window_start=None, window_end=None, examples=None)` | `kumosql job-lineage-compare` |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` |
 | `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
 | `checks(contracts, schema=None)` | `kumosql checks <contracts>` |

@@ -15,6 +15,15 @@ pub enum MetricDiffFormat {
     Markdown,
 }
 
+/// The value of `reduce --keep-assertions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KeepAssertionsMode {
+    /// The default: an assertion goes only when it checks nothing a kept action reads.
+    Guarding,
+    /// Never drop any assertion.
+    Strict,
+}
+
 fn bad_args(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadArguments, message)
 }
@@ -459,9 +468,12 @@ pub enum ParityAnalysis {
         /// nothing. Add --no-rewrite to skip the rewrite search and plan deletions only.
         #[arg(long)]
         preview: bool,
-        /// Keep assertions over surviving tables.
-        #[arg(long)]
-        keep_assertions: bool,
+        /// Assertions: an assertion stays when it checks a table a kept action reads (directly or
+        /// through actions the reduction folds), and the output lists what kept each and why each
+        /// other one went. `--keep-assertions strict` never drops any assertion. The bare flag
+        /// means the default.
+        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
+        keep_assertions: Option<KeepAssertionsMode>,
         /// Require every surviving table to remain proved equal.
         #[arg(long)]
         strict: bool,
@@ -646,6 +658,33 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Compare a staged table of what jobs read (CSV or JSON lines) with the lineage of a project, in
+    /// both directions: reads the project does not explain and project edges no job exercised in the
+    /// window (reads only the files named; never writes files).
+    JobLineageCompare {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// An export of the staged job-lineage table (CSV or JSON lines; repeat for several files).
+        #[arg(long = "job-lineage", value_name = "FILE", required = true)]
+        job_lineage: Vec<PathBuf>,
+        /// Which export column holds a field, as field=COLUMN (repeatable). Fields: job_id, table,
+        /// column, user, time, destination. Defaults: job_id, referenced_table, referenced_column,
+        /// user_email, creation_time, destination_table.
+        #[arg(long = "map", value_name = "FIELD=COLUMN")]
+        mapping: Vec<String>,
+        /// Only rows at or after this date or timestamp count.
+        #[arg(long = "from", value_name = "TIME")]
+        window_start: Option<String>,
+        /// Only rows before this date or timestamp count.
+        #[arg(long = "to", value_name = "TIME")]
+        window_end: Option<String>,
+        /// The most examples listed per section (default 10, at most 1000).
+        #[arg(long)]
+        examples: Option<usize>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 impl ParityAnalysis {
@@ -671,7 +710,8 @@ impl ParityAnalysis {
             | Self::MetricDiff { common, .. }
             | Self::MetricCandidates { common, .. }
             | Self::MetricProof { common, .. }
-            | Self::DuplicateDrift { common, .. } => Some(common),
+            | Self::DuplicateDrift { common, .. }
+            | Self::JobLineageCompare { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
     }
@@ -701,7 +741,8 @@ impl ParityAnalysis {
             | Self::MetricDiff { .. }
             | Self::MetricCandidates { .. }
             | Self::MetricProof { .. }
-            | Self::DuplicateDrift { .. } => false,
+            | Self::DuplicateDrift { .. }
+            | Self::JobLineageCompare { .. } => false,
         }
     }
 
@@ -1135,7 +1176,7 @@ impl ParityAnalysis {
                     project_dir,
                     compiled,
                     keep,
-                    keep_assertions,
+                    keep_assertions: keep_assertions.is_some(),
                     strict,
                     no_rewrite,
                     no_factor,
@@ -1151,6 +1192,7 @@ impl ParityAnalysis {
                         allow_delete,
                         protect_schemas,
                         protect_names,
+                        strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
                         preview,
                     },
                     schema: common.schema,
@@ -1273,6 +1315,26 @@ impl ParityAnalysis {
                 Request::DuplicateDrift {
                     project_dir,
                     timeout_seconds: parse_float(timeout_seconds)?,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::JobLineageCompare {
+                project_dir,
+                job_lineage,
+                mapping,
+                window_start,
+                window_end,
+                examples,
+                common,
+            } => (
+                Request::JobLineageCompare {
+                    project_dir,
+                    job_lineage,
+                    mapping,
+                    window_start,
+                    window_end,
+                    examples,
                     schema: common.schema,
                 },
                 common.pretty,
