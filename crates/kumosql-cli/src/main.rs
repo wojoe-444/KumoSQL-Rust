@@ -195,6 +195,8 @@ enum Cmd {
         /// Local table schema with column names and types.
         #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
+        #[command(flatten)]
+        admission: AdmissionArgs,
     },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
@@ -308,6 +310,8 @@ enum Cmd {
         #[arg(long)]
         same_tie_breaking: bool,
         #[command(flatten)]
+        admission: AdmissionArgs,
+        #[command(flatten)]
         output: SqlOutput,
     },
     #[command(flatten)]
@@ -371,6 +375,28 @@ struct Pair {
     same_tie_breaking: bool,
     #[command(flatten)]
     output: SqlOutput,
+}
+
+/// Which assumptions a proof may rest on for admission (`admission_permitted`).
+#[derive(Args, Debug, Default)]
+struct AdmissionArgs {
+    /// Assumption categories to admit, comma-separated: universal (runtime errors are not
+    /// modeled), execution (deterministic functions, same tie-breaking, exact arithmetic),
+    /// data (declared columns, keys, NOT NULL, foreign keys) and user (anything unclassified).
+    /// Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+    /// What to do with data assumptions when data is not admitted: refuse (default), authorize or
+    /// require_check_sql (refuse until the generated check SQL has been run, then re-run with
+    /// --admit data).
+    #[arg(long, value_name = "RULE")]
+    data: Option<String>,
+}
+
+impl AdmissionArgs {
+    fn policy(&self) -> Result<kumosql_api::AssumptionPolicy, CliError> {
+        kumosql_api::admission_policy(self.admit.as_deref(), self.data.as_deref())
+    }
 }
 
 #[derive(Args, Debug)]
@@ -729,7 +755,9 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             pair,
             contracts,
             schema,
+            admission,
         } => {
+            let admission = admission.policy()?;
             let (left, right) = inputs(pair.left, pair.right)?;
             (
                 Request::ProveWithContracts {
@@ -738,6 +766,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                     left,
                     right,
                     same_tie_breaking: pair.same_tie_breaking,
+                    admission,
                 },
                 pair.output.pretty,
             )
@@ -842,8 +871,10 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             contracts,
             schema,
             same_tie_breaking,
+            admission,
             output,
         } => {
+            let admission = admission.policy()?;
             if legacy_sql == "-" && replacement_sql.as_deref() == Some("-") {
                 return Err(CliError::new(
                     ErrorKind::BadArguments,
@@ -864,6 +895,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                     contracts,
                     schema,
                     same_tie_breaking,
+                    admission,
                 },
                 output.pretty,
             )

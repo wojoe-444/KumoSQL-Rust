@@ -15,7 +15,8 @@ use kumosql_facts::{AdmissionContext, Fact, FactId, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{
-    Condition, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+    AssumptionPolicy, Condition, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema,
+    TableSchema,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -220,8 +221,36 @@ pub fn prove_with_contracts(
     contracts: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    prove_with_policy(
+        left,
+        right,
+        same_tie_breaking,
+        contracts,
+        schema,
+        &AssumptionPolicy::default(),
+    )
+}
+
+/// As [`prove_with_contracts`], deciding admission under `policy` (assumption categories to
+/// admit, and the rule for data assumptions). The output names the rule that admitted or
+/// refused.
+pub fn prove_with_policy(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+    contracts: Option<&Path>,
+    schema: Option<&Path>,
+    policy: &AssumptionPolicy,
+) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let schema = load_schema(schema)?;
-    prove_with_contracts_and_schema(left, right, same_tie_breaking, contracts, schema.as_ref())
+    prove_with_contracts_and_schema(
+        left,
+        right,
+        same_tie_breaking,
+        contracts,
+        schema.as_ref(),
+        policy,
+    )
 }
 
 pub(crate) fn prove_with_contracts_and_schema(
@@ -230,6 +259,7 @@ pub(crate) fn prove_with_contracts_and_schema(
     same_tie_breaking: bool,
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
+    policy: &AssumptionPolicy,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
@@ -285,15 +315,40 @@ pub(crate) fn prove_with_contracts_and_schema(
         }
     }
     let excluded_contracts = exclusions(&set, &bridge, &bridged.applied, &consumed_carried);
-    let result = bridged.result;
-    let assessment = kumosql_prover::assess(&l, &r, &result, &options);
-    let admission = kumosql_prover::decide(&assessment, &Default::default());
+    let mut result = bridged.result;
+    let report = kumosql_prover::assess_assumptions(&l, &r, &result, &options);
+    let assessment = &report.assessment;
+    let decision = report.decide(policy);
+    let admission = decision.admission;
+    let mut listed = crate::sql::assumptions(
+        std::mem::take(&mut result.assumptions),
+        left,
+        right,
+        same_tie_breaking,
+    );
+    if report.error_caveat_dropped() {
+        listed.retain(|t| t != kumosql_prover::canonical::ERRORS_ASSUMPTION);
+    }
+    let classified = report.assumptions();
+    let mut assumption_details = crate::sql::assumption_details(&classified, &listed);
+    for note in &bridged.notes.assumptions {
+        let item = kumosql_prover::Assumption::declared(
+            kumosql_prover::AssumptionCategory::Data,
+            "contract_declaration",
+            None,
+            note,
+        );
+        if !assumption_details.contains(&item) {
+            assumption_details.push(item);
+        }
+    }
     Ok(Envelope::new(
         Command::Prove,
         crate::ProofOutput {
             status: result.status,
             proof_outcome: assessment.outcome,
             admission: admission.summary(),
+            admission_rules: decision.rules,
             semantics: None,
             reason: reason(&result).into(),
             details: Some(ProofDetails {
@@ -305,12 +360,9 @@ pub(crate) fn prove_with_contracts_and_schema(
                 excluded_contracts,
             }),
             method: result.proof_method,
-            assumptions: crate::sql::assumptions(
-                result.assumptions,
-                left,
-                right,
-                same_tie_breaking,
-            ),
+            assumptions: listed,
+            assumption_details,
+            error_preservation: Some(report.error_preservation.clone()),
         },
     ))
 }

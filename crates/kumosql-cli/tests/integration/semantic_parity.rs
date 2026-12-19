@@ -86,6 +86,7 @@ fn inline_parity_matches_api_and_schema_is_strict() {
             contracts: None,
             schema: None,
             same_tie_breaking: false,
+            admission: Default::default(),
         },
         false,
     );

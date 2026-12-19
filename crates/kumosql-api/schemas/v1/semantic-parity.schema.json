@@ -33,12 +33,37 @@
     "proof_status": {"type": ["string", "null"]},
     "proof_reason": {"type": ["string", "null"]},
     "admission_permitted": {"type": ["boolean", "null"]},
+    "admission_rules": {"type": "array", "items": {"type": "string"}},
     "assumptions": {"type": "array", "items": {"type": "string"}},
+    "assumption_details": {"type": "array", "items": {"$ref": "#/$defs/assumption"}},
+    "error_preservation": {"oneOf": [{"$ref": "#/$defs/error_preservation"}, {"type": "null"}]},
     "reconciliation_sql": {"type": ["string", "null"]},
     "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
     "unknown": {"type": "array", "items": {"type": "string"}}
   },
   "$defs": {
+    "assumption": {
+      "type": "object",
+      "required": ["category", "code", "subject", "text", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "category": {"enum": ["universal", "execution", "data", "user"]},
+        "code": {"type": "string"},
+        "subject": {"type": ["string", "null"]},
+        "text": {"type": "string"},
+        "status": {"enum": ["input", "proved", "scope", "external"]},
+        "by": {"type": "string"}
+      }
+    },
+    "error_preservation": {
+      "type": "object",
+      "required": ["preserved", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "preserved": {"type": "boolean"},
+        "reason": {"type": "string"}
+      }
+    },
     "derivation_step": {
       "type": "object",
       "required": ["kind", "column", "source_columns", "expression", "detail"],

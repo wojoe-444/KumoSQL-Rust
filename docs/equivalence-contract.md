@@ -359,6 +359,85 @@ condition, a positional (`compare_names = false`) proof or a witness. A
 planner check, a passing sample or a solver suggestion never discharges a
 premise.
 
+### Assumption categories and the admission policy
+
+`kumosql_prover::assumptions` reads an assessment without changing `assess` or
+`decide`. `assess_assumptions(left, right, &result, &options)` returns an
+`AssumptionReport`: the unchanged `ProofAssessment`, the error-preservation
+verdict (below) and the typed assumptions. Every premise belongs to one
+`AssumptionCategory`, and `Assumption` (`AssumptionReport::assumptions()`,
+JSON `assumption_details`) gives it a `category`, a stable `code`, a
+`subject` (table, column or function, or null), the verbatim `text`, and a
+`status` (`input`, `proved`, `scope` or `external`; a proved assumption also
+has `by`). The free-text `assumptions` lists stay as they were.
+
+| Category | What it covers | Codes |
+| --- | --- | --- |
+| `universal` | Only inputs on which both queries succeed are compared; runtime errors are not modeled | `runtime_errors`, `closed_evaluation` |
+| `execution` | How BigQuery runs the queries | `deterministic_routines`, `same_tie_breaking`, `float_aggregation_order`, `exact_arithmetic`, `sqlx_literal_refs` |
+| `data` | What the data and declarations say | `declared_columns`, `declared_type`, `exact_numeric_type`, `not_null`, `not_nan`, `unique_key`, `foreign_key`, `declared_fact`, `declared_facts`, `no_nan`, `using_column_types`, `qualified_name_resolution`, `contract_declaration`, `join_one_unique`, `one_hot_exclusive`, `pivot_non_null` |
+| `user` | A text the prover does not recognize (`unclassified`), or a replacement synthesized but not proved (`unverified_derivation`) | `unclassified`, `unverified_derivation` |
+
+`AssumptionPolicy` admits by category and is a plain typed value, so a
+configuration file can supply it later:
+
+```rust
+// admit: [universal, execution]; data: require_check_sql
+let policy = AssumptionPolicy::parse("universal,execution", Some("require_check_sql"))?;
+let report = assess_assumptions(left, right, &result, &options);
+let decision = report.decide(&policy); // decision.admission, decision.rules
+```
+
+* `admit` (`CategorySet`) lists categories accepted wholesale. The default is
+  none, which is the strict behavior of `AdmissionPolicy::default()`. `user`
+  admits premises the prover cannot classify and is rarely right.
+* `data` (`DataRule`) decides data assumptions when `admit.data` is off:
+  `refuse` (default), `authorize`, or `require_check_sql`. KumoSQL never runs a
+  check, so `require_check_sql` refuses (code `refused`, rule
+  `data.require_check_sql`) and the caller runs the generated check SQL (the
+  `conditions` of a conditional proof carry it) and decides again with
+  `authorize` once it passes. `admit data` equals `data: authorize`.
+* `AssumptionReport::decide` marks the premises the policy admits as discharged in
+  a copy of the assessment and runs the unchanged `decide` on it, so nothing
+  that `decide` refuses for another reason (a witness, a missing condition,
+  positions without names) is ever admitted.
+* `PolicyDecision::rules` names what admitted or refused: `proof.unconditional`,
+  `policy.premises_admitted`, `admit.universal`, `admit.execution`,
+  `admit.user`, `data.authorize`, `data.refuse`, `data.require_check_sql`,
+  `proof.witness`, `proof.conditional`, `proof.unsupported`,
+  `proof.timed_out`, `proof.inconclusive`, `scope.limited`,
+  `premise.external`, `check.refused`. JSON output carries them as
+  `admission_rules`.
+
+### Error preservation
+
+The runtime-error caveat is dropped, with no policy needed, when both queries
+fail on exactly the same inputs: they evaluate the same potentially failing
+expressions over the same rows (`AssumptionReport::error_preservation`, JSON
+`error_preservation`). The analysis (`kumosql_prover::error_preservation`) is
+structural and conservative:
+
+* CTEs are inlined, plain pass-through derived tables are merged, and table
+  qualifiers become positions, so renaming a CTE or an alias changes nothing,
+  and moving an expression into a CTE keeps it in the same scope.
+* A *failing site* is any expression node outside the list that cannot raise
+  an error (arithmetic, `CAST`, `LIKE`, a scalar subquery, any function but
+  `COUNT`/`MIN`/`MAX`/`COALESCE`/`IFNULL`/`IF`/...). Its identity is its
+  normalized operands plus its scope: the `FROM` (join conditions and derived
+  tables included), `WHERE`, `GROUP BY`, `HAVING`, `QUALIFY`, windows,
+  `DISTINCT`, `ORDER BY` and `LIMIT` of the `SELECT` that evaluates it.
+* The caveat is dropped only when both queries have the same multiset of
+  sites. A filter moved past a division or a cast moved from `WHERE` into a
+  join condition changes a scope; an expression computed on one side only
+  changes the count. In those cases the caveat stays and `error_preservation.reason`
+  says why (for example "a division is evaluated over different rows on the two
+  sides").
+* Anything not understood (recursive CTEs, pipe syntax, pivots, table functions,
+  a scalar subquery that can itself fail, `ORDER BY` or `LIMIT` expressions that
+  can fail) keeps the caveat. Operands compare as normalized syntax, so `a + b`
+  and `b + a` are different sites. When the caveat is dropped it no longer
+  appears in the JSON `assumptions` and `assumption_details`.
+
 The native filter alignment no longer lists `NAN_ASSUMPTION` for filters the
 three-valued predicate solver decides: it models NaN as unordered. Only pairs
 proved through row conditions still record it.
