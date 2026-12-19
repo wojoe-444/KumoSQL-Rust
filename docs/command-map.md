@@ -73,6 +73,7 @@ schema` name is the first column.
 | `reconcile-sql` | `kumosql reconcile-sql` | `kumosql_api::reconcile_sql` | `kumosql_analysis::reconcile` | `kumosql/reconcile-sql/v1` |
 | `fingerprint-sql` | `kumosql fingerprint-sql` | `kumosql_api::fingerprint_sql` | `kumosql_analysis::fingerprint` | `kumosql/fingerprint-sql/v1` |
 | `key-check-sql` | `kumosql key-check-sql` | `kumosql_api::key_check_sql` | `kumosql_analysis::key_check` | `kumosql/key-check-sql/v1` |
+| `infer-schema` | `kumosql infer-schema` | `kumosql_api::infer_schema` | `kumosql_pipeline::schema_infer` | `kumosql/infer-schema/v1` |
 | `join-order` | `kumosql join-order` | `kumosql_api::join_order` | `kumosql_analysis::joinorder` | `kumosql/join-order/v1` |
 | `incremental` | `kumosql incremental` | `kumosql_api::incremental` | `kumosql_analysis::incremental` | `kumosql/incremental/v1` |
 | `ci-check` | `kumosql ci-check` | `kumosql_api::ci_check_report` | `kumosql_refactor::ci_check` | `kumosql/ci-check/v1` |
@@ -103,7 +104,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `dataform-project` | A Dataform project folder of SQLX, SQL and JavaScript files |
 | `malloy-dir` | A folder of .malloy files |
 | `malloy-text` | Malloy source text passed inline or on stdin |
-| `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines) |
+| `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry `column_source` (`declared`, `snapshot`, `inferred_from_usage`) |
 | `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
 | `proof-record` | A kumosql/proof-record/v1 file written by prove --record |
 | `request-json` | One versioned kumosql/<command>-request/v1 JSON document |
@@ -111,6 +112,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `compiled-graph-json` | The JSON printed by dataform compile --json |
 | `job-history` | A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them |
 | `usage-table` | A table usage file (CSV or JSON) |
+| `suppressions-file` | A file of finding suppressions (YAML or JSON), each by fingerprint, model pair or glob with a reason and an optional expiry date |
 | `tableau-workbook` | A Tableau .twb or .twbx workbook, or a JSON column list |
 | `notebook` | A Jupyter notebook, or a folder of them |
 | `malloy-run-file` | A .malloy file holding run: statements |
@@ -155,9 +157,12 @@ means adding a command or writing down why not.
 | `kumosql_analysis::source_grain` | `table-profile` | |
 | `kumosql_analysis::table_roles` | `table-profile` | |
 | `kumosql_analysis::untangle` | `untangle` | |
+| `kumosql_analysis::untangle_groups` | `untangle` | |
+| `kumosql_analysis::untangle_noise` | `untangle` | |
 | `kumosql_analysis::value_containment` | `containment` | |
 | `kumosql_analysis::view_candidates` | `view-candidates` | |
 | `kumosql_checks::asof` | | Library-only: as-of check SQL is not one of the `business-checks` request kinds yet. |
+| `kumosql_checks::calendar` | `business-checks` | |
 | `kumosql_checks::periods` | `business-checks` | |
 | `kumosql_checks::reconciliation` | `business-checks` | |
 | `kumosql_checks::relational` | `business-checks` | |
@@ -197,6 +202,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::ratios` | | Support module: context for the ratio check in `kumosql_types`. |
 | `kumosql_pipeline::schema_change` | `schema-change` | |
 | `kumosql_pipeline::schema_file` | | Support module: the parser behind `--schema`. |
+| `kumosql_pipeline::schema_infer` | `infer-schema` | |
 | `kumosql_pipeline::session` | | Application project session; see `project-session.md`. |
 | `kumosql_pipeline::sqlutil` | | Support module: SQL helpers. |
 | `kumosql_pipeline::sqlx_config` | | Support module: SQLX config block reader. |

@@ -49,7 +49,7 @@ use kumosql_analysis::malloy_serving::{
     check_serving_path_with_sql, ServingOptions, ServingReport,
 };
 use kumosql_analysis::untangle::{
-    diff_untangle, score_pipeline, UntangleConfig, UntangleDiff, UntangleReport, UsageTable,
+    diff_untangle, score_pipeline, UntangleDiff, UntangleReport, UsageTable,
 };
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
@@ -65,8 +65,9 @@ mod business;
 pub use business::{
     business_checks, business_checks_json, generate_business_checks, parse_business_checks_request,
     read_business_checks_json, BusinessCheck, BusinessChecksOutput, BusinessChecksRequest,
-    GeneratedCheck, NamedCheck, BUSINESS_CHECKS_REQUEST, BUSINESS_CHECKS_REQUEST_SCHEMA,
-    BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS, MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
+    GeneratedAssertion, GeneratedCheck, NamedCheck, BUSINESS_CHECKS_REQUEST,
+    BUSINESS_CHECKS_REQUEST_SCHEMA, BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS,
+    MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
 };
 mod containment_input;
 mod cube_plan;
@@ -78,6 +79,9 @@ pub use cube_plan::{
 };
 mod config;
 pub use config::*;
+mod untangle_options;
+pub use kumosql_analysis::untangle_groups::GroupBy;
+pub use untangle_options::{check_score_weights, UntangleOptions};
 mod git_input;
 pub use git_input::SnapshotSource;
 mod project_scan;
@@ -100,7 +104,9 @@ pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
+mod infer_schema;
 mod repeated_work;
+pub use infer_schema::{infer_schema, InferSchemaOutput};
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
 pub use semantic_parity::ReconcileFlags;
@@ -178,6 +184,7 @@ pub enum Command {
     ReconcileSql,
     FingerprintSql,
     KeyCheckSql,
+    InferSchema,
     JoinOrder,
     Incremental,
     CiCheck,
@@ -198,7 +205,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 65] = [
+    pub const ALL: [Command; 66] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -248,6 +255,7 @@ impl Command {
         Command::ReconcileSql,
         Command::FingerprintSql,
         Command::KeyCheckSql,
+        Command::InferSchema,
         Command::JoinOrder,
         Command::Incremental,
         Command::CiCheck,
@@ -318,6 +326,7 @@ impl Command {
             Command::ReconcileSql => "reconcile-sql",
             Command::FingerprintSql => "fingerprint-sql",
             Command::KeyCheckSql => "key-check-sql",
+            Command::InferSchema => "infer-schema",
             Command::JoinOrder => "join-order",
             Command::Incremental => "incremental",
             Command::CiCheck => "ci-check",
@@ -394,6 +403,7 @@ impl Command {
             Command::ReconcileSql => "kumosql/reconcile-sql/v1",
             Command::FingerprintSql => "kumosql/fingerprint-sql/v1",
             Command::KeyCheckSql => "kumosql/key-check-sql/v1",
+            Command::InferSchema => "kumosql/infer-schema/v1",
             Command::JoinOrder => "kumosql/join-order/v1",
             Command::Incremental => "kumosql/incremental/v1",
             Command::CiCheck => "kumosql/ci-check/v1",
@@ -469,6 +479,7 @@ impl Command {
             Command::ReconcileSql => include_str!("../schemas/v1/reconcile-sql.schema.json"),
             Command::FingerprintSql => include_str!("../schemas/v1/fingerprint-sql.schema.json"),
             Command::KeyCheckSql => include_str!("../schemas/v1/key-check-sql.schema.json"),
+            Command::InferSchema => include_str!("../schemas/v1/infer-schema.schema.json"),
             Command::JoinOrder => include_str!("../schemas/v1/join-order.schema.json"),
             Command::Incremental => include_str!("../schemas/v1/incremental.schema.json"),
             Command::CiCheck => include_str!("../schemas/v1/ci-check.schema.json"),
@@ -566,6 +577,9 @@ pub struct TransformsOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
     pub resolution: InputResolution,
+    /// Where each source table's column list came from (declared, a warehouse snapshot, or
+    /// inferred from usage, which is never complete and never expands a `*`).
+    pub column_lists: Vec<kumosql_pipeline::schema_infer::ColumnList>,
 }
 
 /// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
@@ -939,6 +953,7 @@ fn transforms_with_schema(
             unknown: report.unknown,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
+            column_lists: kumosql_pipeline::schema_infer::column_lists(&pipeline, schema),
         },
     ))
 }
@@ -953,6 +968,7 @@ pub fn untangle(
     generated_tags: &[String],
     generated_paths: &[String],
     schema: Option<&Path>,
+    options: &UntangleOptions,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
     let usage: Vec<&Path> = usage.into_iter().collect();
     untangle_with_schema(
@@ -964,6 +980,7 @@ pub fn untangle(
         &usage,
         generated_tags,
         generated_paths,
+        options,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -978,8 +995,10 @@ fn untangle_with_schema(
     usage: &[&Path],
     generated_tags: &[String],
     generated_paths: &[String],
+    options: &UntangleOptions,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
+    let prepared = options.prepare(generated_tags, generated_paths)?;
     // Several usage exports are one table: their rows are added together.
     let mut loaded_usage: Option<UsageTable> = None;
     for path in usage {
@@ -998,11 +1017,7 @@ fn untangle_with_schema(
             None => loaded_usage = Some(table),
         }
     }
-    let mut config = UntangleConfig::default();
-    config.generated_tags.extend(generated_tags.iter().cloned());
-    config
-        .generated_paths
-        .extend(generated_paths.iter().cloned());
+    let config = &prepared.config;
 
     let anchors = git_input::Anchors::new(
         repo,
@@ -1012,7 +1027,7 @@ fn untangle_with_schema(
     );
     let base_side = git_input::load_side(project_dir, &anchors, schema, compiled)?;
     let pipeline = base_side.pipeline;
-    let report = score_pipeline(&pipeline, &config, loaded_usage.as_ref());
+    let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
 
@@ -1022,8 +1037,10 @@ fn untangle_with_schema(
                 let head_side = git_input::load_side(head_dir, &anchors, schema, compare_compiled)?;
                 let head_source = head_side.source;
                 let head_pipeline = head_side.pipeline;
-                let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
+                let mut head_report = score_pipeline(&head_pipeline, config, loaded_usage.as_ref());
+                // The diff reads the full reports; only the listed findings are cut.
                 let delta = diff_untangle(&report, &head_report);
+                prepared.apply(&mut head_report);
                 let head_unread = read_gaps(&head_pipeline);
                 let head_resolution = head_pipeline.input_resolution();
                 (
@@ -1036,6 +1053,7 @@ fn untangle_with_schema(
             }
             None => (None, None, Vec::new(), None, None),
         };
+    prepared.apply(&mut report);
 
     Ok(Envelope::new(
         Command::Untangle,
@@ -1295,6 +1313,8 @@ pub enum Request {
         usage: Vec<PathBuf>,
         generated_tags: Vec<String>,
         generated_paths: Vec<String>,
+        /// Grouping, axis weights and noise control.
+        options: UntangleOptions,
         schema: Option<PathBuf>,
     },
     Serve {
@@ -1382,6 +1402,12 @@ pub enum Request {
     Capabilities {
         /// Optional Cargo features the host was built with (for example `lsp`).
         features: Vec<String>,
+    },
+    /// Derive the columns of undeclared source tables from how the project reads them.
+    InferSchema {
+        project_dir: PathBuf,
+        /// Tables already known: they are not inferred.
+        schema: Option<PathBuf>,
     },
     RepeatedWork {
         project_dir: PathBuf,
@@ -1784,6 +1810,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
         | Request::RepeatedWork { schema, .. }
+        | Request::InferSchema { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
         | Request::ModelReuse { schema, .. }
@@ -1934,6 +1961,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             usage,
             generated_tags,
             generated_paths,
+            options,
             ..
         } => Output::document(
             untangle_with_schema(
@@ -1945,6 +1973,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 generated_tags,
                 generated_paths,
+                options,
                 schema,
             ),
             pretty,
@@ -2148,6 +2177,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
+            pretty,
+        ),
+        Request::InferSchema { project_dir, .. } => Output::document(
+            infer_schema::infer_schema_with_schema(project_dir, schema),
             pretty,
         ),
         Request::RepeatedWork {

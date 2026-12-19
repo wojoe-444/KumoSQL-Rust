@@ -91,6 +91,17 @@ fn each_check_is_exactly_what_its_library_generates() {
                 assert_eq!(generated.columns, direct.columns);
                 assert_eq!(generated.script, direct.standalone());
             }
+            BusinessCheck::PeriodCalendar(check) => {
+                let direct = check.violation_sql().unwrap();
+                assert_eq!(generated.sql, direct.sql);
+                assert_eq!(generated.columns, direct.columns);
+                assert_eq!(generated.script, direct.standalone());
+            }
+            BusinessCheck::CalendarIntegrity(check) => {
+                let direct = check.violation_sql().unwrap();
+                assert_eq!(generated.sql, direct.sql);
+                assert_eq!(generated.script, direct.standalone());
+            }
         }
     }
     // A request built in Rust reads back as the same checks.

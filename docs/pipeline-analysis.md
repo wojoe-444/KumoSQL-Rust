@@ -421,6 +421,18 @@ Read the file with `kumosql::pipeline::loader::read_source_schema` and pass the 
 
 This uses the supplied names locally without BigQuery credentials. KumoSQL carries the listed columns through wildcard projections and keeps a gap for the unlisted columns. A list without the marker represents the full schema. If the upstream team's SQL is unavailable, the trace ends at the columns of their table.
 
+## Column lists from a snapshot or from usage
+
+One `--schema` option reads three kinds of column list, and every command that takes it says which kind a table's list was:
+
+- `declared`: a table map, table metadata or `CREATE TABLE` DDL written by a person;
+- `snapshot`: `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array or JSON lines), complete as of the export;
+- `inferred_from_usage`: columns derived from how a project reads a table (`kumosql infer-schema`). Never complete.
+
+A table object in a schema file may name its kind with `"column_source"`; a snapshot is recognized by its rows. `lineage --compiled-graph` and `transforms` report `column_lists`: for each source table whose columns they used, `{table, column_source, complete, columns}`, so a reader knows whether a star was expanded from a declaration or from a snapshot taken at some earlier time. A partial list (`inferred_from_usage`) is listed with `complete: false` and is never used: a `*` over the table stays unexpanded, no loader expands it into a new model, and a proof does not read it as "exactly its declared columns".
+
+Inference (`kumosql_pipeline::schema_infer::infer_source_schemas`) collects the columns of each source table from every model that reads it. `confidence` is `high` when every reading names its columns and each resolved, `low` when a `*` reads the table or a column did not resolve. The same call builds the existence check (`existence_check_sql`), a single read-only `SELECT` over the dataset's `INFORMATION_SCHEMA.COLUMNS` that lists the expected columns the table lacks. Identifiers are quoted and literals escaped; the text passes `validate_readonly_query`. Nothing is sent anywhere: the caller decides whether and where to run it.
+
 ## Resolve columns against a warehouse schema snapshot
 
 Lineage built from loaded SQL knows the columns of the tables that SQL writes. It does not know the columns of other tables, such as raw tables or tables another team's jobs write. Then an unqualified column next to such a table stays `unresolved_column`, a `SELECT *` over it stays `unexpanded_star`, and an `INSERT` without a column list stays `insert_target_columns`.
