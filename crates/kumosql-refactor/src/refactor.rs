@@ -535,6 +535,8 @@ pub fn check_observable_admitting(
                     timeout,
                     admission: authority.policy,
                     stable_selection: authority.stable_selection,
+                    congruence: authority.congruence,
+                    shared_choice: authority.shared_choice,
                     ..ProveModelsOptions::default()
                 };
                 let outcome = match prove_models(&combined, key, after, &options) {

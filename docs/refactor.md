@@ -46,6 +46,10 @@ Use `kumosql::refactor::project_reduction::reduce_project` with `ReduceOptions` 
 
 Set `ReduceOptions::compiled_graph` to a parsed `dataform compile --json` value to take dependencies and declarations from the compiled graph. The edits still apply to the original `.sqlx` text, so `${...}` expressions and `js` blocks keep their bytes. `ProjectReduction::resolution` counts actions taken from the graph and from raw SQLX.
 
+### Congruence
+
+Set `ProveModelsOptions::congruence` (and `shared_choice`) or `MinimizeOptions::congruence` to try [congruence](prove-and-checks.md#prove-an-edit-by-congruence) when the layer and inlined proofs fail: the changed CTEs, derived tables or branches are proven one by one and everything outside them must be identical. An unchanged tie-dependent clause no longer blocks the model, but a proof that rests on it needs `shared_choice` and is never admitted automatically. The method is `congruence` and `lemmas` lists each changed subtree.
+
 ## Refactor inline SQL and SQLX
 
 Pass named snippets directly. These calls run locally in memory and require no workspace, settings file, source catalog, or project directory.

@@ -148,6 +148,8 @@ def semantic_parity(
     schema: _Path | None = None,
     schema_text: str | None = None,
     same_tie_breaking: bool = False,
+    congruence: bool = False,
+    shared_choice: bool = False,
     admit: str | None = None,
     data: str | None = None,
 ) -> tuple[int, str]: ...
