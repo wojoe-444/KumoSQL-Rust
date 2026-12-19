@@ -25,7 +25,7 @@
     "schema": {"const": "kumosql/semantic-parity/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
-    "status": {"enum": ["equivalent", "parity_with_assumptions", "broken", "unknown"]},
+    "status": {"enum": ["equivalent", "parity_with_assumptions", "broken", "known_difference", "unknown"]},
     "derivation_sql": {"type": ["string", "null"]},
     "derivations": {"type": "array", "items": {"$ref": "#/$defs/derivation_step"}},
     "masked_columns": {"type": "array", "items": {"type": "string"}},
@@ -42,9 +42,67 @@
     "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
     "unknown": {"type": "array", "items": {"type": "string"}},
     "congruence": {"$ref": "#/$defs/congruence"},
-    "unknown_reason": {"$ref": "#/$defs/unknown_reason"}
+    "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
+    "known_differences": {"$ref": "#/$defs/known_differences"}
   },
   "$defs": {
+    "known_differences": {
+      "type": "object",
+      "description": "What a --known-differences file did to this comparison. A comparison that differs only inside entries is known_difference; anything outside them is reported as before.",
+      "required": ["entries", "applied", "stale", "not_applicable", "unchecked", "magnitude_unchecked", "known_breaks", "checks", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "entries": {"type": "integer", "minimum": 0},
+        "applied": {"type": "array", "items": {"$ref": "#/$defs/known_entry"}},
+        "stale": {"type": "array", "items": {"type": "string"}, "description": "Entries about these models that account for nothing in this run."},
+        "not_applicable": {"type": "array", "items": {"type": "string"}, "description": "Entries about other models."},
+        "unchecked": {"type": "array", "items": {"type": "string"}, "description": "Entries that no offline check can confirm (row predicates, or entries not tied to the remaining difference)."},
+        "magnitude_unchecked": {"type": "array", "items": {"type": "string"}, "description": "Entries with an expected size that only the reconciliation SQL checks."},
+        "known_breaks": {"type": "array", "items": {"$ref": "#/$defs/known_break"}},
+        "checks": {"type": "array", "items": {"$ref": "#/$defs/known_check"}},
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "known_entry": {
+      "type": "object",
+      "required": ["id", "columns", "row_scoped"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}},
+        "row_scoped": {"type": "boolean"},
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_row_share": {"type": "number", "minimum": 0, "maximum": 1},
+            "max_rows": {"type": "integer", "minimum": 0}
+          }
+        },
+        "reason": {"type": "string"},
+        "owner": {"type": "string"}
+      }
+    },
+    "known_break": {
+      "type": "object",
+      "required": ["kind", "column", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string"},
+        "column": {"type": ["string", "null"]},
+        "detail": {"type": "string"}
+      }
+    },
+    "known_check": {
+      "type": "object",
+      "description": "Where an entry's expected-size check is in the generated SQL: its row count and whether it is within the expected size.",
+      "required": ["id", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "congruence": {
       "type": "object",
       "description": "Present when the congruence mode was requested: the changed subtrees, each proven by the existing prover, and an identical context. When the mode does not apply, the whole-query proof is used and fallback_reason says why.",

@@ -80,6 +80,7 @@ fn definition_findings(p: &Project) -> Vec<Finding> {
                 table: String::new(),
                 line: term.summary(),
                 related: related.into_iter().collect(),
+                join_key: None,
             }
         })
         .collect()

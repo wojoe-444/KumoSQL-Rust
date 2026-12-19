@@ -52,7 +52,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
 | `score_weights` | map of axis to number | `untangle`: a multiplier per score axis, `complexity`, `duplication`, `depth`, `wrappers`, `filter_drift` or `orphans` (default 1 for an axis not listed). The weighted axis totals add up to `total_score`; an unknown axis name, a negative or a non-finite weight is an input error. |
 | `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
-| `known_differences` | path | (planned) |
+| `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
 | `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
@@ -97,7 +97,7 @@ When a file was used, every document gets a `config` member right after `kumosql
 ## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled FILE]`
 
 Prints the resolved settings as a `kumosql/config/v1` document (`kumosql schema config`).
-`settings` holds all eleven keys; a key nothing set is `null` (or an empty list or map). Values from
+`settings` holds all twelve keys; a key nothing set is `null` (or an empty list or map). Values from
 the file are shown as written (relative to the file's folder); values given as flags are shown as
 given.
 

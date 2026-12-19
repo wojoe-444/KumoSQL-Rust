@@ -46,8 +46,10 @@ PARITY = FIXTURES / "parity_analysis"
 METRICS = FIXTURES / "metrics"
 METRIC_DIFF = FIXTURES / "metric_diff"
 METRIC_CANDIDATES = FIXTURES / "metric_candidates"
+DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
+PARITY_KNOWN = PARITY / "known_differences.yaml"
 PARITY_WORKLOAD = PARITY / "workload.json"
 PARITY_STATS = PARITY / "stats.json"
 PARITY_TABLES = PARITY / "tables.json"
@@ -434,6 +436,24 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "semantic-parity-known-differences",
+        lambda: kumosql.semantic_parity(
+            "SELECT id, amount, status FROM proj.raw.orders",
+            "SELECT id, amount FROM proj.raw.orders",
+            schema=PARITY_SCHEMA,
+            known_differences=PARITY_KNOWN,
+        ),
+        [
+            "semantic-parity",
+            "SELECT id, amount, status FROM proj.raw.orders",
+            "SELECT id, amount FROM proj.raw.orders",
+            "--schema",
+            PARITY_SCHEMA,
+            "--known-differences",
+            PARITY_KNOWN,
+        ],
+    ),
+    (
         "serve-project-equivalence",
         lambda: kumosql.serve(RUNS, "summary", project=DATAFORM, equivalence=True, schema=SCHEMA),
         [
@@ -741,7 +761,6 @@ CASES: list[tuple[str, Call, list[Any]]] = [
     ),
     (
         "metric-diff",
-        "metric-candidates",
         lambda: kumosql.metric_diff(
             METRIC_DIFF / "project",
             left="revenue_a.revenue",
@@ -758,8 +777,7 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "--schema",
             METRIC_DIFF / "schema.json",
         ],
-    ),
-    (
+    ),    (
         "metric-candidates",
         lambda: kumosql.metric_candidates(
             METRIC_CANDIDATES / "project",
@@ -767,16 +785,18 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             candidate_threshold=0.4,
             schema=METRIC_CANDIDATES / "schema.json",
         ),
+
+    (
+        "duplicate-drift",
+        lambda: kumosql.duplicate_drift(
+            DUPLICATE_DRIFT / "project",
+            schema=DUPLICATE_DRIFT / "schema.json",
+        ),
         [
-            "--no-config",
-            "metric-candidates",
-            METRIC_CANDIDATES / "project",
-            "--abbreviation",
-            "rev=revenue",
-            "--candidate-threshold",
-            "0.4",
+            "duplicate-drift",
+            DUPLICATE_DRIFT / "project",
             "--schema",
-            METRIC_CANDIDATES / "schema.json",
+            DUPLICATE_DRIFT / "schema.json",
         ],
     ),
 ]
@@ -1181,6 +1201,8 @@ def test_json_schema_returns_dicts() -> None:
         "advisor",
         "metric-definition",
         "metric-diff",
+        "metric-candidates",
+        "duplicate-drift",
         "config",
         "repeated-work",
         "replay",

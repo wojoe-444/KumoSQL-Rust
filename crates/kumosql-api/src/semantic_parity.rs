@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
+use kumosql_analysis::known_differences::{check_with_known_differences, KnownSet};
 use kumosql_analysis::semantic_parity::{
     check_semantic_parity, ParityReport, ParityRequest, ParityStatus, ParityTarget, StarDimension,
 };
@@ -33,9 +34,40 @@ pub struct ReconcileFlags {
     pub key: Vec<String>,
     /// `--float-tolerance`: `abs:V`, `rel:V` or a bare number (absolute).
     pub float_tolerance: Option<String>,
+    /// `--known-differences`: a YAML or JSON file of accepted differences
+    /// ([`kumosql_analysis::known_differences`]). A pair that differs only inside its entries is
+    /// reported as `known_difference`.
+    pub known_differences: Option<std::path::PathBuf>,
+    /// `--old-model` and `--new-model`: the names the entries' `models` are matched against.
+    pub old_model: Option<String>,
+    pub new_model: Option<String>,
+}
+
+/// Read a known-differences file, with the model names to match its entries against.
+pub(crate) fn load_known(
+    path: &Path,
+    old_model: Option<&str>,
+    new_model: Option<&str>,
+) -> Result<KnownSet, CliError> {
+    require_file(path, "known-differences file")?;
+    let entries = kumosql_analysis::known_differences::load(path)
+        .map_err(|e| CliError::new(ErrorKind::BadInput, e.0))?;
+    Ok(KnownSet {
+        entries,
+        old_model: old_model.map(str::to_string),
+        new_model: new_model.map(str::to_string),
+    })
 }
 
 impl ReconcileFlags {
+    /// The known differences to read the verdict through, when `--known-differences` was given.
+    pub fn known_set(&self) -> Result<Option<KnownSet>, CliError> {
+        self.known_differences
+            .as_deref()
+            .map(|path| load_known(path, self.old_model.as_deref(), self.new_model.as_deref()))
+            .transpose()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.as_of.is_none() && self.key.is_empty() && self.float_tolerance.is_none()
     }
@@ -455,8 +487,9 @@ pub(crate) fn semantic_parity_with_schema(
     };
 
     let (prover_schema, contract_assumptions) = build_prover_schema(schema, contracts)?;
+    let known = reconcile.known_set()?;
     let reconcile = reconcile.options(prover_schema.as_ref())?;
-    let mut report = check_semantic_parity(&ParityRequest {
+    let request = ParityRequest {
         legacy_sql: legacy_sql.to_string(),
         target,
         column_mask,
@@ -466,7 +499,11 @@ pub(crate) fn semantic_parity_with_schema(
         shared_choice,
         admission: *admission,
         reconcile,
-    });
+    };
+    let mut report = match &known {
+        Some(known) => check_with_known_differences(&request, known),
+        None => check_semantic_parity(&request),
+    };
     for note in contract_assumptions {
         if !report.assumptions.contains(&note) {
             report.assumptions.push(note.clone());
