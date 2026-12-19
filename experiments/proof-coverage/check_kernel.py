@@ -82,9 +82,21 @@ def mutated_tree(reg, tmp, change):
         dest.write_bytes(text.encode())
 
 
+def theorems(path):
+    return set(re.findall(r"^theorem (\w+)", path.read_text(encoding="utf-8"), re.M))
+
+
+def proof_of(reg, theorem):
+    """The registered theorem file that declares `theorem`."""
+    found = [ROOT / name for name in reg["proofs"] if theorem in theorems(ROOT / name)]
+    if len(found) != 1:
+        raise ValueError(f"mutation names unknown theorem {theorem}")
+    return found[0]
+
+
 def reject(lean, compiled, reg, change):
     """Regenerate with one mutation; the modules must elaborate and the theorem must fail."""
-    proof_path = ROOT / reg["proofs"]
+    proof_path = proof_of(reg, change["theorem"])
     proof = proof_path.read_text(encoding="utf-8")
     with TemporaryDirectory(prefix="kumosql-kernel-") as directory:
         tmp = Path(directory)
@@ -132,14 +144,12 @@ def refuse(reg, change):
 
 
 def challenge(lean, compiled):
-    """Run every negative control. `compiled` holds KernelPrelude.olean; each
+    """Run every negative control. `compiled` holds KernelPrelude.olean and the
+    specifications; each
     mutant's modules are compiled into a fresh directory searched first."""
     reg = registry()
-    proof = (ROOT / reg["proofs"]).read_text(encoding="utf-8")
-    theorems = set(re.findall(r"^theorem (\w+)", proof, re.M))
     for change in reg["mutations"]:
-        if change["theorem"] not in theorems:
-            raise ValueError(f"mutation names unknown theorem {change['theorem']}")
+        proof_of(reg, change["theorem"])
     # Build the translator once so the parallel runs do not contend for it.
     subprocess.run(["cargo", "build", "--locked", "--quiet", "--manifest-path",
                     str(HERE / "Cargo.toml")], cwd=ROOT, check=True, timeout=600)
@@ -153,10 +163,12 @@ def challenge(lean, compiled):
 
 
 def build_all(lean, out):
-    """Compile the prelude, the registered modules and the theorems into out."""
+    """Compile the prelude, the registered modules, the specifications the theorems
+    import and the theorems into out."""
     reg = registry()
     env = lean_env(out)
-    for name in [reg["prelude"]] + [m["output"] for m in reg["modules"]] + [reg["proofs"]]:
+    for name in ([reg["prelude"]] + [m["output"] for m in reg["modules"]] + reg["specs"]
+                 + reg["proofs"]):
         path = ROOT / name
         result = subprocess.run(
             [lean, "-j1", "-DwarningAsError=true", "-o", str(out / (path.stem + ".olean")), path.name],
