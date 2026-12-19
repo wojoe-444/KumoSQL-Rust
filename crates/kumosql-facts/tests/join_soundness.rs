@@ -494,6 +494,20 @@ impl Stats {
     fn claim(&mut self, name: &'static str) {
         *self.claims.entry(name).or_default() += 1;
     }
+
+    fn merge(&mut self, other: Stats) {
+        self.trials += other.trials;
+        self.derived_checked += other.derived_checked;
+        for (k, v) in other.by_rule {
+            *self.by_rule.entry(k).or_default() += v;
+        }
+        for (k, v) in other.dropped {
+            *self.dropped.entry(k).or_default() += v;
+        }
+        for (k, v) in other.claims {
+            *self.claims.entry(k).or_default() += v;
+        }
+    }
 }
 
 fn count_matches(cfg: &Cfg, t: &Tables) -> (Vec<usize>, Vec<usize>) {
@@ -636,82 +650,127 @@ fn derived_about(graph: &FactGraph) -> Vec<Fact> {
         .collect()
 }
 
+fn check_trial(propagator: &Propagator, cfg: &Cfg, t: &Tables, stats: &mut Stats) -> Vec<String> {
+    let mut problems = Vec::new();
+    let ex = execute(cfg, t);
+    let inst = Instance::new()
+        .with_rows("l", t.l.clone())
+        .with_rows("r", t.r.clone())
+        .with_rows("j", ex.rows.clone());
+    let universe = universe(cfg);
+    let given = holding(&universe, &inst);
+    let step = step_of(cfg);
+
+    let mut graph = FactGraph::new();
+    let mut ids = Vec::new();
+    for f in &given {
+        ids.push(graph.assume(f.clone()).unwrap());
+    }
+    let mut plan = PropagationPlan::new();
+    plan.push(step.clone());
+    let report = propagator.run(&plan, &mut graph);
+    stats.trials += 1;
+    for r in report.refused() {
+        problems.push(format!("refused {}: {}", r.description, r.error));
+    }
+    for d in report.dropped() {
+        *stats.dropped.entry(d.reason.code().to_owned()).or_default() += 1;
+    }
+    for d in report.derived() {
+        *stats.by_rule.entry(d.rule.clone()).or_default() += 1;
+    }
+    for fact in derived_about(&graph) {
+        stats.derived_checked += 1;
+        match fact.check(&inst) {
+            Ok(v) if v.is_empty() => {}
+            other => {
+                let rules: Vec<String> = graph
+                    .derivations(&fact.id())
+                    .iter()
+                    .map(|d| d.rule.clone())
+                    .collect();
+                problems.push(format!(
+                    "UNSOUND: `{fact}` via {rules:?} does not hold ({:?}); join {:?} pairs={:?} lcond={} rcond={} residual={} hide={:?}",
+                    other.map(|v| v.len()),
+                    cfg.kind,
+                    cfg.pairs,
+                    cfg.lcond,
+                    cfg.rcond,
+                    cfg.residual,
+                    cfg.hide
+                ));
+            }
+        }
+    }
+    let inputs: Vec<InputFact> = ids
+        .iter()
+        .map(|id| InputFact {
+            id: id.clone(),
+            fact: graph.fact(id).unwrap().clone(),
+        })
+        .collect();
+    let analysis = JoinAnalysis::new(&step, &inputs);
+    problems.extend(check_analysis(cfg, t, &ex, &analysis, stats));
+    // A claimed key survives only if the output really is unique on it.
+    for side in [Side::Left, Side::Right] {
+        for g in analysis.grain(side) {
+            if g.finding.holds {
+                stats.claim("grain_holds");
+            }
+        }
+    }
+    problems
+}
+
 fn run_trials(propagator: &Propagator, seed: u64, trials: usize, stats: &mut Stats) -> Vec<String> {
     let mut rng = Rng(seed);
     let mut problems = Vec::new();
     for _ in 0..trials {
         let cfg = gen_cfg(&mut rng);
         let t = gen_tables(&mut rng);
-        let ex = execute(&cfg, &t);
-        let inst = Instance::new()
-            .with_rows("l", t.l.clone())
-            .with_rows("r", t.r.clone())
-            .with_rows("j", ex.rows.clone());
-        let universe = universe(&cfg);
-        let given = holding(&universe, &inst);
-        let step = step_of(&cfg);
-
-        let mut graph = FactGraph::new();
-        let mut ids = Vec::new();
-        for f in &given {
-            ids.push(graph.assume(f.clone()).unwrap());
-        }
-        let mut plan = PropagationPlan::new();
-        plan.push(step.clone());
-        let report = propagator.run(&plan, &mut graph);
-        stats.trials += 1;
-        for r in report.refused() {
-            problems.push(format!("refused {}: {}", r.description, r.error));
-        }
-        for d in report.dropped() {
-            *stats.dropped.entry(d.reason.code().to_owned()).or_default() += 1;
-        }
-        for d in report.derived() {
-            *stats.by_rule.entry(d.rule.clone()).or_default() += 1;
-        }
-        for fact in derived_about(&graph) {
-            stats.derived_checked += 1;
-            match fact.check(&inst) {
-                Ok(v) if v.is_empty() => {}
-                other => {
-                    let rules: Vec<String> = graph
-                        .derivations(&fact.id())
-                        .iter()
-                        .map(|d| d.rule.clone())
-                        .collect();
-                    problems.push(format!(
-                        "UNSOUND: `{fact}` via {rules:?} does not hold ({:?}); join {:?} pairs={:?} lcond={} rcond={} residual={} hide={:?}",
-                        other.map(|v| v.len()),
-                        cfg.kind,
-                        cfg.pairs,
-                        cfg.lcond,
-                        cfg.rcond,
-                        cfg.residual,
-                        cfg.hide
-                    ));
-                }
-            }
-        }
-        let inputs: Vec<InputFact> = ids
-            .iter()
-            .map(|id| InputFact {
-                id: id.clone(),
-                fact: graph.fact(id).unwrap().clone(),
-            })
-            .collect();
-        let analysis = JoinAnalysis::new(&step, &inputs);
-        problems.extend(check_analysis(&cfg, &t, &ex, &analysis, stats));
-        // A claimed key survives only if the output really is unique on it.
-        for side in [Side::Left, Side::Right] {
-            for g in analysis.grain(side) {
-                if g.finding.holds {
-                    stats.claim("grain_holds");
-                }
-            }
-        }
+        problems.extend(check_trial(propagator, &cfg, &t, stats));
         if !problems.is_empty() {
             break;
         }
+    }
+    problems
+}
+
+/// Runs the exact same RNG sequence as `run_trials`, sharded across worker threads for execution.
+fn run_trials_parallel(seed: u64, trials: usize, stats: &mut Stats) -> Vec<String> {
+    let mut rng = Rng(seed);
+    let cases: Vec<(Cfg, Tables)> = (0..trials)
+        .map(|_| (gen_cfg(&mut rng), gen_tables(&mut rng)))
+        .collect();
+    let workers = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8)
+        .min(cases.len().max(1));
+    let chunk_size = cases.len().div_ceil(workers).max(1);
+    let results: Vec<(Vec<String>, Stats)> = std::thread::scope(|s| {
+        let handles: Vec<_> = cases
+            .chunks(chunk_size)
+            .map(|chunk| {
+                s.spawn(move || {
+                    let propagator = Propagator::new();
+                    let mut local_stats = Stats::default();
+                    let mut local_problems = Vec::new();
+                    for (cfg, t) in chunk {
+                        local_problems.extend(check_trial(&propagator, cfg, t, &mut local_stats));
+                        if !local_problems.is_empty() {
+                            break;
+                        }
+                    }
+                    (local_problems, local_stats)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut problems = Vec::new();
+    for (p, st) in results {
+        stats.merge(st);
+        problems.extend(p);
     }
     problems
 }
@@ -726,12 +785,7 @@ fn trials() -> usize {
 #[test]
 fn every_derived_fact_and_analysis_claim_holds_on_executed_joins() {
     let mut stats = Stats::default();
-    let problems = run_trials(
-        &Propagator::new(),
-        0xA5A5_1234_9E37_79B9,
-        trials(),
-        &mut stats,
-    );
+    let problems = run_trials_parallel(0xA5A5_1234_9E37_79B9, trials(), &mut stats);
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     eprintln!(
         "join soundness: {} trials, {} derived facts checked\n rules: {:?}\n dropped: {:?}\n claims: {:?}",
