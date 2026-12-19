@@ -58,6 +58,7 @@ fn parity(known: Option<&Path>, replacement: &str) -> (i32, Value) {
                 known_differences: known.map(Path::to_path_buf),
                 ..Default::default()
             },
+            models: None,
         },
         false,
     );
