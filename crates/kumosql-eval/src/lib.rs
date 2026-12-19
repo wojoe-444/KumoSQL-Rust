@@ -40,6 +40,7 @@ mod expr;
 pub mod farmhash;
 mod functions;
 pub mod numeric;
+pub mod oracle;
 mod runtime;
 mod sqlx;
 pub mod types;
