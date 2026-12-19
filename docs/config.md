@@ -16,7 +16,7 @@ score_weights: { complexity: 1, duplication: 1, depth: 1 }
 suppressions: docs/untangle_suppressions.yaml
 known_differences: docs/known_differences.yaml
 documented_keys: [docs/tables]
-metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6 }
+metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6, acknowledgement_max_age_days: 180 }
 ```
 
 Every key is optional. An empty file is valid.
@@ -55,7 +55,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
 | `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
 | `documented_keys` | list of paths | `assertions --documented-keys`, when the flag is absent: the flag replaces the whole list. Each path is a Markdown file (YAML front matter), a YAML file or a folder of them, read for a `keys` mapping of table names to key columns (see [assertion audit](assertion-audit.md#documented-keys)). Nothing is written. |
-| `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
+| `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1, acknowledgement_max_age_days: integer}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)) and `metrics consistency`, which also reads `acknowledgement_max_age_days` (`--max-age-days`; an acknowledgement older than that is stale and no longer suppresses, see [acknowledging a known difference](metric-consistency.md#acknowledging-a-known-difference)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
 

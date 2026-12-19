@@ -123,6 +123,10 @@ pub struct ChangeReport {
     pub resolution: SnapshotResolution,
     /// Where each side was read from: a folder, or a git revision with its commit id.
     pub snapshots: Snapshots,
+    /// New members of metric clusters and members whose definition now differs from the rest of
+    /// their cluster, with the cluster and the new kinds of difference (`metrics consistency`
+    /// shows the whole cluster). Empty `findings` when nothing of the kind changed.
+    pub metric_consistency: kumosql_analysis::metrics::MetricChanges,
 }
 
 /// Where the two sides of a comparison were read from.
@@ -227,6 +231,11 @@ pub(crate) fn change_report_with_schema(
             });
         }
     }
+    let metric_consistency = kumosql_analysis::metrics::metric_consistency_changes(
+        &base,
+        &head,
+        &kumosql_analysis::metrics::MetricCandidateOptions::default(),
+    );
     Ok(Envelope::new(
         Command::ChangeReport,
         ChangeReport {
@@ -234,6 +243,7 @@ pub(crate) fn change_report_with_schema(
             diagnostics,
             resolution,
             snapshots,
+            metric_consistency,
         },
     ))
 }

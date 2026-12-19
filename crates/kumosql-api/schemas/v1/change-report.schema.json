@@ -50,9 +50,12 @@
     "project": { "$ref": "#/$defs/projectLocation" },
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
     "changes": { "type": "array", "items": { "$ref": "#/$defs/change" } },
-    "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
+    "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
+    "metric_consistency": {"description":"New members of metric clusters and members whose definition now differs from the rest of their cluster, each naming the cluster and the new kinds of difference (`metrics consistency` shows the whole cluster).","type":"object","required":["findings"],"additionalProperties":false,"properties":{"findings":{"type":"array","items":{"$ref":"#/$defs/metricChangeFinding"}}}}
   },
   "$defs": {
+    "metric_id": {"oneOf":[{"type":"object","required":["kind","model","column"],"additionalProperties":false,"properties":{"kind":{"const":"column"},"model":{"type":"string"},"column":{"type":"string"}}},{"type":"object","required":["kind","asset","container","field"],"additionalProperties":false,"properties":{"kind":{"const":"external"},"asset":{"type":"string"},"container":{"type":"string"},"field":{"type":"string"}}}]},
+    "metricChangeFinding": {"type":"object","required":["kind","cluster","cluster_members","cluster_existed_in_base","metric","introduced","summary"],"additionalProperties":false,"properties":{"kind":{"enum":["new_member","diverged_member"]},"cluster":{"type":"string","pattern":"^mc-[0-9a-f]+$"},"cluster_members":{"type":"array","items":{"$ref":"#/$defs/metric_id"}},"cluster_existed_in_base":{"type":"boolean"},"metric":{"$ref":"#/$defs/metric_id"},"introduced":{"type":"array","items":{"type":"object","required":["against","difference","severity","explanation"],"additionalProperties":false,"properties":{"against":{"$ref":"#/$defs/metric_id"},"difference":{"enum":["distinct_vs_rows","aggregate_function","measure_expression","row_scope_extra","row_scope_missing","row_scope_conflict","ratio_numerator","ratio_denominator","zero_denominator","scale","null_handling","grain","time_window","fanout","unresolved"]},"severity":{"enum":["low","medium","high"]},"explanation":{"type":"string"}}}},"summary":{"type":"string"}}},
     "snapshotSource": {
       "description": "Where one side of a comparison was read from.",
       "type": "object",

@@ -52,12 +52,13 @@
         "documented_keys": { "type": "array", "items": { "type": "string" } },
         "metrics": {
           "type": "object",
-          "required": ["abbreviations", "candidate_threshold", "split_threshold"],
+          "required": ["abbreviations", "candidate_threshold", "split_threshold", "acknowledgement_max_age_days"],
           "additionalProperties": false,
           "properties": {
             "abbreviations": { "type": "object", "additionalProperties": { "type": "string" } },
             "candidate_threshold": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-            "split_threshold": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+            "split_threshold": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "acknowledgement_max_age_days": { "type": ["integer", "null"], "minimum": 0 }
           }
         }
       }

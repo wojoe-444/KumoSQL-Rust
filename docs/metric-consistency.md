@@ -276,3 +276,72 @@ All SQL is checked with `validate_readonly_query` before it is returned, and is 
 - The prover has no rule that relates `COUNTIF(p)` to `SUM(IF(p, 1, 0))`, or `COUNT(*)` to `COUNT(DISTINCT id)` under a unique key; such pairs are `unknown`, never `different`, and never `equivalent`.
 - The counterexample search is bounded (`SearchConfig`: trials and rows per table); a `different` is always a verified one, an `unknown` is open.
 - The proof covers the values the two metric queries return at the shared grain. It does not model runtime errors, and it says nothing about the real data beyond the facts it lists.
+
+## Report, acknowledgements and CI
+
+`kumosql metrics consistency [<project>]` (`kumosql_analysis::metrics::metric_consistency`, schema `kumosql/metric-consistency/v1`) turns the candidate clusters and the logic diff into one ranked report. Everything runs locally and offline: **no SQL is executed** and nothing is contacted. A cluster is a group of candidate metrics, not a claim that their values are equal, and a divergence is a difference between two written definitions, not proof that the values differ.
+
+```text
+kumosql metrics consistency [<project>] [--select GLOB] [--top N] [--min-score S]
+    [--format json|markdown|sarif] [--prove] [--json-link URL]
+    [--baseline FILE --fail-on new-metric-divergence]
+    [--max-age-days N] [--as-of YYYY-MM-DD] [--data-dir DIR] [--assets PATH]
+```
+
+The selection and threshold flags are those of `metric-candidates`. The project argument may come from `project_dir` in the config file.
+
+### Ranking
+
+Clusters are ordered by `score = reach x severity x confidence`, rounded to four decimals, highest first; ties go to a cluster backed by meaning, then to the higher confidence, then to the id. Every cluster carries all three inputs in `ranking`, not only the top ones:
+
+- **Reach** is `1 + model_readers + external_consumers`: the distinct models that read any member, and the distinct consumers outside the project (BI sheets, dashboards and workbooks of `--assets`; a library caller passes more through `MetricCandidateInput.consumers`).
+- **Severity** is the worst open difference between the canonical member and any other member (high 3, medium 2, low 1, none 0), with the counts of each level. A difference that is acknowledged or proven equal is not open; a part that could not be read (`unresolved`) is not a difference.
+- **Confidence** is the candidate score of the cluster, from 0 to 1, with its label (`meaning_backed` or `name_only`).
+
+Each cluster names a **suggested canonical member**: the most read member, then the one whose model declares assertions (not null, unique key, row conditions), then the smaller id. The `rule` and a `reason` say which step decided. It is a suggestion for where to look first, not a statement of which definition is right. `pairs` holds the diff of every other member against the canonical one, in the format of `metric-diff`, with the status of the pair: `identical`, `divergent`, `unresolved`, `acknowledged`, `stale_acknowledgement` or `proven_equivalent`. `COUNTIF(p)` against `SUM(IF(p, 1, 0))` is no divergence.
+
+`--top N` and `--min-score S` limit `clusters` and say what they left out in `summary`. The flat `divergences` list always holds every divergence of every cluster, whatever was shown, so a report is a complete baseline.
+
+`--prove` adds the [`metric-proof`](#prove-counterexample-and-gap-sql) verdict of each open pair of warehouse columns (each proof is limited to 30 seconds). A proof never upgrades an `unknown`: an `equivalent` verdict marks the pair `proven_equivalent`, a `different` one is shown beside the diff, and `unknown` keeps its typed reason. A pair that involves a BI field has no warehouse query to prove and stays `unknown`.
+
+### Acknowledging a known difference
+
+Some metrics are meant to differ (a percentage against a fraction, a net against a gross). Record that in the crosswalk instead of arguing with the report each time:
+
+```text
+kumosql metrics acknowledge <model.column> <model.column> <project> --explanation TEXT [--evidence TEXT] [--renew] [--as-of YYYY-MM-DD] [--data-dir DIR]
+```
+
+This writes a `differs` entry with today's date as `verified_at` to `crosswalk.json` in the data folder (`KUMOSQL_HOME`, `--data-dir` or the platform folder), through the same code and write safeguards as the equivalence store: only a `kumosql` command writes to your real data folder, the columns must exist in the project, and a column has one entry per table pair (`--renew` replaces the entry of exactly this pair). The report reads the same file.
+
+A pair covered by a fresh entry is `acknowledged`: the report shows the explanation, the evidence and the age, and the pair is **excluded from the gate**. An acknowledged pair never fails a gate. A cluster whose every difference is acknowledged has status `acknowledged`.
+
+Expiry is opt-in. With `--max-age-days N` (or `metrics.acknowledgement_max_age_days` in the config file, which the flag beats) an entry older than N days, or an entry with no `verified_at`, is **stale**: it is listed under `acknowledgements.stale` with its age, the pair gets the status `stale_acknowledgement`, and it **no longer suppresses**: the divergence is open again and can trip the gate. Without a maximum age nothing expires. An entry whose column is no longer an output column of its model is listed under `acknowledgements.orphaned` (`column_not_found`). The report ages entries at `--as-of` (default: today), so a CI run can be reproduced.
+
+The crosswalk lives in the data folder, not in the project. For CI, check a crosswalk folder into the repository and pass `--data-dir`.
+
+### The CI gate
+
+`--baseline FILE` takes a previous `kumosql/metric-consistency/v1` document and adds a `gate` to the report. A divergence is identified by its pair (the two metrics, in either order) and its kind of difference. It is **new** when that identity is not in the baseline and the pair is not acknowledged. With `--fail-on new-metric-divergence` a new divergence makes the command exit with status **3** after printing the whole document (and, for the Markdown format, naming the gate at the top); stderr gets one line. `--fail-on` without `--baseline` is an input error (status 2). Without `--fail-on` the `gate` is reported and the status stays 0.
+
+```text
+kumosql metrics consistency . --format json > baseline.json          # on the main branch
+kumosql metrics consistency . --baseline baseline.json --fail-on new-metric-divergence --format markdown
+```
+
+The baseline is a complete list of the divergences of its run, so the gate does not depend on `--top`. Pairs are compared with the canonical member of their cluster; when a change makes another member canonical, the pairs change and may read as new until the baseline is refreshed.
+
+### Pull request comment and SARIF
+
+`--format markdown` prints a comment of at most 60,000 characters (GitHub's limit is 65,536): the top clusters first, then a note of how many were left out. It links the full report with `--json-link URL` (an `http://` or `https://` URL, for example the CI artifact), and without a link it says that the full report is the JSON document and how to produce it. `--format sarif` prints SARIF 2.1.0 with one result per open divergence, located at the member's definition.
+
+### In a change report
+
+`kumosql change-report` adds `metric_consistency.findings`: a **new member** of a cluster (or a new cluster), and a member whose definition now **diverges** from another member of its cluster. Each finding names the cluster and the new kinds of difference (against which member, with severity and explanation); differences the base project already had are not reported. A change that touches no metric has an empty list.
+
+### Limits
+
+- Divergences are differences between written definitions under the logic diff's rules; see [limits](#limits-2). The report does not know which side is right, and a cluster only groups metrics that look alike.
+- Differences are taken against the suggested canonical member, not between every pair of members.
+- Consumers outside the project are known only from `--assets` and from callers of the library; the report does not read BI tools it was not given.
+- A baseline written by a different version of the tool keeps its meaning only while the difference kinds are unchanged.

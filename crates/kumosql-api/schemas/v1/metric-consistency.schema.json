@@ -1,0 +1,1401 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/metric-consistency.schema.json",
+  "title": "kumosql metrics consistency",
+  "description": "The ranked consistency report of the metric clusters. Clusters are ordered by rank score = consumer reach x difference severity x candidate confidence; every ranking input is shown for every cluster. `divergences` lists every divergence of every cluster (also those of clusters not shown because of --top or --min-score) and is what a later run uses as --baseline. A pair is `acknowledged` when a fresh crosswalk `differs` entry covers it (never in a gate); an entry older than the maximum age is `stale_acknowledgement` and does not suppress. `gate` is present with --baseline. A `proof` is a verdict of `metric-proof` and never turns an `unknown` into anything else.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "settings",
+    "summary",
+    "clusters",
+    "divergences",
+    "acknowledgements",
+    "stats",
+    "unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/metric-consistency/v1"
+    },
+    "kumosql_version": {
+      "$ref": "#/$defs/version"
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "settings": {
+      "type": "object",
+      "required": [
+        "candidate_threshold",
+        "split_threshold",
+        "abbreviations",
+        "selection",
+        "compare_within_model",
+        "ranking",
+        "top",
+        "min_score",
+        "as_of",
+        "max_age_days",
+        "prove"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "candidate_threshold": {
+          "type": "number"
+        },
+        "split_threshold": {
+          "type": "number"
+        },
+        "abbreviations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "selection": {
+          "type": "object",
+          "required": [
+            "models",
+            "tags",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "models": {
+              "$ref": "#/$defs/strings"
+            },
+            "tags": {
+              "$ref": "#/$defs/strings"
+            },
+            "folders": {
+              "$ref": "#/$defs/strings"
+            }
+          }
+        },
+        "compare_within_model": {
+          "type": "boolean"
+        },
+        "ranking": {
+          "type": "object",
+          "required": [
+            "formula",
+            "reach",
+            "severity",
+            "confidence"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "formula": {
+              "type": "string"
+            },
+            "reach": {
+              "type": "string"
+            },
+            "severity": {
+              "type": "string"
+            },
+            "confidence": {
+              "type": "string"
+            }
+          }
+        },
+        "top": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "min_score": {
+          "type": "number",
+          "minimum": 0
+        },
+        "as_of": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "max_age_days": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "prove": {
+          "type": "boolean"
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": [
+        "clusters_total",
+        "clusters_shown",
+        "omitted_by_top",
+        "omitted_by_min_score",
+        "divergent_clusters",
+        "open_divergences",
+        "acknowledged_divergences",
+        "proven_equivalent_pairs",
+        "stale_acknowledgements",
+        "orphaned_acknowledgements"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "clusters_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "clusters_shown": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omitted_by_top": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "omitted_by_min_score": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "divergent_clusters": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "open_divergences": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acknowledged_divergences": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "proven_equivalent_pairs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale_acknowledgements": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "orphaned_acknowledgements": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "clusters": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/cluster"
+      }
+    },
+    "divergences": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/divergence"
+      }
+    },
+    "acknowledgements": {
+      "type": "object",
+      "required": [
+        "as_of",
+        "max_age_days",
+        "entries",
+        "covered_pairs",
+        "stale",
+        "orphaned"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "as_of": {
+          "type": "string"
+        },
+        "max_age_days": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "covered_pairs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "stale": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "a",
+              "b",
+              "explanation",
+              "verified_at",
+              "age_days",
+              "max_age_days",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "a": {
+                "$ref": "#/$defs/metric_id"
+              },
+              "b": {
+                "$ref": "#/$defs/metric_id"
+              },
+              "explanation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "verified_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "age_days": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "max_age_days": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "reason": {
+                "enum": [
+                  "older_than_max_age",
+                  "no_verified_at"
+                ]
+              }
+            }
+          }
+        },
+        "orphaned": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "left",
+              "right",
+              "left_column",
+              "right_column",
+              "problem",
+              "detail",
+              "explanation",
+              "verified_at"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "left": {
+                "type": "string"
+              },
+              "right": {
+                "type": "string"
+              },
+              "left_column": {
+                "type": "string"
+              },
+              "right_column": {
+                "type": "string"
+              },
+              "problem": {
+                "const": "column_not_found"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "explanation": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "verified_at": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "stats": {
+      "$ref": "#/$defs/stats"
+    },
+    "gate": {
+      "type": "object",
+      "required": [
+        "fail_on",
+        "enforced",
+        "baseline_entries",
+        "tripped",
+        "new_divergences",
+        "known_divergences",
+        "acknowledged"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fail_on": {
+          "type": "array",
+          "items": {
+            "const": "new-metric-divergence"
+          }
+        },
+        "enforced": {
+          "type": "boolean"
+        },
+        "baseline_entries": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tripped": {
+          "type": "boolean"
+        },
+        "new_divergences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/divergence"
+          }
+        },
+        "known_divergences": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acknowledged": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "assets": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/bi_asset"
+      }
+    },
+    "unparsed": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unparsed_field"
+      }
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unread"
+      }
+    }
+  },
+  "$defs": {
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "unread": {
+      "type": "object",
+      "required": [
+        "file",
+        "code",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "location": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "file",
+        "line"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "metric_id": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "model",
+            "column"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "column"
+            },
+            "model": {
+              "type": "string"
+            },
+            "column": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "kind",
+            "asset",
+            "container",
+            "field"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "const": "external"
+            },
+            "asset": {
+              "type": "string"
+            },
+            "container": {
+              "type": "string"
+            },
+            "field": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "label": {
+      "enum": [
+        "meaning_backed",
+        "name_only"
+      ]
+    },
+    "stats": {
+      "type": "object",
+      "required": [
+        "inputs",
+        "not_metrics",
+        "compared_metrics",
+        "compared_pairs",
+        "blocks",
+        "oversized_blocks",
+        "candidate_pairs"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "inputs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_metrics": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "compared_metrics": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "compared_pairs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blocks": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "oversized_blocks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "key",
+              "size"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "size": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "candidate_pairs": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "difference": {
+      "type": "object",
+      "required": [
+        "kind",
+        "severity",
+        "left",
+        "right",
+        "explanation",
+        "relation",
+        "nested",
+        "grain_rollup"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "distinct_vs_rows",
+            "aggregate_function",
+            "measure_expression",
+            "row_scope_extra",
+            "row_scope_missing",
+            "row_scope_conflict",
+            "ratio_numerator",
+            "ratio_denominator",
+            "zero_denominator",
+            "scale",
+            "null_handling",
+            "grain",
+            "time_window",
+            "fanout",
+            "unresolved"
+          ]
+        },
+        "severity": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "left": {
+          "$ref": "#/$defs/side"
+        },
+        "right": {
+          "$ref": "#/$defs/side"
+        },
+        "explanation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relation": {
+          "oneOf": [
+            {
+              "enum": [
+                "subset",
+                "superset",
+                "overlapping",
+                "disjoint",
+                "unknown"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nested": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/difference"
+          }
+        },
+        "grain_rollup": {
+          "oneOf": [
+            {
+              "enum": [
+                "left_finer",
+                "right_finer",
+                "incomparable"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "side": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "fragment",
+        "location",
+        "origin_model",
+        "clause"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "fragment": {
+          "type": "string"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        },
+        "origin_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clause": {
+          "oneOf": [
+            {
+              "enum": [
+                "where",
+                "join_on",
+                "inner_join",
+                "qualify",
+                "having",
+                "aggregate",
+                "data_source_filter"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "column_ref": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "required": [
+        "model",
+        "column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        }
+      }
+    },
+    "strings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pair_status": {
+      "enum": [
+        "identical",
+        "divergent",
+        "unresolved",
+        "acknowledged",
+        "stale_acknowledgement",
+        "proven_equivalent"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "verdict_reason": {
+      "type": "object",
+      "description": "A typed reason (the codes and resolution kinds of `unknown_reason` in the prove document).",
+      "required": [
+        "code",
+        "location",
+        "resolution"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_rule",
+            "masked_template",
+            "missing_schema",
+            "missing_declaration",
+            "nondeterministic",
+            "unsupported_syntax",
+            "parse_error",
+            "statement_mismatch",
+            "timeout",
+            "size_limit",
+            "budget",
+            "invalid_request",
+            "backend_unavailable"
+          ]
+        },
+        "location": {
+          "type": "object",
+          "required": [
+            "scope"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "type": "string",
+              "minLength": 1
+            },
+            "left_fragment": {
+              "type": "string"
+            },
+            "right_fragment": {
+              "type": "string"
+            }
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": [
+            "kind",
+            "detail"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "enum": [
+                "declaration",
+                "schema_column",
+                "compiled_graph",
+                "prover_rule",
+                "raise_limit",
+                "revise_input"
+              ]
+            },
+            "detail": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rule_family": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "divergence": {
+      "type": "object",
+      "required": [
+        "cluster",
+        "a",
+        "b",
+        "difference",
+        "severity",
+        "status",
+        "explanation",
+        "a_location",
+        "b_location",
+        "member"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cluster": {
+          "type": "string"
+        },
+        "a": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "b": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "difference": {
+          "$ref": "#/$defs/difference/properties/kind"
+        },
+        "severity": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/pair_status"
+        },
+        "explanation": {
+          "type": "string"
+        },
+        "a_location": {
+          "$ref": "#/$defs/location"
+        },
+        "b_location": {
+          "$ref": "#/$defs/location"
+        },
+        "member": {
+          "$ref": "#/$defs/metric_id"
+        }
+      }
+    },
+    "pair": {
+      "type": "object",
+      "required": [
+        "canonical",
+        "member",
+        "candidate_score",
+        "status",
+        "divergences",
+        "diff",
+        "acknowledgement",
+        "proof"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "canonical": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "member": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "candidate_score": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/pair_status"
+        },
+        "divergences": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "difference",
+              "severity"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "difference": {
+                "$ref": "#/$defs/difference/properties/kind"
+              },
+              "severity": {
+                "enum": [
+                  "low",
+                  "medium",
+                  "high"
+                ]
+              }
+            }
+          }
+        },
+        "diff": {
+          "type": "object",
+          "required": [
+            "left",
+            "right",
+            "differences",
+            "equal_definitions"
+          ],
+          "properties": {
+            "left": {
+              "type": "object"
+            },
+            "right": {
+              "type": "object"
+            },
+            "differences": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/difference"
+              }
+            },
+            "equal_definitions": {
+              "type": "boolean"
+            }
+          }
+        },
+        "acknowledgement": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "state",
+                "explanation",
+                "evidence",
+                "verified_at",
+                "age_days",
+                "max_age_days"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "enum": [
+                    "fresh",
+                    "stale"
+                  ]
+                },
+                "explanation": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "evidence": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "verified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "age_days": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_age_days": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0
+                },
+                "stale_reason": {
+                  "enum": [
+                    "older_than_max_age",
+                    "no_verified_at"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "proof": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "required": [
+                "status",
+                "detail"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "status": {
+                  "enum": [
+                    "equivalent",
+                    "different",
+                    "unknown"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                },
+                "reason": {
+                  "$ref": "#/$defs/verdict_reason"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "member": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "canonical",
+        "model_readers",
+        "external_consumers",
+        "has_assertions",
+        "location"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/metric_id"
+        },
+        "name": {
+          "type": "string"
+        },
+        "canonical": {
+          "type": "boolean"
+        },
+        "model_readers": {
+          "$ref": "#/$defs/strings"
+        },
+        "external_consumers": {
+          "$ref": "#/$defs/strings"
+        },
+        "has_assertions": {
+          "type": "boolean"
+        },
+        "location": {
+          "$ref": "#/$defs/location"
+        }
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "required": [
+        "id",
+        "rank",
+        "status",
+        "ranking",
+        "members",
+        "canonical",
+        "pairs",
+        "oversized"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^mc-[0-9a-f]+$"
+        },
+        "rank": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "status": {
+          "enum": [
+            "divergent",
+            "acknowledged",
+            "unresolved",
+            "consistent"
+          ]
+        },
+        "ranking": {
+          "type": "object",
+          "required": [
+            "reach",
+            "severity",
+            "confidence",
+            "score"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "reach": {
+              "type": "object",
+              "required": [
+                "value",
+                "model_readers",
+                "external_consumers"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "value": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "model_readers": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "external_consumers": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "severity": {
+              "type": "object",
+              "required": [
+                "aggregate",
+                "level",
+                "weight",
+                "high",
+                "medium",
+                "low"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "aggregate": {
+                  "const": "max"
+                },
+                "level": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "enum": [
+                        "low",
+                        "medium",
+                        "high"
+                      ]
+                    }
+                  ]
+                },
+                "weight": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 3
+                },
+                "high": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "medium": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "low": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "confidence": {
+              "type": "object",
+              "required": [
+                "score",
+                "label"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "score": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "label": {
+                  "$ref": "#/$defs/label"
+                }
+              }
+            },
+            "score": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "members": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "$ref": "#/$defs/member"
+          }
+        },
+        "canonical": {
+          "type": "object",
+          "required": [
+            "id",
+            "rule",
+            "reason"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/metric_id"
+            },
+            "rule": {
+              "enum": [
+                "most_read",
+                "has_assertions",
+                "id_order"
+              ]
+            },
+            "reason": {
+              "type": "string"
+            }
+          }
+        },
+        "pairs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pair"
+          }
+        },
+        "oversized": {
+          "type": "boolean"
+        }
+      }
+    },
+    "bi_asset": {
+      "type": "object",
+      "description": "One workbook file that was read.",
+      "required": [
+        "path",
+        "data_sources",
+        "calculated_fields",
+        "not_metrics"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "data_sources": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "calculated_fields": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "not_metrics": {
+          "description": "Calculated fields that are row-level values or dimensions; they are not compared.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "problem": {
+          "description": "Why the file could not be read.",
+          "type": "string"
+        }
+      }
+    },
+    "unparsed_field": {
+      "type": "object",
+      "description": "A calculated field that could not be read completely.",
+      "required": [
+        "asset",
+        "data_source",
+        "field",
+        "name",
+        "formula",
+        "reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset": {
+          "type": "string"
+        },
+        "data_source": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "formula": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  }
+}

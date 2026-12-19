@@ -95,6 +95,8 @@ __all__ = [
     "metric_diff",
     "metric_candidates",
     "metric_proof",
+    "metric_consistency",
+    "metric_acknowledge",
     "duplicate_drift",
     "transforms",
     "untangle",
@@ -1680,6 +1682,114 @@ def metric_proof(
             top,
             tolerance,
             snapshot,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_consistency(
+    project_dir: StrPath,
+    *,
+    select: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    folders: Sequence[str] = (),
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: Mapping[str, str] | None = None,
+    compare_within_model: bool = False,
+    assume_grain: Sequence[str] = (),
+    assets: Sequence[StrPath] = (),
+    top: int | None = None,
+    min_score: float | None = None,
+    prove: bool = False,
+    max_age_days: int | None = None,
+    as_of: str | None = None,
+    baseline: StrPath | None = None,
+    fail_on: Sequence[str] = (),
+    data_dir: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """The ranked consistency report of the metric clusters (``kumosql metrics consistency``).
+
+    Clusters are ordered by consumer reach x difference severity x candidate confidence, with every
+    ranking input shown; each has a suggested canonical member and the diff of every other member
+    against it. A crosswalk ``differs`` entry in ``data_dir`` (default: the KumoSQL data folder)
+    makes its pair ``acknowledged``; one older than ``max_age_days`` is
+    ``stale_acknowledgement`` and no longer suppresses. ``prove`` adds the ``metric_proof``
+    verdict per pair (an ``unknown`` stays ``unknown``). ``baseline`` is a previous report
+    (a file); the document then has a ``gate``, and with ``fail_on=["new-metric-divergence"]`` a
+    tripped gate is ``document["gate"]["tripped"]`` (the command line exits with status 3).
+    The config file is not read here.
+    """
+    for name, value in (
+        ("select", select),
+        ("tags", tags),
+        ("folders", folders),
+        ("assume_grain", assume_grain),
+        ("assets", assets),
+        ("fail_on", fail_on),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
+    specs = [f"{word}={expansion}" for word, expansion in (abbreviations or {}).items()]
+    status, text = _native.metric_consistency(
+        project_dir,
+        list(select),
+        list(tags),
+        list(folders),
+        candidate_threshold,
+        split_threshold,
+        specs,
+        compare_within_model,
+        list(assume_grain),
+        [str(path) for path in assets],
+        top,
+        min_score,
+        prove,
+        max_age_days,
+        as_of,
+        baseline,
+        list(fail_on),
+        data_dir,
+        *_schema_args(schema, schema_text),
+    )
+    if status == 3:
+        # A tripped gate still prints the whole document.
+        document: dict[str, Any] = json.loads(text)
+        return document
+    return _document((status, text))
+
+
+def metric_acknowledge(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    explanation: str,
+    evidence: str | None = None,
+    renew: bool = False,
+    as_of: str | None = None,
+    data_dir: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Record an intended difference between two output columns (``"model.column"``).
+
+    Writes a ``differs`` entry, dated ``as_of`` (default today), to ``crosswalk.json`` in
+    ``data_dir`` (default: the KumoSQL data folder; refused there unless the process is the
+    ``kumosql`` command). ``renew=True`` replaces an earlier acknowledgement of the same pair.
+    """
+    return _document(
+        _native.metric_acknowledge(
+            project_dir,
+            left,
+            right,
+            explanation,
+            evidence,
+            renew,
+            as_of,
+            data_dir,
             *_schema_args(schema, schema_text),
         )
     )
