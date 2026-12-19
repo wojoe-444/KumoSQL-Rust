@@ -128,7 +128,22 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.default_value(leak(value));
             }
         }
-        if top && name == "untangle" && id == "usage" && !settings.usage.is_empty() {
+        if top && name == "reduce" {
+            let globs = match id.as_str() {
+                "protect_schemas" => &settings.protected.schemas,
+                "protect_names" => &settings.protected.names,
+                _ => &Vec::new(),
+            };
+            if !globs.is_empty() {
+                return arg
+                    .default_values(globs.iter().map(|g| leak(g.clone())).collect::<Vec<_>>());
+            }
+        }
+        if top
+            && (name == "untangle" || name == "reduce")
+            && id == "usage"
+            && !settings.usage.is_empty()
+        {
             let values: Vec<&'static str> = settings
                 .usage
                 .iter()

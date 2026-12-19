@@ -549,3 +549,90 @@ fn reduce_under_a_work_budget_is_reproducible_and_reuses_a_proof_cache() {
     );
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+#[test]
+fn reduce_keeps_usage_export_tables_previews_and_reuses_the_keep_set() {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_keep_set_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let defs = dir.join("definitions");
+    std::fs::create_dir_all(&defs).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: d\n",
+    );
+    write(
+        "definitions/orders.sqlx",
+        "config { type: \"declaration\", database: \"p\", schema: \"raw\", name: \"orders\" }\n",
+    );
+    write(
+        "definitions/fct_sales.sqlx",
+        "config { type: \"table\" }\nSELECT id, amount FROM ${ref(\"orders\")} WHERE amount > 10\n",
+    );
+    write(
+        "definitions/dash_feed.sqlx",
+        "config { type: \"table\", schema: \"reporting\" }\nSELECT id FROM ${ref(\"orders\")}\n",
+    );
+    write(
+        "usage.csv",
+        "table_name,query_count\nreporting.dash_feed,4\n",
+    );
+    let p = dir.to_str().unwrap();
+    let usage = dir.join("usage.csv");
+    let u = usage.to_str().unwrap();
+    let json_args = |extra: &[&str]| {
+        let mut args = vec!["reduce", p, "--no-rewrite"];
+        args.extend_from_slice(extra);
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert_valid(Command::Reduce, &out)
+    };
+    let removed = |doc: &Value| -> Vec<String> {
+        doc["removed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["model"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let plain = json_args(&["--keep", "fct_sales"]);
+    assert!(removed(&plain).iter().any(|m| m.ends_with("dash_feed")));
+
+    let protected = json_args(&["--keep", "fct_sales", "--usage", u]);
+    assert!(removed(&protected).is_empty(), "{protected}");
+    assert_eq!(
+        protected["keep_refusals"]["refused"][0]["model"],
+        "reporting.dash_feed"
+    );
+
+    let allowed = json_args(&[
+        "--keep",
+        "fct_sales",
+        "--usage",
+        u,
+        "--allow-delete",
+        "dash_feed",
+    ]);
+    assert_eq!(removed(&allowed).len(), 1);
+    assert_eq!(
+        allowed["keep_refusals"]["allowed"][0]["model"],
+        "reporting.dash_feed"
+    );
+
+    let preview = json_args(&["--keep", "auto", "--usage", u, "--preview"]);
+    assert_eq!(preview["preview"], true);
+    assert_eq!(preview["diff"], "");
+
+    // the keep-set round-trips through --keep-file
+    let saved = dir.join("keep.json");
+    let first = json_args(&["--keep", "auto", "--usage", u]);
+    std::fs::write(&saved, first["keep_set"].to_string()).unwrap();
+    let second = json_args(&["--keep-file", saved.to_str().unwrap()]);
+    assert_eq!(second["keep_set"], first["keep_set"]);
+    assert_eq!(second["removed"], first["removed"]);
+
+    let (_, _, code) = cli(&["reduce", p]);
+    assert_ne!(code, Some(0), "a keep list or --keep-file is required");
+    let _ = std::fs::remove_dir_all(&dir);
+}

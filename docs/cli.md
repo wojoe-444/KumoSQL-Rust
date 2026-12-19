@@ -278,6 +278,21 @@ A file whose header carries the generated-file marker (default `-- Generated fro
 
 `reduce` leaves a generated file as written: it is never rewritten, deleted or folded away, and everything it reads stays. `consolidate` refuses a generated target or member. Both name the spec. Pass `--include-generated` to allow the edit. The `reduce` document gets a `generated` array with each generated file and whether the patch edits it (`edited`), and its `removed` and `fixed` entries for a generated file carry `generated_from` with the spec.
 
+### Reduce: the keep-set and the preview
+
+`reduce` deletes or folds every action the kept outputs do not need, so what it keeps decides what disappears. Besides `--keep NAME` (repeatable) it builds the keep-set from these inputs, and writes the set it used to the output:
+
+- `--keep auto` keeps every action that no other action reads. A reader that is an assertion does not count: a table that only assertions read is still an output. A JavaScript file that mentions the table counts as a reader.
+- `--usage FILE` (repeatable; also the `usage` config key) takes the tables a usage export names: the CSV or JSON files `untangle --usage` reads, or a `kumosql assets` report (its `references`). Every action a table name matches is a root. A name that fits several actions (`orders` against `shop.orders` and `ops.orders`) keeps all of them. Names that match no action are listed in `usage_exports.unmatched`.
+- `--protect-schema GLOB` and `--protect-name GLOB` (repeatable; also `protected` in the config file) make every action whose schema or name matches a root.
+- `--keep-file FILE` reads a keep-set saved from an earlier run: the `keep_set` member of a reduce document, or the whole document. Its entries are used as given, not recomputed.
+
+A root is never deleted, rewritten away or folded into another action. If only a usage export or a protected pattern keeps an action, `keep_refusals.refused` lists it with the evidence and the flag that would release it. `--allow-delete ACTION` (repeatable) lets one such action go; it is then listed under `keep_refusals.allowed`, and still shows `in_usage_export: true` in its deletion entry. A name given to `--keep` is never released by `--allow-delete`.
+
+The output has `keep_set`: `{explicit, auto_roots: {no_readers, usage_exports, protected}}`. Save that member to a file and pass it back with `--keep-file` to repeat the run with the same roots, or edit it first.
+
+`--preview` plans only: it proves nothing, offers no patch and sets `verified: false` and `preview: true`. `deletion_groups` lists every deletion and fold by reason, each with its evidence: `no_readers` (nothing reads it), `only_assertion_readers`, `unneeded_by_kept_outputs` (read only by actions that also go), `folded` (merged into another action, found by the rewrite search, so planned rather than proved), `assertion_dropped` and `declaration_unused`. Each item gives its readers and whether a usage export names it. Add `--no-rewrite` to skip the rewrite search: the preview is then instant and lists deletions only. `deletion_groups` is also in a normal run's output.
+
 ### Malloy from text or stdin
 
 For `malloy`, `malloy resolve` and `serve`, replace the folder or file with `--text TEXT` or `--stdin` (UTF-8). The main document defaults to `main.malloy`. Set `--name` to match its filename on disk. Repeat `--buffer NAME=TEXT` to supply other documents.

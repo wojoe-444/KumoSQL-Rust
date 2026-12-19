@@ -116,7 +116,9 @@ pub use semantic_parity::{
 mod parity_core;
 pub use parity_core::*;
 mod parity_analysis;
+mod reduce_keep;
 pub use parity_analysis::*;
+pub use reduce_keep::ReduceKeepArgs;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1676,6 +1678,8 @@ pub enum Request {
         /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default
         /// they are left as written and findings name their spec.
         include_generated: bool,
+        /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
+        keep_args: ReduceKeepArgs,
         schema: Option<PathBuf>,
     },
     Advisor {
@@ -2519,6 +2523,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             work_budget,
             proof_cache,
             include_generated,
+            keep_args,
             ..
         } => Output::document(
             parity_analysis::reduce_with_schema(
@@ -2536,6 +2541,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     include_generated: *include_generated,
+                    keep_args: keep_args.clone(),
                 },
                 schema,
             ),

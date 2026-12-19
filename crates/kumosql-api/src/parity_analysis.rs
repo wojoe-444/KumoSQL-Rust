@@ -2164,6 +2164,22 @@ pub struct ReduceOutput {
     /// [`kumosql_pipeline::generated_files`]); left out when no file is marked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generated: Vec<Value>,
+    /// The keep-set used: `{explicit, auto_roots: {no_readers, usage_exports, protected}}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_set: Option<Value>,
+    /// Roots kept only because a usage export or protected pattern names them, and the ones the
+    /// caller allowed to go: `{refused, allowed}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_refusals: Option<Value>,
+    /// Every deletion and fold, grouped by reason, each with its evidence.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deletion_groups: Vec<Value>,
+    /// The usage exports' references and the tables that matched no action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_exports: Option<Value>,
+    /// Planned only: nothing was proved and no patch is offered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
     /// The deterministic work budget the search ran under, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_budget: Option<u64>,
@@ -2188,6 +2204,8 @@ pub struct ReduceLimits {
     /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). Without it a
     /// file whose header marks it as generated is left as written.
     pub include_generated: bool,
+    /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
+    pub keep_args: crate::ReduceKeepArgs,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2268,8 +2286,10 @@ pub(crate) fn reduce_with_schema(
     if !project_dir.is_dir() {
         crate::require_dir(project_dir, "project folder")?;
     }
-    if keep.is_empty() {
-        return Err(bad_args("give at least one --keep output"));
+    if keep.is_empty() && limits.keep_args.keep_file.is_none() {
+        return Err(bad_args(
+            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
+        ));
     }
     if !matches!(new_table_type, "view" | "table") {
         return Err(bad_args("--new-table-type must be 'view' or 'table'"));
@@ -2316,6 +2336,7 @@ pub(crate) fn reduce_with_schema(
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
         include_generated: limits.include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
+        keep_policy: limits.keep_args.policy()?,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2362,6 +2383,14 @@ pub(crate) fn reduce_with_schema(
             proof_cache: json.get_mut("proof_cache").map(Value::take),
             resolution: reduction.resolution,
             generated: reduction.generated,
+            keep_set: json.get_mut("keep_set").map(Value::take),
+            keep_refusals: json.get_mut("keep_refusals").map(Value::take),
+            deletion_groups: json["deletion_groups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            usage_exports: json.get_mut("usage_exports").map(Value::take),
+            preview: json["preview"].as_bool().unwrap_or(false),
         },
     ))
 }
