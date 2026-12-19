@@ -75,6 +75,14 @@ impl ProofDecision {
 pub struct Authority {
     pub policy: AdmissionPolicy,
     pub stable_selection: bool,
+    /// Also try to prove a pair by congruence (see [`kumosql_prover::prove_by_congruence`]) when
+    /// the layer and inlined proofs fail: the changed subtrees, each proven, plus an identical
+    /// context. Off by default.
+    pub congruence: bool,
+    /// With `congruence`: state [`kumosql_prover::SHARED_CHOICE_ASSUMPTION`], so an unchanged
+    /// tie-dependent clause does not block the proof. The proof then rests on a premise no policy
+    /// authorizes, so the edit is reported as proved and refused.
+    pub shared_choice: bool,
 }
 
 impl From<AdmissionPolicy> for Authority {
@@ -82,6 +90,8 @@ impl From<AdmissionPolicy> for Authority {
         Authority {
             policy,
             stable_selection: false,
+            congruence: false,
+            shared_choice: false,
         }
     }
 }
@@ -402,6 +412,10 @@ pub struct ProveModelsOptions {
     pub admission: AdmissionPolicy,
     /// The caller's stable-selection contract (see [`Authority`]).
     pub stable_selection: bool,
+    /// Try congruence when nothing else proved the pair (see [`Authority::congruence`]).
+    pub congruence: bool,
+    /// See [`Authority::shared_choice`].
+    pub shared_choice: bool,
 }
 
 impl ProveModelsOptions {
@@ -409,6 +423,8 @@ impl ProveModelsOptions {
         Authority {
             policy: self.admission,
             stable_selection: self.stable_selection,
+            congruence: self.congruence,
+            shared_choice: self.shared_choice,
         }
     }
 }
@@ -860,6 +876,22 @@ pub fn prove_pair_within(
     prove_equivalent_shared(left, right, &pair_options(schema, conditional, timeout))
 }
 
+/// [`prove_pair_within`], answered from `cache` when it holds this exact question's proof.
+pub fn prove_pair_cached(
+    left: &str,
+    right: &str,
+    schema: &ProverSchema,
+    conditional: bool,
+    timeout: Option<Duration>,
+    cache: Option<&kumosql_prover::ProofCache>,
+) -> kumosql_prover::EquivalenceResult {
+    let options = pair_options(schema, conditional, timeout);
+    match cache {
+        Some(cache) => cache.prove(left, right, &options),
+        None => kumosql_prover::work::prove_equivalent(left, right, &options),
+    }
+}
+
 /// The options of [`prove_pair_within`], for classifying its results.
 pub fn pair_options(
     schema: &ProverSchema,
@@ -1238,6 +1270,50 @@ pub fn prove_models(
             attempts.push(decision);
         }
     }
+    // The edit may sit in one subtree while an unrelated blocker keeps the whole pair unproven.
+    let mut congruence_note: Option<String> = None;
+    if options.congruence && refused_proof.is_none() {
+        let congruent = kumosql_prover::prove_by_congruence(
+            &left_sql,
+            &right_sql,
+            &kumosql_prover::CongruenceOptions::new(ProveOptions {
+                compare_names: true,
+                ..pair_options(&schema, false, options.timeout)
+            })
+            .with_shared_choice(options.shared_choice),
+        );
+        timed_out |= congruent.result.timed_out;
+        if congruent.congruence && congruent.result.status == EquivalenceStatus::Proven {
+            // names were compared subtree by subtree
+            let decision = decide(
+                "congruence".into(),
+                &left_sql,
+                &right_sql,
+                &congruent.result,
+                false,
+                true,
+            );
+            let mut verdict = finish(
+                "congruence",
+                &congruent.result,
+                decision,
+                &used_declared,
+                &used_lemmas,
+            );
+            for s in &congruent.subtrees {
+                verdict.lemmas.push(format!(
+                    "changed subtree {} ({}): {}",
+                    s.path,
+                    s.changed.join(", "),
+                    s.proof_method.as_deref().unwrap_or("proven")
+                ));
+            }
+            return Ok(verdict);
+        }
+        congruence_note = congruent
+            .fallback_reason
+            .map(|why| format!("congruence did not apply: {why}"));
+    }
     if let Some(verdict) = refused_proof {
         return Ok(verdict);
     }
@@ -1283,6 +1359,9 @@ pub fn prove_models(
         }
     }
     let mut reason = direct_reason.unwrap_or(layered.reason);
+    if let Some(note) = congruence_note {
+        reason = format!("{reason}; {note}");
+    }
     if timed_out && !kumosql_prover::deadline::is_timeout_reason(&reason) {
         // the reason is from a call that finished; say that another one did not
         let limit = options.timeout.map(|t| t.as_millis()).unwrap_or_default();

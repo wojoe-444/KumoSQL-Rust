@@ -425,6 +425,14 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
+        /// Limit the rewrite search to this many units of prover work. Unlike --max-seconds it
+        /// does not depend on the machine: equal inputs and an equal budget give equal output.
+        #[arg(long, value_name = "UNITS")]
+        work_budget: Option<u64>,
+        /// Remember proofs in this folder across runs (created if missing; the only file
+        /// operation of this command). Without it nothing is cached.
+        #[arg(long, value_name = "DIR")]
+        proof_cache: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -927,6 +935,8 @@ impl ParityAnalysis {
                 new_table_type,
                 max_seconds,
                 timeout_seconds,
+                work_budget,
+                proof_cache,
                 common,
             } => (
                 Request::Reduce {
@@ -940,6 +950,8 @@ impl ParityAnalysis {
                     new_table_type,
                     max_seconds: parse_float(max_seconds)?,
                     timeout_seconds: parse_float(timeout_seconds)?,
+                    work_budget,
+                    proof_cache,
                     schema: common.schema,
                 },
                 common.pretty,

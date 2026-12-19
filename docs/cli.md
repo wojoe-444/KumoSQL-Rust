@@ -35,7 +35,8 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql fix [SQL] [--rule CODE] [--schema FILE] [--unique-keys JSON]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied` |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
-| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
+| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE] [--record FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
+| `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
@@ -78,11 +79,13 @@ These commands need no files, project, or schema. SQLX checks, lineage, and comp
 
 For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. The saved-profile `containment` command remains separate.
 
+Every assumption of a `prove`, `query-containment` or `semantic-parity` response is also typed in `assumption_details`: `category` (`universal`, `execution`, `data` or `user`), a stable `code`, a `subject` (table, column or function, or null), its `text` and its `status`. `prove` and `semantic-parity` accept `--admit <CATEGORIES>` (comma-separated, default none) and `--data <refuse|authorize|require_check_sql>` (default `refuse`) to set which assumptions `admission.permitted` (`admission_permitted` in `semantic-parity`) may rest on, for example `--admit universal,execution --data require_check_sql`. The output names the rules that admitted or refused in `admission_rules`. `require_check_sql` refuses data assumptions until you have run their check SQL; rerun with `--admit data` after it passes. When both queries evaluate the same potentially failing expressions over the same rows, the runtime-error assumption is dropped and `error_preservation` says so; when a division or cast moved, it stays and says why. See [assumption categories](equivalence-contract.md#assumption-categories-and-the-admission-policy).
+
 The `prove` and `query-containment` responses include `proof_outcome` and `admission`. Check `admission.permitted` before acting on evidence and inspect `admission.reasons` for the decision codes. A proof can succeed under premises the default policy refuses. Containment compares columns by position and never permits substituting one query for the other. The `rewrite` response also includes `admission`. An unchanged input needs no proof. See [proof admission](equivalence-contract.md#admission-in-rust).
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md) and `reduce --proof-cache DIR` keeps a cache folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -172,7 +175,7 @@ The same inputs always produce the same output, byte for byte, on every run and 
 - Object keys follow a fixed order, and lists are sorted as each report specifies (actions by schema, name, and file; Malloy sources by name, then file; transform tables by key). Results do not depend on the order in which files were created.
 - Lines end in `\n` on every OS.
 
-Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
+`reduce --work-budget UNITS` stops the rewrite search after a fixed amount of prover work instead of a time, so equal inputs and an equal budget give equal output except `seconds` ([work budgets](proof-records.md#deterministic-work-budgets)). Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
 
 ## Commands
 
@@ -345,6 +348,10 @@ Each call uses the given Dataform project in memory. It starts no server or exte
 ### Facts, proofs and checks
 
 The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
+
+### Proof records and replay
+
+Every `prove` report carries a `record`: the version and commit, the rules that fired, the facts used with their source, the assumptions and the fingerprints of the two normalized queries. `prove --record FILE` also writes it, with both queries and the declarations, to a file that `kumosql replay FILE` re-checks offline. A record file contains SQL, so it is written only when asked. See [proof records](proof-records.md).
 
 ### `kumosql business-checks [REQUEST]`
 

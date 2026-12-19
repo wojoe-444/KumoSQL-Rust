@@ -84,6 +84,7 @@ schema` name is the first column.
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
+| `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
 The request documents of `business-checks` and `cube-plan` have their own schemas in
@@ -102,6 +103,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `malloy-text` | Malloy source text passed inline or on stdin |
 | `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines) |
 | `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
+| `proof-record` | A kumosql/proof-record/v1 file written by prove --record |
 | `request-json` | One versioned kumosql/<command>-request/v1 JSON document |
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
 | `compiled-graph-json` | The JSON printed by dataform compile --json |

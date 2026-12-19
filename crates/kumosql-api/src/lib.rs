@@ -21,9 +21,23 @@
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
 mod proofs;
+pub use kumosql_prover::AssumptionPolicy;
 pub use proofs::{
-    checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
+    checks, facts, prove_recording, prove_with_contracts, prove_with_policy, replay, Check,
+    ChecksOutput, FactsOutput, Generated, ProofDetails, ReplayOutput, ReplayReason, ReplayVerdict,
 };
+
+/// An admission policy from the text of a flag: `admit` is a comma-separated list of assumption
+/// categories (`universal`, `execution`, `data`, `user`) and `data` is `refuse`,
+/// `authorize` or `require_check_sql`. `None` for both is the default policy, which admits
+/// nothing.
+pub fn admission_policy(
+    admit: Option<&str>,
+    data: Option<&str>,
+) -> Result<AssumptionPolicy, CliError> {
+    AssumptionPolicy::parse(admit.unwrap_or(""), data)
+        .map_err(|message| CliError::new(ErrorKind::BadArguments, message))
+}
 
 use std::collections::BTreeMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -87,7 +101,9 @@ pub use capabilities::{
 mod repeated_work;
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
-pub use semantic_parity::{extract_workbook_columns, semantic_parity, MAX_STAR_BYTES};
+pub use semantic_parity::{
+    extract_workbook_columns, semantic_parity, semantic_parity_with_policy, MAX_STAR_BYTES,
+};
 mod parity_core;
 pub use parity_core::*;
 mod parity_analysis;
@@ -170,13 +186,14 @@ pub enum Command {
     MetricDefinition,
     Config,
     RepeatedWork,
+    Replay,
     Capabilities,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 62] = [
+    pub const ALL: [Command; 63] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -237,6 +254,7 @@ impl Command {
         Command::MetricDefinition,
         Command::Config,
         Command::RepeatedWork,
+        Command::Replay,
         Command::Capabilities,
         Command::Error,
     ];
@@ -304,6 +322,7 @@ impl Command {
             Command::MetricDefinition => "metric-definition",
             Command::Config => "config",
             Command::RepeatedWork => "repeated-work",
+            Command::Replay => "replay",
             Command::Capabilities => "capabilities",
             Command::Error => "error",
         }
@@ -377,6 +396,7 @@ impl Command {
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::Config => "kumosql/config/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
+            Command::Replay => "kumosql/replay/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
             Command::Error => "kumosql/error/v1",
         }
@@ -451,6 +471,7 @@ impl Command {
             }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
+            Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
@@ -1342,6 +1363,17 @@ pub enum Request {
         same_tie_breaking: bool,
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
+        admission: AssumptionPolicy,
+        /// Write a replayable proof record here (it holds both queries). Nothing is written when
+        /// `None`.
+        record: Option<PathBuf>,
+    },
+    /// Re-check a proof record offline.
+    Replay {
+        record: PathBuf,
+        /// Current declarations to check the record against instead of the recorded ones.
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
     },
     Checks {
         contracts: PathBuf,
@@ -1377,6 +1409,11 @@ pub enum Request {
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
         same_tie_breaking: bool,
+        /// Prove an edit by congruence: the changed subtrees plus an identical context.
+        congruence: bool,
+        /// With `congruence`: state the shared-choice assumption for unchanged unstable clauses.
+        shared_choice: bool,
+        admission: AssumptionPolicy,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -1525,6 +1562,10 @@ pub enum Request {
         new_table_type: String,
         max_seconds: Option<FloatArg>,
         timeout_seconds: Option<FloatArg>,
+        /// A deterministic limit on the rewrite search, in units of prover work.
+        work_budget: Option<u64>,
+        /// A folder to remember proofs in across runs. Nothing is cached without one.
+        proof_cache: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Advisor {
@@ -1664,6 +1705,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
         | Request::ProveWithContracts { schema, .. }
+        | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
         | Request::ChangeReport { schema, .. }
@@ -1932,15 +1974,25 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             right,
             same_tie_breaking,
             contracts,
+            record,
+            admission,
             ..
         } => Output::document(
-            proofs::prove_with_contracts_and_schema(
+            proofs::prove_recording_with_schema(
                 left,
                 right,
                 *same_tie_breaking,
                 contracts.as_deref(),
                 schema,
+                record.as_deref(),
+                admission,
             ),
+            pretty,
+        ),
+        Request::Replay {
+            record, contracts, ..
+        } => Output::document(
+            proofs::replay_with_schema(record, contracts.as_deref(), schema),
             pretty,
         ),
         // The schema was loaded and checked above; the checks do not depend on it.
@@ -1973,6 +2025,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             workbook,
             contracts,
             same_tie_breaking,
+            congruence,
+            shared_choice,
+            admission,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -1984,6 +2039,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 contracts.as_deref(),
                 schema,
                 *same_tie_breaking,
+                *congruence,
+                *shared_choice,
+                admission,
             ),
             pretty,
         ),
@@ -2299,6 +2357,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             new_table_type,
             max_seconds,
             timeout_seconds,
+            work_budget,
+            proof_cache,
             ..
         } => Output::document(
             parity_analysis::reduce_with_schema(
@@ -2312,6 +2372,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 new_table_type,
                 *max_seconds,
                 *timeout_seconds,
+                &parity_analysis::ReduceLimits {
+                    work_budget: *work_budget,
+                    proof_cache: proof_cache.clone(),
+                },
                 schema,
             ),
             pretty,

@@ -31,7 +31,8 @@ Malloy serving, saved data profiles and assets.
 
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
-no files.";
+no files unless you ask: `prove --record FILE` writes a proof record and `reduce --proof-cache DIR` \
+keeps a cache folder.";
 
 const AFTER_HELP: &str = "Each document starts with \"schema\": \"kumosql/<command>/v1\" and \
 \"kumosql_version\". `kumosql schema <command>` prints its JSON Schema.
@@ -230,6 +231,25 @@ enum Cmd {
         /// Local table schema with column names and types.
         #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
+        #[command(flatten)]
+        admission: AdmissionArgs,
+        /// Write a replayable proof record to FILE (JSON). It holds both queries and the
+        /// declarations as written, so it is the one thing this command writes, and only when
+        /// asked. Check it with `kumosql replay`.
+        #[arg(long, value_name = "FILE")]
+        record: Option<PathBuf>,
+    },
+    /// Re-check a proof record written by `prove --record`, offline.
+    Replay {
+        /// The proof record.
+        #[arg(value_name = "RECORD")]
+        record: PathBuf,
+        /// Current contract manifest (JSON or YAML) or saved facts report to check the record
+        /// against instead of the declarations stored in it.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        #[command(flatten)]
+        common: Common,
     },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
@@ -346,6 +366,16 @@ enum Cmd {
         /// Assume ties are broken identically in both queries.
         #[arg(long)]
         same_tie_breaking: bool,
+        /// Prove by congruence: each changed subtree (a CTE body, derived table or set-operation
+        /// branch) with an identical context. Falls back to the whole-query proof and says why.
+        #[arg(long)]
+        congruence: bool,
+        /// With --congruence: state that the engine makes the same arbitrary choice for identical
+        /// inputs, so an unchanged tie-dependent clause does not block the proof.
+        #[arg(long, requires = "congruence")]
+        shared_choice: bool,
+        #[command(flatten)]
+        admission: AdmissionArgs,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -458,6 +488,28 @@ struct Pair {
     output: SqlOutput,
 }
 
+/// Which assumptions a proof may rest on for admission (`admission_permitted`).
+#[derive(Args, Debug, Default)]
+struct AdmissionArgs {
+    /// Assumption categories to admit, comma-separated: universal (runtime errors are not
+    /// modeled), execution (deterministic functions, same tie-breaking, exact arithmetic),
+    /// data (declared columns, keys, NOT NULL, foreign keys) and user (anything unclassified).
+    /// Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+    /// What to do with data assumptions when data is not admitted: refuse (default), authorize or
+    /// require_check_sql (refuse until the generated check SQL has been run, then re-run with
+    /// --admit data).
+    #[arg(long, value_name = "RULE")]
+    data: Option<String>,
+}
+
+impl AdmissionArgs {
+    fn policy(&self) -> Result<kumosql_api::AssumptionPolicy, CliError> {
+        kumosql_api::admission_policy(self.admit.as_deref(), self.data.as_deref())
+    }
+}
+
 #[derive(Args, Debug)]
 struct SqlOutput {
     /// Run offline (the only mode).
@@ -516,6 +568,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
+        | Cmd::Replay { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
         Cmd::Malloy(args) => match &mut args.sub {
@@ -825,7 +878,10 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             pair,
             contracts,
             schema,
+            record,
+            admission,
         } => {
+            let admission = admission.policy()?;
             let (left, right) = inputs(pair.left, pair.right)?;
             (
                 Request::ProveWithContracts {
@@ -834,10 +890,24 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     left,
                     right,
                     same_tie_breaking: pair.same_tie_breaking,
+                    record,
+                    admission,
                 },
                 pair.output.pretty,
             )
         }
+        Cmd::Replay {
+            record,
+            contracts,
+            common,
+        } => (
+            Request::Replay {
+                record,
+                contracts,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
         Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
         Cmd::Lineage {
             sql,
@@ -938,8 +1008,12 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             same_tie_breaking,
+            congruence,
+            shared_choice,
+            admission,
             output,
         } => {
+            let admission = admission.policy()?;
             if legacy_sql == "-" && replacement_sql.as_deref() == Some("-") {
                 return Err(CliError::new(
                     ErrorKind::BadArguments,
@@ -960,6 +1034,9 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     contracts,
                     schema,
                     same_tie_breaking,
+                    congruence,
+                    shared_choice,
+                    admission,
                 },
                 output.pretty,
             )

@@ -211,6 +211,7 @@ fn a_limit_contract_does_not_authorize_window_ties() {
     let authority = Authority {
         stable_selection: true,
         policy: SCOPE,
+        ..Authority::default()
     };
     for (sql, allowed) in [
         ("SELECT id FROM t ORDER BY score LIMIT 1", true),
