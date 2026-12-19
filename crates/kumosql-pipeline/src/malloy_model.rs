@@ -200,13 +200,13 @@ pub fn read_malloy_dir(models_dir: &Path) -> MalloyModel {
     let mut files = Vec::new();
     for path in paths {
         let name = relative(models_dir, &path);
-        match std::fs::metadata(&path) {
+        match kumosql_core::fs_paths::metadata(&path) {
             Ok(m) if m.len() > MAX_FILE => unknown.push(MalloyUnknown {
                 file: name,
                 what: "file".into(),
                 reason: format!("over {MAX_FILE} bytes; not read"),
             }),
-            Ok(_) => match std::fs::read_to_string(&path) {
+            Ok(_) => match kumosql_core::fs_paths::read_to_string(&path) {
                 Ok(text) => files.push((name, text.trim_start_matches('\u{feff}').to_string())),
                 Err(_) => unknown.push(MalloyUnknown {
                     file: name,

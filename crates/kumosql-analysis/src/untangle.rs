@@ -26,7 +26,6 @@
 //! places) and no network calls, telemetry, or file writes occur.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
@@ -173,7 +172,7 @@ fn parse_u64_json(value: &Value, col: &str, row_num: usize) -> Result<u64, Usage
 impl UsageTable {
     /// Load a CSV or JSON usage export from disk with bounded size.
     pub fn load(path: &Path) -> Result<Self, UsageError> {
-        let file = File::open(path)
+        let file = kumosql_core::fs_paths::open_file(path)
             .map_err(|_| UsageError("the usage file could not be opened".to_string()))?;
         let mut text = String::new();
         file.take(MAX_USAGE_BYTES as u64 + 1)

@@ -73,7 +73,7 @@ fn raw_text(
         }
     }
     if let (Some(root), Some(path)) = (root, &model.path) {
-        if let Ok(text) = std::fs::read_to_string(root.join(path)) {
+        if let Ok(text) = kumosql_core::fs_paths::read_to_string(root.join(path)) {
             return text;
         }
     }

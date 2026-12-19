@@ -2809,7 +2809,7 @@ pub fn project_files(root: &Path, globs: &[String]) -> (Vec<(String, PathBuf)>, 
                 problems.push(format!(
                     "{}: {e}",
                     e.path()
-                        .map(|p| p.display().to_string())
+                        .map(|p| kumosql_core::fs_paths::display_path(p).to_string())
                         .unwrap_or_default()
                 ));
                 continue;
@@ -2899,7 +2899,7 @@ impl EditPlan {
             "version": PLAN_VERSION,
             "kumosql_version": kumosql_core::VERSION,
             "created": chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-            "project": self.root.display().to_string(),
+            "project": kumosql_core::fs_paths::display_path(&self.root).to_string(),
             "command": self.command.text,
             "files_globs": self.globs,
             "summary": self.summary(),
@@ -2918,7 +2918,7 @@ pub fn plan_edit(root: &Path, command: &Command, files: &[String], context: usiz
     let (found, problems) = project_files(&root, files);
     let mut results = Vec::new();
     for (relative, path) in found {
-        match std::fs::read(&path) {
+        match kumosql_core::fs_paths::read(&path) {
             Ok(data) => results.push(edit_file(&data, &relative, command, context)),
             Err(e) => results.push(FileResult {
                 path: relative,
@@ -2950,14 +2950,14 @@ fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         .unwrap_or(0);
     let temporary = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
     let result = (|| {
-        std::fs::write(&temporary, data)?;
-        if let Ok(meta) = std::fs::metadata(path) {
-            let _ = std::fs::set_permissions(&temporary, meta.permissions());
+        kumosql_core::fs_paths::write(&temporary, data)?;
+        if let Ok(meta) = kumosql_core::fs_paths::metadata(path) {
+            let _ = kumosql_core::fs_paths::set_permissions(&temporary, meta.permissions());
         }
-        std::fs::rename(&temporary, path)
+        kumosql_core::fs_paths::rename(&temporary, path)
     })();
     if result.is_err() {
-        let _ = std::fs::remove_file(&temporary);
+        let _ = kumosql_core::fs_paths::remove_file(&temporary);
     }
     result
 }
@@ -2981,7 +2981,7 @@ fn written(path: &str, ok: bool, reason: impl Into<String>) -> Written {
 /// Write one planned file if it still holds what was planned, then read it back and check it
 /// again.
 fn write_checked(path: &Path, result: &FileResult) -> Written {
-    let current = match std::fs::read(path) {
+    let current = match kumosql_core::fs_paths::read(path) {
         Ok(c) => c,
         Err(e) => return written(&result.path, false, format!("could not be read ({e})")),
     };
@@ -2995,7 +2995,7 @@ fn write_checked(path: &Path, result: &FileResult) -> Written {
     if let Err(e) = write_atomic(path, &result.after) {
         return written(&result.path, false, format!("could not be written ({e})"));
     }
-    let Ok(back) = std::fs::read(path) else {
+    let Ok(back) = kumosql_core::fs_paths::read(path) else {
         return written(&result.path, false, "could not be read back after writing");
     };
     if back != result.after {
@@ -3036,16 +3036,20 @@ pub fn apply_plan(plan: &EditPlan) -> Vec<Written> {
 
 /// Read a plan saved by `to_json` (kind and version checked).
 pub fn load_plan(path: &Path) -> Result<Value, String> {
-    let raw = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let raw = kumosql_core::fs_paths::read_to_string(path)
+        .map_err(|e| format!("{}: {e}", kumosql_core::fs_paths::display_path(path)))?;
     let saved: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+        .map_err(|e| format!("{}: {e}", kumosql_core::fs_paths::display_path(path)))?;
     if saved.get("kind").and_then(Value::as_str) != Some(PLAN_KIND) {
-        return Err(format!("{} is not a sqlx-config plan", path.display()));
+        return Err(format!(
+            "{} is not a sqlx-config plan",
+            kumosql_core::fs_paths::display_path(path)
+        ));
     }
     if saved.get("version").and_then(Value::as_u64) != Some(PLAN_VERSION) {
         return Err(format!(
             "{} is a version {} plan; this KumoSQL reads version {PLAN_VERSION}",
-            path.display(),
+            kumosql_core::fs_paths::display_path(path),
             saved.get("version").cloned().unwrap_or(Value::Null)
         ));
     }
@@ -3100,7 +3104,7 @@ pub fn apply_saved_plan(
                 continue;
             }
         }
-        let data = match std::fs::read(&path) {
+        let data = match kumosql_core::fs_paths::read(&path) {
             Ok(d) => d,
             Err(e) => {
                 out.push(written(relative, false, format!("could not be read ({e})")));
@@ -3167,7 +3171,7 @@ pub fn show_project(
     let (found, problems) = project_files(&root, files);
     let mut rows = Vec::new();
     for (relative, path) in &found {
-        let read = std::fs::read(path)
+        let read = kumosql_core::fs_paths::read(path)
             .map_err(|e| e.to_string())
             .and_then(|data| {
                 let body = data.strip_prefix(BOM).unwrap_or(&data);
@@ -3374,11 +3378,12 @@ mod tests {
     #[test]
     fn plans_are_applied_only_when_files_are_unchanged() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("definitions/sub")).unwrap();
+        kumosql_core::fs_paths::create_dir_all(dir.path().join("definitions/sub")).unwrap();
         let a = dir.path().join("definitions/a.sqlx");
         let b = dir.path().join("definitions/sub/b.sqlx");
-        std::fs::write(&a, "config { type: \"table\" }\nSELECT 1").unwrap();
-        std::fs::write(&b, "config { type: \"view\", tags: [\"x\"] }\nSELECT 2").unwrap();
+        kumosql_core::fs_paths::write(&a, "config { type: \"table\" }\nSELECT 1").unwrap();
+        kumosql_core::fs_paths::write(&b, "config { type: \"view\", tags: [\"x\"] }\nSELECT 2")
+            .unwrap();
         let command = parse_command("tags += \"finance\"", false).unwrap();
         let plan = plan_edit(dir.path(), &command, &[], 3);
         assert_eq!(plan.changed().len(), 2);
@@ -3387,10 +3392,11 @@ mod tests {
         assert_eq!(saved["files"].as_array().unwrap().len(), 2);
         // nothing is written by planning
         assert_eq!(
-            std::fs::read_to_string(&a).unwrap(),
+            kumosql_core::fs_paths::read_to_string(&a).unwrap(),
             "config { type: \"table\" }\nSELECT 1"
         );
-        std::fs::write(&b, "config { type: \"view\", tags: [\"y\"] }\nSELECT 2").unwrap();
+        kumosql_core::fs_paths::write(&b, "config { type: \"view\", tags: [\"y\"] }\nSELECT 2")
+            .unwrap();
         let (written, _) = apply_saved_plan(dir.path(), &saved).unwrap();
         assert!(written
             .iter()
@@ -3399,7 +3405,7 @@ mod tests {
             .iter()
             .any(|w| w.path == "definitions/sub/b.sqlx" && !w.ok && w.reason.contains("sha256")));
         assert_eq!(
-            std::fs::read_to_string(&a).unwrap(),
+            kumosql_core::fs_paths::read_to_string(&a).unwrap(),
             "config { type: \"table\", tags: [\"finance\"] }\nSELECT 1"
         );
         let only_sub = plan_edit(

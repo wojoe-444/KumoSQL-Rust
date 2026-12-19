@@ -75,7 +75,7 @@ pub(crate) fn facts_with_schema(
 fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
     require_file(path, role)?;
     let mut text = String::new();
-    std::fs::File::open(path)
+    kumosql_pipeline::fs_paths::open_file(path)
         .and_then(|file| file.take(limit + 1).read_to_string(&mut text))
         .map_err(|_| {
             CliError::new(
@@ -549,7 +549,7 @@ const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
 // it goes in must exist: the command creates one file and nothing else.
 fn check_record_target(path: &Path) -> Result<(), CliError> {
     let bad = |message: &str| CliError::new(ErrorKind::BadArguments, message.to_string());
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
+    if let Ok(meta) = kumosql_pipeline::fs_paths::symlink_metadata(path) {
         if !meta.is_file() {
             return Err(bad(
                 "the --record path exists and is not a regular file; nothing was written",
@@ -595,7 +595,7 @@ pub(crate) fn extended_target(path: &Path) -> std::path::PathBuf {
 
 fn write_record(path: &Path, record: &ProofRecord) -> Result<(), CliError> {
     let target = extended_target(path);
-    std::fs::write(&target, record.to_json_pretty()).map_err(|_| {
+    kumosql_pipeline::fs_paths::write(&target, record.to_json_pretty()).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!(
@@ -932,11 +932,11 @@ mod tests {
 
         // `prove_with_contracts` uses the same bridge and preserves prove.schema.json fields.
         let dir = std::env::temp_dir().join(format!("kumosql_ca_roundtrip_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        kumosql_pipeline::fs_paths::create_dir_all(&dir).unwrap();
         let path = dir.join("contracts.json");
-        std::fs::write(&path, &json).unwrap();
+        kumosql_pipeline::fs_paths::write(&path, &json).unwrap();
         let env = prove_with_contracts(left, right, false, Some(&path), None).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = kumosql_pipeline::fs_paths::remove_dir_all(&dir);
 
         let body = serde_json::to_value(&env).unwrap();
         assert_eq!(body["status"], "proven");

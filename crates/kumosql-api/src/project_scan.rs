@@ -238,15 +238,15 @@ mod tests {
                 "kumosql-project-scan-{name}-{}",
                 std::process::id()
             ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
+            let _ = kumosql_pipeline::fs_paths::remove_dir_all(&dir);
+            kumosql_pipeline::fs_paths::create_dir_all(&dir).unwrap();
             Tree(dir)
         }
 
         fn write(&self, rel: &str, text: &str) {
             let path = self.0.join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+            kumosql_pipeline::fs_paths::create_dir_all(path.parent().unwrap()).unwrap();
+            kumosql_pipeline::fs_paths::write(path, text).unwrap();
         }
 
         fn actions(&self, ignore: &[&str]) -> (i32, Value) {
@@ -266,7 +266,7 @@ mod tests {
 
     impl Drop for Tree {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = kumosql_pipeline::fs_paths::remove_dir_all(&self.0);
         }
     }
 
@@ -486,7 +486,7 @@ mod tests {
     fn an_unreadable_settings_file_names_its_path() {
         let tree = repo("unreadable");
         // Where a permission cannot be taken away, a folder in place of the file cannot be read.
-        std::fs::create_dir_all(tree.0.join("analytics/dataform.json")).unwrap();
+        kumosql_pipeline::fs_paths::create_dir_all(tree.0.join("analytics/dataform.json")).unwrap();
         let (code, doc) = tree.actions(&[]);
         assert_eq!(code, 2);
         assert_names_path(&doc, "analytics/dataform.json", &tree);
@@ -500,7 +500,7 @@ mod tests {
     fn an_unreadable_file_at_the_given_folder_is_named_relative_to_it() {
         let tree = Tree::new("rootfile");
         tree.write("definitions/a.sqlx", "select 1");
-        std::fs::create_dir_all(tree.0.join("workflow_settings.yaml")).unwrap();
+        kumosql_pipeline::fs_paths::create_dir_all(tree.0.join("workflow_settings.yaml")).unwrap();
         let (code, doc) = tree.actions(&[]);
         assert_eq!(code, 2);
         assert_names_path(&doc, "workflow_settings.yaml", &tree);
@@ -512,8 +512,9 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tree = repo("chmod");
         let file = tree.0.join("analytics/workflow_settings.yaml");
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-        if std::fs::File::open(&file).is_ok() {
+        kumosql_pipeline::fs_paths::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        if kumosql_pipeline::fs_paths::open_file(&file).is_ok() {
             // Running as a user that ignores permissions (root): nothing to check.
             return;
         }
@@ -532,11 +533,13 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let tree = repo("nolist");
         let dir = tree.0.join("private");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let listable = std::fs::read_dir(&dir).is_ok();
+        kumosql_pipeline::fs_paths::create_dir_all(&dir).unwrap();
+        kumosql_pipeline::fs_paths::set_permissions(&dir, std::fs::Permissions::from_mode(0o000))
+            .unwrap();
+        let listable = kumosql_pipeline::fs_paths::read_dir(&dir).is_ok();
         let (code, doc) = tree.actions(&[]);
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        kumosql_pipeline::fs_paths::set_permissions(&dir, std::fs::Permissions::from_mode(0o755))
+            .unwrap();
         if listable {
             return;
         }

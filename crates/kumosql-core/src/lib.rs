@@ -2,6 +2,7 @@
 //! redaction, timing, and persistent local state for KumoSQL-Rust.
 
 pub mod error;
+pub mod fs_paths;
 pub mod identity;
 pub mod paths;
 pub mod redact;

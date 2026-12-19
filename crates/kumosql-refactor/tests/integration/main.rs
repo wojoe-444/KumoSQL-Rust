@@ -12,6 +12,7 @@ mod inline_object_rules;
 mod inline_refactors;
 mod inline_usage_sources;
 mod inline_workload_costs;
+mod long_paths;
 mod project_admission;
 mod refactors;
 mod scopes_and_catalogs;

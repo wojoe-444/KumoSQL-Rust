@@ -654,7 +654,7 @@ pub fn business_checks_json(json: &str) -> Result<Envelope<BusinessChecksOutput>
 /// `kumosql business-checks <request>`: generate the checks of a v1 request file.
 pub fn business_checks(request: &Path) -> Result<Envelope<BusinessChecksOutput>, CliError> {
     require_file(request, "request file")?;
-    let file = std::fs::File::open(request).map_err(|_| {
+    let file = kumosql_pipeline::fs_paths::open_file(request).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the request file {} cannot be read", display_name(request)),

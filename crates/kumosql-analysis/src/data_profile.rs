@@ -579,8 +579,12 @@ impl LocalExecutor {
 
     /// Load a `.csv`, `.txt`, `.tsv`, `.json`, `.jsonl` or `.ndjson` file as table `name`.
     pub fn load_file(&mut self, name: &str, path: &Path) -> Result<(), ProfileError> {
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| invalid(format!("cannot read {}: {e}", path.display())))?;
+        let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
+            invalid(format!(
+                "cannot read {}: {e}",
+                kumosql_core::fs_paths::display_path(path)
+            ))
+        })?;
         let extension = path
             .extension()
             .and_then(|e| e.to_str())
@@ -1662,16 +1666,28 @@ pub fn save_profile(
         .map(str::to_string)
         .unwrap_or_else(|| default_name(&profile.table));
     check_name(&name)?;
-    std::fs::create_dir_all(directory)
-        .map_err(|e| invalid(format!("cannot create {}: {e}", directory.display())))?;
+    kumosql_core::fs_paths::create_dir_all(directory).map_err(|e| {
+        invalid(format!(
+            "cannot create {}: {e}",
+            kumosql_core::fs_paths::display_path(directory)
+        ))
+    })?;
     let path = directory.join(format!("{name}.json"));
     let text =
         serde_json::to_string_pretty(&profile.to_json()).map_err(|e| invalid(e.to_string()))?;
     let temp = directory.join(format!(".{name}.json.tmp"));
-    std::fs::write(&temp, text)
-        .map_err(|e| invalid(format!("cannot write {}: {e}", temp.display())))?;
-    std::fs::rename(&temp, &path)
-        .map_err(|e| invalid(format!("cannot write {}: {e}", path.display())))?;
+    kumosql_core::fs_paths::write(&temp, text).map_err(|e| {
+        invalid(format!(
+            "cannot write {}: {e}",
+            kumosql_core::fs_paths::display_path(&temp)
+        ))
+    })?;
+    kumosql_core::fs_paths::rename(&temp, &path).map_err(|e| {
+        invalid(format!(
+            "cannot write {}: {e}",
+            kumosql_core::fs_paths::display_path(&path)
+        ))
+    })?;
     Ok(path)
 }
 
@@ -1679,12 +1695,12 @@ pub fn save_profile(
 pub fn load_profile(name: &str, directory: &Path) -> Result<DataProfile, ProfileError> {
     check_name(name)?;
     let path = directory.join(format!("{name}.json"));
-    let meta =
-        std::fs::metadata(&path).map_err(|_| invalid(format!("no saved profile named {name}")))?;
+    let meta = kumosql_core::fs_paths::metadata(&path)
+        .map_err(|_| invalid(format!("no saved profile named {name}")))?;
     if meta.len() > MAX_BYTES {
         return Err(invalid("the saved profile is too large to read"));
     }
-    let text = std::fs::read_to_string(&path).map_err(|e| invalid(e.to_string()))?;
+    let text = kumosql_core::fs_paths::read_to_string(&path).map_err(|e| invalid(e.to_string()))?;
     let data: Json = serde_json::from_str(&text)
         .map_err(|e| invalid(format!("not a readable data profile: {e}")))?;
     DataProfile::from_json(&data)
@@ -1692,7 +1708,7 @@ pub fn load_profile(name: &str, directory: &Path) -> Result<DataProfile, Profile
 
 /// Saved profiles: `{name, table, generated_at, row_count, columns}` each, by name.
 pub fn list_profiles(directory: &Path) -> Vec<Json> {
-    let Ok(entries) = std::fs::read_dir(directory) else {
+    let Ok(entries) = kumosql_core::fs_paths::read_dir(directory) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
@@ -2132,9 +2148,9 @@ pub fn save_join(record: &Json, directory: &Path) -> Result<PathBuf, ProfileErro
         })
         .unwrap_or_default();
     let folder = directory.join(JOIN_FOLDER);
-    std::fs::create_dir_all(&folder).map_err(|e| invalid(e.to_string()))?;
+    kumosql_core::fs_paths::create_dir_all(&folder).map_err(|e| invalid(e.to_string()))?;
     let path = folder.join(format!("{}.json", join_name(left, right, &keys)));
-    std::fs::write(
+    kumosql_core::fs_paths::write(
         &path,
         serde_json::to_string_pretty(record).unwrap_or_default(),
     )
@@ -2144,7 +2160,7 @@ pub fn save_join(record: &Json, directory: &Path) -> Result<PathBuf, ProfileErro
 
 /// Every saved join profile record.
 pub fn load_joins(directory: &Path) -> Vec<Json> {
-    let Ok(entries) = std::fs::read_dir(directory.join(JOIN_FOLDER)) else {
+    let Ok(entries) = kumosql_core::fs_paths::read_dir(directory.join(JOIN_FOLDER)) else {
         return Vec::new();
     };
     let mut paths: Vec<PathBuf> = entries
@@ -2155,7 +2171,7 @@ pub fn load_joins(directory: &Path) -> Vec<Json> {
     paths.sort();
     paths
         .into_iter()
-        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .filter_map(|p| kumosql_core::fs_paths::read_to_string(p).ok())
         .filter_map(|t| serde_json::from_str::<Json>(&t).ok())
         .filter(|v| v.is_object())
         .collect()

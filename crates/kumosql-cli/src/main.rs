@@ -629,7 +629,7 @@ fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
     if !value.contains('\n') && !value.contains('\0') {
         let path = std::path::Path::new(&value);
         if path.is_file() {
-            return std::fs::read_to_string(path).map_err(|_| {
+            return kumosql_api::fs_paths::read_to_string(path).map_err(|_| {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())

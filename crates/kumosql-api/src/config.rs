@@ -156,7 +156,7 @@ impl LoadedConfig {
     /// Read the config file `path` (a path given by the caller).
     pub fn load_file(path: &Path) -> Result<LoadedConfig, CliError> {
         let name = crate::display_name(path);
-        let meta = std::fs::metadata(path).map_err(|_| {
+        let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
             CliError::new(
                 ErrorKind::NotFound,
                 format!("the config file {name} does not exist"),
@@ -168,7 +168,7 @@ impl LoadedConfig {
                 format!("the config file {name} is not a readable file of up to 1 MiB"),
             ));
         }
-        let text = std::fs::read_to_string(path).map_err(|_| {
+        let text = kumosql_pipeline::fs_paths::read_to_string(path).map_err(|_| {
             CliError::new(
                 ErrorKind::NotReadable,
                 format!("cannot read the config file {name} as UTF-8"),

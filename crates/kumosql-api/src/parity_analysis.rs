@@ -106,7 +106,7 @@ fn bad_input(message: impl Into<String>) -> CliError {
 
 fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
     require_file(path, role)?;
-    let meta = std::fs::metadata(path).map_err(|_| {
+    let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the {role} {} could not be read", display_name(path)),
@@ -118,7 +118,7 @@ fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
             display_name(path)
         )));
     }
-    let bytes = std::fs::read(path).map_err(|_| {
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the {role} {} could not be read", display_name(path)),
@@ -1529,7 +1529,7 @@ pub fn join_order(
     let loaded_stats = match (stats, stats_json) {
         (Some(path), None) => {
             require_file(path, "stats file")?;
-            let meta = std::fs::metadata(path).map_err(|_| {
+            let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
                 CliError::new(
                     ErrorKind::NotReadable,
                     format!("the stats file {} could not be read", display_name(path)),
