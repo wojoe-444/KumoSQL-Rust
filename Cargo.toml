@@ -23,6 +23,7 @@ kumosql-contracts = { path = "crates/kumosql-contracts", version = "0.4.0" }
 kumosql-core = { path = "crates/kumosql-core", version = "0.4.0" }
 kumosql-duckdb = { path = "crates/kumosql-duckdb", version = "0.4.0" }
 kumosql-eval = { path = "crates/kumosql-eval", version = "0.4.0" }
+kumosql-lineage = { path = "crates/kumosql-lineage", version = "0.4.0" }
 kumosql-facts = { path = "crates/kumosql-facts", version = "0.4.0" }
 kumosql-mcp = { path = "crates/kumosql-mcp", version = "0.4.0", default-features = false }
 kumosql-pipeline = { path = "crates/kumosql-pipeline", version = "0.4.0" }
@@ -71,6 +72,17 @@ num-integer = "0.1"
 
 # Optional BigQuery HTTP transport
 reqwest = { version = "0.12", default-features = false, features = ["json", "blocking", "default-tls", "charset", "http2"] }
+
+# The lineage oracle test runs 10,000 generated scripts on 48 datasets each: optimize the crates
+# it spends its time in, also in test builds.
+[profile.dev.package.kumosql-lineage]
+opt-level = 2
+
+[profile.dev.package.kumosql-eval]
+opt-level = 2
+
+[profile.dev.package.kumosql-sql]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

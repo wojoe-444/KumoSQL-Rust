@@ -1,0 +1,17 @@
+[package]
+name = "kumosql-lineage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Column lineage of BigQuery scripts for KumoSQL-Rust: interprets every statement (DDL, DML, MERGE, procedural control flow, CALL, EXECUTE IMMEDIATE) over versioned table state and claims every source column that can reach each written column, or returns an input error naming the missing record"
+
+[dependencies]
+kumosql-sql.workspace = true
+kumosql-eval.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
