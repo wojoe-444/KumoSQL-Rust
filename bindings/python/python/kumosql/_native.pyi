@@ -160,6 +160,9 @@ def semantic_parity(
     shared_choice: bool = False,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
+    reconcile_key: list[str] = ...,
+    float_tolerance: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
@@ -327,6 +330,7 @@ def reconcile_sql(
     tolerance: str | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    as_of: str | None = None,
 ) -> tuple[int, str]: ...
 def fingerprint_sql(
     project_dir: _Path | None = None,

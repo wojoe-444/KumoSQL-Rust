@@ -726,6 +726,9 @@ def semantic_parity(
     shared_choice: bool = False,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
+    key: Sequence[str] = (),
+    float_tolerance: str | None = None,
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -733,6 +736,12 @@ def semantic_parity(
     ``congruence`` proves an edit by its changed subtrees plus an identical context;
     ``shared_choice`` also states that the engine makes the same arbitrary choice for identical
     inputs, so an unchanged tie-dependent clause does not block the proof.
+
+    ``as_of`` (``"auto"``, ``"@as_of"`` or a timestamp) reads every base table of
+    ``reconciliation_sql`` ``FOR SYSTEM_TIME AS OF`` one value; ``key`` joins the two sides on a
+    business key; ``float_tolerance`` (``"abs:1e-6"``, ``"rel:1e-6"`` or a bare absolute number,
+    needs ``key``) applies to FLOAT64 and NUMERIC columns only. Without them the SQL is
+    unchanged.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -755,6 +764,9 @@ def semantic_parity(
             shared_choice,
             admit,
             data,
+            as_of,
+            list(key),
+            float_tolerance,
         )
     )
 
@@ -1120,6 +1132,7 @@ def reconcile_sql(
     tolerance: str | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs)."""
     if isinstance(keys, str) or isinstance(ignore, str):
@@ -1137,6 +1150,7 @@ def reconcile_sql(
             float_relative,
             tolerance,
             *_schema_args(schema, schema_text),
+            as_of,
         )
     )
 
