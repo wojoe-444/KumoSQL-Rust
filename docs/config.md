@@ -52,7 +52,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
 | `score_weights` | map of axis to number | `untangle`: a multiplier per score axis, `complexity`, `duplication`, `depth`, `wrappers`, `filter_drift` or `orphans` (default 1 for an axis not listed). The weighted axis totals add up to `total_score`; an unknown axis name, a negative or a non-finite weight is an input error. |
 | `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
-| `known_differences` | path | (planned) |
+| `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
 | `documented_keys` | list of paths | `assertions --documented-keys`, when the flag is absent: the flag replaces the whole list. Each path is a Markdown file (YAML front matter), a YAML file or a folder of them, read for a `keys` mapping of table names to key columns (see [assertion audit](assertion-audit.md#documented-keys)). Nothing is written. |
 
 Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on

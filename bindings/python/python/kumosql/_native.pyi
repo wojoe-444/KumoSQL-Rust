@@ -178,6 +178,9 @@ def semantic_parity(
     as_of: str | None = None,
     reconcile_key: list[str] = ...,
     float_tolerance: str | None = None,
+    known_differences: _Path | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
@@ -346,6 +349,9 @@ def reconcile_sql(
     schema: _Path | None = None,
     schema_text: str | None = None,
     as_of: str | None = None,
+    known_differences: _Path | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> tuple[int, str]: ...
 def fingerprint_sql(
     project_dir: _Path | None = None,
@@ -444,6 +450,11 @@ def reduce(
     include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
+def infer_schema(
+    project_dir: _Path,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def repeated_work(
     project_dir: _Path,
     min_nodes: int = 12,
@@ -476,6 +487,12 @@ def metric_diff(
     left: str,
     right: str,
     assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def duplicate_drift(
+    project_dir: _Path,
+    timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

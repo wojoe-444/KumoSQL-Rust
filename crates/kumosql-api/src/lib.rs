@@ -106,7 +106,9 @@ pub use capabilities::{
 };
 mod assertions;
 pub use assertions::{assertions, AssertionsOutput};
+mod infer_schema;
 mod repeated_work;
+pub use infer_schema::{infer_schema, InferSchemaOutput};
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
 pub use semantic_parity::ReconcileFlags;
@@ -184,6 +186,7 @@ pub enum Command {
     ReconcileSql,
     FingerprintSql,
     KeyCheckSql,
+    InferSchema,
     JoinOrder,
     Incremental,
     CiCheck,
@@ -194,6 +197,7 @@ pub enum Command {
     Advisor,
     MetricDefinition,
     MetricDiff,
+    DuplicateDrift,
     Config,
     Assertions,
     RepeatedWork,
@@ -204,7 +208,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 65] = [
+    pub const ALL: [Command; 67] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -254,6 +258,7 @@ impl Command {
         Command::ReconcileSql,
         Command::FingerprintSql,
         Command::KeyCheckSql,
+        Command::InferSchema,
         Command::JoinOrder,
         Command::Incremental,
         Command::CiCheck,
@@ -264,6 +269,7 @@ impl Command {
         Command::Advisor,
         Command::MetricDefinition,
         Command::MetricDiff,
+        Command::DuplicateDrift,
         Command::Config,
         Command::Assertions,
         Command::RepeatedWork,
@@ -324,6 +330,7 @@ impl Command {
             Command::ReconcileSql => "reconcile-sql",
             Command::FingerprintSql => "fingerprint-sql",
             Command::KeyCheckSql => "key-check-sql",
+            Command::InferSchema => "infer-schema",
             Command::JoinOrder => "join-order",
             Command::Incremental => "incremental",
             Command::CiCheck => "ci-check",
@@ -334,6 +341,7 @@ impl Command {
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
+            Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
             Command::Assertions => "assertions",
             Command::RepeatedWork => "repeated-work",
@@ -400,6 +408,7 @@ impl Command {
             Command::ReconcileSql => "kumosql/reconcile-sql/v1",
             Command::FingerprintSql => "kumosql/fingerprint-sql/v1",
             Command::KeyCheckSql => "kumosql/key-check-sql/v1",
+            Command::InferSchema => "kumosql/infer-schema/v1",
             Command::JoinOrder => "kumosql/join-order/v1",
             Command::Incremental => "kumosql/incremental/v1",
             Command::CiCheck => "kumosql/ci-check/v1",
@@ -410,6 +419,7 @@ impl Command {
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
+            Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
@@ -475,6 +485,7 @@ impl Command {
             Command::ReconcileSql => include_str!("../schemas/v1/reconcile-sql.schema.json"),
             Command::FingerprintSql => include_str!("../schemas/v1/fingerprint-sql.schema.json"),
             Command::KeyCheckSql => include_str!("../schemas/v1/key-check-sql.schema.json"),
+            Command::InferSchema => include_str!("../schemas/v1/infer-schema.schema.json"),
             Command::JoinOrder => include_str!("../schemas/v1/join-order.schema.json"),
             Command::Incremental => include_str!("../schemas/v1/incremental.schema.json"),
             Command::CiCheck => include_str!("../schemas/v1/ci-check.schema.json"),
@@ -487,6 +498,9 @@ impl Command {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
             Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
+            Command::DuplicateDrift => {
+                include_str!("../schemas/v1/duplicate-drift.schema.json")
+            }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
@@ -570,6 +584,19 @@ pub struct TransformsOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
     pub resolution: InputResolution,
+    /// Where each source table's column list came from (declared, a warehouse snapshot, or
+    /// inferred from usage, which is never complete and never expands a `*`).
+    pub column_lists: Vec<kumosql_pipeline::schema_infer::ColumnList>,
+}
+
+/// The cycle report of an untangle run: true cycles apart from benign patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UntangleCycles {
+    pub true_cycles: Vec<kumosql_pipeline::cycles::Cycle>,
+    pub benign: Vec<kumosql_pipeline::cycles::Cycle>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub capped: Vec<kumosql_pipeline::cycles::CappedComponent>,
+    pub limits: kumosql_pipeline::cycles::CycleLimits,
 }
 
 /// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
@@ -586,6 +613,10 @@ pub struct UntangleOutput {
     pub compare_unread: Vec<ActionUnknown>,
     /// How many actions of `project_dir` were resolved from a compiled graph and how many from
     /// raw files.
+    /// Dependency cycles of `project_dir` with edges, origins and classes; absent when there are
+    /// none. It adds to the report and changes no score or finding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycles: Option<UntangleCycles>,
     pub resolution: InputResolution,
     /// The same for `--compare`; absent without it.
     pub compare_resolution: Option<InputResolution>,
@@ -943,6 +974,7 @@ fn transforms_with_schema(
             unknown: report.unknown,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
+            column_lists: kumosql_pipeline::schema_infer::column_lists(&pipeline, schema),
         },
     ))
 }
@@ -1019,6 +1051,15 @@ fn untangle_with_schema(
     let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
+    let cycles = {
+        let found = pipeline.cycle_report();
+        (!found.is_empty()).then_some(UntangleCycles {
+            true_cycles: found.cycles,
+            benign: found.benign,
+            capped: found.capped,
+            limits: found.limits,
+        })
+    };
 
     let (compare_report, diff, compare_unread, compare_resolution, compare_snapshot) =
         match compare_dir {
@@ -1052,6 +1093,7 @@ fn untangle_with_schema(
             diff,
             unread,
             compare_unread,
+            cycles,
             resolution,
             compare_resolution,
             snapshot: base_side.source,
@@ -1398,6 +1440,12 @@ pub enum Request {
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
+    /// Derive the columns of undeclared source tables from how the project reads them.
+    InferSchema {
+        project_dir: PathBuf,
+        /// Tables already known: they are not inferred.
+        schema: Option<PathBuf>,
+    },
     RepeatedWork {
         project_dir: PathBuf,
         min_nodes: usize,
@@ -1537,6 +1585,13 @@ pub enum Request {
         /// `--as-of`: read every base table `FOR SYSTEM_TIME AS OF` one timestamp (`auto`, `@as_of` or a
         /// timestamp).
         as_of: Option<String>,
+        /// `--known-differences`: a YAML or JSON file of accepted differences. Rows its entries
+        /// account for count as explained; an entry with an expected size gets a check column.
+        known_differences: Option<PathBuf>,
+        /// `--old-model` and `--new-model`: the names the entries' `models` are matched against
+        /// (default: the table names of `left` and `right`).
+        old_model: Option<String>,
+        new_model: Option<String>,
         schema: Option<PathBuf>,
     },
     FingerprintSql {
@@ -1661,6 +1716,14 @@ pub enum Request {
         right: String,
         assume_grain: Vec<String>,
         markdown: bool,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
+    /// compare (identical, equivalent or drifted, with a diff). `timeout_seconds` limits each
+    /// prover call.
+    DuplicateDrift {
+        project_dir: PathBuf,
+        timeout_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
@@ -1792,6 +1855,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
         | Request::RepeatedWork { schema, .. }
+        | Request::InferSchema { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
         | Request::ModelReuse { schema, .. }
@@ -1807,7 +1871,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Reduce { schema, .. }
         | Request::Advisor { schema, .. }
         | Request::MetricDefinition { schema, .. }
-        | Request::MetricDiff { schema, .. } => schema.as_deref(),
+        | Request::MetricDiff { schema, .. }
+        | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2173,6 +2238,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
             pretty,
         ),
+        Request::InferSchema { project_dir, .. } => Output::document(
+            infer_schema::infer_schema_with_schema(project_dir, schema),
+            pretty,
+        ),
         Request::RepeatedWork {
             project_dir,
             min_nodes,
@@ -2275,22 +2344,34 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             float_relative,
             tolerance,
             as_of,
+            known_differences,
+            old_model,
+            new_model,
             ..
         } => Output::document(
-            parity_analysis::reconcile_sql_with_schema(
-                left,
-                right,
-                keys,
-                ignore,
-                *include_samples,
-                *sample_limit,
-                *standalone,
-                *float_tolerance,
-                *float_relative,
-                tolerance.as_deref(),
-                as_of.as_deref(),
-                schema,
-            ),
+            known_differences
+                .as_deref()
+                .map(|path| {
+                    semantic_parity::load_known(path, old_model.as_deref(), new_model.as_deref())
+                })
+                .transpose()
+                .and_then(|known| {
+                    parity_analysis::reconcile_sql_with_schema(
+                        left,
+                        right,
+                        keys,
+                        ignore,
+                        *include_samples,
+                        *sample_limit,
+                        *standalone,
+                        *float_tolerance,
+                        *float_relative,
+                        tolerance.as_deref(),
+                        as_of.as_deref(),
+                        known,
+                        schema,
+                    )
+                }),
             pretty,
         ),
         Request::FingerprintSql {
@@ -2550,6 +2631,14 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 other => Output::document(other, pretty),
             }
         }
+        Request::DuplicateDrift {
+            project_dir,
+            timeout_seconds,
+            ..
+        } => Output::document(
+            parity_analysis::duplicate_drift_with_schema(project_dir, *timeout_seconds, schema),
+            pretty,
+        ),
         Request::Config {
             config,
             overrides,

@@ -150,7 +150,8 @@ fn reason(result: &EquivalenceResult) -> &str {
             "nondeterministic value or row selection was not proven stable"
             | "aggregation order may affect a floating-point result"
             | "cannot validate differing implicit output names without declared columns"
-            | "the normalized query structures differ" => &result.reason,
+            | "the normalized query structures differ"
+            | kumosql_prover::star_columns::STAR_REFUSED_REASON => &result.reason,
             r if r.contains("references a column absent") => {
                 "a column is absent from its declared table"
             }
@@ -351,7 +352,9 @@ fn schema_facts(left: &str, right: &str, schema: Option<&SchemaFile>) -> Vec<Rec
         if let Ok(query) = kumosql_sql::parse_query(sql) {
             for table in query.referenced_tables() {
                 let key = table.key();
-                if schema.tables.contains_key(&key) {
+                if schema.tables.contains_key(&key)
+                    && schema.column_source(&key).is_none_or(|s| s.is_complete())
+                {
                     read.insert(key);
                 }
             }
@@ -387,7 +390,7 @@ fn prove_core(
     let r = crate::sql::comparison_input(right)?;
     let mut tables = ProverSchema::new();
     if let Some(catalog) = schema {
-        for (name, fields) in &catalog.tables {
+        for (name, fields) in &catalog.complete().tables {
             // Preserve unknown types. A repeated field is not its element type.
             let types = fields.iter().filter_map(|f| {
                 let t = f.field_type.as_ref()?;
@@ -435,7 +438,11 @@ fn prove_core(
     let excluded_contracts = exclusions(set, &bridge, &bridged.applied, &consumed_carried);
     // a report compares two sources: identical text is the same query (by reflexivity)
     let mut result = kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r);
-    let report = kumosql_prover::assess_assumptions(&l, &r, &result, &options);
+    let star = kumosql_prover::star_columns::apply(&l, &r, &mut result, options.schema.as_ref());
+    let mut report = kumosql_prover::assess_assumptions(&l, &r, &result, &options);
+    for text in &star {
+        report = report.with_data_assumption(text.clone());
+    }
     let decision = report.decide(policy);
     let admission = decision.admission;
 
@@ -470,6 +477,11 @@ fn prove_core(
             evidence.assumptions.push(note.clone());
         }
     }
+    for text in &star {
+        if !evidence.assumptions.contains(text) {
+            evidence.assumptions.push(text.clone());
+        }
+    }
 
     let mut listed = crate::sql::assumptions(
         std::mem::take(&mut result.assumptions),
@@ -477,6 +489,11 @@ fn prove_core(
         right,
         same_tie_breaking,
     );
+    for text in &star {
+        if !listed.contains(text) {
+            listed.push(text.clone());
+        }
+    }
     if report.error_caveat_dropped() {
         listed.retain(|t| t != kumosql_prover::canonical::ERRORS_ASSUMPTION);
     }

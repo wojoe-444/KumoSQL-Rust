@@ -1,0 +1,5 @@
+- id: status_dropped
+  columns: [status]
+  reason: Status moved to a separate model.
+  owner: orders-team
+  expected: {max_row_share: 0.02}

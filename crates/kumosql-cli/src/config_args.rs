@@ -68,6 +68,9 @@ const SCHEMA_COMMANDS: [&str; 6] = [
     "serve",
 ];
 
+/// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
+const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql"];
+
 /// The argument of each project command that takes the compiled graph (`change-report` takes the
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
@@ -117,6 +120,12 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         if top && compiled_arg(&name) == Some(id.as_str()) {
             if let Some(compiled) = &settings.compiled {
                 let value = config.resolve_path(compiled).to_string_lossy().into_owned();
+                return arg.default_value(leak(value));
+            }
+        }
+        if top && KNOWN_DIFFERENCES_COMMANDS.contains(&name.as_str()) && id == "known_differences" {
+            if let Some(file) = &settings.known_differences {
+                let value = config.resolve_path(file).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
             }
         }

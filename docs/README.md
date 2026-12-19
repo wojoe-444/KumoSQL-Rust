@@ -11,6 +11,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [From Dataform to a safe rewrite](dataform-to-proof.md) | Run an offline example that turns an assertion into a key check and explains when a join can be removed |
 | [Feature profiles](feature-profiles.md) | Build only the parser, formatter, proof, Dataform or rewrite modules an application uses |
 | [SQL proofs and rewrites](rewrite-rules.md) | Compare two queries and apply checked cleanup rules |
+| [Known differences](known-differences.md) | Record accepted differences between an old and a new model, so a comparison that differs only inside them reads `known_difference` instead of `broken`, and so reconciliation SQL checks their expected size |
 | [BigQuery verdict contract](equivalence-contract.md) | Interpret proofs, counterexamples and limits on automatic substitution |
 | [Local proof replay](proof-certificates.md) | Check a supported certificate against independently supplied queries and options |
 | [Comparison guarantees](comparison-guarantees.md) | Check how coercions and NULLs affect join bounds and keys |

@@ -75,9 +75,67 @@
       "items": false,
       "minItems": 2,
       "maxItems": 2
-    }
+    },
+    "known_differences": {"$ref": "#/$defs/known_differences"}
   },
   "$defs": {
+    "known_differences": {
+      "type": "object",
+      "description": "What a --known-differences file did to this comparison. A comparison that differs only inside entries is known_difference; anything outside them is reported as before.",
+      "required": ["entries", "applied", "stale", "not_applicable", "unchecked", "magnitude_unchecked", "known_breaks", "checks", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "entries": {"type": "integer", "minimum": 0},
+        "applied": {"type": "array", "items": {"$ref": "#/$defs/known_entry"}},
+        "stale": {"type": "array", "items": {"type": "string"}, "description": "Entries about these models that account for nothing in this run."},
+        "not_applicable": {"type": "array", "items": {"type": "string"}, "description": "Entries about other models."},
+        "unchecked": {"type": "array", "items": {"type": "string"}, "description": "Entries that no offline check can confirm (row predicates, or entries not tied to the remaining difference)."},
+        "magnitude_unchecked": {"type": "array", "items": {"type": "string"}, "description": "Entries with an expected size that only the reconciliation SQL checks."},
+        "known_breaks": {"type": "array", "items": {"$ref": "#/$defs/known_break"}},
+        "checks": {"type": "array", "items": {"$ref": "#/$defs/known_check"}},
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "known_entry": {
+      "type": "object",
+      "required": ["id", "columns", "row_scoped"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}},
+        "row_scoped": {"type": "boolean"},
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "max_row_share": {"type": "number", "minimum": 0, "maximum": 1},
+            "max_rows": {"type": "integer", "minimum": 0}
+          }
+        },
+        "reason": {"type": "string"},
+        "owner": {"type": "string"}
+      }
+    },
+    "known_break": {
+      "type": "object",
+      "required": ["kind", "column", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string"},
+        "column": {"type": ["string", "null"]},
+        "detail": {"type": "string"}
+      }
+    },
+    "known_check": {
+      "type": "object",
+      "description": "Where an entry's expected-size check is in the generated SQL: its row count and whether it is within the expected size.",
+      "required": ["id", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}}
+      }
+    },
     "strings": { "type": "array", "items": { "type": "string" } },
     "input": {
       "type": "object",

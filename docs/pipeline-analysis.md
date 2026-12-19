@@ -282,6 +282,18 @@ When more than one kind applies, the first in this list wins:
 
 Other analyses can add statuses with a diagnostic on the table key whose code sorts as `dropped`, `source_missing`, `writers_untraced`, `multiple_writers` or `no_producer`. Trace ends use the same signals.
 
+## Dependency cycles
+
+The `cycle` diagnostic marks the models of a strongly connected component of the dependency graph, and only those. A model that reads a cycle, or that a cycle reads, is ordered and traced like any other: it keeps its lineage, and it is not in `cyclic_models()`. The members of a cycle are ordered together, by name, after everything they read, and the models that read them follow. The diagnostic's message names the class and the path, for example `dependency cycle between models (true_cycle: a -> b -> a)`.
+
+`Pipeline::cycle_report()` (`kumosql_pipeline::cycles`; `cycle_details` in `kumosql pipeline-graph` and `cycles` in `kumosql untangle`) explains each cycle:
+
+- `edges`: in order. An edge says `model` depends on `depends_on`; the next edge starts where this one ends and the last one returns to the first model.
+- `origins` of each edge: `ref` or `resolve` (a call in the SQL), `config_dependency` (an entry of `dependencies`), `pre_operation` or `post_operation`, `incremental_self_reference` (`${self()}` in an incremental table) or `sql_read` (the table is read by name). Each has the `file` and the 1-based `line` when the model's source text is known. A model read from a compiled graph, a job or inline SQL has no source text, so its origins carry no line.
+- `class`: `incremental_self_reference` (an incremental table reading its own rows), `assertion_ref` (an assertion is in the loop), `operations_dependency` (the loop exists only through a pre- or post-operation, or an operations action is in it) or `true_cycle`. Anything but `true_cycle` is benign and listed under `benign`, apart from `cycles`. A model that reads itself is listed too, though it has no `cycle` diagnostic.
+
+Cycles are found with Tarjan's algorithm and listed in a fixed order. A component can hold very many simple cycles, so at most 8 are listed for each (the shortest first), each with at most 24 edges (`edge_count` is the full length, `edges_truncated` says edges were cut). A component with more cycles than listed appears under `capped`, and `limits` repeats the bounds.
+
 ## Every writer of a job-built table
 
 A table loaded from job SQL can have several writers: two scheduled queries that append to it, a backfill, or a `CREATE OR REPLACE` followed by later `MERGE`s. `job_sql::with_jobs` traces every writer.
@@ -421,6 +433,18 @@ Read the file with `kumosql::pipeline::loader::read_source_schema` and pass the 
 
 This uses the supplied names locally without BigQuery credentials. KumoSQL carries the listed columns through wildcard projections and keeps a gap for the unlisted columns. A list without the marker represents the full schema. If the upstream team's SQL is unavailable, the trace ends at the columns of their table.
 
+## Column lists from a snapshot or from usage
+
+One `--schema` option reads three kinds of column list, and every command that takes it says which kind a table's list was:
+
+- `declared`: a table map, table metadata or `CREATE TABLE` DDL written by a person;
+- `snapshot`: `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array or JSON lines), complete as of the export;
+- `inferred_from_usage`: columns derived from how a project reads a table (`kumosql infer-schema`). Never complete.
+
+A table object in a schema file may name its kind with `"column_source"`; a snapshot is recognized by its rows. `lineage --compiled-graph` and `transforms` report `column_lists`: for each source table whose columns they used, `{table, column_source, complete, columns}`, so a reader knows whether a star was expanded from a declaration or from a snapshot taken at some earlier time. A partial list (`inferred_from_usage`) is listed with `complete: false` and is never used: a `*` over the table stays unexpanded, no loader expands it into a new model, and a proof does not read it as "exactly its declared columns".
+
+Inference (`kumosql_pipeline::schema_infer::infer_source_schemas`) collects the columns of each source table from every model that reads it. `confidence` is `high` when every reading names its columns and each resolved, `low` when a `*` reads the table or a column did not resolve. The same call builds the existence check (`existence_check_sql`), a single read-only `SELECT` over the dataset's `INFORMATION_SCHEMA.COLUMNS` that lists the expected columns the table lacks. Identifiers are quoted and literals escaped; the text passes `validate_readonly_query`. Nothing is sent anywhere: the caller decides whether and where to run it.
+
 ## Resolve columns against a warehouse schema snapshot
 
 Lineage built from loaded SQL knows the columns of the tables that SQL writes. It does not know the columns of other tables, such as raw tables or tables another team's jobs write. Then an unqualified column next to such a table stays `unresolved_column`, a `SELECT *` over it stays `unexpanded_star`, and an `INSERT` without a column list stays `insert_target_columns`.
@@ -465,3 +489,21 @@ Which columns win, in order:
 4. The snapshot.
 
 The snapshot shows the schema when you exported it. A job may have run against an older schema, so a script's own `CREATE` wins. `Pipeline::schema_expansions()` lists, per model, each `*` expanded and each `INSERT` mapped by position. Each entry has the table, the columns used, and an `origin`: `model`, `script`, `declared` or `snapshot`. A `snapshot` entry also has `captured_at` when you set it, so you can show "expanded from the schema as of …".
+
+## Duplicate definitions
+
+Two files that define the same table are a stale copy or an unfinished migration. The loader keeps one and reports `duplicate_model` on the file it kept; the message names both files: `<kept> was kept because it was loaded later (the last definition of a table wins) and <earlier> was replaced`. The rule is `last_loaded_wins`: plain `.sql` files load first, then `.sqlx` files, then JavaScript actions, each in path order, and the definition read last replaces the earlier ones.
+
+`kumosql duplicate-drift <project-dir>` (Python `kumosql.duplicate_drift`, Rust `kumosql_refactor::duplicate_drift`) answers how the copies differ. Each group (one table) lists every file in load order with its role (`kept` or `replaced`) and the SHA-256 of its text, the kept file and the rule, and one pair per replaced file compared with the kept one. A pair is classified by the strongest relation that holds:
+
+| Class | `how` | Meaning |
+|---|---|---|
+| `identical` | `byte_identical` | The two files hold the same text. |
+| `equivalent` | `normalized_equal` | The text is the same after layout, comments and the case of SQL keywords and function names are set aside. Strings, numbers, table and column names, and everything inside `{ }` compare as written. |
+| `equivalent` | `proved_equivalent` | The settings are the same and the prover proved the two queries return the same rows, with nothing beyond the proof assumed (the default admission policy). |
+| `drifted` | `settings_differ` | A setting differs (table type, partitioning, clustering, tags, description, `disabled`, assertions, operations); `settings_differ` names them. |
+| `drifted` | `queries_differ` | The queries differ. `proof` is `not_equivalent` when the prover showed it and `unknown` when it could not decide (including a timeout, a computed expression and an incremental table); an undecided pair is never reported as equivalent. |
+
+A drifted pair carries a unified diff of the two files (replaced, then kept; cut after 400 lines, then `diff_truncated`) and, when both queries have known output names, the names only one side has (`columns`). A group has the class of its worst pair. The `summary` counts groups by class; `drifted_undecided` counts the drifted groups where no pair is certain to differ (the prover neither proved nor refuted, and no setting differs).
+
+The command reads the project and runs the prover on each text-different pair (`--timeout-seconds`, default 30, limits each call). It writes nothing. The diff holds the text of the files you asked about, so treat the output like the files themselves. Only definitions read from files are compared.

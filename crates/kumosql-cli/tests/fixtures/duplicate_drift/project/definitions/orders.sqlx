@@ -1,0 +1,6 @@
+config {
+  type: "declaration",
+  database: "proj",
+  schema: "raw",
+  name: "orders"
+}

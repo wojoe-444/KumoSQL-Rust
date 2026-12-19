@@ -212,6 +212,18 @@ pub enum ParityAnalysis {
         /// bind).
         #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
         as_of: Option<String>,
+        /// A YAML or JSON file of accepted differences (default: `known_differences` of
+        /// kumosql.yaml). Rows its entries account for count as explained; an entry with an
+        /// expected size gets a check column in the SQL.
+        #[arg(long, value_name = "FILE")]
+        known_differences: Option<PathBuf>,
+        /// The name of the old model (default: the left table), which entries with `models` are
+        /// matched against.
+        #[arg(long, value_name = "NAME")]
+        old_model: Option<String>,
+        /// The name of the new model (default: the right table).
+        #[arg(long, value_name = "NAME")]
+        new_model: Option<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -524,6 +536,19 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Compare the definitions of each table that more than one file defines: the kept file and the
+    /// rule that picked it, a class (identical, equivalent or drifted) and, for drifted, a diff
+    /// (never writes files).
+    DuplicateDrift {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Optional per-proof timeout in seconds (default 30).
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 impl ParityAnalysis {
@@ -546,7 +571,8 @@ impl ParityAnalysis {
             | Self::Reduce { common, .. }
             | Self::Advisor { common, .. }
             | Self::MetricDefinition { common, .. }
-            | Self::MetricDiff { common, .. } => Some(common),
+            | Self::MetricDiff { common, .. }
+            | Self::DuplicateDrift { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
     }
@@ -573,7 +599,8 @@ impl ParityAnalysis {
             | Self::Reduce { .. }
             | Self::Advisor { .. }
             | Self::MetricDefinition { .. }
-            | Self::MetricDiff { .. } => false,
+            | Self::MetricDiff { .. }
+            | Self::DuplicateDrift { .. } => false,
         }
     }
 
@@ -735,6 +762,9 @@ impl ParityAnalysis {
                 float_relative,
                 tolerance,
                 as_of,
+                known_differences,
+                old_model,
+                new_model,
                 common,
             } => {
                 if left == "-" && right == "-" {
@@ -763,6 +793,9 @@ impl ParityAnalysis {
                         float_relative: FloatArg::from_f64(float_relative)?,
                         tolerance,
                         as_of,
+                        known_differences,
+                        old_model,
+                        new_model,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1059,6 +1092,18 @@ impl ParityAnalysis {
                     right,
                     assume_grain,
                     markdown: format == MetricDiffFormat::Markdown,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::DuplicateDrift {
+                project_dir,
+                timeout_seconds,
+                common,
+            } => (
+                Request::DuplicateDrift {
+                    project_dir,
+                    timeout_seconds: parse_float(timeout_seconds)?,
                     schema: common.schema,
                 },
                 common.pretty,
