@@ -267,6 +267,12 @@ enum Cmd {
         /// The request JSON file, or - for stdin (up to 1 MiB).
         #[arg(value_name = "REQUEST", default_value = "-")]
         request: PathBuf,
+        /// Contract manifest (JSON or YAML) or saved facts report supplying column-agreement join shortcuts.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        /// Admission policy for --contracts (default: contractual). Exploratory never applies shortcuts.
+        #[arg(long, value_enum)]
+        policy: Option<kumosql_cli::ContractPolicy>,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -788,13 +794,24 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             };
             (request, output.pretty)
         }
-        Cmd::CubePlan { request, output } => {
+        Cmd::CubePlan {
+            request,
+            contracts,
+            policy,
+            output,
+        } => {
             let request = if request.as_os_str() == "-" {
                 Request::CubePlanJson {
                     json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
+                    contracts,
+                    policy,
                 }
             } else {
-                Request::CubePlan { request }
+                Request::CubePlan {
+                    request,
+                    contracts,
+                    policy,
+                }
             };
             (request, output.pretty)
         }

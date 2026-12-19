@@ -57,8 +57,10 @@ pub use business::{
 mod containment_input;
 mod cube_plan;
 pub use cube_plan::{
-    cube_plan, cube_plan_json, parse_cube_plan_request, plan_cube_request, read_cube_plan_json,
-    CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES,
+    cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_with_contracts,
+    parse_cube_plan_request, plan_cube_request, plan_cube_request_with_contracts,
+    read_cube_plan_json, ContractPolicy, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA,
+    MAX_CUBE_PLAN_BYTES,
 };
 mod lineage;
 pub use containment_input::{
@@ -1086,10 +1088,14 @@ pub enum Request {
     /// Plan shared intermediate cubes for a v1 cube-plan request file.
     CubePlan {
         request: PathBuf,
+        contracts: Option<PathBuf>,
+        policy: Option<ContractPolicy>,
     },
     /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
     CubePlanJson {
         json: String,
+        contracts: Option<PathBuf>,
+        policy: Option<ContractPolicy>,
     },
     /// Check semantic information parity between legacy SQL and a replacement SQL or star spec.
     SemanticParity {
@@ -1414,8 +1420,22 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::BusinessChecksJson { json } => {
             Output::document(business_checks_json(json), pretty)
         }
-        Request::CubePlan { request } => Output::document(cube_plan(request), pretty),
-        Request::CubePlanJson { json } => Output::document(cube_plan_json(json), pretty),
+        Request::CubePlan {
+            request,
+            contracts,
+            policy,
+        } => Output::document(
+            cube_plan_with_contracts(request, contracts.as_deref(), *policy),
+            pretty,
+        ),
+        Request::CubePlanJson {
+            json,
+            contracts,
+            policy,
+        } => Output::document(
+            cube_plan_json_with_contracts(json, contracts.as_deref(), *policy),
+            pretty,
+        ),
         Request::SemanticParity {
             legacy_sql,
             replacement_sql,
