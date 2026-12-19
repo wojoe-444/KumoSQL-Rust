@@ -398,6 +398,7 @@ def consolidate(
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def shared_models(
     project_dir: _Path,
@@ -433,6 +434,7 @@ def reduce(
     schema: _Path | None = None,
     schema_text: str | None = None,
     compiled: _Path | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def repeated_work(
@@ -458,6 +460,14 @@ def metric_definition(
     project_dir: _Path,
     model: str | None = None,
     column: str | None = None,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def metric_diff(
+    project_dir: _Path,
+    left: str,
+    right: str,
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,

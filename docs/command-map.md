@@ -82,6 +82,7 @@ schema` name is the first column.
 | `reduce` | `kumosql reduce` | `kumosql_api::reduce` | `kumosql_refactor::project_reduction` | `kumosql/reduce/v1` |
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
+| `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
@@ -143,7 +144,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::key_check` | `key-check-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
-| `kumosql_analysis::metrics` | `metric-definition` | |
+| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
 | `kumosql_analysis::reconcile_rules` | | Known-difference predicates for reconciliation; not a flag of `reconcile-sql` yet. |
@@ -171,6 +172,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
 | `kumosql_pipeline::error` | | Support module: error types. |
 | `kumosql_pipeline::fact_propagation` | `facts-propagate` | |
+| `kumosql_pipeline::generated_files` | | Support module: the generated-file header marker. Its files are listed in the `generated_files` member of `actions`, and `reduce` and `consolidate` leave them alone unless `--include-generated` is given. |
 | `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
 | `kumosql_pipeline::git_snapshot` | | Support module: reads a git revision of a local repository, read-only, for `change-report` and `untangle`. |
 | `kumosql_pipeline::graph` | `pipeline-graph` | |

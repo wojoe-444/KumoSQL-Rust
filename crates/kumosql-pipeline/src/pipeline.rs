@@ -95,6 +95,10 @@ pub struct Pipeline {
     /// graph rather than raw SQLX or JavaScript (see [`Pipeline::input_resolution`]).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub compiled_keys: BTreeSet<String>,
+    /// The files the generated-file marker matched, ordered by file (see
+    /// [`crate::generated_files`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub generated_files: Vec<crate::generated_files::GeneratedFile>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -126,6 +130,7 @@ impl Clone for Pipeline {
             warehouse_schema: self.warehouse_schema.clone(),
             script_columns: self.script_columns.clone(),
             compiled_keys: self.compiled_keys.clone(),
+            generated_files: self.generated_files.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }

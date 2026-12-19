@@ -1,0 +1,11 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  customer_id,
+  AVG(amount) AS revenue
+FROM ${ref("orders")}
+WHERE status != 'test' AND status != 'cancelled'
+GROUP BY customer_id

@@ -1201,10 +1201,32 @@ fn emit(output: &Output) -> ExitCode {
     ExitCode::from(u8::try_from(output.exit_code).unwrap_or(1))
 }
 
+/// The stack of the thread that parses the arguments. Building the parser for every command
+/// needs more than the 1 MiB main-thread stack Windows gives a process; the request itself runs
+/// on its own, larger stack in the library.
+const CLI_STACK_BYTES: usize = 32 * 1024 * 1024;
+
 fn main() -> ExitCode {
     // A panic message could quote what was being read; the library turns a panic into an
     // `internal` error document instead.
     std::panic::set_hook(Box::new(|_| {}));
+    match std::thread::Builder::new()
+        .name("kumosql".into())
+        .stack_size(CLI_STACK_BYTES)
+        .spawn(cli_main)
+    {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::from(1)),
+        Err(_) => {
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "kumosql: could not start the command thread"
+            );
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn cli_main() -> ExitCode {
     // kumosql.yaml first: its values become the defaults of the arguments.
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let (explicit, no_config) = config_args::scan_flags(&args);
@@ -1349,6 +1371,9 @@ fn main() -> ExitCode {
                     .as_ref()
                     .map(|c| c.settings.ignore.clone())
                     .unwrap_or_default(),
+                generated_marker: config
+                    .as_ref()
+                    .and_then(|c| c.settings.generated_marker.clone()),
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             emit(&match &config {

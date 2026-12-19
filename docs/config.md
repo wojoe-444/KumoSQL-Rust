@@ -46,7 +46,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts` and `serve` |
 | `usage` | list of paths | `untangle --usage` (the exports are read as one table) |
 | `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
-| `generated_marker` | string | (planned) |
+| `generated_marker` | string | the project scan of every command that loads a Dataform project, and `reduce` ([generated files](#generated-files)) |
 | `tag_groups` | map of name to tags | `untangle --group-by tag-group`: one group per name; a model is in the group when it has any of its tags (compared case-insensitively). Without `--group-by tag-group` it is not used. |
 | `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
 | `score_weights` | map of axis to number | `untangle`: a multiplier per score axis, `complexity`, `duplication`, `depth`, `wrappers`, `filter_drift` or `orphans` (default 1 for an axis not listed). The weighted axis totals add up to `total_score`; an unknown axis name, a negative or a non-finite weight is an input error. |
@@ -55,6 +55,24 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 
 Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
 them yet. Other commands read their inputs from arguments only.
+
+## Generated files
+
+Some projects generate SQLX from specs and mark each generated file with a header comment. `generated_marker` says what that comment looks like. Without the key the marker is `-- Generated from {spec}. Do not edit.`.
+
+The marker is a literal prefix, never a regular expression. It is matched case-insensitively at the start of a line among the first 20 lines of each `.sqlx` or `.sql` file, ignoring leading whitespace. A marker is at most 256 bytes (a longer one is an input error) and a line over 1024 bytes never matches.
+
+- With a `{spec}` placeholder, the text where it stands is the spec path, up to whatever the marker has after the placeholder: `// built by gen from {spec} (do not edit)` reads `specs/a.yaml` from `// built by gen from specs/a.yaml (do not edit)`.
+- Without a placeholder, the first word after the marker is the spec path: `-- Generated from` reads the same spec from `-- Generated from specs/a.yaml (generator 3)`.
+- An empty marker (`generated_marker: ""`) turns detection off.
+
+The spec path is normalized relative to the project root (forward slashes, no `.` or `..` segments). It is only recorded: kumosql never opens a spec, and a marker never makes it read a file outside the project. A spec that is absolute, a URL, or climbs out of the project with `..` is reported as `spec_outside_project` and its path is not repeated in the output.
+
+What the marker changes:
+
+- `kumosql actions` lists each generated file with its spec, its action key and the typed reasons it is not a live, configured action (see [the CLI guide](cli.md#generated-files)).
+- `kumosql reduce` leaves a generated file as written and `kumosql consolidate` refuses one, unless `--include-generated` is given. `reduce` also lists every generated file in `generated`, with whether the patch edits it, and attributes its findings to the spec.
+- Commands that only report (for example `duplicates` or `shared-models`) do not change.
 
 ## The `config` member of every document
 
