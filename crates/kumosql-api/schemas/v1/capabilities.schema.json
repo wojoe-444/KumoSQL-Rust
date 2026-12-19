@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/capabilities.schema.json",
+  "title": "kumosql capabilities",
+  "description": "The commands of this build, their output schemas, the library function behind each, the input formats they accept and the optional Cargo features compiled in. Stable across patch releases: a patch release never removes or renames a command, an input format id or a field.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "features", "commands", "other_commands", "input_formats"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/capabilities/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "features": {
+      "description": "Optional Cargo features this build has, sorted.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "enum": ["lsp"] }
+    },
+    "commands": {
+      "description": "Every command that prints a versioned report, in a fixed order.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/command" }
+    },
+    "other_commands": {
+      "description": "Commands without a report schema.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/other_command" }
+    },
+    "input_formats": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/input_format" }
+    }
+  },
+  "$defs": {
+    "command": {
+      "type": "object",
+      "required": ["name", "invocation", "schema", "schema_version", "api_function", "library_module", "inputs"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "description": "The name `kumosql schema` takes.", "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "invocation": { "description": "What follows `kumosql` on the command line, without arguments.", "type": "string", "minLength": 1 },
+        "schema": { "description": "The `schema` value of the command's documents.", "type": "string", "pattern": "^kumosql/[a-z][a-z0-9-]*/v[0-9]+$" },
+        "schema_version": { "type": "integer", "minimum": 1 },
+        "api_function": { "description": "The kumosql_api function that runs the command.", "type": "string", "pattern": "^[a-z_][a-z0-9_]*$" },
+        "library_module": { "description": "The library module or crate holding the analysis.", "type": "string", "pattern": "^kumosql_[a-z0-9_]+(::[a-z0-9_]+)*$" },
+        "inputs": {
+          "description": "Ids from input_formats.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" }
+        }
+      }
+    },
+    "other_command": {
+      "type": "object",
+      "required": ["name", "invocation", "available"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "invocation": { "type": "string", "minLength": 1 },
+        "feature": { "description": "The Cargo feature that provides the command, when it is optional.", "enum": ["lsp"] },
+        "available": { "type": "boolean" }
+      }
+    },
+    "input_format": {
+      "type": "object",
+      "required": ["id", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+        "description": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
+}
