@@ -34,7 +34,11 @@ fn pipeline(specs: Vec<Spec<'_>>) -> Pipeline {
     let models: Vec<Model> = specs
         .into_iter()
         .map(|s| {
-            let mut model = Model::new(Target::new("proj", s.dataset, s.name), ModelKind::Table, s.sql);
+            let mut model = Model::new(
+                Target::new("proj", s.dataset, s.name),
+                ModelKind::Table,
+                s.sql,
+            );
             model.tags = s.tags.iter().map(|t| t.to_string()).collect();
             model.path = s.path.map(str::to_string);
             model
@@ -244,9 +248,21 @@ fn deduplicated() -> Pipeline {
 fn extracting_repeated_case_and_join_logic_lowers_the_score() {
     let before = score(&duplicated());
     let after = score(&deduplicated());
-    assert!(before.duplication.repeated_case_ladders > 0.0, "{:#?}", before.duplication);
-    assert!(before.duplication.repeated_join_shapes > 0.0, "{:#?}", before.duplication);
-    assert_eq!(after.components.duplicated_logic, 0.0, "{:#?}", after.consolidation_targets);
+    assert!(
+        before.duplication.repeated_case_ladders > 0.0,
+        "{:#?}",
+        before.duplication
+    );
+    assert!(
+        before.duplication.repeated_join_shapes > 0.0,
+        "{:#?}",
+        before.duplication
+    );
+    assert_eq!(
+        after.components.duplicated_logic, 0.0,
+        "{:#?}",
+        after.consolidation_targets
+    );
     assert!(after.total_score < before.total_score);
 
     let kinds: Vec<&str> = before
@@ -254,7 +270,10 @@ fn extracting_repeated_case_and_join_logic_lowers_the_score() {
         .iter()
         .map(|t| t.kind.as_str())
         .collect();
-    assert!(kinds.contains(&"case_ladder") && kinds.contains(&"join_shape"), "{kinds:?}");
+    assert!(
+        kinds.contains(&"case_ladder") && kinds.contains(&"join_shape"),
+        "{kinds:?}"
+    );
     let join = before
         .consolidation_targets
         .iter()
@@ -292,11 +311,23 @@ fn exact_duplicate_selects_are_charged_and_shared() {
     let body = "SELECT o.customer_id, SUM(o.amount) AS total, COUNT(*) AS n \
         FROM `proj.raw.orders` AS o WHERE o.status = 'paid' AND o.amount > 0 GROUP BY o.customer_id";
     let p = pipeline(vec![
-        m("mart", "rpt_a", format!("SELECT customer_id, total FROM ({body}) AS x")),
-        m("mart", "rpt_b", format!("SELECT customer_id, n FROM ({body}) AS y")),
+        m(
+            "mart",
+            "rpt_a",
+            format!("SELECT customer_id, total FROM ({body}) AS x"),
+        ),
+        m(
+            "mart",
+            "rpt_b",
+            format!("SELECT customer_id, n FROM ({body}) AS y"),
+        ),
     ]);
     let report = score(&p);
-    assert!(report.duplication.exact_duplicates > 0.0, "{:#?}", report.duplication);
+    assert!(
+        report.duplication.exact_duplicates > 0.0,
+        "{:#?}",
+        report.duplication
+    );
     let target = report
         .consolidation_targets
         .iter()
@@ -305,17 +336,33 @@ fn exact_duplicate_selects_are_charged_and_shared() {
     assert_eq!(target.copies, 2);
     // Shared evenly between the two holders.
     assert_eq!(
-        model(&report, "proj.mart.rpt_a").duplication.exact_duplicates,
-        model(&report, "proj.mart.rpt_b").duplication.exact_duplicates
+        model(&report, "proj.mart.rpt_a")
+            .duplication
+            .exact_duplicates,
+        model(&report, "proj.mart.rpt_b")
+            .duplication
+            .exact_duplicates
     );
 }
 
 #[test]
 fn a_source_scanned_by_many_models_is_charged() {
     let p = pipeline(vec![
-        m("mart", "rpt_a", "SELECT id FROM `proj.raw.orders` WHERE amount > 1"),
-        m("mart", "rpt_b", "SELECT customer_id FROM `proj.raw.orders` WHERE amount > 2"),
-        m("mart", "rpt_c", "SELECT status FROM `proj.raw.orders` WHERE amount > 3"),
+        m(
+            "mart",
+            "rpt_a",
+            "SELECT id FROM `proj.raw.orders` WHERE amount > 1",
+        ),
+        m(
+            "mart",
+            "rpt_b",
+            "SELECT customer_id FROM `proj.raw.orders` WHERE amount > 2",
+        ),
+        m(
+            "mart",
+            "rpt_c",
+            "SELECT status FROM `proj.raw.orders` WHERE amount > 3",
+        ),
     ]);
     let report = score(&p);
     assert_eq!(report.metrics.repeated_source_scans, 1);
@@ -362,11 +409,19 @@ fn generated_by_tag_and_path_pattern() {
         vec![
             Spec {
                 tags: &["cube"],
-                ..m("mart", "rpt_a", format!("SELECT {REGION_CASE} AS region {ENRICHED_JOIN}"))
+                ..m(
+                    "mart",
+                    "rpt_a",
+                    format!("SELECT {REGION_CASE} AS region {ENRICHED_JOIN}"),
+                )
             },
             Spec {
                 path: Some("definitions/cubes/rpt_b.sqlx"),
-                ..m("mart", "rpt_b", format!("SELECT {REGION_CASE} AS r, o.id {ENRICHED_JOIN}"))
+                ..m(
+                    "mart",
+                    "rpt_b",
+                    format!("SELECT {REGION_CASE} AS r, o.id {ENRICHED_JOIN}"),
+                )
             },
         ]
     };
@@ -380,8 +435,14 @@ fn generated_by_tag_and_path_pattern() {
         ..UntangleOptions::default()
     };
     let generated = score_pipeline(&pipeline(specs()), &options);
-    assert_eq!(model(&generated, "proj.mart.rpt_a").generated_by.as_deref(), Some("tag"));
-    assert_eq!(model(&generated, "proj.mart.rpt_b").generated_by.as_deref(), Some("path"));
+    assert_eq!(
+        model(&generated, "proj.mart.rpt_a").generated_by.as_deref(),
+        Some("tag")
+    );
+    assert_eq!(
+        model(&generated, "proj.mart.rpt_b").generated_by.as_deref(),
+        Some("path")
+    );
     assert!(generated.total_score < hand.total_score);
     // Duplicated logic between two generated models is cheap too.
     assert!(generated.components.duplicated_logic < hand.components.duplicated_logic);
@@ -391,7 +452,8 @@ fn generated_by_tag_and_path_pattern() {
 
 #[test]
 fn mart_on_mart_and_diamonds_are_penalized() {
-    let p = pipeline(vec![
+    let p =
+        pipeline(vec![
         m("staging", "stg_orders", "SELECT id, customer_id, amount, status FROM `proj.raw.orders`"),
         m(
             "core",
@@ -451,11 +513,22 @@ fn mart_on_mart_and_diamonds_are_penalized() {
 #[test]
 fn explicit_layer_rules_override_conventions() {
     let p = pipeline(vec![
-        m("reporting", "orders_wide", "SELECT id, amount FROM `proj.raw.orders`"),
-        m("reporting", "orders_top", "SELECT id FROM `proj.reporting.orders_wide` WHERE amount > 9"),
+        m(
+            "reporting",
+            "orders_wide",
+            "SELECT id, amount FROM `proj.raw.orders`",
+        ),
+        m(
+            "reporting",
+            "orders_top",
+            "SELECT id FROM `proj.reporting.orders_wide` WHERE amount > 9",
+        ),
     ]);
     let report = score(&p);
-    assert_eq!(model(&report, "proj.reporting.orders_wide").layer, Layer::Mart);
+    assert_eq!(
+        model(&report, "proj.reporting.orders_wide").layer,
+        Layer::Mart
+    );
     assert_eq!(report.layer_violations.len(), 1);
     let mut options = UntangleOptions::default();
     options
@@ -463,14 +536,20 @@ fn explicit_layer_rules_override_conventions() {
         .tables
         .insert("proj.reporting.orders_wide".into(), Layer::Core);
     let report = score_pipeline(&p, &options);
-    assert_eq!(model(&report, "proj.reporting.orders_wide").layer, Layer::Core);
+    assert_eq!(
+        model(&report, "proj.reporting.orders_wide").layer,
+        Layer::Core
+    );
     assert!(report.layer_violations.is_empty());
     options.layers = LayerRules {
         conventions: false,
         ..LayerRules::default()
     };
     let report = score_pipeline(&p, &options);
-    assert_eq!(model(&report, "proj.reporting.orders_wide").layer, Layer::Unclassified);
+    assert_eq!(
+        model(&report, "proj.reporting.orders_wide").layer,
+        Layer::Unclassified
+    );
 }
 
 #[test]
@@ -519,9 +598,21 @@ fn diff_of_a_report_with_itself_is_unchanged() {
 /// `rpt_paid_by_customer` reads `int_paid` and the customers source.
 fn usage_pipeline() -> Pipeline {
     pipeline(vec![
-        m("staging", "stg_orders", "SELECT id, customer_id, amount, status FROM `proj.raw.orders`"),
-        m("core", "int_paid", "SELECT id, customer_id, amount FROM `proj.staging.stg_orders` WHERE status = 'paid'"),
-        m("core", "int_open", "SELECT id, customer_id, amount FROM `proj.staging.stg_orders` WHERE status = 'open'"),
+        m(
+            "staging",
+            "stg_orders",
+            "SELECT id, customer_id, amount, status FROM `proj.raw.orders`",
+        ),
+        m(
+            "core",
+            "int_paid",
+            "SELECT id, customer_id, amount FROM `proj.staging.stg_orders` WHERE status = 'paid'",
+        ),
+        m(
+            "core",
+            "int_open",
+            "SELECT id, customer_id, amount FROM `proj.staging.stg_orders` WHERE status = 'open'",
+        ),
         m(
             "mart",
             "rpt_balance",
@@ -535,11 +626,16 @@ fn usage_pipeline() -> Pipeline {
             "SELECT c.name, SUM(p.amount) AS paid FROM `proj.core.int_paid` AS p \
              JOIN `proj.raw.customers` AS c ON p.customer_id = c.id GROUP BY c.name",
         ),
-        m("mart", "rpt_unused", "SELECT id FROM `proj.core.int_open` WHERE amount > 5"),
+        m(
+            "mart",
+            "rpt_unused",
+            "SELECT id FROM `proj.core.int_open` WHERE amount > 5",
+        ),
     ])
 }
 
-const USAGE_CSV: &str = "\u{feff}Table_Name,query_count,report_views,dashboard_views,refresh_cadence,tags,owner\n\
+const USAGE_CSV: &str =
+    "\u{feff}Table_Name,query_count,report_views,dashboard_views,refresh_cadence,tags,owner\n\
 mart.rpt_balance,10,4,,daily,finance;exec,someone\n\
 proj.mart.rpt_paid_by_customer,6,0,2,hourly,finance,someone\n\
 core.int_paid,1,,,,,\n\
@@ -580,7 +676,8 @@ fn csv_and_json_usage_parse_to_the_same_table() {
     )
     .unwrap();
     assert_eq!(map.records["mart.rpt_balance"].counts, balance.counts);
-    let wrapped = parse_usage_json(r#"{"tables": [{"table_name": "t", "query_count": 1}]}"#).unwrap();
+    let wrapped =
+        parse_usage_json(r#"{"tables": [{"table_name": "t", "query_count": 1}]}"#).unwrap();
     assert_eq!(wrapped.records["t"].counts.query_count, 1);
 }
 
@@ -698,11 +795,20 @@ fn split_attribution_conserves_each_consumers_usage() {
 fn usage_propagation_survives_cycles() {
     let p = pipeline(vec![
         m("core", "a", "SELECT x FROM `proj.core.b`"),
-        m("core", "b", "SELECT x FROM `proj.core.a` UNION ALL SELECT id FROM `proj.raw.orders`"),
+        m(
+            "core",
+            "b",
+            "SELECT x FROM `proj.core.a` UNION ALL SELECT id FROM `proj.raw.orders`",
+        ),
         m("mart", "rpt", "SELECT x FROM `proj.core.a`"),
     ]);
-    let usage = parse_usage_json(r#"{"mart.rpt": {"query_count": 7}, "core.b": {"query_count": 1}}"#).unwrap();
-    for attribution in [Attribution::DistinctConsumers, Attribution::SplitAmongParents] {
+    let usage =
+        parse_usage_json(r#"{"mart.rpt": {"query_count": 7}, "core.b": {"query_count": 1}}"#)
+            .unwrap();
+    for attribution in [
+        Attribution::DistinctConsumers,
+        Attribution::SplitAmongParents,
+    ] {
         let rollup = propagate_usage(
             &p,
             &usage,
@@ -713,7 +819,10 @@ fn usage_propagation_survives_cycles() {
         );
         assert_eq!(rollup.cyclic, vec!["proj.core.a", "proj.core.b"]);
         let raw = usage_of(&rollup, "proj.raw.orders");
-        assert!(raw.transitive_downstream.query_count > 0.0, "{attribution:?}");
+        assert!(
+            raw.transitive_downstream.query_count > 0.0,
+            "{attribution:?}"
+        );
         let a = usage_of(&rollup, "proj.core.a");
         // a's distinct consumers: b and rpt (never itself).
         if attribution == Attribution::DistinctConsumers {
@@ -748,9 +857,20 @@ fn usage_feeds_the_report() {
     assert!(plain.usage_weighted_score.is_none());
     let weighted = report.usage_weighted_score.unwrap();
     assert!(weighted > report.total_score);
-    assert_eq!(report.zero_usage_candidates, vec!["proj.mart.rpt_unused".to_string()]);
-    assert_eq!(model(&report, "proj.mart.rpt_unused").usage_weight, Some(1.0));
-    assert!(model(&report, "proj.staging.stg_orders").usage_weight.unwrap() > 1.0);
+    assert_eq!(
+        report.zero_usage_candidates,
+        vec!["proj.mart.rpt_unused".to_string()]
+    );
+    assert_eq!(
+        model(&report, "proj.mart.rpt_unused").usage_weight,
+        Some(1.0)
+    );
+    assert!(
+        model(&report, "proj.staging.stg_orders")
+            .usage_weight
+            .unwrap()
+            > 1.0
+    );
     assert!(report.usage.as_ref().unwrap().unmatched == vec!["no_such_table".to_string()]);
     // A diff between two usage-weighted reports carries the weighted delta.
     let diff = diff_untangle(&report, &report);
