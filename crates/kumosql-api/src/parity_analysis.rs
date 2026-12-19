@@ -54,6 +54,9 @@ use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use kumosql_refactor::ci_check;
 use kumosql_refactor::consolidate::{consolidate_tables, ConsolidateOptions};
 use kumosql_refactor::costs::load_jobs;
+use kumosql_refactor::duplicate_drift::{
+    duplicate_drift as compare_duplicates, DriftOptions, DriftReport,
+};
 use kumosql_refactor::incremental_fit::{
     advise_pipeline as advise_incremental_fit, report_json as incremental_fit_report_json,
     AdviseOptions as IncrementalFitOptions,
@@ -2636,6 +2639,48 @@ pub(crate) fn metric_diff_with_schema(
         Command::MetricDiff,
         MetricDiffOutput {
             diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ============================================================ duplicate-drift
+
+/// The body of a `kumosql/duplicate-drift/v1` document: the groups and what could not be read of
+/// the project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DuplicateDriftOutput {
+    #[serde(flatten)]
+    pub report: DriftReport,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// How the definitions of each table defined by more than one file compare: identical,
+/// equivalent or drifted, with the kept file, the rule that picked it and a diff for the drifted
+/// ones. `timeout_seconds` limits each prover call (default 30 seconds). Never writes files.
+pub fn duplicate_drift(
+    project_dir: &Path,
+    timeout_seconds: Option<f64>,
+    schema: Option<&Path>,
+) -> Result<Envelope<DuplicateDriftOutput>, CliError> {
+    duplicate_drift_with_schema(
+        project_dir,
+        timeout_seconds.map(FloatArg::from_f64).transpose()?,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn duplicate_drift_with_schema(
+    project_dir: &Path,
+    timeout_seconds: Option<FloatArg>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<DuplicateDriftOutput>, CliError> {
+    let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
+    let pipeline = load_project(project_dir, schema)?;
+    Ok(Envelope::new(
+        Command::DuplicateDrift,
+        DuplicateDriftOutput {
+            report: compare_duplicates(&pipeline, &DriftOptions { timeout }),
             unread: read_gaps(&pipeline),
         },
     ))

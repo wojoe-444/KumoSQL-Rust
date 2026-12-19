@@ -463,6 +463,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::metrics",
             &["dataform-project", "table-schema"],
         ),
+        Command::DuplicateDrift => e(
+            "duplicate-drift",
+            "duplicate_drift",
+            "kumosql_refactor::duplicate_drift",
+            &["dataform-project", "table-schema"],
+        ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::RepeatedWork => e(
             "repeated-work",

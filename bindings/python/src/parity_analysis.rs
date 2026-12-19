@@ -613,6 +613,30 @@ fn metric_diff(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None))]
+fn duplicate_drift(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    timeout_seconds: Option<f64>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::DuplicateDrift {
+            project_dir,
+            timeout_seconds,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -637,5 +661,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
     m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
+    m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
     Ok(())
 }

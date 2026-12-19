@@ -1,0 +1,2 @@
+config { type: "table" }
+SELECT id, amount FROM ${ref("orders")} WHERE status = 'open'

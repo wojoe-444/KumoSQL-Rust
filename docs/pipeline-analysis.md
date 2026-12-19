@@ -465,3 +465,21 @@ Which columns win, in order:
 4. The snapshot.
 
 The snapshot shows the schema when you exported it. A job may have run against an older schema, so a script's own `CREATE` wins. `Pipeline::schema_expansions()` lists, per model, each `*` expanded and each `INSERT` mapped by position. Each entry has the table, the columns used, and an `origin`: `model`, `script`, `declared` or `snapshot`. A `snapshot` entry also has `captured_at` when you set it, so you can show "expanded from the schema as of …".
+
+## Duplicate definitions
+
+Two files that define the same table are a stale copy or an unfinished migration. The loader keeps one and reports `duplicate_model` on the file it kept; the message names both files: `<kept> was kept because it was loaded later (the last definition of a table wins) and <earlier> was replaced`. The rule is `last_loaded_wins`: plain `.sql` files load first, then `.sqlx` files, then JavaScript actions, each in path order, and the definition read last replaces the earlier ones.
+
+`kumosql duplicate-drift <project-dir>` (Python `kumosql.duplicate_drift`, Rust `kumosql_refactor::duplicate_drift`) answers how the copies differ. Each group (one table) lists every file in load order with its role (`kept` or `replaced`) and the SHA-256 of its text, the kept file and the rule, and one pair per replaced file compared with the kept one. A pair is classified by the strongest relation that holds:
+
+| Class | `how` | Meaning |
+|---|---|---|
+| `identical` | `byte_identical` | The two files hold the same text. |
+| `equivalent` | `normalized_equal` | The text is the same after layout, comments and the case of SQL keywords and function names are set aside. Strings, numbers, table and column names, and everything inside `{ }` compare as written. |
+| `equivalent` | `proved_equivalent` | The settings are the same and the prover proved the two queries return the same rows, with nothing beyond the proof assumed (the default admission policy). |
+| `drifted` | `settings_differ` | A setting differs (table type, partitioning, clustering, tags, description, `disabled`, assertions, operations); `settings_differ` names them. |
+| `drifted` | `queries_differ` | The queries differ. `proof` is `not_equivalent` when the prover showed it and `unknown` when it could not decide (including a timeout, a computed expression and an incremental table); an undecided pair is never reported as equivalent. |
+
+A drifted pair carries a unified diff of the two files (replaced, then kept; cut after 400 lines, then `diff_truncated`) and, when both queries have known output names, the names only one side has (`columns`). A group has the class of its worst pair. The `summary` counts groups by class; `drifted_undecided` counts the drifted groups where no pair is certain to differ (the prover neither proved nor refuted, and no setting differs).
+
+The command reads the project and runs the prover on each text-different pair (`--timeout-seconds`, default 30, limits each call). It writes nothing. The diff holds the text of the files you asked about, so treat the output like the files themselves. Only definitions read from files are compared.
