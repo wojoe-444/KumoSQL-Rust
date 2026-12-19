@@ -19,7 +19,7 @@ manifest or builders ──▶ ContractSet (FactGraph + EvidenceTable)
 
 ## Trying a proof with inline assumptions
 
-With `kumosql = "=0.4.0"` from crates.io, declare each assumption on a
+With `kumosql = "=0.4.1"` from crates.io, declare each assumption on a
 `TableSchema`. This program checks two rewrites independently. The first needs
 a unique key and the second needs a non-null column.
 

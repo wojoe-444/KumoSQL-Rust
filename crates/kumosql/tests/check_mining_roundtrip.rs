@@ -25,7 +25,6 @@
 //! `an_equivalent_but_differently_written_scope_is_a_different_fact` pins that limit.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
 
 use kumosql::analysis::assertion_facts::{mine_pipeline, MinedFact};
 use kumosql::checks::{dataform_assertion, violation_sql, CheckOptions, TableRef};
@@ -802,67 +801,79 @@ fn run(s: &Scenario) -> Run {
 
 // ------------------------------------------------------------------ the matrix
 
-/// Every scenario, run once and shared by the tests below.
-fn runs() -> &'static Vec<(&'static str, Run)> {
-    static RUNS: OnceLock<Vec<(&'static str, Run)>> = OnceLock::new();
-    RUNS.get_or_init(|| scenarios().iter().map(|s| (s.name, run(s))).collect())
+/// Runs a single named scenario and verifies the shared Layer 1/2/3 invariants:
+/// - Layer 1: generated SQL matches `Fact::holds_in` over a non-vacuous domain.
+/// - Layer 2: generated SQLX loads to the same query without structural issues.
+/// - Layer 3: recovered facts never strengthen what the assertion actually checks.
+fn run_checked(name: &str) -> Run {
+    let s = scenarios()
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap_or_else(|| panic!("no scenario {name}"));
+    let r = run(&s);
+    assert!(
+        r.instances > 1,
+        "{name}: the bounded domain must not be vacuous"
+    );
+    assert!(
+        r.w.generation.is_none(),
+        "GENERATION: {name} diverges from Fact::holds_in on {:?}",
+        r.w.generation
+    );
+    assert!(
+        r.sqlx_issues.is_empty(),
+        "SQLX LOADING: {name}: {:?}",
+        r.sqlx_issues
+    );
+    assert!(
+        r.w.loading.is_none(),
+        "SQLX LOADING: {name} loaded SQL passes/fails differently on {:?}",
+        r.w.loading
+    );
+    assert!(
+        r.w.strengthening.is_none(),
+        "MINING STRENGTHENS: {name} on instance {:?}",
+        r.w.strengthening
+    );
+    r
 }
 
-fn find(name: &str) -> &'static Run {
-    runs()
-        .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, r)| r)
-        .unwrap_or_else(|| panic!("no scenario {name}"))
+fn assert_exact_roundtrip(name: &str) {
+    let r = run_checked(name);
+    assert!(r.declined.is_empty(), "{name}: declined {:?}", r.declined);
+    assert_eq!(r.outcome(), Outcome::Equivalent, "{name}");
+    assert!(
+        r.exact(),
+        "{name}: obligation ids {:?} not admitted",
+        r.intended_ids
+    );
+    assert_eq!(r.status, BTreeSet::from(["Enabled".to_owned()]), "{name}");
+}
+
+fn assert_disabled(name: &str, status: &str) {
+    let r = run_checked(name);
+    assert_eq!(r.outcome(), Outcome::Equivalent, "{name}");
+    assert_eq!(r.status, BTreeSet::from([status.to_owned()]), "{name}");
+    assert!(!r.mined.is_empty(), "{name}");
+    assert_eq!(r.admitted_recovered, 0, "{name}: nothing may be admitted");
+    assert!(!r.exact(), "{name}");
+}
+
+fn assert_wrong_scope(name: &str, outcome: Outcome) {
+    let r = run_checked(name);
+    assert_eq!(r.outcome(), outcome, "{name}");
+    assert!(
+        r.w.recovered_does_not_imply_intended.is_some(),
+        "{name}: must have a witness that the recovered facts do not give the obligation"
+    );
+    assert!(!r.exact(), "{name}");
 }
 
 // ------------------------------------------------------------------ invariants
 
-/// Layers 1 and 2: the generated SQL must mean its fact, and the generated SQLX must load to that
-/// same query with the intended dependencies and settings.
 #[test]
-fn generated_checks_mean_their_facts_and_load_as_generated() {
-    for (name, r) in runs() {
-        assert!(
-            r.instances > 1,
-            "{name}: the bounded domain must not be vacuous"
-        );
-        assert!(
-            r.w.generation.is_none(),
-            "GENERATION: {name} diverges from Fact::holds_in on {:?}",
-            r.w.generation
-        );
-        assert!(
-            r.sqlx_issues.is_empty(),
-            "SQLX LOADING: {name}: {:?}",
-            r.sqlx_issues
-        );
-        assert!(
-            r.w.loading.is_none(),
-            "SQLX LOADING: {name} loaded SQL passes/fails differently on {:?}",
-            r.w.loading
-        );
-    }
-}
-
-/// Layer 3, soundness: a recovered fact must follow from the assertion passing. A violation
-/// would be a strengthening: the miner claiming more than the check verifies.
-#[test]
-fn mining_never_states_more_than_the_assertion_checks() {
-    for (name, r) in runs() {
-        assert!(
-            r.w.strengthening.is_none(),
-            "MINING STRENGTHENS: {name} on instance {:?}",
-            r.w.strengthening
-        );
-    }
-}
-
-/// Generated checks are mined, with no shape declined, to facts equivalent to the obligation and
-/// admitted under the obligation's own `FactId`.
-#[test]
-fn generated_checks_are_mined_and_admitted_under_the_obligations_own_id() {
-    for name in [
+fn all_scenarios_are_covered_by_dedicated_tests() {
+    let covered: BTreeSet<&str> = [
         "active_inclusion",
         "nullable_child_pair",
         "nullable_child_null_safe",
@@ -870,57 +881,91 @@ fn generated_checks_are_mined_and_admitted_under_the_obligations_own_id() {
         "unscoped_control",
         "renamed_models",
         "control_unique_active_customers",
-    ] {
-        let r = find(name);
-        assert!(r.declined.is_empty(), "{name}: declined {:?}", r.declined);
-        assert_eq!(r.outcome(), Outcome::Equivalent, "{name}");
-        assert!(
-            r.exact(),
-            "{name}: obligation ids {:?} not admitted",
-            r.intended_ids
-        );
-        assert_eq!(r.status, BTreeSet::from(["Enabled".to_owned()]), "{name}");
-    }
+        "disabled_assertion",
+        "computed_disabled_assertion",
+        "wrong_scope_broader_parent",
+        "wrong_scope_other_parent",
+        "wrong_scope_filtered_child",
+        "wrong_scope_narrower_parent",
+        "unscoped_check_for_scoped_obligation",
+        "equivalent_parent_key_not_null",
+        "explicit_child_key_not_null",
+    ]
+    .into_iter()
+    .collect();
+    let defined: BTreeSet<&str> = scenarios().iter().map(|s| s.name).collect();
+    assert_eq!(defined, covered);
 }
 
-/// Disabled and possibly-disabled assertions keep their facts, but admission ignores them.
 #[test]
-fn disabled_assertions_keep_facts_but_not_admission() {
-    for (name, status) in [
-        ("disabled_assertion", "Disabled"),
-        ("computed_disabled_assertion", "Unknown"),
-    ] {
-        let r = find(name);
-        assert_eq!(r.outcome(), Outcome::Equivalent, "{name}");
-        assert_eq!(r.status, BTreeSet::from([status.to_owned()]), "{name}");
-        assert!(!r.mined.is_empty(), "{name}");
-        assert_eq!(r.admitted_recovered, 0, "{name}: nothing may be admitted");
-        assert!(!r.exact(), "{name}");
-    }
+fn roundtrip_active_inclusion() {
+    assert_exact_roundtrip("active_inclusion");
 }
 
-/// A check of a different scope must not be taken as the intended obligation, by identity or by
-/// meaning when it is weaker.
 #[test]
-fn a_check_of_the_wrong_scope_does_not_discharge_the_obligation() {
-    use Outcome::*;
-    for (name, outcome) in [
-        ("wrong_scope_broader_parent", Weaker),
-        ("wrong_scope_other_parent", Incomparable),
-        ("wrong_scope_filtered_child", Weaker),
-        ("unscoped_check_for_scoped_obligation", Weaker),
-    ] {
-        let r = find(name);
-        assert_eq!(r.outcome(), outcome, "{name}");
-        assert!(
-            r.w.recovered_does_not_imply_intended.is_some(),
-            "{name}: must have a witness that the recovered facts do not give the obligation"
-        );
-        assert!(!r.exact(), "{name}");
-    }
-    // Narrower than the obligation: sound and, by meaning, enough; but not the same fact.
-    let narrower = find("wrong_scope_narrower_parent");
-    assert_eq!(narrower.outcome(), Stronger);
+fn roundtrip_nullable_child_pair() {
+    assert_exact_roundtrip("nullable_child_pair");
+}
+
+#[test]
+fn roundtrip_nullable_child_null_safe() {
+    assert_exact_roundtrip("nullable_child_null_safe");
+}
+
+#[test]
+fn roundtrip_composite_filtered_parent() {
+    assert_exact_roundtrip("composite_filtered_parent");
+}
+
+#[test]
+fn roundtrip_unscoped_control() {
+    assert_exact_roundtrip("unscoped_control");
+}
+
+#[test]
+fn roundtrip_renamed_models() {
+    assert_exact_roundtrip("renamed_models");
+}
+
+#[test]
+fn roundtrip_control_unique_active_customers() {
+    assert_exact_roundtrip("control_unique_active_customers");
+}
+
+#[test]
+fn disabled_assertion_keeps_facts_but_not_admission() {
+    assert_disabled("disabled_assertion", "Disabled");
+}
+
+#[test]
+fn computed_disabled_assertion_keeps_facts_but_not_admission() {
+    assert_disabled("computed_disabled_assertion", "Unknown");
+}
+
+#[test]
+fn wrong_scope_broader_parent_does_not_discharge() {
+    assert_wrong_scope("wrong_scope_broader_parent", Outcome::Weaker);
+}
+
+#[test]
+fn wrong_scope_other_parent_does_not_discharge() {
+    assert_wrong_scope("wrong_scope_other_parent", Outcome::Incomparable);
+}
+
+#[test]
+fn wrong_scope_filtered_child_does_not_discharge() {
+    assert_wrong_scope("wrong_scope_filtered_child", Outcome::Weaker);
+}
+
+#[test]
+fn unscoped_check_for_scoped_obligation_does_not_discharge() {
+    assert_wrong_scope("unscoped_check_for_scoped_obligation", Outcome::Weaker);
+}
+
+#[test]
+fn wrong_scope_narrower_parent_is_stronger_but_not_exact() {
+    let narrower = run_checked("wrong_scope_narrower_parent");
+    assert_eq!(narrower.outcome(), Outcome::Stronger);
     assert!(narrower.w.recovered_does_not_imply_intended.is_none());
     assert!(!narrower.exact());
 }
@@ -930,7 +975,7 @@ fn a_check_of_the_wrong_scope_does_not_discharge_the_obligation() {
 /// differently, so it is a different `FactId` and is not admitted as the obligation.
 #[test]
 fn an_equivalent_but_differently_written_scope_is_a_different_fact() {
-    let r = find("equivalent_parent_key_not_null");
+    let r = run_checked("equivalent_parent_key_not_null");
     assert_eq!(r.outcome(), Outcome::Equivalent);
     assert!(r.declined.is_empty());
     assert!(!r.exact());
@@ -938,12 +983,13 @@ fn an_equivalent_but_differently_written_scope_is_a_different_fact() {
 
 #[test]
 fn explicit_sql_child_guard_round_trips_to_the_unscoped_id() {
-    let r = find("explicit_child_key_not_null");
-    let control = find("unscoped_control");
+    let r = run_checked("explicit_child_key_not_null");
+    let names = Names::plain();
+    let unscoped_id = f_unscoped_inclusion(names.orders_key, names.customers_key).id();
     assert_eq!(r.outcome(), Outcome::Equivalent);
     assert!(r.declined.is_empty());
     assert_eq!(r.mined.len(), 1);
-    assert_eq!(r.mined[0].id, control.intended_ids[0]);
+    assert_eq!(r.mined[0].id, unscoped_id);
     assert_ne!(r.mined[0].id, r.intended_ids[0]);
     assert_eq!(r.admitted_recovered, 1);
     assert!(!r.exact());

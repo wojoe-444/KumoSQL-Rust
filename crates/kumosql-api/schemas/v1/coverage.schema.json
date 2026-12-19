@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/coverage.schema.json",
+  "title": "kumosql coverage",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "assets_total",
+    "assets_analyzed",
+    "assets_analyzed_ratio",
+    "statements_total",
+    "statements_matched",
+    "statements_matched_ratio",
+    "columns_total",
+    "columns_traced",
+    "columns_traced_ratio",
+    "unexpanded_stars",
+    "edges_total",
+    "edges_by_source",
+    "edges_by_confidence",
+    "blocking_gaps",
+    "gaps_by_code",
+    "sampled_impact_accuracy",
+    "sample_size",
+    "accuracy",
+    "complete",
+    "window",
+    "scoped",
+    "gate",
+    "unread"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/coverage/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "assets_total": {"type": "integer", "minimum": 0},
+    "assets_analyzed": {"type": "integer", "minimum": 0},
+    "assets_analyzed_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "statements_total": {"type": "integer", "minimum": 0},
+    "statements_matched": {"type": "integer", "minimum": 0},
+    "statements_matched_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "columns_total": {"type": "integer", "minimum": 0},
+    "columns_traced": {"type": "integer", "minimum": 0},
+    "columns_traced_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "unexpanded_stars": {"type": "integer", "minimum": 0},
+    "edges_total": {"type": "integer", "minimum": 0},
+    "edges_by_source": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+    "edges_by_confidence": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+    "blocking_gaps": {"type": "integer", "minimum": 0},
+    "gaps_by_code": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+    "sampled_impact_accuracy": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+    "sample_size": {"type": "integer", "minimum": 0},
+    "accuracy": {
+      "type": "object",
+      "required": [
+        "sample_size",
+        "sampled_impact_accuracy",
+        "accuracy_interval",
+        "precision",
+        "precision_interval",
+        "recall",
+        "recall_interval",
+        "verdict_totals"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sample_size": {"type": "integer", "minimum": 0},
+        "sampled_impact_accuracy": {"type": ["number", "null"]},
+        "accuracy_interval": {"$ref": "#/$defs/interval"},
+        "precision": {"type": ["number", "null"]},
+        "precision_interval": {"$ref": "#/$defs/interval"},
+        "recall": {"type": ["number", "null"]},
+        "recall_interval": {"$ref": "#/$defs/interval"},
+        "verdict_totals": {
+          "type": "object",
+          "required": ["correct", "false_positive", "missed"],
+          "additionalProperties": false,
+          "properties": {
+            "correct": {"type": "integer", "minimum": 0},
+            "false_positive": {"type": "integer", "minimum": 0},
+            "missed": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "complete": {"type": "boolean"},
+    "window": {"type": "object", "additionalProperties": {"type": ["string", "null"]}},
+    "scoped": {"type": "boolean"},
+    "gate": {
+      "oneOf": [
+        {"type": "null"},
+        {
+          "type": "object",
+          "required": ["passed", "failed", "checks", "thresholds", "scoped"],
+          "additionalProperties": false,
+          "properties": {
+            "passed": {"type": "boolean"},
+            "failed": {"type": "array", "items": {"type": "string"}},
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["check", "metric", "minimum", "actual", "passed"],
+                "additionalProperties": false,
+                "properties": {
+                  "check": {"type": "string"},
+                  "metric": {"type": "string"},
+                  "minimum": {},
+                  "actual": {},
+                  "passed": {"type": "boolean"},
+                  "reason": {"type": "string"}
+                }
+              }
+            },
+            "thresholds": {
+              "type": "object",
+              "required": [
+                "min_assets_analyzed",
+                "min_statements_matched",
+                "min_columns_traced",
+                "min_accuracy",
+                "min_precision",
+                "min_recall",
+                "min_sample_size",
+                "require_complete"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "min_assets_analyzed": {"type": ["number", "null"]},
+                "min_statements_matched": {"type": ["number", "null"]},
+                "min_columns_traced": {"type": ["number", "null"]},
+                "min_accuracy": {"type": ["number", "null"]},
+                "min_precision": {"type": ["number", "null"]},
+                "min_recall": {"type": ["number", "null"]},
+                "min_sample_size": {"type": ["integer", "null"], "minimum": 0},
+                "require_complete": {"type": "boolean"}
+              }
+            },
+            "scoped": {"type": "boolean"}
+          }
+        }
+      ]
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "interval": {
+      "oneOf": [
+        {"type": "null"},
+        {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}
+      ]
+    }
+  }
+}

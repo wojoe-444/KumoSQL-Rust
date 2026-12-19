@@ -11,13 +11,14 @@ fn sequences() -> u64 {
         .unwrap_or(10_000)
 }
 
-#[test]
-fn generated_scripts_are_sound_against_the_oracle() {
+const SHARDS: u64 = 8;
+
+fn run_shard(shard: u64) {
     let n = sequences();
     let datasets: u64 = 48;
     let catalog = generator::catalog();
     let mut failures = Vec::new();
-    for seed in 0..n {
+    for seed in (shard..n).step_by(SHARDS as usize) {
         let sql = generator::script(seed);
         let result = analyze(&sql, &catalog)
             .map_err(|e| format!("lineage error: {e}"))
@@ -32,4 +33,44 @@ fn generated_scripts_are_sound_against_the_oracle() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_0() {
+    run_shard(0);
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_1() {
+    run_shard(1);
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_2() {
+    run_shard(2);
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_3() {
+    run_shard(3);
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_4() {
+    run_shard(4);
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_5() {
+    run_shard(5);
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_6() {
+    run_shard(6);
+}
+
+#[test]
+fn generated_scripts_are_sound_against_the_oracle_shard_7() {
+    run_shard(7);
 }

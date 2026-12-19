@@ -16,27 +16,55 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 REGISTRY = HERE / "kernel_mutations.json"
 HEADER = "/- Generated with --kernel "
+_TRANSLATOR_LOCK = threading.Lock()
+_TRANSLATOR = None
 
 
 def registry():
     return json.loads(REGISTRY.read_text(encoding="utf-8"))
 
 
-def translate(root, source):
+def build_translator():
+    """Build sql-proof-inventory once and return its executable path."""
+    global _TRANSLATOR
+    with _TRANSLATOR_LOCK:
+        if _TRANSLATOR is not None:
+            return _TRANSLATOR
+        result = subprocess.run(
+            ["cargo", "build", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
+             "--message-format=json"],
+            cwd=ROOT, capture_output=True, encoding="utf-8", check=True, timeout=600,
+        )
+        exe = None
+        for line in result.stdout.splitlines():
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("reason") == "compiler-artifact" and msg.get("executable"):
+                exe = msg["executable"]
+        if not exe:
+            raise RuntimeError("cargo build produced no executable for sql-proof-inventory")
+        _TRANSLATOR = exe
+        return _TRANSLATOR
+
+
+def translate(root, source, binary=None):
+    exe = binary or build_translator()
     return subprocess.run(
-        ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
-         "--", "--kernel", source],
+        [exe, "--kernel", source],
         cwd=root, capture_output=True, encoding="utf-8", timeout=240,
     )
 
 
-def generated(root, source):
-    result = translate(root, source)
+def generated(root, source, binary=None):
+    result = translate(root, source, binary=binary)
     if result.returncode:
         raise ValueError(result.stderr)
     return result.stdout
@@ -44,9 +72,10 @@ def generated(root, source):
 
 def verify():
     reg = registry()
+    exe = build_translator()
     outputs = {ROOT / m["output"] for m in reg["modules"]}
     for module in reg["modules"]:
-        if generated(ROOT, module["source"]) != (ROOT / module["output"]).read_text(encoding="utf-8"):
+        if generated(ROOT, module["source"], binary=exe) != (ROOT / module["output"]).read_text(encoding="utf-8"):
             raise ValueError(f"stale {module['output']}, review the Rust change and regenerate "
                              "with check_kernel.py --regenerate")
     # A generated module outside the registry would escape the drift check.
@@ -56,8 +85,9 @@ def verify():
 
 
 def regenerate():
+    exe = build_translator()
     for module in registry()["modules"]:
-        (ROOT / module["output"]).write_bytes(generated(ROOT, module["source"]).encode())
+        (ROOT / module["output"]).write_bytes(generated(ROOT, module["source"], binary=exe).encode())
 
 
 def mutate(source, old, new):
@@ -154,12 +184,11 @@ def challenge(lean, compiled):
     for change in reg["mutations"]:
         if change["theorem"] not in theorems:
             raise ValueError(f"mutation names unknown theorem {change['theorem']}")
-    # Build the translator once so the parallel runs do not contend for it.
-    subprocess.run(["cargo", "build", "--locked", "--quiet", "--manifest-path",
-                    str(HERE / "Cargo.toml")], cwd=ROOT, check=True, timeout=600)
+    # Build the translator once so the parallel runs invoke the binary directly.
+    build_translator()
     jobs = [lambda c=c: reject(lean, compiled, reg, c) for c in reg["mutations"]]
     jobs += [lambda c=c: refuse(reg, c) for c in reg["refusals"]]
-    with ThreadPoolExecutor(max_workers=max(1, min(8, (os.cpu_count() or 2) // 2))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(8, os.cpu_count() or 2))) as pool:
         for future in [pool.submit(job) for job in jobs]:
             future.result()
     print(f"Kernel controls: {len(reg['mutations'])} mutations rejected by their theorems, "

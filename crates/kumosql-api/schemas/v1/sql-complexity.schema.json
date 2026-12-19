@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/sql-complexity.schema.json",
+  "title": "kumosql sql-complexity",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "score", "band", "metrics"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/sql-complexity/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "score": {"type": "number", "minimum": 0},
+    "band": {"enum": ["low", "moderate", "high", "very high"]},
+    "metrics": {
+      "type": "object",
+      "required": [
+        "joins",
+        "ctes",
+        "subqueries",
+        "set_operations",
+        "case_expressions",
+        "window_functions",
+        "predicates",
+        "max_nesting",
+        "lines"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "joins": {"type": "integer", "minimum": 0},
+        "ctes": {"type": "integer", "minimum": 0},
+        "subqueries": {"type": "integer", "minimum": 0},
+        "set_operations": {"type": "integer", "minimum": 0},
+        "case_expressions": {"type": "integer", "minimum": 0},
+        "window_functions": {"type": "integer", "minimum": 0},
+        "predicates": {"type": "integer", "minimum": 0},
+        "max_nesting": {"type": "integer", "minimum": 0},
+        "lines": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}
