@@ -2,8 +2,8 @@
 //! sharing against the naive plan, and generated workloads whose every derivation is re-proven.
 
 use kumosql_analysis::cube_plan::{
-    check_rollup, plan_cubes, plan_cubes_with_shortcuts, CubePlan, CubePlanRequest, CubeSpec,
-    JoinKey, JoinShortcut, ShortcutKeyMatching, TableDecl, CUBE_PLAN_REQUEST,
+    check_rollup, plan_cubes, plan_cubes_with_shortcuts, BridgeStatus, CubePlan, CubePlanRequest,
+    CubeSpec, JoinKey, JoinShortcut, ShortcutKeyMatching, TableDecl, CUBE_PLAN_REQUEST,
 };
 use serde_json::{json, Value};
 
@@ -50,6 +50,7 @@ fn request(
         existing,
         cost: Default::default(),
         shortcuts: Vec::new(),
+        sketch_precision: None,
     }
 }
 
@@ -872,4 +873,323 @@ fn shortcut_validation_never_repeats_values() {
         err.starts_with("shortcuts[0].dim_table") && !err.contains(MARKER),
         "{err}"
     );
+}
+
+// ============================================================================ distinct counts
+
+fn distinct_output(id: &str, filters: Value) -> CubeSpec {
+    spec(
+        id,
+        json!([stores_join()]),
+        json!(["stores.region"]),
+        json!([
+            sum("net_sales"),
+            {"name": "buyers", "agg": "count_distinct", "column": "sales.customer_id",
+             "filters": filters}
+        ]),
+    )
+}
+
+fn only_option(plan: &CubePlan) -> &kumosql_analysis::cube_plan::DistinctCountOption {
+    assert_eq!(plan.distinct_options.len(), 1);
+    &plan.distinct_options[0]
+}
+
+#[test]
+fn distinct_counts_offer_a_proven_bridge_and_a_labeled_sketch_with_sizes() {
+    let req = request(
+        vec![distinct_output("buyers_by_region", json!([]))],
+        vec![],
+        vec![],
+    );
+    let plan = plan_cubes(&req).unwrap();
+    let o = only_option(&plan);
+    assert_eq!(o.output, "buyers_by_region");
+    assert_eq!(o.column, "sales.customer_id");
+    assert!(o.condition_columns.is_empty());
+
+    let b = &o.bridge;
+    assert!(b.exact);
+    assert_eq!(b.status, BridgeStatus::Available);
+    assert!(b.refusal.is_none());
+    assert_eq!(b.grain, ["stores.region", "sales.customer_id"]);
+    // 5 regions x 50000 customers, against 5 rows without the key.
+    assert_eq!(b.estimated_rows, 250_000.0);
+    assert_eq!(b.rows_without_key, 5.0);
+    assert_eq!(b.extra_rows, 249_995.0);
+    assert!(b.missing_inputs.is_empty(), "{:?}", b.missing_inputs);
+    let proof = b.proof.as_ref().unwrap();
+    assert!(proof.equivalent);
+    assert!(
+        proof.sql.contains("COUNT(DISTINCT a.sales__customer_id)"),
+        "{}",
+        proof.sql
+    );
+    assert!(proof.sql.contains("SUM(a.net_sales)"), "{}", proof.sql);
+    assert!(b.cube_sql.as_ref().unwrap().contains("GROUP BY"));
+    assert!(b.build_cost > 0.0 && b.consumer_cost > 0.0 && b.direct_cost > 0.0);
+
+    let s = &o.sketch;
+    assert!(s.approximate && !s.equivalent && !s.admitted);
+    assert_eq!(s.precision, 15);
+    assert_eq!(s.registers, 32768);
+    assert!((s.relative_standard_error - 0.00574).abs() < 1e-5);
+    assert!((s.relative_error_95 - 1.96 * s.relative_standard_error).abs() < 1e-12);
+    assert_eq!(s.grain, ["stores.region"]);
+    assert_eq!(s.estimated_rows, 5.0);
+    assert!(
+        s.cube_sql.contains("HLL_COUNT.INIT(f.customer_id, 15)"),
+        "{}",
+        s.cube_sql
+    );
+    assert!(s
+        .consumer_sql
+        .contains("HLL_COUNT.MERGE(a.buyers_hll) AS buyers"));
+}
+
+#[test]
+fn missing_distinct_counts_are_named_not_guessed() {
+    let mut req = request(
+        vec![distinct_output("buyers_by_region", json!([]))],
+        vec![],
+        vec![],
+    );
+    for t in &mut req.tables {
+        t.distinct.remove("customer_id");
+    }
+    req.tables[0].rows = None;
+    let plan = plan_cubes(&req).unwrap();
+    let missing = &only_option(&plan).bridge.missing_inputs;
+    assert!(missing.contains(&"distinct count of sales.customer_id".to_string()));
+    assert!(missing.contains(&"rows of sales".to_string()));
+    // The default (100) is used, so the figure is an estimate and says what it lacks.
+    assert!(only_option(&plan).bridge.estimated_rows > 0.0);
+}
+
+#[test]
+fn conditional_distinct_counts_put_the_condition_in_the_grain() {
+    let web = json!([{"column": "sales.channel", "op": "=", "value": "web"}]);
+    let req = request(vec![distinct_output("web_buyers", web)], vec![], vec![]);
+    let plan = plan_cubes(&req).unwrap();
+    let o = only_option(&plan);
+    assert_eq!(o.condition_columns, ["sales.channel"]);
+    assert_eq!(
+        o.bridge.grain,
+        ["stores.region", "sales.channel", "sales.customer_id"]
+    );
+    let sql = &o.bridge.proof.as_ref().unwrap().sql;
+    assert!(
+        sql.contains(
+            "COUNT(DISTINCT CASE WHEN a.sales__channel = 'web' THEN a.sales__customer_id END)"
+        ),
+        "{sql}"
+    );
+    // The sketch keeps the condition inside the sketch, not in its grain.
+    assert_eq!(o.sketch.grain, ["stores.region"]);
+    assert!(
+        o.sketch
+            .cube_sql
+            .contains("HLL_COUNT.INIT(CASE WHEN f.channel = 'web' THEN f.customer_id END, 15)"),
+        "{}",
+        o.sketch.cube_sql
+    );
+}
+
+#[test]
+fn a_bridge_lacking_the_key_or_a_condition_column_is_refused_with_a_typed_reason() {
+    let web = json!([{"column": "sales.channel", "op": "=", "value": "web"}]);
+    let target = distinct_output("web_buyers", web);
+    let counts = json!([sum("net_sales")]);
+    // Key kept, condition column missing from the grain.
+    let no_condition = spec(
+        "bridge_no_channel",
+        json!([stores_join()]),
+        json!(["stores.region", "sales.customer_id"]),
+        counts.clone(),
+    );
+    let reason = check_rollup(&target, &no_condition, &tables()).unwrap_err();
+    assert!(
+        reason.contains("COUNT DISTINCT needs every measure filter column"),
+        "{reason}"
+    );
+    // Condition kept, key missing.
+    let no_key = spec(
+        "bridge_no_key",
+        json!([stores_join()]),
+        json!(["stores.region", "sales.channel"]),
+        counts.clone(),
+    );
+    let reason = check_rollup(&target, &no_key, &tables()).unwrap_err();
+    assert!(
+        reason.contains("COUNT DISTINCT needs sales.customer_id"),
+        "{reason}"
+    );
+
+    let req = request(vec![target], vec![], vec![no_condition, no_key]);
+    let plan = plan_cubes(&req).unwrap();
+    let code = |source: &str| {
+        plan.refusals
+            .iter()
+            .find(|r| r.target == "web_buyers" && r.source == source)
+            .and_then(|r| r.code)
+    };
+    assert_eq!(
+        code("bridge_no_channel"),
+        Some("distinct_condition_not_in_grain")
+    );
+    assert_eq!(code("bridge_no_key"), Some("distinct_key_not_in_grain"));
+    assert!(plan
+        .outputs
+        .iter()
+        .all(|o| o.source != "bridge_no_channel" && o.source != "bridge_no_key"));
+    // The constructed bridge adds the column, so it is still available.
+    assert_eq!(only_option(&plan).bridge.status, BridgeStatus::Available);
+}
+
+#[test]
+fn a_bridge_serves_other_measures_and_a_finer_existing_bridge_serves_the_output() {
+    let target = distinct_output("buyers_by_region", json!([]));
+    let bridge = spec(
+        "existing_bridge",
+        json!([stores_join()]),
+        json!(["stores.region", "stores.subregion", "sales.customer_id"]),
+        json!([sum("net_sales")]),
+    );
+    let proof = check_rollup(&target, &bridge, &tables()).unwrap();
+    assert!(proof.sql.contains("COUNT(DISTINCT a.sales__customer_id)"));
+    assert!(proof.sql.contains("SUM(a.net_sales)"));
+}
+
+#[test]
+fn the_sketch_is_never_equivalent_admitted_or_a_rollup_source() {
+    let web = json!([{"column": "sales.channel", "op": "=", "value": "web"}]);
+    let req = request(
+        vec![
+            distinct_output("buyers_by_region", json!([])),
+            distinct_output("web_buyers", web),
+        ],
+        vec![],
+        vec![],
+    );
+    let plan = plan_cubes(&req).unwrap();
+    assert_eq!(plan.distinct_options.len(), 2);
+    for o in &plan.distinct_options {
+        assert!(o.sketch.approximate);
+        assert!(!o.sketch.equivalent);
+        assert!(!o.sketch.admitted);
+        assert!(o.sketch.error_note.contains("never equal"));
+    }
+    // No cube, output or refusal of the plan reads or builds a sketch.
+    let value = serde_json::to_value(&plan).unwrap();
+    for part in ["intermediates", "outputs", "existing", "refusals"] {
+        let text = value[part].to_string();
+        assert!(!text.contains("HLL_COUNT"), "{part}: {text}");
+        assert!(!text.contains("__sketch"), "{part}: {text}");
+    }
+    // The sketch has no proof field at all, and the serialized option never says "proven".
+    for o in value["distinct_options"].as_array().unwrap() {
+        assert!(o["sketch"].get("proof").is_none());
+        assert_eq!(o["sketch"]["equivalent"], false);
+        assert_eq!(o["sketch"]["admitted"], false);
+        assert!(!o["sketch"].to_string().to_lowercase().contains("proven"));
+    }
+    // A sketch cube offered as an existing cube cannot serve the exact count.
+    let sketch_cube = spec(
+        "region_sketch",
+        json!([stores_join()]),
+        json!(["stores.region"]),
+        json!([sum("net_sales")]),
+    );
+    let reason =
+        check_rollup(&distinct_output("t", json!([])), &sketch_cube, &tables()).unwrap_err();
+    assert!(reason.contains("COUNT DISTINCT needs"), "{reason}");
+}
+
+#[test]
+fn sketch_precision_is_configurable_and_validated() {
+    let mut req = request(vec![distinct_output("b", json!([]))], vec![], vec![]);
+    req.sketch_precision = Some(12);
+    let plan = plan_cubes(&req).unwrap();
+    let s = &only_option(&plan).sketch;
+    assert_eq!(s.precision, 12);
+    assert_eq!(s.registers, 4096);
+    assert!((s.relative_standard_error - 1.04 / 64.0).abs() < 1e-12);
+    assert!(s.cube_sql.contains("HLL_COUNT.INIT(f.customer_id, 12)"));
+    for bad in [9u8, 25] {
+        req.sketch_precision = Some(bad);
+        let e = plan_cubes(&req).unwrap_err();
+        assert!(e.0.contains("sketch_precision"), "{e}");
+    }
+}
+
+#[test]
+fn outputs_without_distinct_counts_have_no_distinct_options() {
+    let req = request(
+        vec![spec(
+            "t",
+            json!([]),
+            json!(["sales.channel"]),
+            json!([sum("s")]),
+        )],
+        vec![],
+        vec![],
+    );
+    let plan = plan_cubes(&req).unwrap();
+    assert!(plan.distinct_options.is_empty());
+    assert!(serde_json::to_value(&plan)
+        .unwrap()
+        .get("distinct_options")
+        .is_none());
+}
+
+/// `COUNT(DISTINCT key)` ignores NULL keys; the bridge roll-up (group by grain + key, then count
+/// the distinct non-NULL keys per group) must give the same counts, NULL-key groups included.
+#[test]
+fn the_bridge_preserves_that_count_distinct_ignores_null_keys() {
+    // (region, key): a region with only NULL keys, repeated keys, and a NULL next to real keys.
+    let rows: [(&str, Option<i64>); 8] = [
+        ("north", Some(1)),
+        ("north", Some(1)),
+        ("north", None),
+        ("north", Some(2)),
+        ("south", None),
+        ("south", None),
+        ("east", Some(7)),
+        ("east", None),
+    ];
+    let mut direct: std::collections::BTreeMap<&str, std::collections::BTreeSet<i64>> =
+        Default::default();
+    for (region, key) in rows {
+        let e = direct.entry(region).or_default();
+        if let Some(k) = key {
+            e.insert(k);
+        }
+    }
+    // The bridge cube: one row per (region, key), NULL a key value of its own.
+    let bridge: std::collections::BTreeSet<(&str, Option<i64>)> = rows.into_iter().collect();
+    let mut rolled: std::collections::BTreeMap<&str, std::collections::BTreeSet<i64>> =
+        Default::default();
+    for (region, key) in &bridge {
+        let e = rolled.entry(region).or_default();
+        if let Some(k) = key {
+            e.insert(*k);
+        }
+    }
+    assert_eq!(direct, rolled);
+    assert_eq!(rolled["south"].len(), 0);
+    assert_eq!(rolled["north"].len(), 2);
+    // The roll-up SQL is COUNT(DISTINCT <key>), which ignores NULL in the same way.
+    let target = distinct_output("t", json!([]));
+    let source = spec(
+        "s",
+        json!([stores_join()]),
+        json!(["stores.region", "sales.customer_id"]),
+        json!([sum("net_sales")]),
+    );
+    let sql = check_rollup(&target, &source, &tables()).unwrap().sql;
+    assert!(
+        sql.contains("COUNT(DISTINCT a.sales__customer_id)"),
+        "{sql}"
+    );
+    assert!(!sql.contains("COALESCE"), "{sql}");
 }
