@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 use kumosql_sql::ast::*;
 
 use crate::canonical::ROUTINE_ASSUMPTION;
-use crate::schema::{ProverSchema, TableSchema};
+use crate::schema::{ProverSchema, RelationKind, TableSchema};
 
 /// The relations a statement may write, by base name (lower-cased).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -471,6 +471,11 @@ fn creates_routine(statement: &Statement) -> bool {
 pub const DEFAULTS_PREMISE: &str =
     "the DEFAULT expressions of the columns a statement omits or sets to DEFAULT are deterministic (the schema does not record them)";
 
+/// What a statement that reads a relation rests on when the schema does not record whether the
+/// relation is a table or a view.
+pub const VIEWS_PREMISE: &str =
+    "the relations a statement reads are tables, or views whose bodies are deterministic (the schema does not record which)";
+
 /// The row pick of the top of a query whose rows a statement consumes. The query gate lets an
 /// ordered LIMIT there pick among tied rows (the output is the query's, and a query's own runs
 /// differ the same way); a statement stores or acts on the rows, so the pick must be unique, or
@@ -701,10 +706,69 @@ fn judge_default(
     }
 }
 
+/// Judge the relations a statement reads. A view runs its body each time it is read: a body the
+/// schema records ([`RelationKind::View`]) is judged as a query the statement runs, through the
+/// views it reads in turn; a relation the schema does not record as a table or a view rests on
+/// the disclosed [`VIEWS_PREMISE`]. The relation a DML statement writes is a table (DML cannot
+/// target a view).
+fn views_read(
+    statement: &Statement,
+    relations: &[TableName],
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+    open: &mut Vec<String>,
+    blocking: &mut Vec<String>,
+    assumptions: &mut Vec<String>,
+) {
+    let target = match statement {
+        Statement::Insert(i) => Some(&i.table),
+        Statement::Update(u) => Some(&u.table),
+        Statement::Delete(d) => Some(&d.table),
+        Statement::Merge(m) => Some(&m.target),
+        _ => None,
+    }
+    .map(|t| t.table_name().key());
+    for relation in relations {
+        if target.as_ref() == Some(&relation.key()) {
+            continue;
+        }
+        let name = relation.dotted();
+        let entry = schema.and_then(|s| s.table(&name));
+        match entry.and_then(|t| t.kind.as_ref()) {
+            Some(RelationKind::Table) => {}
+            None => assumptions.push(VIEWS_PREMISE.to_string()),
+            Some(RelationKind::View(sql)) => {
+                let key = schema
+                    .and_then(|s| s.resolve_key(&name))
+                    .unwrap_or_else(|| relation.key());
+                if open.contains(&key) {
+                    blocking.push(format!("the view {name} reads itself"));
+                    continue;
+                }
+                let Ok(body) = kumosql_sql::parse_query(sql) else {
+                    blocking.push(format!("the body of the view {name} could not be read"));
+                    continue;
+                };
+                open.push(key);
+                let (b, a) = gate(
+                    &Statement::Query(Box::new(body)),
+                    schema,
+                    same_tie_breaking,
+                    open,
+                );
+                open.pop();
+                blocking.extend(b.into_iter().map(|b| format!("the view {name}: {b}")));
+                assumptions.extend(a);
+            }
+        }
+    }
+}
+
 /// What blocks treating two statements that write the same header (`CREATE TABLE ... AS`,
 /// `CREATE VIEW ... AS`, `INSERT ... SELECT`) from queries proven equivalent as having the same
 /// effect, and what doing so assumes, beyond the inner proof: the row pick at the top of either
-/// query ([`top_limit`]) and the column defaults the header writes. The inner proof's gate
+/// query ([`top_limit`]), the column defaults the header writes and the views the queries read
+/// ([`views_read`]; a `CREATE VIEW` stores its query and runs none). The inner proof's gate
 /// (VP-03.O1) judges the rest of the queries.
 pub(crate) fn header_nondeterminism(
     header: &Statement,
@@ -731,6 +795,19 @@ pub(crate) fn header_nondeterminism(
         &mut blocking,
         &mut assumptions,
     );
+    if !matches!(header, Statement::CreateView(_)) {
+        for q in [left, right] {
+            views_read(
+                header,
+                &q.referenced_tables(),
+                schema,
+                same_tie_breaking,
+                &mut Vec::new(),
+                &mut blocking,
+                &mut assumptions,
+            );
+        }
+    }
     (
         crate::util::dedup(blocking),
         crate::util::dedup(assumptions),
@@ -745,10 +822,21 @@ pub(crate) fn header_nondeterminism(
 /// writes. A nested statement is judged without the facts the
 /// statements that may run before it write (earlier statements of its block, the block an
 /// exception handler interrupts, earlier iterations of its loop), and so is a loop's condition.
+/// The views the statement reads run their bodies ([`views_read`]).
 pub(crate) fn statement_nondeterminism(
     statement: &Statement,
     schema: Option<&ProverSchema>,
     same_tie_breaking: bool,
+) -> (Vec<String>, Vec<String>) {
+    gate(statement, schema, same_tie_breaking, &mut Vec::new())
+}
+
+/// [`statement_nondeterminism`], inside the bodies of the views in `open` (by schema key).
+fn gate(
+    statement: &Statement,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+    open: &mut Vec<String>,
 ) -> (Vec<String>, Vec<String>) {
     let looped = matches!(
         statement,
@@ -782,6 +870,7 @@ pub(crate) fn statement_nondeterminism(
         queries,
         arrays,
         table_functions,
+        relations,
     } = crate::volatile::scan_shallow(statement);
     blocking.extend(
         table_functions
@@ -823,6 +912,15 @@ pub(crate) fn statement_nondeterminism(
         &mut blocking,
         &mut assumptions,
     );
+    views_read(
+        statement,
+        &relations,
+        schema,
+        same_tie_breaking,
+        open,
+        &mut blocking,
+        &mut assumptions,
+    );
     // A statement keeps the order an ARRAY outside its queries collects rows in, and a FOR ... IN
     // loop runs its body over the rows in order: the order must be total.
     let ordered = match statement {
@@ -856,7 +954,7 @@ pub(crate) fn statement_nondeterminism(
     for (mut before, run) in runs(statement) {
         for s in run {
             let kept = unrestricted.map(|schema| restrict(schema, &before));
-            let (b, a) = statement_nondeterminism(s, kept.as_ref(), same_tie_breaking);
+            let (b, a) = gate(s, kept.as_ref(), same_tie_breaking, open);
             blocking.extend(b);
             assumptions.extend(a);
             before.extend(written(s));

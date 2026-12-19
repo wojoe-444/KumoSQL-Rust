@@ -400,6 +400,108 @@ fn column_defaults_a_statement_writes_must_be_deterministic() {
 }
 
 #[test]
+fn views_a_statement_reads_must_be_deterministic() {
+    let reading = [
+        "INSERT INTO t (k, a) SELECT k, a FROM v",
+        "DELETE FROM t WHERE k IN (SELECT k FROM v)",
+        "UPDATE t SET a = v.a FROM v WHERE t.k = v.k",
+        "MERGE t USING v ON t.k = v.k WHEN MATCHED THEN UPDATE SET a = v.a",
+        "BEGIN DELETE FROM t WHERE k IN (SELECT k FROM v); END",
+    ];
+    // A view's body runs each time a statement reads it. Each was proven with no assumption,
+    // although `v` may be a view whose body calls RAND(): the gate did not read view bodies.
+    for sql in reading {
+        let result = prove_statements(sql, sql, &keyed());
+        assert!(result.proven(), "{sql}: {result:#?}");
+        assert!(
+            result.assumptions.iter().any(|a| a.contains("views")),
+            "{sql}: {result:#?}"
+        );
+    }
+    let with = |v: TableSchema| ProveOptions {
+        schema: Some(
+            ProverSchema::new()
+                .with_table(
+                    "t",
+                    TableSchema::new(["k", "a"])
+                        .with_types([("k", "INT64"), ("a", "INT64")])
+                        .with_unique_key(["k"])
+                        .with_base_table(),
+                )
+                .with_table("v", v)
+                .with_table(
+                    "w",
+                    TableSchema::new(["k", "a"]).with_view_query("SELECT k, a FROM v"),
+                ),
+        ),
+        ..ProveOptions::default()
+    };
+    // A recorded view body is judged like a query the statement holds, through other views.
+    let volatile = with(
+        TableSchema::new(["k", "a"])
+            .with_view_query("SELECT k, CAST(RAND() * 10 AS INT64) AS a FROM t"),
+    );
+    for sql in reading.iter().map(|s| s.to_string()).chain(
+        reading
+            .iter()
+            .map(|s| s.replace(" v", " w").replace("v.", "w.")),
+    ) {
+        let result = prove_statements(&sql, &sql, &volatile);
+        assert_eq!(
+            result.status,
+            EquivalenceStatus::Unknown,
+            "{sql}: {result:#?}"
+        );
+        assert!(
+            result.reason.contains("deterministic"),
+            "{sql}: {result:#?}"
+        );
+    }
+    let picked =
+        with(TableSchema::new(["k", "a"]).with_view_query("SELECT k, a FROM t ORDER BY a LIMIT 1"));
+    let result = prove_statements(reading[1], reading[1], &picked);
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+    let unreadable = with(TableSchema::new(["k", "a"]).with_view_query("SELECT FROM WHERE"));
+    let result = prove_statements(reading[1], reading[1], &unreadable);
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+    let cyclic = with(TableSchema::new(["k", "a"]).with_view_query("SELECT k, a FROM w"));
+    let result = prove_statements(reading[1], reading[1], &cyclic);
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+    // A deterministic view body, or a recorded table, needs no premise.
+    for v in [
+        TableSchema::new(["k", "a"]).with_view_query("SELECT k, a + 1 AS a FROM t"),
+        TableSchema::new(["k", "a"]).with_base_table(),
+    ] {
+        for sql in reading {
+            let result = prove_statements(sql, sql, &with(v.clone()));
+            assert!(result.proven(), "{sql}: {result:#?}");
+            assert!(
+                !result.assumptions.iter().any(|a| a.contains("views")),
+                "{sql}: {result:#?}"
+            );
+        }
+    }
+    // Relation kinds read from a JSON schema are judged the same way.
+    let json = ProveOptions {
+        schema: Some(
+            ProverSchema::from_json(
+                r#"{"tables": {"t": {"columns": ["k", "a"], "kind": "table"},
+                               "v": {"columns": ["k", "a"], "kind": {"view": "SELECT RAND() AS k, 1 AS a"}}}}"#,
+            )
+            .unwrap(),
+        ),
+        ..ProveOptions::default()
+    };
+    let result = prove_statements(reading[1], reading[1], &json);
+    assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
+    // The relation a DML statement writes is a table: reading it needs no premise.
+    let sql = "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM t WHERE a > 0)";
+    let result = prove_statements(sql, sql, &keyed());
+    assert!(result.proven(), "{result:#?}");
+    assert!(result.assumptions.is_empty(), "{result:#?}");
+}
+
+#[test]
 fn table_functions_in_identical_statements_are_not_proven() {
     // Each was proven with no assumption: the query paths refuse table functions, but the
     // statement gate did not read them, and ML.GENERATE_TEXT or VECTOR_SEARCH are not
