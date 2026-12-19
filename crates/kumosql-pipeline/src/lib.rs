@@ -71,6 +71,7 @@ pub mod impact;
 pub mod includes_eval;
 pub mod incremental_execution;
 pub mod job_sql;
+pub mod join_types;
 pub mod js_project;
 pub mod js_tokens;
 pub mod lineage;

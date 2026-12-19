@@ -18,6 +18,7 @@ mod inline_sql;
 mod jaffle_shop;
 mod job_lineage;
 mod job_writers;
+mod join_types;
 mod lineage;
 mod lineage_goldens;
 mod lineage_status;
