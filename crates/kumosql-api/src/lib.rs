@@ -21,6 +21,7 @@
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
 mod proofs;
+pub use kumosql_pipeline::fs_paths;
 pub use kumosql_prover::AssumptionPolicy;
 pub use proofs::{
     checks, facts, prove_recording, prove_with_contracts, prove_with_policy, replay, Check,
@@ -1262,7 +1263,7 @@ pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
     let (text, what) = match input {
         SqlInput::File(path) => {
             require_file(path, "SQL file")?;
-            let bytes = std::fs::read(path).map_err(|_| {
+            let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
                 CliError::new(
                     ErrorKind::NotReadable,
                     format!("the SQL file {} could not be read", display_name(path)),

@@ -410,18 +410,22 @@ pub fn load_rules(path: &Path) -> Result<Vec<KnownDiffRule>, RuleError> {
             "the rules file {name} must end in .yml, .yaml or .json"
         )));
     }
-    let meta = std::fs::metadata(path)
-        .map_err(|_| err(format!("the rules file {} does not exist", path.display())))?;
+    let meta = kumosql_core::fs_paths::metadata(path).map_err(|_| {
+        err(format!(
+            "the rules file {} does not exist",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
     if !meta.is_file() {
         return Err(err(format!(
             "the rules file {} does not exist",
-            path.display()
+            kumosql_core::fs_paths::display_path(path)
         )));
     }
     if meta.len() > MAX_FILE_BYTES {
         return Err(err(format!("the rules file {name} is larger than 2 MB")));
     }
-    let bytes = std::fs::read(path)
+    let bytes = kumosql_core::fs_paths::read(path)
         .map_err(|e| err(format!("the rules file {name} cannot be read ({e})")))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| err(format!("the rules file {name} is not UTF-8 text")))?;
@@ -496,8 +500,12 @@ pub fn save_rules(rules: &[KnownDiffRule], path: &Path) -> Result<PathBuf, RuleE
         "yml" | "yaml" => "yaml",
         _ => return Err(err("the rules file must end in .yml, .yaml or .json")),
     };
-    std::fs::write(path, dump_rules(rules, fmt))
-        .map_err(|e| err(format!("cannot write {}: {e}", path.display())))?;
+    kumosql_core::fs_paths::write(path, dump_rules(rules, fmt)).map_err(|e| {
+        err(format!(
+            "cannot write {}: {e}",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
     Ok(path.to_path_buf())
 }
 

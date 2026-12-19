@@ -177,14 +177,14 @@ impl SchemaFile {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "schema file".into());
-        let meta = std::fs::metadata(path)?;
+        let meta = kumosql_core::fs_paths::metadata(path)?;
         if meta.len() > MAX_BYTES {
             return Err(PipelineError::Invalid(format!(
                 "schema file {name} is {} bytes, over the {MAX_BYTES}-byte limit",
                 meta.len()
             )));
         }
-        let text = std::fs::read_to_string(path)
+        let text = kumosql_core::fs_paths::read_to_string(path)
             .map_err(|_| PipelineError::Invalid(format!("schema file {name}: not UTF-8 text")))?;
         SchemaFile::parse(&text, &name)
     }

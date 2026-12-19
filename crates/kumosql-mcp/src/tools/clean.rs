@@ -209,7 +209,7 @@ fn model_text(p: &Project, key: &str) -> Result<(String, String), ToolError> {
         ))
         .with_next("Pass the query as sql=... instead."));
     }
-    let bytes = std::fs::read(&full)
+    let bytes = kumosql_core::fs_paths::read(&full)
         .map_err(|_| ToolError::new(format!("cannot read {}", clip(&shown, 80))))?;
     Ok((kumosql_pipeline::decode_text(&bytes), shown))
 }

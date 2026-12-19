@@ -436,7 +436,10 @@ pub fn ingest_dataform(
     scan: &[PathBuf],
 ) -> Result<Summary, IngestError> {
     if !root.exists() {
-        return Err(IngestError(format!("{} was not found", root.display())));
+        return Err(IngestError(format!(
+            "{} was not found",
+            kumosql_core::fs_paths::display_path(root)
+        )));
     }
     let schema = match source_schema {
         Some(path) => Some(
@@ -547,7 +550,7 @@ fn sqlx_owner(root: Option<&Path>, path: Option<&str>) -> (String, String) {
     if !path.ends_with(".sqlx") {
         return (String::new(), String::new());
     }
-    let Ok(data) = std::fs::read(root.join(path)) else {
+    let Ok(data) = kumosql_core::fs_paths::read(root.join(path)) else {
         return (String::new(), String::new());
     };
     let config = config_block(&String::from_utf8_lossy(&data));
@@ -942,7 +945,7 @@ pub struct JobDefinition {
 }
 
 fn yaml_or_json(path: &Path) -> Result<Value, IngestError> {
-    let text = std::fs::read_to_string(path)
+    let text = kumosql_core::fs_paths::read_to_string(path)
         .map_err(|e| IngestError(format!("{} cannot be read ({e})", file_label(path))))?;
     let is_json = path
         .extension()
@@ -1054,7 +1057,7 @@ pub fn read_job_folder(
         seen.insert(key.clone());
         let item = entries.get(&key).cloned().unwrap_or_default();
         let relative = relative_to(&path, folder).unwrap_or_else(|| posix(&path));
-        let sql = match std::fs::read(&path) {
+        let sql = match kumosql_core::fs_paths::read(&path) {
             Ok(data) => Some(super::references::decode_text(&data)),
             Err(_) => {
                 problems.push(format!("{relative} cannot be read"));
@@ -1111,7 +1114,10 @@ pub fn ingest_sql_jobs(
     scan: &[PathBuf],
 ) -> Result<Summary, IngestError> {
     if !folder.is_dir() {
-        return Err(IngestError(format!("{} is not a folder", folder.display())));
+        return Err(IngestError(format!(
+            "{} is not a folder",
+            kumosql_core::fs_paths::display_path(folder)
+        )));
     }
     let (definitions, problems) = read_job_folder(folder, manifest)?;
     let opts = options(
@@ -1786,7 +1792,10 @@ fn files_with(paths: &[PathBuf], suffixes: &[&str]) -> Result<Vec<PathBuf>, Inge
         } else if path.is_file() {
             files.push(path.clone());
         } else {
-            return Err(IngestError(format!("{} was not found", path.display())));
+            return Err(IngestError(format!(
+                "{} was not found",
+                kumosql_core::fs_paths::display_path(path)
+            )));
         }
     }
     Ok(files)
@@ -2274,7 +2283,10 @@ fn index_boundary(
 /// A folder of docs (Markdown, YAML, text, notebooks) searched by `references(name)`; it defines nothing.
 pub fn ingest_docs(index: &mut AssetIndex, folder: &Path) -> Result<Summary, IngestError> {
     if !folder.exists() {
-        return Err(IngestError(format!("{} was not found", folder.display())));
+        return Err(IngestError(format!(
+            "{} was not found",
+            kumosql_core::fs_paths::display_path(folder)
+        )));
     }
     let code = start(index, "docs", &posix(folder), Map::new(), "", None)?;
     code.finish(None, false, "ok", Map::new())
@@ -2696,7 +2708,10 @@ pub fn refresh(index: &mut AssetIndex) -> Result<Vec<RefreshResult>, IngestError
                 let path =
                     (!source.location.starts_with("coverage:")).then_some(location.as_path());
                 if path.is_some_and(|p| !p.exists()) {
-                    Err(IngestError(format!("{} was not found", location.display())))
+                    Err(IngestError(format!(
+                        "{} was not found",
+                        kumosql_core::fs_paths::display_path(&location)
+                    )))
                 } else {
                     ingest_jobs(
                         index,
@@ -2886,7 +2901,8 @@ pub fn read_codeowners(root: &Path) -> Option<(String, PathBuf, Vec<CodeownersEn
             if !file.is_file() {
                 continue;
             }
-            let text = String::from_utf8_lossy(&std::fs::read(&file).ok()?).into_owned();
+            let text =
+                String::from_utf8_lossy(&kumosql_core::fs_paths::read(&file).ok()?).into_owned();
             let mut entries = Vec::new();
             for (number, line) in text.lines().enumerate() {
                 let text = line.split('#').next().unwrap_or("").trim();
@@ -2973,8 +2989,8 @@ mod tests {
             ),
         ] {
             let path = project.join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+            kumosql_core::fs_paths::create_dir_all(path.parent().unwrap()).unwrap();
+            kumosql_core::fs_paths::write(path, text).unwrap();
         }
         let mut index = AssetIndex::open(dir.path().join("index.json"), None).unwrap();
         ingest_dataform(&mut index, &project, None, false, &[]).unwrap();

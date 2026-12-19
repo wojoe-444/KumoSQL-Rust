@@ -288,7 +288,7 @@ pub fn git_with(
         Some(d) => d.to_path_buf(),
         None => {
             let d = cache_dir();
-            let _ = std::fs::create_dir_all(&d);
+            let _ = kumosql_core::fs_paths::create_dir_all(&d);
             d
         }
     };
@@ -421,7 +421,7 @@ fn clone(options: &GitOptions, remote: &str, branch: Option<&str>, path: &Path) 
     let parent = path
         .parent()
         .ok_or_else(|| PipelineError::Git("bad cache path".into()))?;
-    std::fs::create_dir_all(parent)?;
+    kumosql_core::fs_paths::create_dir_all(parent)?;
     let partial = parent.join(format!(
         "{}.partial-{}",
         path.file_name()
@@ -429,7 +429,7 @@ fn clone(options: &GitOptions, remote: &str, branch: Option<&str>, path: &Path) 
             .unwrap_or_default(),
         std::process::id()
     ));
-    let _ = std::fs::remove_dir_all(&partial);
+    let _ = kumosql_core::fs_paths::remove_dir_all(&partial);
     let partial_text = partial.to_string_lossy().to_string();
     let mut args = vec![
         "clone",
@@ -444,15 +444,15 @@ fn clone(options: &GitOptions, remote: &str, branch: Option<&str>, path: &Path) 
     }
     args.extend(["--", remote, &partial_text]);
     if let Err(e) = git_with(options, &args, Some(parent), None) {
-        let _ = std::fs::remove_dir_all(&partial);
+        let _ = kumosql_core::fs_paths::remove_dir_all(&partial);
         return Err(e);
     }
-    let _ = std::fs::remove_dir_all(path);
-    std::fs::rename(&partial, path).map_err(|e| {
-        let _ = std::fs::remove_dir_all(&partial);
+    let _ = kumosql_core::fs_paths::remove_dir_all(path);
+    kumosql_core::fs_paths::rename(&partial, path).map_err(|e| {
+        let _ = kumosql_core::fs_paths::remove_dir_all(&partial);
         PipelineError::Git(format!(
             "Could not replace the cached clone at {}: {e}. Close anything using that folder and delete it, or set KUMOSQL_GIT_CACHE to another folder.",
-            path.display()
+            kumosql_core::fs_paths::display_path(path)
         ))
     })
 }
@@ -760,28 +760,28 @@ impl SnapshotStore {
 
     fn save<T: Serialize>(&self, kind: &str, key: &str, value: &T) -> Result<PathBuf> {
         let path = self.file(kind, key)?;
-        std::fs::create_dir_all(&self.dir)?;
+        kumosql_core::fs_paths::create_dir_all(&self.dir)?;
         let snapshot = Snapshot {
             version: CACHE_VERSION.into(),
             kumosql: kumosql_core::VERSION.into(),
             value,
         };
         let tmp = path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec(&snapshot)?)?;
-        std::fs::rename(&tmp, &path)?;
+        kumosql_core::fs_paths::write(&tmp, serde_json::to_vec(&snapshot)?)?;
+        kumosql_core::fs_paths::rename(&tmp, &path)?;
         self.prune(kind);
         Ok(path)
     }
 
     fn load<T: for<'de> Deserialize<'de>>(&self, kind: &str, key: &str) -> Option<T> {
-        let bytes = std::fs::read(self.file(kind, key).ok()?).ok()?;
+        let bytes = kumosql_core::fs_paths::read(self.file(kind, key).ok()?).ok()?;
         let snapshot: Snapshot<T> = serde_json::from_slice(&bytes).ok()?;
         (snapshot.version == CACHE_VERSION && snapshot.kumosql == kumosql_core::VERSION)
             .then_some(snapshot.value)
     }
 
     fn prune(&self, kind: &str) {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+        let Ok(entries) = kumosql_core::fs_paths::read_dir(&self.dir) else {
             return;
         };
         let mut found: Vec<(std::time::SystemTime, PathBuf)> = entries
@@ -796,7 +796,7 @@ impl SnapshotStore {
         found.sort();
         while found.len() > self.keep {
             let (_, path) = found.remove(0);
-            let _ = std::fs::remove_file(path);
+            let _ = kumosql_core::fs_paths::remove_file(path);
         }
     }
 

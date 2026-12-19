@@ -257,7 +257,7 @@ fn load_json_input(input: &JsonInput, role: &str) -> Result<String, CliError> {
         }
         JsonInput::File(path) => {
             require_file(path, role)?;
-            let file = std::fs::File::open(path).map_err(|_| {
+            let file = kumosql_pipeline::fs_paths::open_file(path).map_err(|_| {
                 CliError::new(
                     ErrorKind::NotReadable,
                     format!("the {role} {} could not be read", display_name(path)),
