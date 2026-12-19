@@ -73,6 +73,7 @@ for result in paths["results"]:
 | `format_sql(sql)` | `kumosql format SQL` |
 | `rewrite(sql, rules=())` | `kumosql rewrite SQL [--rule NAME]...` |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove LEFT RIGHT [--same-tie-breaking] [--contracts FILE] [--schema FILE]` |
+| `replay(record, *, contracts=None, schema=None)` | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` |
 | `check(sql)` | `kumosql check SQL` |
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |

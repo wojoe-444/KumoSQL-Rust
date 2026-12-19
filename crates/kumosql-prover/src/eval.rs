@@ -206,7 +206,7 @@ fn lower(s: &str) -> String {
 
 impl Evaluator<'_> {
     fn spend(&self, n: usize) -> R<()> {
-        if crate::deadline::tick() {
+        if crate::work::tick() {
             return unsupported("the time limit was reached");
         }
         let left = self.budget.get();

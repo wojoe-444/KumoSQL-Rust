@@ -34,6 +34,7 @@ __all__ = [
     "scan_notebook",
     "scan_tableau",
     "checks",
+    "replay",
     "containment",
     "containment_json",
     "containment_values",
@@ -511,6 +512,24 @@ def prove(
             admit,
             data,
         )
+    )
+
+
+def replay(
+    record: StrPath,
+    *,
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Re-check a proof record written by ``kumosql prove --record`` offline.
+
+    Returns a ``kumosql/replay/v1`` document: ``verdict`` is ``still_holds`` or
+    ``invalidated``. ``contracts`` and ``schema`` replace the declarations stored in the record
+    with the current ones.
+    """
+    return _document(
+        _native.replay(record, contracts, *_schema_args(schema, schema_text))
     )
 
 

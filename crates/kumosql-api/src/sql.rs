@@ -280,6 +280,10 @@ pub struct ProofOutput<S> {
     pub error_preservation: Option<kumosql_prover::ErrorPreservation>,
     #[serde(flatten)]
     pub details: Option<crate::ProofDetails>,
+    /// What produced this result: version, rules fired, facts used and their sources,
+    /// assumptions and the normalized fingerprints. It holds no query text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<kumosql_prover::ProofRecord>,
 }
 
 /// The note added when SQLX bodies are compared.
@@ -405,6 +409,7 @@ pub fn query_containment(
             admission_rules: Vec::new(),
             error_preservation: None,
             assumptions: listed,
+            record: None,
         },
     ))
 }

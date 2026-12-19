@@ -1,4 +1,4 @@
-use super::{checked, compact, fixture, input_error, kumosql, ok};
+use super::{checked, compact, fixture, input_error, kumosql, ok, schema_of};
 use serde_json::Value;
 
 fn compare(extra: &[&str]) -> Value {
@@ -155,4 +155,100 @@ fn yaml_contracts_and_broadened_schemas_work_in_prove_and_checks() {
         checked(&checks_yaml, "checks")["checks"],
         checked(&checks_json, "checks")["checks"]
     );
+}
+
+fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_proof_is_recorded_on_request_and_replays_offline() {
+    let dir = scratch("record");
+    let record = dir.join("record.json").to_string_lossy().into_owned();
+    let fd = fixture("proofs/fd.json");
+    let schema = fixture("proofs/schema.json");
+    let left = include_str!("../fixtures/proofs/grouped.sql");
+    let right = include_str!("../fixtures/proofs/representative.sql");
+
+    // without --record the command writes nothing and the report still carries the evidence
+    let plain = kumosql(&[
+        "prove",
+        left,
+        right,
+        "--offline",
+        "--contracts",
+        &fd,
+        "--schema",
+        &schema,
+    ]);
+    compact(&plain);
+    let plain = checked(&plain, "prove");
+    assert_eq!(plain["record"]["status"], "proven");
+    assert!(plain["record"].get("inputs").is_none());
+    assert_eq!(
+        plain["record"]["rule_ids"][0],
+        "fd/group-by-dependents-removed"
+    );
+    assert!(!dir.join("record.json").exists());
+
+    let run = kumosql(&[
+        "prove",
+        left,
+        right,
+        "--offline",
+        "--contracts",
+        &fd,
+        "--schema",
+        &schema,
+        "--record",
+        &record,
+    ]);
+    compact(&run);
+    let recorded = checked(&run, "prove");
+    assert_eq!(recorded, plain);
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&record).unwrap()).unwrap();
+    assert_eq!(file["inputs"]["left_sql"], left);
+    // the record file validates against the record schema inside the prove schema
+    let mut record_schema = schema_of("prove")["$defs"]["proofRecord"].clone();
+    record_schema["$schema"] = "https://json-schema.org/draft/2020-12/schema".into();
+    let validator = jsonschema::validator_for(&record_schema).expect("the record schema compiles");
+    let errors: Vec<String> = validator
+        .iter_errors(&file)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+
+    let replay = kumosql(&["replay", &record, "--offline"]);
+    compact(&replay);
+    let replay = checked(&replay, "replay");
+    assert_eq!(replay["verdict"], "still_holds", "{replay}");
+
+    // a declaration that changed invalidates the record; the exit status is still 0
+    let emptied = dir.join("contracts.json");
+    std::fs::write(
+        &emptied,
+        r#"{"schema":"kumosql/contracts/v1","contracts":[]}"#,
+    )
+    .unwrap();
+    let replay = kumosql(&["replay", &record, "--contracts", &emptied.to_string_lossy()]);
+    compact(&replay);
+    let replay = checked(&replay, "replay");
+    assert_eq!(replay["verdict"], "invalidated", "{replay}");
+    assert_eq!(replay["reason_code"], "facts_not_declared");
+    assert_eq!(replay["missing_facts"].as_array().unwrap().len(), 1);
+
+    // bad inputs are input errors that do not echo the record
+    let junk = dir.join("junk.json");
+    std::fs::write(&junk, r#"{"private_marker_77": 1}"#).unwrap();
+    let run = kumosql(&["replay", &junk.to_string_lossy()]);
+    input_error(&run, "bad_input");
+    assert!(!run.stdout.contains("private_marker_77") && !run.stderr.contains("private_marker_77"));
+    input_error(
+        &kumosql(&["replay", &dir.join("missing.json").to_string_lossy()]),
+        "not_found",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

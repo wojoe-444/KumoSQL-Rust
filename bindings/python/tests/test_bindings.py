@@ -1119,6 +1119,7 @@ def test_json_schema_returns_dicts() -> None:
         "metric-definition",
         "metric-diff",
         "repeated-work",
+        "replay",
         "capabilities",
         "error",
     )
