@@ -390,6 +390,20 @@ pub fn metric_candidates(
     pipeline: &Pipeline,
     options: &MetricCandidateOptions,
 ) -> MetricCandidates {
+    let (inputs, not_metrics) = metric_candidate_inputs(pipeline, options);
+    let mut result = cluster_metrics(&inputs, options);
+    result.stats.not_metrics = not_metrics;
+    result
+}
+
+/// The metrics [`metric_candidates`] clusters: one input per aggregated or divided output column
+/// of the selected models, with its description and readers, and the number of output columns
+/// skipped because they are row-level values. Callers add metrics of other kinds (BI fields) and
+/// call [`cluster_metrics`] on the union.
+pub fn metric_candidate_inputs(
+    pipeline: &Pipeline,
+    options: &MetricCandidateOptions,
+) -> (Vec<MetricCandidateInput>, usize) {
     let definitions = metric_definitions(pipeline, &options.definitions);
     let mut readers: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
     for (model, columns) in pipeline.consumed_columns() {
@@ -464,9 +478,7 @@ pub fn metric_candidates(
             consumers: consumers.into_iter().collect(),
         });
     }
-    let mut result = cluster_metrics(&inputs, options);
-    result.stats.not_metrics = not_metrics;
-    result
+    (inputs, not_metrics)
 }
 
 /// Cluster metrics given as inputs: see the module documentation. The result is the same for any

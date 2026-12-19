@@ -1608,6 +1608,7 @@ def metric_candidates(
     abbreviations: Mapping[str, str] | None = None,
     compare_within_model: bool = False,
     assume_grain: Sequence[str] = (),
+    assets: Sequence[StrPath] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
@@ -1616,12 +1617,17 @@ def metric_candidates(
     A candidate is not a claim that the values or the definitions are equal. ``abbreviations``
     maps a word to its expansion and is merged over the built-in list. The config file is not read
     here: pass thresholds and abbreviations directly.
+
+    ``assets`` lists Tableau workbook files (``.twb``, ``.twbx``) or folders of them whose calculated
+    fields are compared with the warehouse columns; they are read from files, offline. The
+    document then also holds ``assets``, ``bi_fields``, ``unparsed`` and ``differences``.
     """
     for name, value in (
         ("select", select),
         ("tags", tags),
         ("folders", folders),
         ("assume_grain", assume_grain),
+        ("assets", assets),
     ):
         if isinstance(value, str):
             raise TypeError(f"{name} must be a sequence of strings")
@@ -1637,6 +1643,7 @@ def metric_candidates(
             specs,
             compare_within_model,
             list(assume_grain),
+            [str(path) for path in assets],
             *_schema_args(schema, schema_text),
         )
     )

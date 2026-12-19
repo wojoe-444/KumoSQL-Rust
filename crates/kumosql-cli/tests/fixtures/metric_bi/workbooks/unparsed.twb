@@ -1,0 +1,51 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- A synthetic workbook written by hand for KumoSQL's tests; it copies no real workbook. -->
+<workbook original-version='18.1' source-build='2023.4.0 (20234.23.1108.1453)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <datasources>
+    <datasource caption='Orders' inline='true' name='federated.orders4' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='bigquery' name='bigquery.conn1'>
+            <connection CATALOG='proj' EXECCATALOG='proj' class='bigquery' connection-dialect='google-sql' project='proj' schema='raw' />
+          </named-connection>
+        </named-connections>
+        <relation connection='bigquery.conn1' name='orders' table='[proj.raw].[orders]' type='table' />
+        <cols>
+          <map key='[customer_id]' value='[orders].[customer_id]' />
+          <map key='[gross_amount]' value='[orders].[gross_amount]' />
+          <map key='[order_date]' value='[orders].[order_date]' />
+          <map key='[order_id]' value='[orders].[order_id]' />
+          <map key='[refund_amount]' value='[orders].[refund_amount]' />
+          <map key='[status]' value='[orders].[status]' />
+        </cols>
+      </connection>
+      <aliases enabled='yes' />
+      <column datatype='string' name='[customer_id]' role='dimension' type='nominal' />
+      <column datatype='real' name='[gross_amount]' role='measure' type='quantitative' />
+      <column datatype='date' name='[order_date]' role='dimension' type='ordinal' />
+      <column datatype='string' name='[order_id]' role='dimension' type='nominal' />
+      <column datatype='real' name='[refund_amount]' role='measure' type='quantitative' />
+      <column datatype='string' name='[status]' role='dimension' type='nominal' />
+      <column caption='Customer Spend' datatype='real' name='[Calc_Lod]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='{FIXED [customer_id] : SUM([gross_amount])}' />
+      </column>
+      <column caption='Running Gross' datatype='real' name='[Calc_Running]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='RUNNING_SUM(SUM([gross_amount]))' />
+      </column>
+      <column caption='Gross Over Target' datatype='real' name='[Calc_Target]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='SUM([gross_amount]) / [Parameters].[Parameter 1]' />
+      </column>
+      <column caption='Odd Total' datatype='real' name='[Calc_Odd]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='SUM(MYSTERY([gross_amount]))' />
+      </column>
+      <column caption='Label' datatype='real' name='[Calc_Label]' role='dimension' type='quantitative'>
+        <calculation class='tableau' formula='UPPER([status])' />
+      </column>
+      <column caption='Gross Total' datatype='real' name='[Calc_Good]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='SUM([gross_amount])' />
+      </column>
+
+    </datasource>
+  </datasources>
+</workbook>

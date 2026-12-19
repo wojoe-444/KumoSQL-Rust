@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **BI calculated fields as metrics.** `kumosql metric-candidates --assets <workbook or folder>` and `kumosql_assets::bi_metrics` read the calculated fields of Tableau workbooks (`.twb`, `.twbx`) offline and write each as a metric definition: aggregate, `COUNTD`, `IF`/`IIF`/`CASE` conditions, ratios (Tableau's `/` is `NULL` on a zero denominator), scale, `ZN`, and data-source filters as a row scope (`PredicateOrigin::DataSourceFilter`). Fields resolve to warehouse columns through the data source's mapping and through the models it reads. They are clustered with the warehouse columns and with each other and compared with the metric diff. A formula that cannot be read (a level-of-detail expression, a table calculation, a parameter) is listed in `unparsed` with its reason, never dropped. See [BI calculated fields](docs/metric-consistency.md#bi-calculated-fields).
+
 ## 0.4.2
 
 ### Soundness fixes
