@@ -25,6 +25,53 @@ pub enum Term {
         /// The literal.
         value: Value,
     },
+    /// `left + right` or `left - right` over `INT64` operands. `NULL` when either side is
+    /// `NULL`. An overflow is an evaluation error, as in BigQuery, which fails the query.
+    Arith {
+        /// The operator.
+        op: ArithOp,
+        /// The left operand.
+        left: Box<Term>,
+        /// The right operand.
+        right: Box<Term>,
+    },
+}
+
+/// An arithmetic operator of a [`Term`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArithOp {
+    /// `+`.
+    Add,
+    /// `-`.
+    Sub,
+}
+
+impl ArithOp {
+    fn name(self) -> &'static str {
+        match self {
+            ArithOp::Add => "add",
+            ArithOp::Sub => "sub",
+        }
+    }
+
+    /// The SQL operator.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            ArithOp::Add => "+",
+            ArithOp::Sub => "-",
+        }
+    }
+}
+
+/// `left + right`.
+pub fn add(left: Term, right: Term) -> Term {
+    Term::arith(ArithOp::Add, left, right)
+}
+
+/// `left - right`.
+pub fn sub(left: Term, right: Term) -> Term {
+    Term::arith(ArithOp::Sub, left, right)
 }
 
 /// A column reference term.
@@ -46,6 +93,51 @@ impl From<Value> for Term {
 }
 
 impl Term {
+    /// `left op right`.
+    pub fn arith(op: ArithOp, left: Term, right: Term) -> Term {
+        Term::Arith {
+            op,
+            left: Box::new(left),
+            right: Box::new(right),
+        }
+    }
+
+    /// The columns the term reads.
+    pub fn columns(&self) -> BTreeSet<Column> {
+        let mut out = BTreeSet::new();
+        self.collect_columns(&mut out);
+        out
+    }
+
+    pub(crate) fn collect_columns(&self, out: &mut BTreeSet<Column>) {
+        match self {
+            Term::Column { name } => {
+                out.insert(name.clone());
+            }
+            Term::Value { .. } => {}
+            Term::Arith { left, right, .. } => {
+                left.collect_columns(out);
+                right.collect_columns(out);
+            }
+        }
+    }
+
+    /// Rewrites every column the term reads.
+    pub fn map_columns<E>(
+        &self,
+        f: &mut dyn FnMut(&Column) -> Result<Column, E>,
+    ) -> Result<Term, E> {
+        Ok(match self {
+            Term::Column { name } => Term::Column { name: f(name)? },
+            Term::Value { .. } => self.clone(),
+            Term::Arith { op, left, right } => Term::Arith {
+                op: *op,
+                left: Box::new(left.map_columns(f)?),
+                right: Box::new(right.map_columns(f)?),
+            },
+        })
+    }
+
     fn eval(&self, row: &Row) -> Result<Value, EvalError> {
         match self {
             Term::Column { name } => row
@@ -53,6 +145,24 @@ impl Term {
                 .cloned()
                 .ok_or_else(|| EvalError::MissingColumn(name.clone())),
             Term::Value { value } => Ok(value.clone()),
+            Term::Arith { op, left, right } => {
+                let (l, r) = (left.eval(row)?, right.eval(row)?);
+                match (&l, &r) {
+                    (Value::Null, Value::Null | Value::Int(_)) | (Value::Int(_), Value::Null) => {
+                        Ok(Value::Null)
+                    }
+                    (Value::Int(a), Value::Int(b)) => match op {
+                        ArithOp::Add => a.checked_add(*b),
+                        ArithOp::Sub => a.checked_sub(*b),
+                    }
+                    .map(Value::Int)
+                    .ok_or(EvalError::Overflow),
+                    _ => Err(EvalError::TypeMismatch {
+                        left: l.type_name(),
+                        right: r.type_name(),
+                    }),
+                }
+            }
         }
     }
 
@@ -60,6 +170,9 @@ impl Term {
         match self {
             Term::Column { name } => format!("col({})", quote(name.as_str())),
             Term::Value { value } => format!("val({})", value.canonical()),
+            Term::Arith { op, left, right } => {
+                format!("{}({},{})", op.name(), left.canonical(), right.canonical())
+            }
         }
     }
 }
@@ -69,6 +182,7 @@ impl fmt::Display for Term {
         match self {
             Term::Column { name } => write_column(f, name),
             Term::Value { value } => write!(f, "{value}"),
+            Term::Arith { op, left, right } => write!(f, "({left} {} {right})", op.symbol()),
         }
     }
 }
@@ -338,11 +452,7 @@ impl Predicate {
     }
 
     fn collect_columns(&self, out: &mut BTreeSet<Column>) {
-        let mut term = |t: &Term| {
-            if let Term::Column { name } = t {
-                out.insert(name.clone());
-            }
-        };
+        let mut term = |t: &Term| t.collect_columns(out);
         match self {
             Predicate::True | Predicate::False => {}
             Predicate::Compare { left, right, .. } => {

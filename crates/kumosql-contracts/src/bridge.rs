@@ -955,6 +955,12 @@ fn scope_term_sql(t: &Term) -> Option<String> {
             Some(format!("`{}`", n.replace('\\', "\\\\").replace('`', "\\`")))
         }
         Term::Value { value } => scope_value_sql(value),
+        Term::Arith { op, left, right } => Some(format!(
+            "({} {} {})",
+            scope_term_sql(left)?,
+            op.symbol(),
+            scope_term_sql(right)?
+        )),
     }
 }
 
@@ -1114,6 +1120,9 @@ fn predicate_sql(p: &Predicate) -> Result<String, String> {
         Ok(match t {
             Term::Column { name } => quote_column(name.as_str())?,
             Term::Value { value } => value_sql(value)?,
+            Term::Arith { op, left, right } => {
+                format!("({} {} {})", term(left)?, op.symbol(), term(right)?)
+            }
         })
     }
     Ok(match p {
@@ -1188,9 +1197,7 @@ pub(crate) struct Mention {
 fn mentions_of(id: &FactId, fact: &Fact) -> Vec<Mention> {
     fn filter_columns(p: &Predicate, out: &mut Vec<String>) {
         fn term(t: &Term, out: &mut Vec<String>) {
-            if let Term::Column { name } = t {
-                out.push(name.as_str().to_owned());
-            }
+            out.extend(t.columns().iter().map(|c| c.as_str().to_owned()));
         }
         match p {
             Predicate::True | Predicate::False => {}

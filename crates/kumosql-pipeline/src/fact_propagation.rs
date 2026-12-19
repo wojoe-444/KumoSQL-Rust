@@ -1419,7 +1419,7 @@ fn to_predicate(e: &Expr, resolve: &dyn Fn(&Expr) -> Option<String>) -> Option<P
             for item in list {
                 match to_term(item, resolve)? {
                     Term::Value { value } => values.push(value),
-                    Term::Column { .. } => return None,
+                    Term::Column { .. } | Term::Arith { .. } => return None,
                 }
             }
             if values.is_empty() {
