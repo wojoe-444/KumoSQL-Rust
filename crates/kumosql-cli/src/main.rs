@@ -14,6 +14,7 @@ use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Re
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
+mod parity_analysis_args;
 mod parity_core_args;
 
 const ABOUT: &str =
@@ -224,6 +225,8 @@ enum Cmd {
     },
     #[command(flatten)]
     Local(local_args::Local),
+    #[command(flatten)]
+    ParityAnalysis(parity_analysis_args::ParityAnalysis),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -475,6 +478,13 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             Some(info) => info,
             None => return Ok(None),
         },
+        Cmd::ParityAnalysis(cmd) => {
+            let in_use = cmd.stdin_in_use();
+            match cmd.common_mut() {
+                Some(common) => (&mut common.schema, common.pretty, in_use),
+                None => return Ok(None),
+            }
+        }
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format(_)
@@ -765,6 +775,7 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             )
         }
         Cmd::Local(local) => local.request(),
+        Cmd::ParityAnalysis(cmd) => cmd.request()?,
         Cmd::Facts {
             project_dir,
             common,
@@ -892,11 +903,10 @@ fn main() -> ExitCode {
             let pretty = std::env::args_os().any(|a| a == "--pretty");
             let rendered = e.render().to_string();
             // Clap can quote a whole unexpected argument, including a query.
+            let first_arg = std::env::args_os().nth(1);
+            let cmd_name = first_arg.as_deref().and_then(|a| a.to_str());
             let message = if matches!(
-                std::env::args_os()
-                    .nth(1)
-                    .as_deref()
-                    .and_then(|a| a.to_str()),
+                cmd_name,
                 Some(
                     "fix"
                         | "format"
@@ -914,7 +924,8 @@ fn main() -> ExitCode {
                         | "simplify-fd"
                         | "ties"
                 )
-            ) {
+            ) || parity_analysis_args::is_sql_command(cmd_name)
+            {
                 "invalid query arguments".to_string()
             } else if std::env::args_os().any(|arg| {
                 matches!(
@@ -928,6 +939,14 @@ fn main() -> ExitCode {
                             | "--fds-json"
                             | "--facts-json"
                             | "--thresholds-json"
+                            | "--sql"
+                            | "--sqlx"
+                            | "--left"
+                            | "--right"
+                            | "--where"
+                            | "--normalize"
+                            | "--unique-keys"
+                            | "--not-null"
                     )
                 )
             }) {

@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/shared-models.schema.json",
+  "title": "kumosql shared-models",
+  "description": "Dry-run repeated-CTE detection and shared-model extraction proposals. Never writes files.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "applied", "files_available", "groups", "patch", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/shared-models/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "applied": { "const": false },
+    "files_available": { "type": "boolean" },
+    "groups": { "type": "array", "items": { "$ref": "#/$defs/group" } },
+    "patch": { "anyOf": [{ "$ref": "#/$defs/patch" }, { "type": "null" }] },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "site": {
+      "type": "object",
+      "required": ["model", "path", "cte", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "path": { "type": "string" },
+        "cte": { "type": "string" },
+        "columns": { "$ref": "#/$defs/strings" },
+        "problem": { "type": "string" }
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": ["id", "sql", "node_count", "sites", "others", "extractable", "suggested_name"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "sql": { "type": "string" },
+        "node_count": { "type": "integer", "minimum": 0 },
+        "sites": { "type": "array", "items": { "$ref": "#/$defs/site" } },
+        "others": { "type": "array", "items": { "type": "object" } },
+        "extractable": { "type": "boolean" },
+        "suggested_name": { "type": "string" },
+        "problem": { "type": "string" }
+      }
+    },
+    "admission_reason": {
+      "type": "object",
+      "required": ["code", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "required": ["permitted", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "permitted": { "type": "boolean" },
+        "reasons": { "type": "array", "items": { "$ref": "#/$defs/admission_reason" } }
+      }
+    },
+    "check": {
+      "type": "object",
+      "required": ["model", "role", "label", "reason", "assumptions", "admission"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "role": { "type": "string" },
+        "label": { "type": "string" },
+        "reason": { "type": "string" },
+        "assumptions": { "$ref": "#/$defs/strings" },
+        "admission": { "$ref": "#/$defs/admission" },
+        "via": { "$ref": "#/$defs/strings" },
+        "outcome": { "enum": ["unconditional", "scoped", "conditional", "witnessed_difference", "unresolved"] }
+      }
+    },
+    "patch": {
+      "type": "object",
+      "required": ["group", "name", "kind", "new_file", "changed_files", "diff", "verdict", "assumptions", "admission", "checks", "diagnostics"],
+      "additionalProperties": false,
+      "properties": {
+        "group": { "$ref": "#/$defs/group" },
+        "name": { "type": "string" },
+        "kind": { "enum": ["view", "table"] },
+        "new_file": { "type": "string" },
+        "changed_files": { "$ref": "#/$defs/strings" },
+        "diff": { "type": "string" },
+        "verdict": { "type": "string" },
+        "assumptions": { "$ref": "#/$defs/strings" },
+        "admission": { "$ref": "#/$defs/admission" },
+        "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
+        "diagnostics": { "$ref": "#/$defs/strings" }
+      }
+    }
+  }
+}

@@ -1,0 +1,960 @@
+//! Argument parsing for the offline `kumosql-analysis` and `kumosql-refactor` commands.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use clap::Subcommand;
+use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
+
+use super::{Common, SqlOutput};
+
+fn bad_args(message: impl Into<String>) -> CliError {
+    CliError::new(ErrorKind::BadArguments, message)
+}
+
+fn read_stdin(role: &str) -> Result<String, CliError> {
+    read_parity_text(std::io::stdin().lock(), role)
+}
+
+fn parse_string_map(raw: Option<String>, flag: &str) -> Result<BTreeMap<String, String>, CliError> {
+    let Some(text) = raw else {
+        return Ok(BTreeMap::new());
+    };
+    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
+}
+
+fn parse_string_list_map(
+    raw: Option<String>,
+    flag: &str,
+) -> Result<BTreeMap<String, Vec<String>>, CliError> {
+    let Some(text) = raw else {
+        return Ok(BTreeMap::new());
+    };
+    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
+}
+
+fn parse_unique_keys_map(
+    raw: Option<String>,
+    flag: &str,
+) -> Result<BTreeMap<String, Vec<Vec<String>>>, CliError> {
+    let Some(text) = raw else {
+        return Ok(BTreeMap::new());
+    };
+    serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
+}
+
+fn parse_float(value: Option<f64>) -> Result<Option<FloatArg>, CliError> {
+    value.map(FloatArg::from_f64).transpose()
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ParityAnalysis {
+    /// Profile every model in a Dataform project or a single SQL query with roles and source grains.
+    TableProfile {
+        /// Dataform project folder (omit when using --sql).
+        #[arg(
+            value_name = "PROJECT_DIR",
+            required_unless_present = "sql",
+            conflicts_with = "sql"
+        )]
+        project_dir: Option<PathBuf>,
+        /// Single SQL or SQLX query text, or - for stdin.
+        #[arg(long, value_name = "SQL")]
+        sql: Option<String>,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        /// Declared table role as TABLE=dimension|fact|bridge (repeatable).
+        #[arg(long = "role", value_name = "SPEC")]
+        role_declared: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Find exact canonical duplicates and near-duplicate clusters across a Dataform project.
+    Duplicates {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Minimum AST node count for a candidate SELECT.
+        #[arg(long, default_value_t = 12)]
+        min_nodes: usize,
+        /// Minimum Jaccard similarity for near-duplicate clustering (0 to 1).
+        #[arg(long, default_value_t = 0.7)]
+        threshold: f64,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Check overlap between a model or SQL query and models in a Dataform project.
+    Overlap {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Target model name inside the project.
+        #[arg(long, conflicts_with = "sql", required_unless_present = "sql")]
+        model: Option<String>,
+        /// Target SQL query text, or - for stdin.
+        #[arg(long, value_name = "SQL")]
+        sql: Option<String>,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Find finer-grain source tables and derivability for a target model or SQL query.
+    Rollups {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Target model name inside the project.
+        #[arg(long, conflicts_with = "sql", required_unless_present = "sql")]
+        model: Option<String>,
+        /// Target SQL query text, or - for stdin.
+        #[arg(long, value_name = "SQL")]
+        sql: Option<String>,
+        /// Finer-to-coarser grain mapping as CHILD=PARENT (repeatable).
+        #[arg(long = "mapping", value_name = "SPEC")]
+        mappings: Vec<String>,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Attempt an unconditionally proven rewrite of a query over an existing model.
+    ModelReuse {
+        /// Query SQL (or - for stdin).
+        #[arg(value_name = "QUERY")]
+        query: String,
+        /// Existing model SQL (or - for stdin).
+        #[arg(value_name = "MODEL")]
+        model: String,
+        /// Name the rewritten query reads the model by.
+        #[arg(long, default_value = "mv0")]
+        model_name: String,
+        /// Only accept an identity rewrite returning the model's columns unchanged.
+        #[arg(long)]
+        identity: bool,
+        /// JSON object mapping table names to lists of unique column sets.
+        #[arg(long)]
+        unique_keys: Option<String>,
+        /// JSON object mapping table names to lists of NOT NULL column names.
+        #[arg(long)]
+        not_null: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Mine shared join shapes across a Dataform project or a JSON SQL workload.
+    ViewCandidates {
+        /// Dataform project folder (omit when using --workload).
+        #[arg(
+            value_name = "PROJECT_DIR",
+            required_unless_present = "workload",
+            conflicts_with = "workload"
+        )]
+        project_dir: Option<PathBuf>,
+        /// Workload JSON file ({name: sql} or [sql, ...]), or - for stdin.
+        #[arg(long, value_name = "FILE")]
+        workload: Option<PathBuf>,
+        /// Minimum number of queries sharing a join shape.
+        #[arg(long, default_value_t = 2)]
+        min_support: usize,
+        /// Maximum tables per candidate join shape (2 to 4).
+        #[arg(long, default_value_t = 4)]
+        max_tables: usize,
+        /// Optional greedy view selection budget.
+        #[arg(long)]
+        budget: Option<usize>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs).
+    ReconcileSql {
+        /// Left table name or SELECT/WITH query (or - for stdin).
+        #[arg(long, value_name = "LEFT")]
+        left: String,
+        /// Right table name or SELECT/WITH query (or - for stdin).
+        #[arg(long, value_name = "RIGHT")]
+        right: String,
+        /// Key column or left_col=right_col (repeatable or comma-separated).
+        #[arg(long = "key", required = true)]
+        keys: Vec<String>,
+        /// Column names to ignore (repeatable or comma-separated).
+        #[arg(long = "ignore")]
+        ignore: Vec<String>,
+        /// Include sample rows in the generated reconciliation SQL.
+        #[arg(long)]
+        include_samples: bool,
+        /// Maximum sample rows per mismatch category.
+        #[arg(long, default_value_t = 5)]
+        sample_limit: usize,
+        /// Emit standalone reconciliation SQL.
+        #[arg(long)]
+        standalone: bool,
+        /// Default absolute tolerance for floating-point comparisons.
+        #[arg(long, default_value_t = 1e-12)]
+        float_tolerance: f64,
+        /// Default relative tolerance for floating-point comparisons.
+        #[arg(long, default_value_t = 1e-9)]
+        float_relative: f64,
+        /// Per-column tolerance spec, e.g. "amount=0.01,rate=0:1e-6".
+        #[arg(long)]
+        tolerance: Option<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Generate read-only before/after output comparison fingerprint SQL (never runs).
+    FingerprintSql {
+        /// Dataform project folder for multi-table comparison.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// Before table name (single-pair mode).
+        #[arg(long)]
+        before: Option<String>,
+        /// After table name (single-pair mode).
+        #[arg(long)]
+        after: Option<String>,
+        /// Before dataset override (project mode).
+        #[arg(long)]
+        before_dataset: Option<String>,
+        /// After dataset override (project mode).
+        #[arg(long)]
+        after_dataset: Option<String>,
+        /// Explicit column names (repeatable).
+        #[arg(long = "column")]
+        columns: Vec<String>,
+        /// Optional model label for single-pair mode.
+        #[arg(long)]
+        label: Option<String>,
+        /// Optional WHERE predicate applied to both sides.
+        #[arg(long = "where")]
+        where_clause: Option<String>,
+        /// JSON object mapping column name to normalization template with `{col}`.
+        #[arg(long)]
+        normalize: Option<String>,
+        /// Key columns for keyed row diff SQL (repeatable).
+        #[arg(long = "key")]
+        keys: Vec<String>,
+        /// Row limit for optional diff SQL.
+        #[arg(long)]
+        limit: Option<usize>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Generate read-only key uniqueness and optional join fanout check SQL (never runs).
+    KeyCheckSql {
+        /// Table name or SELECT/WITH query (or - for stdin).
+        #[arg(value_name = "TABLE")]
+        table: String,
+        /// Key column names (repeatable or comma-separated).
+        #[arg(long = "key", required = true)]
+        keys: Vec<String>,
+        /// Optional join target table name or SELECT/WITH query.
+        #[arg(long)]
+        join: Option<String>,
+        /// Key mapping to the join target as left=right (repeatable).
+        #[arg(long = "on")]
+        on: Vec<String>,
+        /// Optional unmatched-row breakdown for standalone join_sql (left:COL or right:COL).
+        #[arg(long)]
+        split: Option<String>,
+        /// Include repeating key samples in generated SQL.
+        #[arg(long)]
+        include_samples: bool,
+        /// Maximum repeating groups or split rows to list.
+        #[arg(long, default_value_t = 5)]
+        top: usize,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Plan join order offline from a query and a JSON or gzip-JSON statistics file.
+    JoinOrder {
+        /// SQL query text (or - for stdin).
+        #[arg(value_name = "SQL")]
+        sql: String,
+        /// Path to JSON or gzip-JSON statistics file (or - for stdin).
+        #[arg(long, value_name = "FILE")]
+        stats: PathBuf,
+        /// Cost model (`cout` or `hash`).
+        #[arg(long, default_value = "cout")]
+        model: String,
+        /// Force greedy ordering instead of DPccp.
+        #[arg(long)]
+        greedy: bool,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
+    /// Analyze incremental models in a Dataform project or a single SQLX model offline.
+    Incremental {
+        /// Dataform project folder (omit when using --sqlx).
+        #[arg(
+            value_name = "PROJECT_DIR",
+            required_unless_present = "sqlx",
+            conflicts_with = "sqlx"
+        )]
+        project_dir: Option<PathBuf>,
+        /// Single incremental SQLX model text, or - for stdin.
+        #[arg(long, value_name = "SQLX")]
+        sqlx: Option<String>,
+        /// Number of random counterexample search seeds.
+        #[arg(long, default_value_t = 20)]
+        seeds: u64,
+        /// Number of batches per random sequence.
+        #[arg(long, default_value_t = 4)]
+        batches: usize,
+        /// Base seed for deterministic simulation.
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
+        /// Change kinds for single-model SQLX mode (repeatable).
+        #[arg(long = "change-kind")]
+        change_kinds: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Produce a conservative CI check conclusion comparing two local Dataform snapshots.
+    CiCheck {
+        /// Base Dataform snapshot folder.
+        #[arg(value_name = "BASE")]
+        base: PathBuf,
+        /// Head Dataform snapshot folder.
+        #[arg(value_name = "HEAD")]
+        head: PathBuf,
+        /// Fail (conclusion: failure) when any changed model is unproven.
+        #[arg(long)]
+        fail_on_unproven: bool,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Dry-run consolidation proposal folding tables into a target (never writes files).
+    Consolidate {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Table to fold into the target (repeatable).
+        #[arg(long = "table", required = true)]
+        tables: Vec<String>,
+        /// Target table to fold into.
+        #[arg(long)]
+        target: String,
+        /// Accept proofs assuming LIMIT picks stable rows.
+        #[arg(long)]
+        stable_selection: bool,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files).
+    SharedModels {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Optional repeated-CTE group id to build a dry-run extraction patch for.
+        #[arg(long)]
+        group_id: Option<String>,
+        /// Optional name for the extracted shared model.
+        #[arg(long)]
+        name: Option<String>,
+        /// Optional kind for the extracted shared model (`view` or `table`).
+        #[arg(long)]
+        kind: Option<String>,
+        /// Minimum AST node count for repeated CTE detection.
+        #[arg(long, default_value_t = 12)]
+        min_nodes: usize,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Dry-run table minimization over a JSON map of {name: sql} (never writes files).
+    Minimize {
+        /// JSON file mapping table names to SQL strings, or - for stdin.
+        #[arg(value_name = "TABLES_JSON")]
+        tables: PathBuf,
+        /// Protected table names (repeatable).
+        #[arg(long = "protect", required = true)]
+        protect: Vec<String>,
+        /// Factor repeated queries into shared tables.
+        #[arg(long)]
+        factor: bool,
+        /// Require strictly lower score for every accepted step.
+        #[arg(long)]
+        lower_score_only: bool,
+        /// Optional wall-clock search budget in seconds.
+        #[arg(long)]
+        max_seconds: Option<f64>,
+        /// Optional maximum number of search steps.
+        #[arg(long)]
+        max_steps: Option<usize>,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Dry-run project reduction proposal (never calls apply and never writes files).
+    Reduce {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Output model to keep (repeatable).
+        #[arg(long = "keep", required = true)]
+        keep: Vec<String>,
+        /// Keep assertions over surviving tables.
+        #[arg(long)]
+        keep_assertions: bool,
+        /// Require every surviving table to remain proved equal.
+        #[arg(long)]
+        strict: bool,
+        /// Only delete unneeded models; disable SQL rewrites.
+        #[arg(long)]
+        no_rewrite: bool,
+        /// Disable factoring repeated queries into shared tables.
+        #[arg(long)]
+        no_factor: bool,
+        /// Model type for new shared tables (`view` or `table`).
+        #[arg(long, default_value = "view")]
+        new_table_type: String,
+        /// Optional wall-clock budget in seconds.
+        #[arg(long)]
+        max_seconds: Option<f64>,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Offline materialization, incremental-fit, and cost advisor over a Dataform project.
+    Advisor {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Optional local job history export (JSON, JSONL, or CSV).
+        #[arg(long, value_name = "FILE")]
+        jobs: Option<PathBuf>,
+        /// Optional table sizes JSON file.
+        #[arg(long, value_name = "FILE")]
+        sizes: Option<PathBuf>,
+        /// Override daily refresh count.
+        #[arg(long)]
+        refresh_per_day: Option<f64>,
+        /// Override observation window length in days.
+        #[arg(long)]
+        days: Option<f64>,
+        /// Optional storage budget in bytes.
+        #[arg(long)]
+        budget_bytes: Option<f64>,
+        /// Limit incremental-fit advice to the first N tables.
+        #[arg(long)]
+        limit: Option<usize>,
+        #[command(flatten)]
+        common: Common,
+    },
+}
+
+impl ParityAnalysis {
+    pub fn common_mut(&mut self) -> Option<&mut Common> {
+        match self {
+            Self::TableProfile { common, .. }
+            | Self::Duplicates { common, .. }
+            | Self::Overlap { common, .. }
+            | Self::Rollups { common, .. }
+            | Self::ModelReuse { common, .. }
+            | Self::ViewCandidates { common, .. }
+            | Self::ReconcileSql { common, .. }
+            | Self::FingerprintSql { common, .. }
+            | Self::KeyCheckSql { common, .. }
+            | Self::Incremental { common, .. }
+            | Self::CiCheck { common, .. }
+            | Self::Consolidate { common, .. }
+            | Self::SharedModels { common, .. }
+            | Self::Minimize { common, .. }
+            | Self::Reduce { common, .. }
+            | Self::Advisor { common, .. } => Some(common),
+            Self::JoinOrder { .. } => None,
+        }
+    }
+
+    pub fn stdin_in_use(&self) -> bool {
+        match self {
+            Self::TableProfile { sql, .. }
+            | Self::Overlap { sql, .. }
+            | Self::Rollups { sql, .. } => sql.as_deref() == Some("-"),
+            Self::ModelReuse { query, model, .. } => query == "-" || model == "-",
+            Self::ViewCandidates { workload, .. } => {
+                workload.as_deref() == Some(std::path::Path::new("-"))
+            }
+            Self::ReconcileSql { left, right, .. } => left == "-" || right == "-",
+            Self::KeyCheckSql { table, join, .. } => table == "-" || join.as_deref() == Some("-"),
+            Self::JoinOrder { sql, stats, .. } => sql == "-" || stats.as_os_str() == "-",
+            Self::Incremental { sqlx, .. } => sqlx.as_deref() == Some("-"),
+            Self::Minimize { tables, .. } => tables.as_os_str() == "-",
+            Self::Duplicates { .. }
+            | Self::FingerprintSql { .. }
+            | Self::CiCheck { .. }
+            | Self::Consolidate { .. }
+            | Self::SharedModels { .. }
+            | Self::Reduce { .. }
+            | Self::Advisor { .. } => false,
+        }
+    }
+
+    pub fn request(self) -> Result<(Request, bool), CliError> {
+        Ok(match self {
+            Self::TableProfile {
+                project_dir,
+                sql,
+                assume_grain,
+                role_declared,
+                common,
+            } => {
+                let sql = match sql {
+                    Some(s) if s == "-" => Some(read_stdin("SQL input")?),
+                    other => other,
+                };
+                (
+                    Request::TableProfile {
+                        project_dir,
+                        sql,
+                        assume_grain,
+                        role_declared,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::Duplicates {
+                project_dir,
+                min_nodes,
+                threshold,
+                common,
+            } => (
+                Request::Duplicates {
+                    project_dir,
+                    min_nodes,
+                    threshold: FloatArg::from_f64(threshold)?,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::Overlap {
+                project_dir,
+                model,
+                sql,
+                assume_grain,
+                common,
+            } => {
+                let sql = match sql {
+                    Some(s) if s == "-" => Some(read_stdin("SQL input")?),
+                    other => other,
+                };
+                (
+                    Request::Overlap {
+                        project_dir,
+                        model,
+                        sql,
+                        assume_grain,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::Rollups {
+                project_dir,
+                model,
+                sql,
+                mappings,
+                assume_grain,
+                common,
+            } => {
+                let sql = match sql {
+                    Some(s) if s == "-" => Some(read_stdin("SQL input")?),
+                    other => other,
+                };
+                (
+                    Request::Rollups {
+                        project_dir,
+                        model,
+                        sql,
+                        mappings,
+                        assume_grain,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::ModelReuse {
+                query,
+                model,
+                model_name,
+                identity,
+                unique_keys,
+                not_null,
+                common,
+            } => {
+                if query == "-" && model == "-" {
+                    return Err(bad_args("only one input may use stdin"));
+                }
+                let query = if query == "-" {
+                    read_stdin("query SQL")?
+                } else {
+                    query
+                };
+                let model = if model == "-" {
+                    read_stdin("model SQL")?
+                } else {
+                    model
+                };
+                (
+                    Request::ModelReuse {
+                        query,
+                        model,
+                        model_name,
+                        identity,
+                        unique_keys: parse_unique_keys_map(unique_keys, "--unique-keys")?,
+                        not_null: parse_string_list_map(not_null, "--not-null")?,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::ViewCandidates {
+                project_dir,
+                workload,
+                min_support,
+                max_tables,
+                budget,
+                common,
+            } => {
+                let (workload, workload_json) = match workload {
+                    Some(path) if path.as_os_str() == "-" => {
+                        (None, Some(read_stdin("workload JSON")?))
+                    }
+                    other => (other, None),
+                };
+                (
+                    Request::ViewCandidates {
+                        project_dir,
+                        workload,
+                        workload_json,
+                        min_support,
+                        max_tables,
+                        budget,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::ReconcileSql {
+                left,
+                right,
+                keys,
+                ignore,
+                include_samples,
+                sample_limit,
+                standalone,
+                float_tolerance,
+                float_relative,
+                tolerance,
+                common,
+            } => {
+                if left == "-" && right == "-" {
+                    return Err(bad_args("only one input may use stdin"));
+                }
+                let left = if left == "-" {
+                    read_stdin("--left")?
+                } else {
+                    left
+                };
+                let right = if right == "-" {
+                    read_stdin("--right")?
+                } else {
+                    right
+                };
+                (
+                    Request::ReconcileSql {
+                        left,
+                        right,
+                        keys,
+                        ignore,
+                        include_samples,
+                        sample_limit,
+                        standalone,
+                        float_tolerance: FloatArg::from_f64(float_tolerance)?,
+                        float_relative: FloatArg::from_f64(float_relative)?,
+                        tolerance,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::FingerprintSql {
+                project,
+                before,
+                after,
+                before_dataset,
+                after_dataset,
+                columns,
+                label,
+                where_clause,
+                normalize,
+                keys,
+                limit,
+                common,
+            } => (
+                Request::FingerprintSql {
+                    project_dir: project,
+                    before,
+                    after,
+                    before_dataset,
+                    after_dataset,
+                    columns,
+                    label,
+                    where_clause,
+                    normalize: parse_string_map(normalize, "--normalize")?,
+                    keys,
+                    limit,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::KeyCheckSql {
+                table,
+                keys,
+                join,
+                on,
+                split,
+                include_samples,
+                top,
+                common,
+            } => {
+                if table == "-" && join.as_deref() == Some("-") {
+                    return Err(bad_args("only one input may use stdin"));
+                }
+                let table = if table == "-" {
+                    read_stdin("TABLE")?
+                } else {
+                    table
+                };
+                let join = match join {
+                    Some(j) if j == "-" => Some(read_stdin("--join")?),
+                    other => other,
+                };
+                (
+                    Request::KeyCheckSql {
+                        table,
+                        keys,
+                        join,
+                        on,
+                        split,
+                        include_samples,
+                        top,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::JoinOrder {
+                sql,
+                stats,
+                model,
+                greedy,
+                output,
+            } => {
+                if sql == "-" && stats.as_os_str() == "-" {
+                    return Err(bad_args("only one input may use stdin"));
+                }
+                let sql = if sql == "-" {
+                    read_stdin("SQL input")?
+                } else {
+                    sql
+                };
+                let (stats, stats_json) = if stats.as_os_str() == "-" {
+                    (None, Some(read_stdin("stats JSON")?))
+                } else {
+                    (Some(stats), None)
+                };
+                (
+                    Request::JoinOrder {
+                        sql,
+                        stats,
+                        stats_json,
+                        model,
+                        greedy,
+                    },
+                    output.pretty,
+                )
+            }
+            Self::Incremental {
+                project_dir,
+                sqlx,
+                seeds,
+                batches,
+                seed,
+                change_kinds,
+                common,
+            } => {
+                let sqlx = match sqlx {
+                    Some(s) if s == "-" => Some(read_stdin("SQLX input")?),
+                    other => other,
+                };
+                (
+                    Request::Incremental {
+                        project_dir,
+                        sqlx,
+                        seeds,
+                        batches,
+                        seed,
+                        change_kinds,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::CiCheck {
+                base,
+                head,
+                fail_on_unproven,
+                common,
+            } => (
+                Request::CiCheck {
+                    base,
+                    head,
+                    fail_on_unproven,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::Consolidate {
+                project_dir,
+                tables,
+                target,
+                stable_selection,
+                timeout_seconds,
+                common,
+            } => (
+                Request::Consolidate {
+                    project_dir,
+                    tables,
+                    target,
+                    stable_selection,
+                    timeout_seconds: parse_float(timeout_seconds)?,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::SharedModels {
+                project_dir,
+                group_id,
+                name,
+                kind,
+                min_nodes,
+                common,
+            } => (
+                Request::SharedModels {
+                    project_dir,
+                    group_id,
+                    name,
+                    kind,
+                    min_nodes,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::Minimize {
+                tables,
+                protect,
+                factor,
+                lower_score_only,
+                max_seconds,
+                max_steps,
+                timeout_seconds,
+                common,
+            } => {
+                let (tables, tables_json) = if tables.as_os_str() == "-" {
+                    (None, Some(read_stdin("tables JSON")?))
+                } else {
+                    (Some(tables), None)
+                };
+                (
+                    Request::Minimize {
+                        tables,
+                        tables_json,
+                        protect,
+                        factor,
+                        lower_score_only,
+                        max_seconds: parse_float(max_seconds)?,
+                        max_steps,
+                        timeout_seconds: parse_float(timeout_seconds)?,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
+            Self::Reduce {
+                project_dir,
+                keep,
+                keep_assertions,
+                strict,
+                no_rewrite,
+                no_factor,
+                new_table_type,
+                max_seconds,
+                timeout_seconds,
+                common,
+            } => (
+                Request::Reduce {
+                    project_dir,
+                    keep,
+                    keep_assertions,
+                    strict,
+                    no_rewrite,
+                    no_factor,
+                    new_table_type,
+                    max_seconds: parse_float(max_seconds)?,
+                    timeout_seconds: parse_float(timeout_seconds)?,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::Advisor {
+                project_dir,
+                jobs,
+                sizes,
+                refresh_per_day,
+                days,
+                budget_bytes,
+                limit,
+                common,
+            } => (
+                Request::Advisor {
+                    project_dir,
+                    jobs,
+                    sizes,
+                    refresh_per_day: parse_float(refresh_per_day)?,
+                    days: parse_float(days)?,
+                    budget_bytes: parse_float(budget_bytes)?,
+                    limit,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+        })
+    }
+}
+
+pub fn is_sql_command(name: Option<&str>) -> bool {
+    matches!(
+        name,
+        Some(
+            "table-profile"
+                | "overlap"
+                | "rollups"
+                | "model-reuse"
+                | "reconcile-sql"
+                | "fingerprint-sql"
+                | "key-check-sql"
+                | "join-order"
+                | "incremental"
+        )
+    )
+}

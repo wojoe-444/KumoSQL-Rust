@@ -17,6 +17,7 @@ use kumosql_api::{CliError, Command, ErrorKind, Output, Request, SqlInput};
 use pyo3::prelude::*;
 
 mod local;
+mod parity_analysis;
 mod parity_core;
 
 /// Run `request` exactly as the binary does (compact output) and return `(exit_status, stdout)`.
@@ -560,6 +561,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     local::register(m)?;
     malloy_text::register(m)?;
     parity_core::register(m)?;
+    parity_analysis::register(m)?;
     m.add_function(wrap_pyfunction!(actions, m)?)?;
     m.add_function(wrap_pyfunction!(compiled_lineage, m)?)?;
     m.add_function(wrap_pyfunction!(malloy, m)?)?;
