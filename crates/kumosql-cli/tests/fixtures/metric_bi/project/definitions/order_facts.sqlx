@@ -1,0 +1,9 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  order_id,
+  net_amount
+FROM ${ref("orders")}

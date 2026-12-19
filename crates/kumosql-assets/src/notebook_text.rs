@@ -55,8 +55,12 @@ fn ansi() -> &'static Regex {
 /// Read and parse an `.ipynb` file.
 pub fn read_notebook(path: impl AsRef<Path>) -> Result<Notebook, NotebookError> {
     let path = path.as_ref();
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| NotebookError(format!("cannot read {}: {e}", path.display())))?;
+    let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
+        NotebookError(format!(
+            "cannot read {}: {e}",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())

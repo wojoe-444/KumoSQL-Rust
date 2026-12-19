@@ -32,7 +32,7 @@ use crate::types::{decode_text, PipelineDiagnostic, Target};
 
 /// Read and parse the JSON of a compiled graph file.
 pub fn read_graph_file(path: &Path) -> Result<Value> {
-    let bytes = std::fs::read(path).map_err(|e| {
+    let bytes = kumosql_core::fs_paths::read(path).map_err(|e| {
         PipelineError::Load(format!(
             "compiled graph could not be read: {}",
             match e.kind() {

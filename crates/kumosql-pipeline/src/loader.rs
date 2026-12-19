@@ -109,22 +109,7 @@ impl LoadOptions {
 
 /// `path` absolute, with Windows' extended-length prefix so paths over 260 characters work.
 pub fn extended_path(path: &Path) -> PathBuf {
-    let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| {
-        std::env::current_dir()
-            .map(|d| d.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    });
-    #[cfg(windows)]
-    {
-        let text = absolute.to_string_lossy();
-        if !text.starts_with(r"\\?\") {
-            if let Some(unc) = text.strip_prefix(r"\\") {
-                return PathBuf::from(format!(r"\\?\UNC\{unc}"));
-            }
-            return PathBuf::from(format!(r"\\?\{text}"));
-        }
-    }
-    absolute
+    kumosql_core::fs_paths::extended_path(path)
 }
 
 fn describe_io(error: &std::io::Error) -> &'static str {
@@ -1564,7 +1549,7 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
 
 /// Load the JSON printed by `dataform compile --json`.
 pub fn load_compiled_graph(path: &Path, source_schema: Option<SourceSchema>) -> Result<Pipeline> {
-    let bytes = std::fs::read(path).map_err(|e| {
+    let bytes = kumosql_core::fs_paths::read(path).map_err(|e| {
         PipelineError::Load(format!(
             "compiled graph could not be read: {}",
             describe_io(&e)
@@ -2344,7 +2329,7 @@ pub fn parse_source_schema(value: &Value) -> Result<SourceSchema> {
 
 /// [`parse_source_schema`] from a `.json`, `.yaml` or `.yml` file.
 pub fn read_source_schema(path: &Path) -> Result<SourceSchema> {
-    let bytes = std::fs::read(path)?;
+    let bytes = kumosql_core::fs_paths::read(path)?;
     let text = decode_text(&bytes);
     let is_yaml = path
         .extension()

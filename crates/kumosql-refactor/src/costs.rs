@@ -450,7 +450,7 @@ impl ObservedJob {
 
 /// The raw rows of an exported job history: a JSON array, JSON lines, or CSV (fields as exported).
 pub fn read_job_records(path: &Path) -> Result<Vec<Value>, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| e.to_string())?;
     let is_csv = path
         .extension()
         .and_then(|e| e.to_str())

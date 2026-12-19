@@ -46,14 +46,16 @@ fn read_text(path: &Path, role: &str) -> Result<String, CliError> {
             format!("the {role} {} could not be read", display_name(path)),
         )
     };
-    let size = std::fs::metadata(path).map_err(|_| unreadable())?.len();
+    let size = crate::fs_paths::metadata(path)
+        .map_err(|_| unreadable())?
+        .len();
     if size > MAX_USAGE_BYTES as u64 {
         return Err(bad_input(format!(
             "the {role} {} exceeds the {MAX_USAGE_BYTES}-byte limit",
             display_name(path)
         )));
     }
-    let bytes = std::fs::read(path).map_err(|_| unreadable())?;
+    let bytes = crate::fs_paths::read(path).map_err(|_| unreadable())?;
     String::from_utf8(bytes).map_err(|_| {
         bad_input(format!(
             "the {role} {} is not UTF-8 text",

@@ -368,7 +368,7 @@ fn file(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn read(dir: &Path, name: &str) -> Vec<Equivalence> {
-    let Ok(bytes) = std::fs::read(file(dir, name)) else {
+    let Ok(bytes) = kumosql_core::fs_paths::read(file(dir, name)) else {
         return Vec::new();
     };
     // Like KumoSQL: a file that does not parse as a whole reads as no entries (never a guess).
@@ -418,15 +418,26 @@ fn pretty(value: &Json) -> Result<Vec<u8>, EquivalenceError> {
 
 fn save(dir: &Path, name: &str, items: &[Equivalence]) -> Result<(), EquivalenceError> {
     let value = Json::Array(items.iter().map(Equivalence::to_json).collect());
-    std::fs::create_dir_all(dir)
-        .map_err(|e| invalid(format!("cannot create {}: {e}", dir.display())))?;
+    kumosql_core::fs_paths::create_dir_all(dir).map_err(|e| {
+        invalid(format!(
+            "cannot create {}: {e}",
+            kumosql_core::fs_paths::display_path(dir)
+        ))
+    })?;
     let path = file(dir, name);
     let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    std::fs::write(&temp, pretty(&value)?)
-        .map_err(|e| invalid(format!("cannot write {}: {e}", temp.display())))?;
-    std::fs::rename(&temp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&temp);
-        invalid(format!("cannot write {}: {e}", path.display()))
+    kumosql_core::fs_paths::write(&temp, pretty(&value)?).map_err(|e| {
+        invalid(format!(
+            "cannot write {}: {e}",
+            kumosql_core::fs_paths::display_path(&temp)
+        ))
+    })?;
+    kumosql_core::fs_paths::rename(&temp, &path).map_err(|e| {
+        let _ = kumosql_core::fs_paths::remove_file(&temp);
+        invalid(format!(
+            "cannot write {}: {e}",
+            kumosql_core::fs_paths::display_path(&path)
+        ))
     })
 }
 

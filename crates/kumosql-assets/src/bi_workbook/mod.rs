@@ -259,8 +259,12 @@ pub fn open_workbook(path: impl AsRef<Path>) -> Result<Workbook, WorkbookError> 
             SUFFIXES.join(", ")
         )));
     }
-    let data = std::fs::read(path)
-        .map_err(|e| WorkbookError(format!("cannot read {}: {e}", path.display())))?;
+    let data = kumosql_core::fs_paths::read(path).map_err(|e| {
+        WorkbookError(format!(
+            "cannot read {}: {e}",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
     let mut book = read_workbook(&data, &name)?;
     book.path = Some(path.to_path_buf());
     Ok(book)

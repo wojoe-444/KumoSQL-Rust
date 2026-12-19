@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **BI calculated fields as metrics.** `kumosql metric-candidates --assets <workbook or folder>` and `kumosql_assets::bi_metrics` read the calculated fields of Tableau workbooks (`.twb`, `.twbx`) offline and write each as a metric definition: aggregate, `COUNTD`, `IF`/`IIF`/`CASE` conditions, ratios (Tableau's `/` is `NULL` on a zero denominator), scale, `ZN`, and data-source filters as a row scope (`PredicateOrigin::DataSourceFilter`). Fields resolve to warehouse columns through the data source's mapping and through the models it reads. They are clustered with the warehouse columns and with each other and compared with the metric diff. A formula that cannot be read (a level-of-detail expression, a table calculation, a parameter) is listed in `unparsed` with its reason, never dropped. See [BI calculated fields](docs/metric-consistency.md#bi-calculated-fields).
+
 ## 0.4.2
 
 ### Soundness fixes
@@ -38,6 +44,8 @@
 - **Untangle.** Scores are split into six axes (`complexity`, `duplication`, `depth`, `wrappers`, `filter_drift`, `orphans`), with `score_weights` and `--group-by tag|tag-group|folder|schema`. Noise is controlled with a ranked top-N, allowlists and suppressions. Cycle diagnostics list each edge with its origin and class. Diamond filter drift is compared by meaning with the prover, and only evaluated example rows are reported.
 - **Duplicate definitions.** `kumosql duplicate-drift` compares every replaced definition of a table with the one kept. The `duplicate_model` diagnostic now says which file won and why.
 - **Generated files.** The `generated_marker` setting in `kumosql.yaml` takes effect. Generated files are recorded and left alone by refactors, and the reports explain why a path did not match a model.
+- **Assertion audit.** `kumosql assertions` (`kumosql/assertions/v1`, `kumosql_analysis::assertion_audit`) gives every declared assertion a status (`mined`, `partly_mined` or `unmined`) with typed reasons. It lints documented keys from Markdown front matter or YAML (`--documented-keys`, or `documented_keys` in `kumosql.yaml`) and round-trips generated checks against the declared ones. Computed `rowConditions` now include `+` and `-` over columns and `INT64` literals. See [assertion audit](docs/assertion-audit.md).
+- **Automatic keep-set for reduction.** `reduce --keep auto` keeps models that nothing but assertions reads, plus those named in usage exports (`--usage`, or a `kumosql assets` report) and protected patterns (`--protect-schema`, `--protect-name`, or `protected` in `kumosql.yaml`). The report groups deletions with their evidence. `--allow-delete` approves single deletions, `--keep-file` reuses a keep-set, and `--preview` plans without verifying or writing patches. Python `reduce` takes the same options. See [refactor](docs/refactor.md).
 - **Calendar checks.** `business-checks` adds `period_calendar` rules: coverage, duplicates, continuity and freshness over ISO weeks, fiscal calendars and more.
 - **Join-key type mismatches.** `project-checks` adds `join_key_type_mismatch`, which flags type mismatches, implicit coercions and one-sided casts in join keys from a schema snapshot.
 

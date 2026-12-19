@@ -1,0 +1,88 @@
+<?xml version='1.0' encoding='utf-8' ?>
+
+<!-- A synthetic workbook written by hand for KumoSQL's tests; it copies no real workbook. -->
+<workbook original-version='18.1' source-build='2023.4.0 (20234.23.1108.1453)' source-platform='win' version='18.1' xmlns:user='http://www.tableausoftware.com/xml/user'>
+  <datasources>
+    <datasource caption='Orders' inline='true' name='federated.orders1' version='18.1'>
+      <connection class='federated'>
+        <named-connections>
+          <named-connection caption='bigquery' name='bigquery.conn1'>
+            <connection CATALOG='proj' EXECCATALOG='proj' class='bigquery' connection-dialect='google-sql' project='proj' schema='raw' />
+          </named-connection>
+        </named-connections>
+        <relation connection='bigquery.conn1' name='orders' table='[proj.raw].[orders]' type='table' />
+        <cols>
+          <map key='[customer_id]' value='[orders].[customer_id]' />
+          <map key='[gross_amount]' value='[orders].[gross_amount]' />
+          <map key='[order_date]' value='[orders].[order_date]' />
+          <map key='[order_id]' value='[orders].[order_id]' />
+          <map key='[refund_amount]' value='[orders].[refund_amount]' />
+          <map key='[status]' value='[orders].[status]' />
+        </cols>
+      </connection>
+      <aliases enabled='yes' />
+      <column datatype='string' name='[customer_id]' role='dimension' type='nominal' />
+      <column datatype='real' name='[gross_amount]' role='measure' type='quantitative' />
+      <column datatype='date' name='[order_date]' role='dimension' type='ordinal' />
+      <column datatype='string' name='[order_id]' role='dimension' type='nominal' />
+      <column datatype='real' name='[refund_amount]' role='measure' type='quantitative' />
+      <column datatype='string' name='[status]' role='dimension' type='nominal' />
+      <column caption='Refund Rate' datatype='real' name='[Calc_RefundRate]' role='measure' type='quantitative'>
+        <desc><formatted-text><run>Refunded value as a share of gross value.</run></formatted-text></desc>
+        <calculation class='tableau' formula='SUM([refund_amount]) / SUM([gross_amount])' />
+      </column>
+      <column caption='Refunded Orders' datatype='real' name='[Calc_RefundedOrders]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='SUM(IIF([status]=&quot;refunded&quot;,1,0))' />
+      </column>
+      <column caption='Refund Percent' datatype='real' name='[Calc_RefundPct]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='ROUND(SUM([refund_amount]) / SUM([gross_amount]) * 100, 1)' />
+      </column>
+      <column caption='Net Share' datatype='real' name='[Calc_NetShare]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='ZN(SUM([gross_amount] - [refund_amount])) / SUM([gross_amount])' />
+      </column>
+      <column caption='Refund Value' datatype='real' name='[Calc_RefundValue]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='SUM(IF [status] = &quot;refunded&quot; THEN [refund_amount] END)' />
+      </column>
+      <column caption='Typical Order' datatype='real' name='[Calc_Typical]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='MEDIAN([gross_amount])' />
+      </column>
+      <column caption='Net Amount' datatype='real' name='[Calc_Net]' role='measure' type='quantitative'>
+        <calculation class='tableau' formula='[gross_amount] - [refund_amount]' />
+      </column>
+      <column caption='Order Year' datatype='real' name='[Calc_Year]' role='dimension' type='quantitative'>
+        <calculation class='tableau' formula='YEAR([order_date])' />
+      </column>
+
+    </datasource>
+  </datasources>
+  <worksheets>
+    <worksheet name='Refunds by Day'>
+      <table>
+        <view>
+          <datasources>
+            <datasource caption='Orders' name='federated.orders1' />
+          </datasources>
+          <datasource-dependencies datasource='federated.orders1'>
+            <column caption='X' datatype='real' name='[Calc_RefundRate]' role='measure' type='quantitative'>
+              <calculation class='tableau' formula='1' />
+            </column>
+            <column-instance column='[Calc_RefundRate]' derivation='User' name='[usr:Calc_RefundRate:qk]' pivot='key' type='quantitative' />
+          </datasource-dependencies>
+        </view>
+        <panes><pane><view><breakdown value='auto' /></view><mark class='Bar' /></pane></panes>
+        <rows>[federated.orders1].[usr:Calc_RefundRate:qk]</rows>
+        <cols></cols>
+      </table>
+    </worksheet>
+  </worksheets>
+  <dashboards>
+    <dashboard name='Overview'>
+      <size maxheight='800' maxwidth='1000' minheight='800' minwidth='1000' />
+      <zones>
+        <zone h='100000' id='4' type-v2='layout-basic' w='100000' x='0' y='0'>
+          <zone h='100000' id='5' name='Refunds by Day' w='100000' x='0' y='0' />
+        </zone>
+      </zones>
+    </dashboard>
+  </dashboards>
+</workbook>

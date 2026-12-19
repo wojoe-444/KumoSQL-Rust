@@ -411,7 +411,7 @@ fn consolidate(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, conventions=None, schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn shared_models(
     py: Python<'_>,
@@ -420,6 +420,7 @@ fn shared_models(
     name: Option<String>,
     kind: Option<String>,
     min_nodes: usize,
+    conventions: Option<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
 ) -> (i32, String) {
@@ -431,6 +432,7 @@ fn shared_models(
             name,
             kind,
             min_nodes,
+            conventions,
             schema,
         },
         schema_text,
@@ -636,7 +638,7 @@ fn metric_diff(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), assets=Vec::new(), schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn metric_candidates(
     py: Python<'_>,
@@ -649,6 +651,7 @@ fn metric_candidates(
     abbreviations: Vec<String>,
     compare_within_model: bool,
     assume_grain: Vec<String>,
+    assets: Vec<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
 ) -> (i32, String) {
@@ -672,6 +675,7 @@ fn metric_candidates(
             abbreviations,
             compare_within_model,
             assume_grain,
+            assets,
             config: None,
             schema,
         },

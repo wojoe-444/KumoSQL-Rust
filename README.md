@@ -7,7 +7,7 @@ KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can 
 ## New in 0.4.2
 
 - [Metric consistency](docs/metric-consistency.md): a canonical definition for each output column, discovery of columns that are probably the same metric, and an explained diff between two definitions.
-- 34 more library operations are CLI commands and Python functions. A `kumosql.yaml` [config file](docs/config.md) lets commands run with no arguments, and `kumosql capabilities` lists them all.
+- 34 more library operations are CLI commands and Python functions, and `kumosql assertions` audits declared assertions and documented keys. A `kumosql.yaml` [config file](docs/config.md) lets commands run with no arguments, and `kumosql capabilities` lists them all.
 - Verdicts carry typed unknown reasons, assumption categories with a configurable admission policy, read-only check SQL for data assumptions, and [replayable proof records](docs/proof-records.md).
 - Project commands accept compiled Dataform output, a repository root or git revisions, and infer source schemas when none are declared.
 - Four prover soundness fixes, and statements that read a view now check its body for nondeterminism. See the [changelog](CHANGELOG.md#042).

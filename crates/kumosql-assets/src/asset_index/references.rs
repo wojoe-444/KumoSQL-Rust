@@ -1368,7 +1368,7 @@ pub(super) fn walk_files(root: &Path, follow_file_links: bool) -> Vec<(PathBuf, 
     let mut out = Vec::new();
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     while let Some((folder, prefix)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
+        let Ok(entries) = kumosql_core::fs_paths::read_dir(&folder) else {
             continue;
         };
         let mut files = Vec::new();
@@ -1478,7 +1478,7 @@ pub fn walk_and_scan(root: &Path, book: &NameBook, label_prefix: &str, budget: &
             continue;
         };
         let generated = is_generated(&relative);
-        let size = match std::fs::metadata(&file) {
+        let size = match kumosql_core::fs_paths::metadata(&file) {
             Ok(meta) => meta.len(),
             Err(_) => {
                 result.unreadable.push(label);
@@ -1497,7 +1497,7 @@ pub fn walk_and_scan(root: &Path, book: &NameBook, label_prefix: &str, budget: &
             });
             continue;
         }
-        let Ok(data) = std::fs::read(&file) else {
+        let Ok(data) = kumosql_core::fs_paths::read(&file) else {
             result.unreadable.push(label);
             continue;
         };

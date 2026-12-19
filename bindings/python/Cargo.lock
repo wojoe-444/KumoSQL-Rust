@@ -581,6 +581,7 @@ dependencies = [
  "flate2",
  "hex",
  "indexmap",
+ "kumosql-analysis",
  "kumosql-core",
  "kumosql-pipeline",
  "kumosql-refactor",

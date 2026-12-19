@@ -197,7 +197,7 @@ impl ProjectReduction {
                 .map_err(|e| ReductionError(e.to_string()))?;
             match change.action.as_str() {
                 "add" => {
-                    if std::fs::symlink_metadata(&path).is_ok() {
+                    if kumosql_core::fs_paths::symlink_metadata(&path).is_ok() {
                         return Err(ReductionError(format!(
                             "{}: file already exists at planned addition path; nothing was written",
                             change.path
@@ -205,7 +205,7 @@ impl ProjectReduction {
                     }
                 }
                 "modify" | "delete" => {
-                    let current = std::fs::read_to_string(&path).map_err(|e| {
+                    let current = kumosql_core::fs_paths::read_to_string(&path).map_err(|e| {
                         ReductionError(format!(
                             "{}: could not read file before {} ({e}); nothing was written",
                             change.path, change.action
@@ -229,13 +229,22 @@ impl ProjectReduction {
         }
         for (path, change) in planned {
             if change.action == "delete" {
-                std::fs::remove_file(&path).map_err(|e| ReductionError(e.to_string()))?;
+                kumosql_core::fs_paths::remove_file(&path).map_err(|e| {
+                    ReductionError(format!("{}: could not delete file ({e})", change.path))
+                })?;
                 continue;
             }
             if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| ReductionError(e.to_string()))?;
+                kumosql_core::fs_paths::create_dir_all(parent).map_err(|e| {
+                    ReductionError(format!(
+                        "{}: could not create its folder ({e})",
+                        change.path
+                    ))
+                })?;
             }
-            std::fs::write(&path, &change.after).map_err(|e| ReductionError(e.to_string()))?;
+            kumosql_core::fs_paths::write(&path, &change.after).map_err(|e| {
+                ReductionError(format!("{}: could not write file ({e})", change.path))
+            })?;
         }
         Ok(())
     }
@@ -1633,7 +1642,7 @@ pub fn reduce_project(
     if files.is_empty() {
         return Err(ReductionError(format!(
             "no Dataform files in {}",
-            root.display()
+            kumosql_core::fs_paths::display_path(root)
         )));
     }
     reduce_files(files, keep, options)

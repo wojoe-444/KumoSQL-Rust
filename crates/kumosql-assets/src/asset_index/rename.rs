@@ -278,8 +278,12 @@ fn pairs_from_file(path: &Path) -> Result<Vec<(String, String)>, RenameError> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let data = std::fs::read(path)
-        .map_err(|e| RenameError(format!("{} cannot be read ({e})", path.display())))?;
+    let data = kumosql_core::fs_paths::read(path).map_err(|e| {
+        RenameError(format!(
+            "{} cannot be read ({e})",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
     let text = R::decode_text(&data);
     let suffix = path
         .extension()
@@ -912,7 +916,7 @@ fn clip(text: &str) -> String {
 fn workbook_command(file: &Path, datasource: &str, rename: &Rename) -> String {
     format!(
         "kumosql workbook patch \"{}\" swap-datasource \"{datasource}\" --table {}={} --apply",
-        file.display(),
+        kumosql_core::fs_paths::display_path(file),
         rename.old,
         rename.new_name()
     )
@@ -1020,7 +1024,7 @@ impl PlanFile {
     fn load(&mut self, buffers: Option<&Buffers<'_>>) {
         let data = match buffers {
             Some(files) => files.get(&self.label).map(|text| text.as_bytes().to_vec()),
-            None => std::fs::read(&self.path).ok(),
+            None => kumosql_core::fs_paths::read(&self.path).ok(),
         };
         let Some(data) = data else {
             self.stale = "cannot be read now (moved or deleted since the index read it)".into();
@@ -1804,7 +1808,8 @@ impl Planner<'_> {
 /// Run each `swap-datasource` patch a workbook needs, one after another, in memory; the result
 /// names the file's hash before and after.
 fn patch_chain(file: &Path, entries: &[Map<String, Value>]) -> Result<Value, String> {
-    let original = std::fs::read(file).map_err(|e| format!("cannot be read ({e})"))?;
+    let original =
+        kumosql_core::fs_paths::read(file).map_err(|e| format!("cannot be read ({e})"))?;
     let name = file
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -1963,10 +1968,10 @@ pub fn load_plan(path: &Path) -> Result<Value, RenameError> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let text = std::fs::read_to_string(path).map_err(|e| {
+    let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
         RenameError(format!(
             "the plan file {} cannot be read ({e}); to plan and apply in one go, put --apply after the names",
-            path.display()
+            kumosql_core::fs_paths::display_path(path)
         ))
     })?;
     let plan: Value = serde_json::from_str(&text)
@@ -2033,7 +2038,7 @@ pub fn apply_plan(plan: &Value) -> Value {
     {
         let path = PathBuf::from(entry["file"].as_str().unwrap_or(""));
         let label = label_of(&entry);
-        let data = match std::fs::read(&path) {
+        let data = match kumosql_core::fs_paths::read(&path) {
             Ok(d) => d,
             Err(e) => {
                 refused.push(with_reason(&label, format!("cannot be read ({e})")));
@@ -2131,7 +2136,7 @@ pub fn apply_plan(plan: &Value) -> Value {
     {
         let path = PathBuf::from(entry["file"].as_str().unwrap_or(""));
         let label = label_of(&entry);
-        let data = match std::fs::read(&path) {
+        let data = match kumosql_core::fs_paths::read(&path) {
             Ok(d) => d,
             Err(e) => {
                 refused.push(with_reason(&label, format!("cannot be read ({e})")));
@@ -2282,16 +2287,19 @@ fn move_no_clobber(source: &Path, target: &Path) -> std::io::Result<()> {
     if target.exists() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AlreadyExists,
-            format!("{} already exists", target.display()),
+            format!(
+                "{} already exists",
+                kumosql_core::fs_paths::display_path(target)
+            ),
         ));
     }
     if cfg!(windows) {
-        return std::fs::rename(source, target); // Windows refuses to rename onto an existing file
+        return kumosql_core::fs_paths::rename(source, target); // Windows refuses to rename onto an existing file
     }
-    match std::fs::hard_link(source, target) {
-        Ok(()) => std::fs::remove_file(source),
+    match kumosql_core::fs_paths::hard_link(source, target) {
+        Ok(()) => kumosql_core::fs_paths::remove_file(source),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
-        Err(_) => std::fs::rename(source, target),
+        Err(_) => kumosql_core::fs_paths::rename(source, target),
     }
 }
 
@@ -2406,13 +2414,15 @@ fn check_sources(
             let data = if let Some(buffers) = buffers {
                 buffers[&relative].as_bytes().to_vec()
             } else {
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let size = kumosql_core::fs_paths::metadata(&path)
+                    .map(|m| m.len())
+                    .unwrap_or(0);
                 if size > R::MAX_FILE_BYTES {
                     not_searched
                         .push(json!({"s": s, "path": relative, "reason": "larger than 2 MB"}));
                     continue;
                 }
-                match std::fs::read(&path) {
+                match kumosql_core::fs_paths::read(&path) {
                     Ok(d) => d,
                     Err(e) => {
                         not_searched.push(json!({"s": s, "path": relative, "reason": format!("cannot be read ({e})")}));

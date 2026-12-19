@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 14] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -43,6 +43,7 @@ pub const KEYS: [&str; 13] = [
     "known_differences",
     "documented_keys",
     "metrics",
+    "conventions",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -124,6 +125,9 @@ pub struct ProjectConfig {
     /// Settings of the metric commands.
     #[serde(default)]
     pub metrics: MetricsConfig,
+    /// A local YAML convention file for new models (`shared-models --conventions`).
+    #[serde(default)]
+    pub conventions: Option<String>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -220,7 +224,7 @@ impl LoadedConfig {
     /// Read the config file `path` (a path given by the caller).
     pub fn load_file(path: &Path) -> Result<LoadedConfig, CliError> {
         let name = crate::display_name(path);
-        let meta = std::fs::metadata(path).map_err(|_| {
+        let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
             CliError::new(
                 ErrorKind::NotFound,
                 format!("the config file {name} does not exist"),
@@ -232,7 +236,7 @@ impl LoadedConfig {
                 format!("the config file {name} is not a readable file of up to 1 MiB"),
             ));
         }
-        let text = std::fs::read_to_string(path).map_err(|_| {
+        let text = kumosql_pipeline::fs_paths::read_to_string(path).map_err(|_| {
             CliError::new(
                 ErrorKind::NotReadable,
                 format!("cannot read the config file {name} as UTF-8"),
@@ -391,6 +395,10 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
         file_or_default(!from_file.documented_keys.is_empty()),
     );
     origins.insert("metrics", file_or_default(!from_file.metrics.is_default()));
+    origins.insert(
+        "conventions",
+        file_or_default(from_file.conventions.is_some()),
+    );
     Resolved { settings, origins }
 }
 

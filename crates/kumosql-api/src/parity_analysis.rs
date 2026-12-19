@@ -10,7 +10,7 @@
 //! values.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kumosql_analysis::data_profile::{Executor, Node, ProfileError};
@@ -30,12 +30,12 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
-    MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
+    cluster_metrics, metric_candidate_inputs, MetricCandidateInput, MetricCandidateOptions,
+    MetricCandidates, MetricId, MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
 use kumosql_analysis::metrics::{
-    metric_candidates as discover_metric_candidates, MetricCandidateOptions, MetricCandidates,
-    MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
+    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
+    MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
 };
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
@@ -48,6 +48,9 @@ use kumosql_analysis::source_grain::{self, GrainClaim};
 use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGrains};
 use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
 use kumosql_analysis::view_candidates::{mine as mine_views, select as select_views};
+use kumosql_assets::bi_metrics::{
+    bi_metrics, read_bi_assets, BiAssetSummary, BiField, BiMetrics, UnparsedField,
+};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::{
     docs_keys, malloy as malloy_keys, InputResolution, Pipeline, SchemaField, SchemaFile,
@@ -110,7 +113,7 @@ fn bad_input(message: impl Into<String>) -> CliError {
 
 fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
     require_file(path, role)?;
-    let meta = std::fs::metadata(path).map_err(|_| {
+    let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the {role} {} could not be read", display_name(path)),
@@ -122,7 +125,7 @@ fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
             display_name(path)
         )));
     }
-    let bytes = std::fs::read(path).map_err(|_| {
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the {role} {} could not be read", display_name(path)),
@@ -1533,7 +1536,7 @@ pub fn join_order(
     let loaded_stats = match (stats, stats_json) {
         (Some(path), None) => {
             require_file(path, "stats file")?;
-            let meta = std::fs::metadata(path).map_err(|_| {
+            let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
                 CliError::new(
                     ErrorKind::NotReadable,
                     format!("the stats file {} could not be read", display_name(path)),
@@ -1898,6 +1901,25 @@ pub(crate) fn consolidate_with_schema(
 
 // ================================================================================ 14. shared-models
 
+/// Read a convention file (YAML, up to 256 KiB). The error names the file, never its text.
+fn load_conventions(path: &Path) -> Result<kumosql_pipeline::conventions::Conventions, CliError> {
+    let name = display_name(path);
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotFound,
+            format!("the convention file {name} cannot be read"),
+        )
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the convention file {name} is not UTF-8"),
+        )
+    })?;
+    kumosql_pipeline::conventions::Conventions::parse(&text)
+        .map_err(|detail| bad_input(format!("{name}: {detail}")))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharedModelsOutput {
     pub applied: bool,
@@ -1914,6 +1936,7 @@ pub fn shared_models(
     name: Option<&str>,
     kind: Option<&str>,
     min_nodes: usize,
+    conventions: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     shared_models_with_schema(
@@ -1922,6 +1945,7 @@ pub fn shared_models(
         name,
         kind,
         min_nodes,
+        conventions,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1932,6 +1956,7 @@ pub(crate) fn shared_models_with_schema(
     name: Option<&str>,
     kind: Option<&str>,
     min_nodes: usize,
+    conventions: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     if min_nodes < 1 {
@@ -1942,6 +1967,7 @@ pub(crate) fn shared_models_with_schema(
             return Err(bad_args("--kind must be 'view' or 'table'"));
         }
     }
+    let conventions = conventions.map(load_conventions).transpose()?;
     let pipeline = load_project(project_dir, schema)?;
     let files = read_project_files(project_dir);
     let mut groups = repeated_ctes(&pipeline, &files, min_nodes);
@@ -1961,6 +1987,8 @@ pub(crate) fn shared_models_with_schema(
                 prove: None,
                 min_nodes: Some(min_nodes),
                 admission: AdmissionPolicy::default(),
+                conventions: conventions.as_ref(),
+                schedules: None,
             };
             let extracted = extract_shared_model(&files, id, &options)
                 .map_err(|_| bad_input("could not build a shared-model patch for that group"))?;
@@ -2729,6 +2757,9 @@ pub struct MetricCandidateParams {
     pub assume_grain: Vec<String>,
     /// The `metrics` section of the config file, if one was used.
     pub config: Option<crate::MetricsConfig>,
+    /// Workbook files (`.twb`, `.twbx`) or folders of them whose calculated fields are compared
+    /// with the warehouse columns. Read from files only.
+    pub assets: Vec<PathBuf>,
 }
 
 /// The settings a run used, after flags, the config file and the defaults were combined.
@@ -2747,7 +2778,101 @@ pub struct MetricCandidatesOutput {
     pub settings: MetricCandidateSettings,
     #[serde(flatten)]
     pub candidates: MetricCandidates,
+    /// What was read of the workbooks, when `assets` were given.
+    #[serde(flatten)]
+    pub bi: Option<BiSection>,
     pub unread: Vec<ActionUnknown>,
+}
+
+/// A BI field as one side of a comparison: where it is written.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiFieldLocation {
+    /// The workbook file, project-relative.
+    pub asset: String,
+    pub data_source: String,
+    /// The internal name of the field.
+    pub field: String,
+    /// The caption people see.
+    pub caption: String,
+    /// The sheets and dashboards that use the field.
+    pub sheets: Vec<String>,
+    pub dashboards: Vec<String>,
+    pub line: Option<u32>,
+}
+
+/// How two members of a cluster differ, for every pair that has a BI field in it. Computed with
+/// the same comparison as `metric-diff`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiPairDiff {
+    pub cluster: String,
+    pub a: MetricId,
+    pub b: MetricId,
+    /// Set for a BI field.
+    pub a_location: Option<BiFieldLocation>,
+    pub b_location: Option<BiFieldLocation>,
+    pub diff: MetricDiff,
+}
+
+/// What the workbooks of `--assets` contributed to a `metric-candidates` run.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BiSection {
+    pub assets: Vec<BiAssetSummary>,
+    /// Every calculated field read from the workbooks, with its definition.
+    pub bi_fields: Vec<BiField>,
+    /// Calculated fields that could not be read completely, with the reason. Also in `bi_fields`.
+    pub unparsed: Vec<UnparsedField>,
+    pub differences: Vec<BiPairDiff>,
+}
+
+fn location_of(bi: &BiMetrics, id: &MetricId) -> Option<BiFieldLocation> {
+    let field = bi.fields.iter().find(|f| &f.id == id)?;
+    let MetricId::External {
+        asset,
+        field: internal,
+        ..
+    } = &field.id
+    else {
+        return None;
+    };
+    Some(BiFieldLocation {
+        asset: asset.clone(),
+        data_source: field.data_source.clone(),
+        field: internal.clone(),
+        caption: field.name.clone(),
+        sheets: field.sheets.clone(),
+        dashboards: field.dashboards.clone(),
+        line: field.line,
+    })
+}
+
+fn bi_differences(
+    candidates: &MetricCandidates,
+    inputs: &[MetricCandidateInput],
+    bi: &BiMetrics,
+) -> Vec<BiPairDiff> {
+    let definitions: BTreeMap<&MetricId, &MetricDefinition> =
+        inputs.iter().map(|i| (&i.id, &i.definition)).collect();
+    let mut out = Vec::new();
+    for cluster in &candidates.clusters {
+        for pair in &cluster.pairs {
+            let external = |id: &MetricId| matches!(id, MetricId::External { .. });
+            if !external(&pair.a) && !external(&pair.b) {
+                continue;
+            }
+            let (Some(a), Some(b)) = (definitions.get(&pair.a), definitions.get(&pair.b)) else {
+                continue;
+            };
+            out.push(BiPairDiff {
+                cluster: cluster.id.clone(),
+                a: pair.a.clone(),
+                b: pair.b.clone(),
+                a_location: location_of(bi, &pair.a),
+                b_location: location_of(bi, &pair.b),
+                diff: diff_metrics_with(a, b, &MetricDiffOptions::default()),
+            });
+        }
+    }
+    out
 }
 
 /// Clusters of output columns that are probably the same metric. A flag beats the config file,
@@ -2785,7 +2910,7 @@ pub(crate) fn metric_candidates_with_schema(
     // Unless somebody sets it, the split threshold follows a raised pair threshold.
     let explicit_split = params.split_threshold.or(file.split_threshold);
     let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
-    let pipeline = load_project(project_dir, schema)?;
+    let mut pipeline = load_project(project_dir, schema)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
     let options = MetricCandidateOptions {
         selection: MetricSelection {
@@ -2803,7 +2928,35 @@ pub(crate) fn metric_candidates_with_schema(
         ..MetricCandidateOptions::default()
     };
     options.validate().map_err(bad_args)?;
-    let candidates = discover_metric_candidates(&pipeline, &options);
+    let (mut inputs, not_metrics) = metric_candidate_inputs(&pipeline, &options);
+    let bi = if params.assets.is_empty() {
+        None
+    } else {
+        // Workbooks are read from files; nothing is contacted.
+        let assets = read_bi_assets(&params.assets, project_dir).map_err(bad_input)?;
+        let bi = bi_metrics(&mut pipeline, &assets, &options.definitions);
+        // A workbook whose data source reads a model's column reads that metric too.
+        let readers = bi.readers_by_column();
+        for input in &mut inputs {
+            if let MetricId::Column { model, column } = &input.id {
+                if let Some(found) = readers.get(&(model.clone(), column.to_lowercase())) {
+                    input.consumers.extend(found.iter().cloned());
+                    input.consumers.sort();
+                    input.consumers.dedup();
+                }
+            }
+        }
+        inputs.extend(bi.candidate_inputs());
+        Some(bi)
+    };
+    let mut candidates = cluster_metrics(&inputs, &options);
+    candidates.stats.not_metrics = not_metrics;
+    let bi = bi.map(|bi| BiSection {
+        differences: bi_differences(&candidates, &inputs, &bi),
+        assets: bi.assets,
+        bi_fields: bi.fields,
+        unparsed: bi.unparsed,
+    });
     Ok(Envelope::new(
         Command::MetricCandidates,
         MetricCandidatesOutput {
@@ -2815,6 +2968,7 @@ pub(crate) fn metric_candidates_with_schema(
                 compare_within_model: params.compare_within_model,
             },
             candidates,
+            bi,
             unread: read_gaps(&pipeline),
         },
     ))

@@ -674,8 +674,8 @@ fn load(path: &Path) -> Result<IndexData, AssetIndexError> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let bytes =
-        std::fs::read(path).map_err(|e| AssetIndexError(format!("{name} cannot be read ({e})")))?;
+    let bytes = kumosql_core::fs_paths::read(path)
+        .map_err(|e| AssetIndexError(format!("{name} cannot be read ({e})")))?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|_| {
         AssetIndexError(format!(
             "{name} is not an asset index (not JSON); nothing was written to it"
@@ -727,8 +727,11 @@ impl AssetIndex {
             });
         }
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                AssetIndexError(format!("{} cannot be created ({e})", parent.display()))
+            kumosql_core::fs_paths::create_dir_all(parent).map_err(|e| {
+                AssetIndexError(format!(
+                    "{} cannot be created ({e})",
+                    kumosql_core::fs_paths::display_path(parent)
+                ))
             })?;
         }
         let index = AssetIndex {
@@ -746,7 +749,7 @@ impl AssetIndex {
         if !path.is_file() {
             return err(format!(
                 "no asset index at {}; build one through the asset_index::ingest APIs",
-                path.display()
+                kumosql_core::fs_paths::display_path(path)
             ));
         }
         Ok(AssetIndex {
@@ -794,8 +797,12 @@ impl AssetIndex {
         let mut text = serde_json::to_string_pretty(&data)
             .map_err(|e| AssetIndexError(format!("the index cannot be written ({e})")))?;
         text.push('\n');
-        crate::fsutil::write_atomic(path, text.as_bytes())
-            .map_err(|e| AssetIndexError(format!("{} cannot be written ({e})", path.display())))
+        crate::fsutil::write_atomic(path, text.as_bytes()).map_err(|e| {
+            AssetIndexError(format!(
+                "{} cannot be written ({e})",
+                kumosql_core::fs_paths::display_path(path)
+            ))
+        })
     }
 
     // --------------------------------------------------------------------------------- writing

@@ -297,7 +297,7 @@ impl ScopeQueries {
         if inner.context.as_deref().is_some_and(|c| c != context) {
             inner.entries.clear();
             if let Some(path) = cache_path(ws) {
-                let _ = std::fs::remove_file(path);
+                let _ = kumosql_core::fs_paths::remove_file(path);
             }
             inner.disk_loaded = true;
         }
@@ -307,7 +307,7 @@ impl ScopeQueries {
         if !inner.disk_loaded {
             inner.disk_loaded = true;
             if let Some(path) = cache_path(ws) {
-                if let Some(Value::Object(stored)) = std::fs::read_to_string(&path)
+                if let Some(Value::Object(stored)) = kumosql_core::fs_paths::read_to_string(&path)
                     .ok()
                     .and_then(|t| serde_json::from_str::<Value>(&t).ok())
                 {
@@ -477,7 +477,7 @@ impl ScopeQueries {
         inner.disk_loaded = true;
         inner.context = None;
         if let Some(path) = cache_path(ws) {
-            let _ = std::fs::remove_file(path);
+            let _ = kumosql_core::fs_paths::remove_file(path);
         }
     }
 }
