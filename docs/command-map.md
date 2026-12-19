@@ -173,6 +173,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::column_docs` | `column-docs` | |
 | `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
 | `kumosql_pipeline::coverage` | `coverage` | |
+| `kumosql_pipeline::cycles` | `pipeline-graph` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
 | `kumosql_pipeline::error` | | Support module: error types. |

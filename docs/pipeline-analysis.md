@@ -282,6 +282,18 @@ When more than one kind applies, the first in this list wins:
 
 Other analyses can add statuses with a diagnostic on the table key whose code sorts as `dropped`, `source_missing`, `writers_untraced`, `multiple_writers` or `no_producer`. Trace ends use the same signals.
 
+## Dependency cycles
+
+The `cycle` diagnostic marks the models of a strongly connected component of the dependency graph, and only those. A model that reads a cycle, or that a cycle reads, is ordered and traced like any other: it keeps its lineage, and it is not in `cyclic_models()`. The members of a cycle are ordered together, by name, after everything they read, and the models that read them follow. The diagnostic's message names the class and the path, for example `dependency cycle between models (true_cycle: a -> b -> a)`.
+
+`Pipeline::cycle_report()` (`kumosql_pipeline::cycles`; `cycle_details` in `kumosql pipeline-graph` and `cycles` in `kumosql untangle`) explains each cycle:
+
+- `edges`: in order. An edge says `model` depends on `depends_on`; the next edge starts where this one ends and the last one returns to the first model.
+- `origins` of each edge: `ref` or `resolve` (a call in the SQL), `config_dependency` (an entry of `dependencies`), `pre_operation` or `post_operation`, `incremental_self_reference` (`${self()}` in an incremental table) or `sql_read` (the table is read by name). Each has the `file` and the 1-based `line` when the model's source text is known. A model read from a compiled graph, a job or inline SQL has no source text, so its origins carry no line.
+- `class`: `incremental_self_reference` (an incremental table reading its own rows), `assertion_ref` (an assertion is in the loop), `operations_dependency` (the loop exists only through a pre- or post-operation, or an operations action is in it) or `true_cycle`. Anything but `true_cycle` is benign and listed under `benign`, apart from `cycles`. A model that reads itself is listed too, though it has no `cycle` diagnostic.
+
+Cycles are found with Tarjan's algorithm and listed in a fixed order. A component can hold very many simple cycles, so at most 8 are listed for each (the shortest first), each with at most 24 edges (`edge_count` is the full length, `edges_truncated` says edges were cut). A component with more cycles than listed appears under `capped`, and `limits` repeats the bounds.
+
 ## Every writer of a job-built table
 
 A table loaded from job SQL can have several writers: two scheduled queries that append to it, a backfill, or a `CREATE OR REPLACE` followed by later `MERGE`s. `job_sql::with_jobs` traces every writer.
