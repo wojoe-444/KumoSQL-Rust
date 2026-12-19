@@ -441,6 +441,54 @@ let decision = report.decide(&policy); // decision.admission, decision.rules
   `premise.external`, `check.refused`. JSON output carries them as
   `admission_rules`.
 
+### Check SQL for data assumptions
+
+`prove` writes `assumption_sql` next to `assumption_details`: one entry per `data`
+assumption (and per `execution` assumption), linked to it by `code`, `subject`
+and `text`. An entry carries either `sql` (one read-only query, with `expect`
+saying what it returns when the assumption holds) or an `explanation` that says
+why no query can state it. Every statement passes `validate_readonly_query`.
+KumoSQL never runs it: run it yourself, and rerun with `--admit data` or
+`--data authorize` once it passes. The field is absent when the proof rests on
+neither category.
+
+| code | statement | holds when |
+| --- | --- | --- |
+| `declared_columns` | `INFORMATION_SCHEMA.COLUMNS` of the table's dataset against the declared list: rows `missing` and `undeclared` | no rows |
+| `declared_type`, `exact_numeric_type` | `INFORMATION_SCHEMA.COLUMNS`: the column exists with another type | no rows |
+| `unique_key` | key groups with more than one row | `violations` is 0 |
+| `not_null` | rows where the column is `NULL` | `violations` is 0 |
+| `not_nan` | rows where the column is `NaN` | `violations` is 0 |
+| `foreign_key` | rows with a non-`NULL` key and no parent row (anti-join) | `violations` is 0 |
+| `contract_declaration` | as `unique_key`, `not_null` or `foreign_key`, built from the parts of the contract fact | `violations` is 0 |
+| `star_columns` | explained | not checkable |
+
+* `star_columns` states that both queries see one column list for a table whose
+  columns nobody declared. That is a property of how two reads relate, not of
+  the table, so no query over one table can check it. Declare the columns (a
+  schema entry) to turn it into a `declared_columns` check. Run the
+  reconciliation at one snapshot (`--as-of`) so both sides read the same list.
+* Every other `data` code (`declared_fact` for shapes such as a scoped key,
+  `declared_facts`, `no_nan`, name resolution, parity assumptions) gets an
+  explanation with its reason, never a silent skip, and a test lists every
+  data code. A `contract_declaration` whose fact is not a key, NOT NULL or
+  inclusion is explained the same way; those that are get a subject.
+* A table with no dataset (`orders` alone) has no `INFORMATION_SCHEMA` view to
+  read, so its column checks are explained.
+* `--as-of <TIMESTAMP|auto|@as_of>` (the same option and the same `SnapshotPin`
+  as `reconcile-sql`) adds `FOR SYSTEM_TIME AS OF` to every base-table read of
+  the statements, so a check and the reconciliation it supports see one
+  snapshot; `pinned` says whether the statement carries it. `INFORMATION_SCHEMA`
+  views are not covered by time travel: those statements stay `pinned: false`
+  with a `pin_note`. A snapshot that cannot be applied turns the entry into an
+  explanation.
+* Statements hold identifiers from the assumption and the declared schema, never
+  data values. A name with a backtick, quote, backslash or control character
+  (including a line break) is refused with an explanation rather than escaped.
+* `query-containment` and `semantic-parity` list `assumption_details` but do not
+  carry `assumption_sql` in this version: the column lists and contract facts
+  the checks need are only at hand where `prove` assembles them.
+
 ### Error preservation
 
 The runtime-error caveat is dropped, with no policy needed, when both queries

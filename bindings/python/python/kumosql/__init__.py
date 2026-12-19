@@ -494,6 +494,7 @@ def prove(
     schema_text: str | None = None,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
@@ -502,6 +503,11 @@ def prove(
     excluded_contracts. ``admit`` is a comma-separated list of assumption categories that
     ``admission.permitted`` may rest on (universal, execution, data, user) and ``data`` is
     refuse, authorize or require_check_sql; the default admits none.
+
+    ``assumption_sql`` holds a read-only check query per data assumption (and an explanation
+    per execution assumption); nothing is run. ``as_of`` (a timestamp, ``auto`` or ``@as_of``)
+    pins the table reads of those queries ``FOR SYSTEM_TIME AS OF`` one snapshot, as in
+    ``semantic_parity``.
     """
     return _document(
         _native.prove(
@@ -512,6 +518,7 @@ def prove(
             *_schema_args(schema, schema_text),
             admit,
             data,
+            as_of,
         )
     )
 
