@@ -96,6 +96,26 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
+    Untangle {
+        /// The Dataform project folder (base snapshot when --compare is used).
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Head Dataform project folder to compare against PROJECT_DIR.
+        #[arg(long, value_name = "DIR")]
+        compare: Option<PathBuf>,
+        /// Usage CSV or JSON file for upstream rollup and orphan/report-chain scoring.
+        #[arg(long, value_name = "FILE")]
+        usage: Option<PathBuf>,
+        /// Treat models with this tag as generated (repeatable).
+        #[arg(long = "generated-tag", value_name = "TAG")]
+        generated_tags: Vec<String>,
+        /// Treat models under this path prefix as generated (repeatable).
+        #[arg(long = "generated-path", value_name = "PREFIX")]
+        generated_paths: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Whether a Malloy file's run: statements can serve a target table.
     Serve {
         /// The .malloy file holding the run: statements; imports are read relative to it.
@@ -250,6 +270,36 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Check whether a replacement query or star specification preserves the semantic information
+    /// of a legacy SQL query (optionally masked to consumed columns).
+    SemanticParity {
+        /// Legacy SQL query text, local SQL file path, or - for stdin.
+        #[arg(value_name = "LEGACY_SQL")]
+        legacy_sql: String,
+        /// Replacement SQL query text, local SQL file path, or - for stdin (omit with --star).
+        #[arg(value_name = "REPLACEMENT_SQL")]
+        replacement_sql: Option<String>,
+        /// Comma-separated downstream consumed legacy output columns.
+        #[arg(long, value_delimiter = ',')]
+        columns: Option<Vec<String>>,
+        /// JSON star specification file (fact_name, fact_sql, dimensions).
+        #[arg(long, value_name = "FILE", conflicts_with = "replacement_sql")]
+        star: Option<PathBuf>,
+        /// Local Tableau workbook (.twb/.twbx) or JSON column list used as a column mask.
+        #[arg(long, value_name = "FILE", conflicts_with = "columns")]
+        workbook: Option<PathBuf>,
+        /// Contract manifest or saved facts report to apply to the prover schema.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        /// Local table schema file or - for stdin.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+        /// Assume ties are broken identically in both queries.
+        #[arg(long)]
+        same_tie_breaking: bool,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -339,11 +389,34 @@ fn inputs(left: String, right: String) -> Result<(String, String), CliError> {
     Ok((input(left)?, input(right)?))
 }
 
+fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
+    if value == "-" {
+        return input(value);
+    }
+    if !value.contains('\n') && !value.contains('\0') {
+        let path = std::path::Path::new(&value);
+        if path.is_file() {
+            return std::fs::read_to_string(path).map_err(|_| {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| role.to_string());
+                CliError::new(
+                    ErrorKind::NotReadable,
+                    format!("cannot read the {role} {name} as UTF-8"),
+                )
+            });
+        }
+    }
+    Ok(value)
+}
+
 /// Reserve stdin before reading any input, including when Malloy has a subcommand.
 fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
         | Cmd::Transforms { common, .. }
+        | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
@@ -372,6 +445,17 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             schema,
             pair.output.pretty,
             pair.left == "-" || pair.right == "-",
+        ),
+        Cmd::SemanticParity {
+            legacy_sql,
+            replacement_sql,
+            schema,
+            output,
+            ..
+        } => (
+            schema,
+            output.pretty,
+            legacy_sql == "-" || replacement_sql.as_deref() == Some("-"),
         ),
         Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
         Cmd::Local(local) => match local.common_mut() {
@@ -484,6 +568,24 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             Request::Transforms {
                 project_dir,
                 table,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Untangle {
+            project_dir,
+            compare,
+            usage,
+            generated_tags,
+            generated_paths,
+            common,
+        } => (
+            Request::Untangle {
+                project_dir,
+                compare_dir: compare,
+                usage,
+                generated_tags,
+                generated_paths,
                 schema: common.schema,
             },
             common.pretty,
@@ -696,6 +798,41 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
             };
             (request, output.pretty)
         }
+        Cmd::SemanticParity {
+            legacy_sql,
+            replacement_sql,
+            columns,
+            star,
+            workbook,
+            contracts,
+            schema,
+            same_tie_breaking,
+            output,
+        } => {
+            if legacy_sql == "-" && replacement_sql.as_deref() == Some("-") {
+                return Err(CliError::new(
+                    ErrorKind::BadArguments,
+                    "only one query can use stdin",
+                ));
+            }
+            let legacy_sql = sql_or_file(legacy_sql, "legacy SQL file")?;
+            let replacement_sql = replacement_sql
+                .map(|s| sql_or_file(s, "replacement SQL file"))
+                .transpose()?;
+            (
+                Request::SemanticParity {
+                    legacy_sql,
+                    replacement_sql,
+                    columns,
+                    star,
+                    workbook,
+                    contracts,
+                    schema,
+                    same_tie_breaking,
+                },
+                output.pretty,
+            )
+        }
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
 }
@@ -743,6 +880,7 @@ fn main() -> ExitCode {
                         | "check"
                         | "lineage"
                         | "query-containment"
+                        | "semantic-parity"
                 )
             ) {
                 "invalid query arguments".to_string()

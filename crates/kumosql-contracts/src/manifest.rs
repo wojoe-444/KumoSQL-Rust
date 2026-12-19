@@ -61,6 +61,7 @@
 //! | `inclusion` | `child` and `parent` (each `relation`, `columns`, `where`), `matching` (`sql` default, `null_safe`), `multiplicity` (`set` default, `bag`) |
 //! | `functional_dependency` | `relation`, `determinant`, `dependent`, `where`, `determinant_matching` (`null_safe` default, `sql`) |
 //! | `row_predicate` | `relation`, `predicate`, `where`, `unknown` (`violates` default, `permitted`) |
+//! | `column_agreement` | `source` and `reference` (each `relation`, `keys`, `columns`, `where`), `key_matching` (`sql` default, `null_safe`) |
 //! | `custom` | `name` (`vendor/kind`), `scopes` (array of `relation`, `where`), `parameters` |
 //!
 //! A **predicate** is the JSON form of `kumosql_facts::Predicate`, for example
@@ -1016,6 +1017,24 @@ fn read_side(v: &Value, path: &str) -> Result<Side, ManifestError> {
     })
 }
 
+struct AgreementSide {
+    relation: String,
+    keys: Vec<String>,
+    columns: Vec<String>,
+    filter: Predicate,
+}
+
+fn read_agreement_side(v: &Value, path: &str) -> Result<AgreementSide, ManifestError> {
+    let map = object(v, path)?;
+    only(map, path, &["relation", "keys", "columns", "where"])?;
+    Ok(AgreementSide {
+        relation: req_string(map, path, "relation")?,
+        keys: strings(req(map, path, "keys")?, &join(path, "keys"))?,
+        columns: strings(req(map, path, "columns")?, &join(path, "columns"))?,
+        filter: scope_filter(map, path, "where")?,
+    })
+}
+
 fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
     let map = object(v, path)?;
     let kind = req_string(map, path, "kind")?;
@@ -1066,6 +1085,20 @@ fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
                 if mult == InclusionMultiplicity::Bag {
                     b = b.bag();
                 }
+            }
+            b.build()
+        }
+        "column_agreement" => {
+            only(map, path, &["kind", "source", "reference", "key_matching"])?;
+            let source = read_agreement_side(req(map, path, "source")?, &join(path, "source"))?;
+            let reference =
+                read_agreement_side(req(map, path, "reference")?, &join(path, "reference"))?;
+            let mut b = Fact::column_agreement(source.relation, source.keys, source.columns)
+                .with_reference(reference.relation, reference.keys, reference.columns)
+                .source_filter(source.filter)
+                .reference_filter(reference.filter);
+            if let Some(m) = map.get("key_matching") {
+                b = b.key_matching(matching(m, &join(path, "key_matching"))?);
             }
             b.build()
         }
@@ -1140,7 +1173,7 @@ fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
         _ => {
             return Err(ManifestError::new(
                 join(path, "kind"),
-                "unknown fact kind (known: unique, not_null, inclusion, functional_dependency, row_predicate, custom)",
+                "unknown fact kind (known: unique, not_null, inclusion, functional_dependency, row_predicate, column_agreement, custom)",
             ))
         }
     };
@@ -1224,6 +1257,25 @@ fn side(
     Ok(m)
 }
 
+fn agreement_side(
+    scope: &Scope,
+    keys: &[kumosql_facts::Column],
+    columns: &[kumosql_facts::Column],
+) -> Result<Map<String, Value>, ManifestError> {
+    let mut m = Map::new();
+    m.insert("relation".into(), json!(scope.relation.as_str()));
+    m.insert(
+        "keys".into(),
+        json!(keys.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+    );
+    m.insert(
+        "columns".into(),
+        json!(columns.iter().map(|c| c.as_str()).collect::<Vec<_>>()),
+    );
+    put_filter(&mut m, &scope.filter)?;
+    Ok(m)
+}
+
 fn write_fact(f: &Fact, path: &str) -> Result<Value, ManifestError> {
     let mut m = Map::new();
     match f {
@@ -1260,6 +1312,28 @@ fn write_fact(f: &Fact, path: &str) -> Result<Value, ManifestError> {
             }
             if i.multiplicity != InclusionMultiplicity::Set {
                 m.insert("multiplicity".into(), to_word(&i.multiplicity));
+            }
+        }
+        Fact::ColumnAgreement(ca) => {
+            m.insert("kind".into(), json!("column_agreement"));
+            m.insert(
+                "source".into(),
+                Value::Object(agreement_side(
+                    &ca.source,
+                    &ca.source_keys,
+                    &ca.source_columns,
+                )?),
+            );
+            m.insert(
+                "reference".into(),
+                Value::Object(agreement_side(
+                    &ca.reference,
+                    &ca.reference_keys,
+                    &ca.reference_columns,
+                )?),
+            );
+            if ca.key_matching != Matching::Sql {
+                m.insert("key_matching".into(), to_word(&ca.key_matching));
             }
         }
         Fact::FunctionalDependency(d) => {

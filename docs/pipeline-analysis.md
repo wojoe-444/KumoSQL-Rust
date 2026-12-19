@@ -1,5 +1,7 @@
 # Dataform projects and lineage
 
+In brief: your Rust program can open a Dataform project or a folder of SQL files. KumoSQL can trace where a column gets its values and show which downstream tables could be affected by a change. It can also work out which models each production schedule runs, using release naming overrides and leaving out disabled actions, and it reads BigQuery policy tags declared on columns and nested fields.
+
 For inline analysis, pass a SQL script, a SQLX action or an array, slice or vector of named strings to `Pipeline::from_sql`. Names are table keys. Each SQLX config can override the project, dataset or name. A pure `CREATE TABLE` schema supplies source columns. No files or workflow settings are required.
 
 To keep a project open while it is edited (an editor or language server), use [`ProjectSession`](project-session.md). It answers the same questions after each change and re-analyses only the parts of the project an edit can affect.

@@ -4,9 +4,9 @@
 //! always well-formed and in canonical form.
 
 use crate::fact::{
-    CustomFact, DisjointKeysFact, Fact, FactError, FunctionalDependencyFact, InclusionFact,
-    InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact,
-    UnknownHandling,
+    ColumnAgreementFact, CustomFact, DisjointKeysFact, Fact, FactError, FunctionalDependencyFact,
+    InclusionFact, InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope,
+    UniqueFact, UnknownHandling,
 };
 use crate::ident::{Column, Relation};
 use crate::predicate::Predicate;
@@ -68,6 +68,27 @@ impl Fact {
                 right: Scope::all(""),
                 right_columns: Vec::new(),
                 matching: Matching::Sql,
+            },
+        }
+    }
+
+    /// Starts a column-agreement fact: for rows of `source` and the reference given by
+    /// [`ColumnAgreementBuilder::with_reference`] whose join keys match, every paired value
+    /// column agrees null-safely. Defaults to [`Matching::Sql`] for join keys.
+    pub fn column_agreement<K: Into<Column>, V: Into<Column>>(
+        source: impl Into<Relation>,
+        source_keys: impl IntoIterator<Item = K>,
+        source_columns: impl IntoIterator<Item = V>,
+    ) -> ColumnAgreementBuilder {
+        ColumnAgreementBuilder {
+            fact: ColumnAgreementFact {
+                source: Scope::all(source),
+                source_keys: columns(source_keys),
+                source_columns: columns(source_columns),
+                reference: Scope::all(""),
+                reference_keys: Vec::new(),
+                reference_columns: Vec::new(),
+                key_matching: Matching::Sql,
             },
         }
     }
@@ -256,6 +277,48 @@ impl DisjointKeysBuilder {
     }
 }
 finish!(DisjointKeysBuilder, DisjointKeys);
+
+/// Builds a [`ColumnAgreementFact`]. Defaults to [`Matching::Sql`] for join keys.
+#[derive(Clone, Debug)]
+pub struct ColumnAgreementBuilder {
+    fact: ColumnAgreementFact,
+}
+
+impl ColumnAgreementBuilder {
+    /// Names the reference relation, its join key columns (matched positionally with
+    /// `source_keys`), and its value columns (matched positionally with `source_columns`).
+    #[must_use]
+    pub fn with_reference<K: Into<Column>, V: Into<Column>>(
+        mut self,
+        reference: impl Into<Relation>,
+        reference_keys: impl IntoIterator<Item = K>,
+        reference_columns: impl IntoIterator<Item = V>,
+    ) -> Self {
+        self.fact.reference.relation = reference.into();
+        self.fact.reference_keys = columns(reference_keys);
+        self.fact.reference_columns = columns(reference_columns);
+        self
+    }
+    /// Restricts the source rows.
+    #[must_use]
+    pub fn source_filter(mut self, filter: Predicate) -> Self {
+        self.fact.source.filter = filter;
+        self
+    }
+    /// Restricts the reference rows.
+    #[must_use]
+    pub fn reference_filter(mut self, filter: Predicate) -> Self {
+        self.fact.reference.filter = filter;
+        self
+    }
+    /// Sets how `NULL` join key parts compare.
+    #[must_use]
+    pub fn key_matching(mut self, matching: Matching) -> Self {
+        self.fact.key_matching = matching;
+        self
+    }
+}
+finish!(ColumnAgreementBuilder, ColumnAgreement);
 
 /// Builds a [`FunctionalDependencyFact`]. Defaults to a null-safe determinant.
 #[derive(Clone, Debug)]

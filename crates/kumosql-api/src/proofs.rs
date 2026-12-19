@@ -7,13 +7,15 @@ use kumosql_analysis::assertion_facts::{mine_pipeline, MiningReport};
 use kumosql_checks::{
     dataform_assertion, violation_sql, CheckOptions, DataformAssertion, TableRef, ViolationSql,
 };
-use kumosql_contracts::{ApplyReport, Contract, ContractSet, ProverBridge, MAX_MANIFEST_BYTES};
+use kumosql_contracts::{
+    prove_equivalent_with_bridge, ApplyReport, Contract, ContractSet, ProverBridge,
+    MAX_MANIFEST_BYTES,
+};
 use kumosql_facts::{AdmissionContext, Fact, FactId, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{
-    prove_equivalent, Condition, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema,
-    TableSchema,
+    Condition, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -90,7 +92,7 @@ fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
 }
 
 /// A saved facts report is only a container. Only its strict manifest supplies evidence.
-fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
+pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
     let invalid = || {
         CliError::new(
             ErrorKind::BadInput,
@@ -160,7 +162,12 @@ fn reason(result: &EquivalenceResult) -> &str {
 
 // Bridge descriptions can quote predicate values. Identify exclusions by stable fact ID
 // and reason instead. A manifest loaded here never has an authorization grant.
-fn exclusions(set: &ContractSet, bridge: &ProverBridge, applied: &ApplyReport) -> Vec<String> {
+fn exclusions(
+    set: &ContractSet,
+    bridge: &ProverBridge,
+    applied: &ApplyReport,
+    consumed_carried: &[FactId],
+) -> Vec<String> {
     let mut lines: Vec<_> = set.claims().iter().map(|c| c.summary()).collect();
     for fact in bridge.excluded() {
         let codes: Vec<_> = fact.reasons.iter().map(|r| r.code.as_str()).collect();
@@ -171,6 +178,9 @@ fn exclusions(set: &ContractSet, bridge: &ProverBridge, applied: &ApplyReport) -
         ));
     }
     for fact in bridge.carried() {
+        if consumed_carried.contains(&fact.id) {
+            continue;
+        }
         lines.push(format!(
             "{} could not be represented in the proof schema ({:?})",
             fact.id, fact.reason
@@ -251,15 +261,31 @@ pub(crate) fn prove_with_contracts_and_schema(
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );
-    let applied = bridge.apply(&mut tables);
-    let notes = bridge.notes(&applied);
-    let excluded_contracts = exclusions(&set, &bridge, &applied);
     let options = ProveOptions {
         same_tie_breaking,
         schema: (!tables.is_empty()).then_some(tables),
         ..ProveOptions::default()
     };
-    let result = prove_equivalent(&l, &r, &options);
+    let bridged = prove_equivalent_with_bridge(&l, &r, &bridge, &options);
+    let mut applied_facts: Vec<FactId> = bridged
+        .applied
+        .applied
+        .iter()
+        .map(|a| a.fact.clone())
+        .collect();
+    let mut consumed_carried = Vec::new();
+    for sc in &bridged.applied_shortcuts {
+        for p in &sc.premises {
+            if !applied_facts.contains(p) {
+                applied_facts.push(p.clone());
+            }
+            if !consumed_carried.contains(p) {
+                consumed_carried.push(p.clone());
+            }
+        }
+    }
+    let excluded_contracts = exclusions(&set, &bridge, &bridged.applied, &consumed_carried);
+    let result = bridged.result;
     let assessment = kumosql_prover::assess(&l, &r, &result, &options);
     let admission = kumosql_prover::decide(&assessment, &Default::default());
     Ok(Envelope::new(
@@ -274,8 +300,8 @@ pub(crate) fn prove_with_contracts_and_schema(
                 limitations: limitations(&result),
                 conditions: result.conditions,
                 timed_out: result.timed_out,
-                applied_facts: applied.applied.into_iter().map(|a| a.fact).collect(),
-                contract_assumptions: notes.assumptions,
+                applied_facts,
+                contract_assumptions: bridged.notes.assumptions,
                 excluded_contracts,
             }),
             method: result.proof_method,
@@ -357,4 +383,101 @@ pub fn checks(contracts: &Path, schema: Option<&Path>) -> Result<Envelope<Checks
         })
         .collect();
     Ok(Envelope::new(Command::Checks, ChecksOutput { checks }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kumosql_analysis::assertion_facts::mine_violation_sql;
+    use kumosql_contracts::prove_equivalent_with_bridge;
+    use kumosql_prover::ProofOutcome;
+    use kumosql_sql::validate_readonly_query;
+
+    #[test]
+    fn column_agreement_full_roundtrip_mine_manifest_check_prove() {
+        let none = |_: &str| None;
+        let assertions = [
+            "SELECT o.order_id FROM orders o INNER JOIN customers c ON o.customer_id = c.customer_id WHERE (o.sales_region IS DISTINCT FROM c.region OR o.sales_subregion IS DISTINCT FROM c.subregion)",
+            "SELECT c.customer_id FROM customers c GROUP BY c.customer_id HAVING COUNT(*) > 1",
+            "SELECT o.* FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id WHERE c.customer_id IS NULL",
+        ];
+        let mut set = ContractSet::named("roundtrip");
+        for sql in assertions {
+            let mined = mine_violation_sql(sql, &none);
+            assert!(
+                mined.declined.is_empty(),
+                "declined {sql}: {:?}",
+                mined.declined
+            );
+            for r in mined.recognized {
+                set.add(Contract::declared(r.fact)).unwrap();
+            }
+        }
+
+        // Export and reload through strict manifest v1 JSON.
+        let json = set.to_json().unwrap();
+        let reloaded = ContractSet::from_json_named("roundtrip", &json).unwrap();
+        assert_eq!(reloaded, set);
+
+        // Every generated violation SQL is read-only valid and column_agreement roundtrips.
+        let ca_fact = reloaded
+            .contracts()
+            .iter()
+            .find(|c| matches!(c.fact, Fact::ColumnAgreement(_)))
+            .unwrap()
+            .fact
+            .clone();
+        let opts = CheckOptions::new();
+        for c in reloaded.contracts() {
+            let v = violation_sql(&c.fact, &opts).unwrap();
+            validate_readonly_query(&v.sql)
+                .unwrap_or_else(|e| panic!("not readonly: {e}\n{}", v.sql));
+            if c.fact.id() == ca_fact.id() {
+                let re_mined = mine_violation_sql(&v.sql, &none);
+                assert!(re_mined.declined.is_empty(), "{:?}", re_mined.declined);
+                assert_eq!(re_mined.recognized[0].fact.id(), ca_fact.id());
+            }
+        }
+
+        // Direct bridge proof eliminates the redundant dimension join.
+        let bridge = ProverBridge::from_contracts(
+            &reloaded,
+            SelectionPolicy::contractual(),
+            &AdmissionContext::new(),
+        );
+        let left = "SELECT o.order_id, c.region, c.subregion FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id";
+        let right = "SELECT o.order_id, o.sales_region AS region, o.sales_subregion AS subregion FROM orders o";
+        let opts = ProveOptions::default();
+        let bridged = prove_equivalent_with_bridge(left, right, &bridge, &opts);
+        assert_eq!(
+            kumosql_prover::assess(left, right, &bridged.result, &opts).outcome,
+            ProofOutcome::Conditional,
+            "{:?}",
+            bridged.result
+        );
+        assert_eq!(bridged.applied_shortcuts.len(), 1);
+        assert!(bridged.applied_shortcuts[0]
+            .premises
+            .contains(&ca_fact.id()));
+
+        // `prove_with_contracts` uses the same bridge and preserves prove.schema.json fields.
+        let dir = std::env::temp_dir().join(format!("kumosql_ca_roundtrip_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("contracts.json");
+        std::fs::write(&path, &json).unwrap();
+        let env = prove_with_contracts(left, right, false, Some(&path), None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let body = serde_json::to_value(&env).unwrap();
+        assert_eq!(body["status"], "proven");
+        assert_eq!(env.report.proof_outcome, ProofOutcome::Conditional);
+        let applied: Vec<String> = serde_json::from_value(body["applied_facts"].clone()).unwrap();
+        assert!(applied.contains(&ca_fact.id().as_str().to_owned()));
+        let excluded: Vec<String> =
+            serde_json::from_value(body["excluded_contracts"].clone()).unwrap();
+        assert!(
+            !excluded.iter().any(|e| e.contains(ca_fact.id().as_str())),
+            "consumed column agreement should not be listed as excluded: {excluded:?}"
+        );
+    }
 }

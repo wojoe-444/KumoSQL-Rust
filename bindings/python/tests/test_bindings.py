@@ -220,6 +220,26 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["transforms", DATAFORM, "--table", "nope"],
     ),
     (
+        "untangle-schema",
+        lambda: kumosql.untangle(DATAFORM, generated_tags=("gen",), generated_paths=("definitions/gen/",), schema=SCHEMA),
+        ["untangle", DATAFORM, "--generated-tag", "gen", "--generated-path", "definitions/gen/", "--schema", SCHEMA],
+    ),
+    (
+        "semantic-parity-inline",
+        lambda: kumosql.semantic_parity(
+            "SELECT order_id, amount FROM orders",
+            "SELECT order_id, amount, note FROM orders",
+            columns=("order_id", "amount"),
+        ),
+        [
+            "semantic-parity",
+            "SELECT order_id, amount FROM orders",
+            "SELECT order_id, amount, note FROM orders",
+            "--columns",
+            "order_id,amount",
+        ],
+    ),
+    (
         "serve-project-equivalence",
         lambda: kumosql.serve(RUNS, "summary", project=DATAFORM, equivalence=True, schema=SCHEMA),
         [
@@ -649,6 +669,7 @@ def test_json_schema_returns_dicts() -> None:
         "malloy",
         "malloy-resolve",
         "transforms",
+        "untangle",
         "serve",
         "containment",
         "to-sqlx",
@@ -667,6 +688,7 @@ def test_json_schema_returns_dicts() -> None:
         "checks",
         "business-checks",
         "cube-plan",
+        "semantic-parity",
         "error",
     )
     for command in kumosql.COMMANDS:
