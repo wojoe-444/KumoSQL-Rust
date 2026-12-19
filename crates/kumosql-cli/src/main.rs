@@ -131,14 +131,19 @@ enum Cmd {
     },
     /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
     Untangle {
-        /// The Dataform project folder (base snapshot when --compare is used).
+        /// The Dataform project folder, or a git revision (base snapshot when --compare is used).
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
         #[command(flatten)]
         compiled: CompiledArg,
-        /// Head Dataform project folder to compare against PROJECT_DIR.
-        #[arg(long, value_name = "DIR")]
+        /// Head Dataform project folder or git revision (`origin/main`, `HEAD`, a tag, a commit
+        /// id; `git:<name>` forces a revision) to compare against PROJECT_DIR.
+        #[arg(long, value_name = "DIR_OR_REV")]
         compare: Option<PathBuf>,
+        /// A folder inside the git repository that revisions are read from (default: the folder
+        /// side, else the current folder). Only committed files are read; nothing is written.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
         /// Compiled Dataform graph (dataform compile --json) of the --compare project.
         #[arg(long, requires = "compare", value_name = "FILE")]
         compare_compiled: Option<PathBuf>,
@@ -744,6 +749,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             project_dir,
             compiled,
             compare,
+            repo,
             compare_compiled,
             usage,
             generated_tags,
@@ -755,6 +761,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                 compiled: compiled.compiled,
                 compare_dir: compare,
                 compare_compiled,
+                repo,
                 usage,
                 generated_tags,
                 generated_paths,

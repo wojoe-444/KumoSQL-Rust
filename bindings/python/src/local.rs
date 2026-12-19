@@ -30,7 +30,8 @@ fn scan_notebook(py: Python<'_>, path: PathBuf) -> (i32, String) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, schema=None, schema_text=None, base_compiled=None, head_compiled=None))]
+#[pyo3(signature = (base, head, schema=None, schema_text=None, base_compiled=None, head_compiled=None, repo=None))]
+#[allow(clippy::too_many_arguments)]
 fn change_report(
     py: Python<'_>,
     base: PathBuf,
@@ -39,12 +40,14 @@ fn change_report(
     schema_text: Option<String>,
     base_compiled: Option<PathBuf>,
     head_compiled: Option<PathBuf>,
+    repo: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::ChangeReport {
             base,
             head,
+            repo,
             base_compiled,
             head_compiled,
             schema,

@@ -10,10 +10,9 @@ use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{
-    load_project, load_project_with, load_schema, require_file, CliError, Command, Envelope,
-    ErrorKind,
-};
+use super::git_input;
+use super::SnapshotSource;
+use super::{load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -122,6 +121,15 @@ pub struct ChangeReport {
     /// How many actions of each snapshot were resolved from a compiled graph and how many from
     /// raw files.
     pub resolution: SnapshotResolution,
+    /// Where each side was read from: a folder, or a git revision with its commit id.
+    pub snapshots: Snapshots,
+}
+
+/// Where the two sides of a comparison were read from.
+#[derive(Debug, Clone, Serialize)]
+pub struct Snapshots {
+    pub base: SnapshotSource,
+    pub head: SnapshotSource,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -173,7 +181,7 @@ pub fn change_report(
     head: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<ChangeReport>, CliError> {
-    change_report_with_schema(base, head, None, None, load_schema(schema)?.as_ref())
+    change_report_with_schema(base, head, None, None, None, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn change_report_with_schema(
@@ -181,17 +189,26 @@ pub(crate) fn change_report_with_schema(
     head: &Path,
     base_compiled: Option<&Path>,
     head_compiled: Option<&Path>,
+    repo: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ChangeReport>, CliError> {
+    let anchors = git_input::Anchors::new(repo, &[base, head]);
+    let base_side = git_input::load_side(base, &anchors, schema, base_compiled)?;
+    let head_side = git_input::load_side(head, &anchors, schema, head_compiled)?;
+    let snapshots = Snapshots {
+        base: base_side.source.clone(),
+        head: head_side.source.clone(),
+    };
     let options = ReportOptions {
-        base_root: Some(base),
-        head_root: Some(head),
+        base_root: base_side.root.as_deref(),
+        head_root: head_side.root.as_deref(),
+        base_texts: base_side.texts.as_ref(),
+        head_texts: head_side.texts.as_ref(),
         generated_at: Some(String::new()),
         skip_overlaps: true,
         ..Default::default()
     };
-    let base = load_project_with(base, schema, base_compiled)?;
-    let head = load_project_with(head, schema, head_compiled)?;
+    let (base, head) = (base_side.pipeline, head_side.pipeline);
     let mut report = build_change_report(&base, &head, &options);
     let resolution = SnapshotResolution {
         base: base.input_resolution(),
@@ -216,6 +233,7 @@ pub(crate) fn change_report_with_schema(
             changes,
             diagnostics,
             resolution,
+            snapshots,
         },
     ))
 }

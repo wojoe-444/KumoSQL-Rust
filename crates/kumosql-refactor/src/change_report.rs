@@ -62,7 +62,16 @@ fn display(model: &Model) -> String {
     model.path.clone().unwrap_or_default()
 }
 
-fn raw_text(root: Option<&Path>, model: &Model) -> String {
+fn raw_text(
+    root: Option<&Path>,
+    texts: Option<&BTreeMap<String, String>>,
+    model: &Model,
+) -> String {
+    if let (Some(texts), Some(path)) = (texts, &model.path) {
+        if let Some(text) = texts.get(path) {
+            return text.clone();
+        }
+    }
     if let (Some(root), Some(path)) = (root, &model.path) {
         if let Ok(text) = std::fs::read_to_string(root.join(path)) {
             return text;
@@ -448,6 +457,10 @@ fn unchanged_text_reason(delta: &Map<String, Value>, definition: &[&str], new: &
 pub struct ReportOptions<'a> {
     pub base_root: Option<&'a Path>,
     pub head_root: Option<&'a Path>,
+    /// The text of each file by path relative to the project folder, for a snapshot read from
+    /// memory (a git revision) instead of a folder; tried before the root.
+    pub base_texts: Option<&'a BTreeMap<String, String>>,
+    pub head_texts: Option<&'a BTreeMap<String, String>>,
     /// `schema.name` -> `{basis, before?, after?}`.
     pub costs: BTreeMap<String, Value>,
     pub title: Option<String>,
@@ -485,8 +498,8 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let readers: Value;
         match (old, new) {
             (Some(old), Some(new)) => {
-                let before = raw_text(options.base_root, old);
-                let after = raw_text(options.head_root, new);
+                let before = raw_text(options.base_root, options.base_texts, old);
+                let after = raw_text(options.head_root, options.head_texts, new);
                 delta = contract_delta(&contract(base, key), &contract(head, key));
                 definition = definition_changes(old, new);
                 if before == after && delta.is_empty() && definition.is_empty() {
