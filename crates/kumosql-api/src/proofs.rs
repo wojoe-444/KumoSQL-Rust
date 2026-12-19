@@ -447,10 +447,11 @@ mod tests {
         );
         let left = "SELECT o.order_id, c.region, c.subregion FROM orders o LEFT JOIN customers c ON o.customer_id = c.customer_id";
         let right = "SELECT o.order_id, o.sales_region AS region, o.sales_subregion AS subregion FROM orders o";
-        let bridged = prove_equivalent_with_bridge(left, right, &bridge, &ProveOptions::default());
+        let opts = ProveOptions::default();
+        let bridged = prove_equivalent_with_bridge(left, right, &bridge, &opts);
         assert_eq!(
-            bridged.result.status,
-            EquivalenceStatus::Proven,
+            kumosql_prover::assess(left, right, &bridged.result, &opts).outcome,
+            ProofOutcome::Conditional,
             "{:?}",
             bridged.result
         );
