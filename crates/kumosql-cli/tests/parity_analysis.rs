@@ -636,3 +636,88 @@ fn reduce_keeps_usage_export_tables_previews_and_reuses_the_keep_set() {
     assert_ne!(code, Some(0), "a keep list or --keep-file is required");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reduce_keeps_an_assertion_that_guards_a_kept_source_and_strict_keeps_every_assertion() {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_assertions_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("definitions")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: d\n",
+    );
+    for name in ["orders", "regions", "audit_log"] {
+        write(
+            &format!("definitions/{name}.sqlx"),
+            &format!("config {{ type: \"declaration\", database: \"p\", schema: \"raw\", name: \"{name}\" }}\n"),
+        );
+    }
+    write(
+        "definitions/fct_sales.sqlx",
+        "config { type: \"table\" }\nSELECT o.id, r.name FROM ${ref(\"orders\")} o LEFT JOIN ${ref(\"regions\")} r ON o.region_id = r.id\n",
+    );
+    write(
+        "definitions/regions_unique.sqlx",
+        "config { type: \"assertion\" }\nSELECT id FROM ${ref(\"regions\")} GROUP BY id HAVING COUNT(*) > 1\n",
+    );
+    write(
+        "definitions/audit_unique.sqlx",
+        "config { type: \"assertion\" }\nSELECT id FROM ${ref(\"audit_log\")} GROUP BY id HAVING COUNT(*) > 1\n",
+    );
+    let p = dir.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["reduce", p, "--keep", "fct_sales", "--no-rewrite"];
+        args.extend_from_slice(extra);
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert_valid(Command::Reduce, &out)
+    };
+    let models = |doc: &Value, member: &str| -> Vec<String> {
+        doc[member]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["model"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let plain = run(&[]);
+    assert_eq!(plain["assertion_mode"], "guarding");
+    assert_eq!(
+        models(&plain, "retained_assertions"),
+        ["p.d.regions_unique"]
+    );
+    assert_eq!(
+        plain["retained_assertions"][0]["kept_by"][0]["kind"],
+        "checks_kept_input"
+    );
+    assert_eq!(models(&plain, "dropped_assertions"), ["p.d.audit_unique"]);
+    assert_eq!(
+        plain["dropped_assertions"][0]["code"],
+        "checks_unneeded_tables"
+    );
+
+    // the bare flag is the default
+    let bare = run(&["--keep-assertions"]);
+    assert_eq!(bare["retained_assertions"], plain["retained_assertions"]);
+
+    let strict = run(&["--keep-assertions", "strict"]);
+    assert_eq!(strict["assertion_mode"], "strict");
+    assert!(models(&strict, "dropped_assertions").is_empty(), "{strict}");
+    assert_eq!(
+        models(&strict, "retained_assertions"),
+        ["p.d.audit_unique", "p.d.regions_unique"]
+    );
+
+    let (_, _, code) = cli(&[
+        "reduce",
+        p,
+        "--keep",
+        "fct_sales",
+        "--keep-assertions",
+        "loose",
+    ]);
+    assert_ne!(code, Some(0), "an unknown mode is refused");
+    let _ = std::fs::remove_dir_all(&dir);
+}
