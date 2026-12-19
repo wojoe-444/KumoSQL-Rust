@@ -517,6 +517,48 @@ theorem grand_total_counterexample :
     s.eval [1, 2] = [0] := by
   decide
 
+/-- Negative control (R-EXPR-13, R-REL-09): `aggregate` is whether the select
+    aggregates anywhere: its select list, ORDER BY, QUALIFY or a named window.
+    `SELECT 1 FROM t ORDER BY COUNT(*)` is a grand total with one row whatever
+    `t` holds, with or without WHERE FALSE, and so is `SELECT 1 FROM t WHERE
+    FALSE QUALIFY MAX(COUNT(*)) OVER () >= 0`. Dropping that ORDER BY gives one
+    row per row of `t`, so Rust keeps an ORDER BY that aggregates, and
+    provably_empty refuses an aggregate in any of these clauses (regression
+    test an_order_by_aggregate_keeps_the_grand_total). -/
+theorem order_aggregate_counterexample :
+    let ordered : Select Nat Nat := ⟨.absent, .none, true, none, fun _ => 1⟩
+    let dropped : Select Nat Nat := ⟨.absent, .none, false, none, fun _ => 1⟩
+    let empty : Select Nat Nat := ⟨.lit (some false), .none, true, none, fun _ => 1⟩
+    ordered.eval [1, 2] = [1] ∧ dropped.eval [1, 2] = [1, 1] ∧ empty.eval [1, 2] = [1] := by
+  decide
+
+/-- The clauses of an ungrouped select that can hold an aggregate. Rust's
+    `aggregate` is their disjunction: select_empty reads the select list,
+    QUALIFY and named windows, and order_aggregates the ORDER BY. -/
+structure AggregateIn where
+  list : Bool
+  order : Bool
+  qualify : Bool
+  window : Bool
+
+def AggregateIn.any (c : AggregateIn) : Bool := c.list || c.order || c.qualify || c.window
+
+/-- R-EXPR-13 as corrected: dropping an ORDER BY that holds no aggregate
+    leaves the select, and so its rows, unchanged. -/
+theorem order_drop_keeps_select {ρ β : Type} (c : AggregateIn) (h : c.order = false)
+    (f : Where ρ) (out : List ρ → β) :
+    (⟨f, .none, ({ c with order := false } : AggregateIn).any, none, out⟩ : Select ρ β) =
+      ⟨f, .none, c.any, none, out⟩ := by
+  cases c; simp_all [AggregateIn.any]
+
+/-- R-REL-09 as corrected: an ungrouped select over WHERE FALSE is empty
+    once none of its clauses aggregates. order_aggregate_counterexample is the
+    control for a clause that does. -/
+theorem ungrouped_empty {ρ β : Type} (c : AggregateIn) (h : c.any = false)
+    (out : List ρ → β) (rows : List ρ) :
+    (⟨.lit (some false), .none, c.any, none, out⟩ : Select ρ β).eval rows = [] :=
+  select_empty _ (by simp [Select.empty, h]) rows
+
 /-- Negative control: a grouping with a grand-total set returns a row on no
     input. -/
 theorem grouping_total_counterexample :
@@ -835,6 +877,9 @@ theorem union_distinct_prune_counterexample :
 #print axioms select_empty
 #print axioms provably_empty
 #print axioms grand_total_counterexample
+#print axioms order_aggregate_counterexample
+#print axioms order_drop_keeps_select
+#print axioms ungrouped_empty
 #print axioms grouping_total_counterexample
 #print axioms except_right_counterexample
 #print axioms exists_empty
