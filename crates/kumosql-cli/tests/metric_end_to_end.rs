@@ -133,7 +133,7 @@ fn pair<'a>(cluster: &'a Value, model: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no pair for {model}: {cluster:#}"))
 }
 
-fn differences<'a>(pair: &'a Value) -> Vec<&'a Value> {
+fn differences(pair: &Value) -> Vec<&Value> {
     let mut out = Vec::new();
     flatten(&pair["diff"]["differences"], &mut out);
     out
