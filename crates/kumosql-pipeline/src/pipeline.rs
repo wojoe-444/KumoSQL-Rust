@@ -894,9 +894,17 @@ impl Pipeline {
         out
     }
 
-    /// Models in dependency order; models on a cycle come last, by name (see [`Self::cyclic_models`]).
+    /// Models in dependency order; the members of a cycle come together, by name, after what they
+    /// read (see [`Self::cyclic_models`]); models that only read a cycle follow it.
     pub fn topological_order(&self) -> &[String] {
         &self.analysis().order
+    }
+
+    /// Every dependency cycle with its edges in order, where each edge comes from (file and line)
+    /// and its class; true cycles apart from benign patterns (see [`crate::cycles`]).
+    pub fn cycle_report(&self) -> crate::cycles::CycleReport {
+        let a = self.analysis();
+        crate::cycles::build(self, &a.upstream, &a.statement_reads)
     }
 
     /// Models on a dependency cycle.

@@ -156,6 +156,8 @@ fn dnf(p: &Predicate, neg: bool) -> Option<Vec<Branch>> {
                 if neg { Cons::NotNull } else { Cons::IsNull },
             )]]),
             Term::Value { value } => truth_branches(value.is_null() != neg),
+            // Whether a sum is NULL depends on two columns at once: no constraint is stated.
+            Term::Arith { .. } => unconstrained(),
         },
         Predicate::In { term, values } => in_list(term, values, neg),
         Predicate::Compare { cmp, left, right } => compare(*cmp, left, right, neg, p),
@@ -232,6 +234,8 @@ fn compare(
     whole: &Predicate,
 ) -> Option<Vec<Branch>> {
     match (left, right) {
+        // Arithmetic is not analysed: the comparison is never refuted.
+        (Term::Arith { .. }, _) | (_, Term::Arith { .. }) => unconstrained(),
         (Term::Value { .. }, Term::Value { .. }) => {
             let truth = whole.evaluate(&Row::new()).ok()?;
             let wanted = if neg { Truth::False } else { Truth::True };

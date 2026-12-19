@@ -1,6 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "joinKeySide": {
+      "type": "object",
+      "required": ["table", "column", "type", "type_source"],
+      "additionalProperties": false,
+      "properties": {
+        "table": {"description": "The table key the column comes from; empty when the side is an expression.", "type": "string"},
+        "column": {"type": "string"},
+        "type": {"description": "The type of the column itself, before any cast.", "type": "string"},
+        "type_source": {"enum": ["declared", "schema_snapshot", "inferred"]},
+        "cast_to": {"description": "The type the side is cast to, when wrapped in CAST or SAFE_CAST.", "type": "string"}
+      }
+    },
     "projectLocation": {
       "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
       "type": "object",
@@ -50,7 +62,22 @@
           "check": {"type": "string"},
           "table": {"type": "string"},
           "line": {"type": "string"},
-          "related": {"type": "array", "items": {"type": "string"}}
+          "related": {"type": "array", "items": {"type": "string"}},
+          "join_key": {
+            "description": "Only on join_key_type_mismatch findings: the two sides, where each type came from and where the condition is.",
+            "type": "object",
+            "required": ["kind", "severity", "linkage", "file", "line", "left", "right"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"enum": ["type_mismatch", "implicit_coercion", "one_sided_cast"]},
+              "severity": {"enum": ["error", "warning"]},
+              "linkage": {"enum": ["join_on", "join_using", "in_subquery", "exists"]},
+              "file": {"type": ["string", "null"]},
+              "line": {"type": ["integer", "null"], "minimum": 1},
+              "left": {"$ref": "#/$defs/joinKeySide"},
+              "right": {"$ref": "#/$defs/joinKeySide"}
+            }
+          }
         }
       }
     },

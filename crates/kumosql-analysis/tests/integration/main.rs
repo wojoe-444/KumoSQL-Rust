@@ -1,6 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod assertion_audit;
 mod assertion_facts;
 mod audit_columns;
 mod column_agreement;
@@ -22,6 +23,7 @@ mod joinorder_to_sql;
 mod key_check;
 mod known_differences;
 mod malloy_serving;
+mod metric_candidates;
 mod metric_diff;
 mod metrics;
 mod model_reuse;
