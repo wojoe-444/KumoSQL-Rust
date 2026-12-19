@@ -784,3 +784,289 @@ fn a_new_member_is_compared_with_every_other_member() {
         .iter()
         .all(|i| i.against == id("refund_total_net", "refund_amount")));
 }
+
+// ---------------------------------------------------------------------------------------------
+// End to end: a Dataform project in which one metric, a refund rate, is written three times and
+// has drifted. The project is the fixture of the CLI tests (`metric_end_to_end`), so the library
+// and `kumosql metrics consistency` are checked against the same files.
+// ---------------------------------------------------------------------------------------------
+
+mod end_to_end {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use kumosql_analysis::metrics::*;
+    use kumosql_pipeline::loader::parse_source_schema;
+    use kumosql_pipeline::{load_from_files, Pipeline};
+
+    const FINANCE: &str = "proj.core.finance_refunds";
+    const OPS: &str = "proj.core.ops_refunds";
+    const MARKETING: &str = "proj.core.marketing_refunds";
+
+    fn fixture() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../kumosql-cli/tests/fixtures/metric_end_to_end")
+    }
+
+    /// The fixture's files as `{relative path: text}`, with `replace` files added or replaced.
+    fn project(replace: &[(&str, &str)]) -> Pipeline {
+        let mut files = BTreeMap::new();
+        let root = fixture().join("project");
+        for sub in ["workflow_settings.yaml", "definitions"] {
+            collect(&root, &root.join(sub), &mut files);
+        }
+        for (name, text) in replace {
+            files.insert(format!("definitions/{name}"), (*text).to_string());
+        }
+        load_from_files(&files, Some(source_schema())).unwrap()
+    }
+
+    /// `schema.json` is the file the CLI reads (`{table: {"fields": [{name, type}]}}`).
+    fn source_schema() -> kumosql_pipeline::SourceSchema {
+        let text = fs::read_to_string(fixture().join("schema.json")).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let tables: serde_json::Map<String, serde_json::Value> = file
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(table, v)| (table.clone(), v["fields"].clone()))
+            .collect();
+        parse_source_schema(&serde_json::Value::Object(tables)).unwrap()
+    }
+
+    fn collect(root: &Path, path: &Path, into: &mut BTreeMap<String, String>) {
+        if path.is_dir() {
+            for entry in fs::read_dir(path).unwrap() {
+                collect(root, &entry.unwrap().path(), into);
+            }
+        } else {
+            let rel = path.strip_prefix(root).unwrap();
+            let rel = rel.to_str().unwrap().replace('\\', "/");
+            into.insert(rel, fs::read_to_string(path).unwrap());
+        }
+    }
+
+    fn options() -> MetricConsistencyOptions<'static> {
+        MetricConsistencyOptions {
+            as_of: Some("2026-12-19".into()),
+            ..MetricConsistencyOptions::default()
+        }
+    }
+
+    fn column(model: &str, column: &str) -> MetricId {
+        MetricId::column(model, column)
+    }
+
+    /// Every difference of a diff, with the ones nested in a ratio's numerator or denominator.
+    fn flatten<'a>(diffs: &'a [MetricDifference], into: &mut Vec<&'a MetricDifference>) {
+        for d in diffs {
+            into.push(d);
+            flatten(&d.nested, into);
+        }
+    }
+
+    fn all_differences(cluster: &ConsistencyCluster) -> Vec<&MetricDifference> {
+        let mut out = Vec::new();
+        for pair in &cluster.pairs {
+            flatten(&pair.diff.differences, &mut out);
+        }
+        out
+    }
+
+    fn kinds(of: &[&MetricDifference]) -> Vec<DifferenceKind> {
+        let mut kinds: Vec<DifferenceKind> = of.iter().map(|d| d.kind).collect();
+        kinds.sort();
+        kinds.dedup();
+        kinds
+    }
+
+    #[test]
+    fn the_drifted_refund_rate_is_one_cluster_of_three_and_the_other_metrics_stay_out() {
+        let report = metric_consistency(&project(&[]), &options());
+        assert_eq!(report.clusters.len(), 1, "{:#?}", report.clusters);
+        let cluster = &report.clusters[0];
+        let mut members: Vec<MetricId> = cluster.members.iter().map(|m| m.id.clone()).collect();
+        members.sort();
+        assert_eq!(
+            members,
+            vec![
+                column(FINANCE, "refund_rate"),
+                column(MARKETING, "refund_pct"),
+                column(OPS, "pct_refunded"),
+            ]
+        );
+        // The unrelated metrics (an order count, a signup count) joined nothing.
+        for other in ["order_volume", "customer_signups"] {
+            assert!(
+                cluster.members.iter().all(|m| !m.id.key().contains(other)),
+                "{other} joined the cluster"
+            );
+        }
+        assert_eq!(cluster.status, ClusterStatus::Divergent);
+        // No tie to break on readers or assertions: the smallest id is the canonical member, and
+        // the other two are diffed against it.
+        assert_eq!(cluster.canonical.id, column(FINANCE, "refund_rate"));
+        assert_eq!(cluster.pairs.len(), 2);
+    }
+
+    #[test]
+    fn the_diffs_name_distinct_versus_rows_the_extra_filter_with_its_model_and_the_scale() {
+        let report = metric_consistency(&project(&[]), &options());
+        let cluster = &report.clusters[0];
+        let pair_of = |model: &str| {
+            cluster
+                .pairs
+                .iter()
+                .find(|p| p.member.key().contains(model))
+                .unwrap_or_else(|| panic!("{cluster:#?}"))
+        };
+
+        // The union over the cluster. Each pair is against the canonical member (the finance
+        // model, which counts distinct orders and has no filter), so `distinct_vs_rows` is in
+        // the pairs of both other members (inside the ratio's numerator and denominator, where
+        // the diff keeps it), and the filter and the scale are each in the pair of the member
+        // that has them. A kind in the union is therefore one of exactly these.
+        let all = all_differences(cluster);
+        assert_eq!(
+            kinds(&all),
+            vec![
+                DifferenceKind::DistinctVsRows,
+                DifferenceKind::RowScopeMissing,
+                DifferenceKind::RatioNumerator,
+                DifferenceKind::RatioDenominator,
+                DifferenceKind::Scale,
+            ],
+            "{all:#?}"
+        );
+
+        // distinct vs rows: in both other pairs, inside the ratio parts, naming the aggregates.
+        for model in ["marketing_refunds", "ops_refunds"] {
+            let mut flat = Vec::new();
+            flatten(&pair_of(model).diff.differences, &mut flat);
+            let distinct: Vec<_> = flat
+                .iter()
+                .filter(|d| d.kind == DifferenceKind::DistinctVsRows)
+                .collect();
+            assert_eq!(distinct.len(), 2, "numerator and denominator of {model}");
+            for d in distinct {
+                assert!(d.left.as_ref().unwrap().fragment.contains("COUNT(DISTINCT"));
+                assert_eq!(d.right.as_ref().unwrap().fragment, "COUNT(*)");
+            }
+        }
+
+        // Row scope: only the ops model, only "missing" (the canonical side lacks the filter),
+        // naming the test-account filter and the model that wrote it.
+        let ops = pair_of("ops_refunds");
+        let scope: Vec<_> = ops
+            .diff
+            .differences
+            .iter()
+            .filter(|d| d.kind == DifferenceKind::RowScopeMissing)
+            .collect();
+        assert!(scope.iter().all(|d| d.left.is_none()));
+        let filter = scope
+            .iter()
+            .filter_map(|d| d.right.as_ref())
+            .find(|s| s.fragment.contains("is_test"))
+            .unwrap_or_else(|| panic!("{scope:#?}"));
+        assert_eq!(filter.origin_model.as_deref(), Some("proj.core.stg_orders"));
+        assert_eq!(filter.clause, Some(PredicateOrigin::Where));
+        assert_eq!(
+            filter.location.as_ref().map(|l| l.file.as_str()),
+            Some("definitions/stg_orders.sqlx")
+        );
+        assert!(ops
+            .diff
+            .differences
+            .iter()
+            .all(|d| d.kind != DifferenceKind::Scale));
+
+        // Scale: only the marketing model, a multiplier of 1 against 100.
+        let marketing = pair_of("marketing_refunds");
+        let scale: Vec<_> = marketing
+            .diff
+            .differences
+            .iter()
+            .filter(|d| d.kind == DifferenceKind::Scale)
+            .collect();
+        assert_eq!(scale.len(), 1);
+        assert!(scale[0].explanation.contains("100"), "{scale:#?}");
+        assert!(marketing
+            .diff
+            .differences
+            .iter()
+            .all(|d| d.kind != DifferenceKind::RowScopeMissing
+                && d.kind != DifferenceKind::RowScopeExtra));
+
+        // Nothing is unresolved, no pair is acknowledged, and the flat list the gate reads has
+        // each difference kind of each pair once.
+        assert!(all.iter().all(|d| d.kind != DifferenceKind::Unresolved));
+        assert_eq!(report.summary.open_divergences, 6);
+        let gate = evaluate_gate(&report, &Default::default());
+        assert!(gate.tripped, "an empty baseline makes every divergence new");
+        assert_eq!(gate.new_divergences.len(), 6);
+    }
+
+    /// The same three models, each written in a different form of one meaning: a conditional
+    /// count as `COUNTIF(p)`, `SUM(IF(p, 1, 0))` and `COUNT(CASE WHEN p THEN 1 END)`, over the
+    /// same rows and the same denominator.
+    fn rewritten(select: &str, name: &str, from: &str, column: &str) -> String {
+        format!(
+            "config {{\n  type: \"table\",\n  schema: \"core\",\n  columns: {{\n    {name}: \"{column}\"\n  }}\n}}\n\nSELECT\n  region,\n  SAFE_DIVIDE({select}, COUNT(*)) AS {name}\nFROM ${{ref(\"{from}\")}}\nGROUP BY region\n"
+        )
+    }
+
+    fn equal_forms() -> Pipeline {
+        let p = "status = 'refunded'";
+        project(&[
+            (
+                "finance_refunds.sqlx",
+                &rewritten(
+                    &format!("COUNTIF({p})"),
+                    "refund_rate",
+                    "orders",
+                    "Share of orders that were refunded",
+                ),
+            ),
+            (
+                "ops_refunds.sqlx",
+                &rewritten(
+                    &format!("SUM(IF({p}, 1, 0))"),
+                    "pct_refunded",
+                    "orders",
+                    "Share of orders that were refunded",
+                ),
+            ),
+            (
+                "marketing_refunds.sqlx",
+                &rewritten(
+                    &format!("COUNT(CASE WHEN {p} THEN 1 END)"),
+                    "refund_pct",
+                    "orders",
+                    "Share of orders that were refunded",
+                ),
+            ),
+        ])
+    }
+
+    #[test]
+    fn forms_of_one_meaning_are_a_cluster_without_a_divergence_and_the_gate_stays_quiet() {
+        let report = metric_consistency(&equal_forms(), &options());
+        assert_eq!(report.clusters.len(), 1, "{:#?}", report.clusters);
+        let cluster = &report.clusters[0];
+        assert_eq!(cluster.members.len(), 3);
+        assert_eq!(cluster.status, ClusterStatus::Consistent, "{cluster:#?}");
+        assert!(all_differences(cluster).is_empty(), "{cluster:#?}");
+        assert!(cluster
+            .pairs
+            .iter()
+            .all(|p| p.status == PairStatus::Identical && p.divergences.is_empty()));
+        assert_eq!(cluster.ranking.score, 0.0);
+        assert!(report.divergences.is_empty());
+        assert_eq!(report.summary.divergent_clusters, 0);
+        assert_eq!(report.summary.open_divergences, 0);
+        let gate = evaluate_gate(&report, &Default::default());
+        assert!(!gate.tripped && gate.new_divergences.is_empty());
+    }
+}

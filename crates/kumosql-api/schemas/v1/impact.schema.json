@@ -1,6 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$defs": {
+    "columnNode": {
+      "type": "object",
+      "required": ["node", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "type": "string" },
+        "column": { "type": "string" },
+        "field": { "type": "string" }
+      }
+    },
     "projectLocation": {
       "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
       "type": "object",
@@ -129,6 +139,90 @@
           "last_seen": { "type": "string" },
           "frequency": { "type": "integer", "minimum": 0 },
           "reason": { "enum": ["table_removed", "columns_changed", "query_changed", "downstream_of_change", "table_not_in_project", "drop_column", "rename_column", "change_expression", "drop_table", "downstream_of_target"] }
+        }
+      }
+    },
+    "column_impact": {
+      "description": "For a change to a column: every column built from it with the transform of each hop, and every reader outside the project of those columns. Edges and consumers are absent with --summary. kumosql schema lineage describes the edge and consumer records of --format ndjson.",
+      "type": "object",
+      "required": ["target", "summary"],
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "type": "object",
+          "required": ["node", "column"],
+          "additionalProperties": false,
+          "properties": {
+            "node": { "type": "string" },
+            "column": { "type": "string" },
+            "field": { "type": "string" }
+          }
+        },
+        "summary": {
+          "type": "object",
+          "required": ["downstream", "consumers"],
+          "additionalProperties": false,
+          "properties": {
+            "downstream": {
+              "type": "object",
+              "required": ["edges", "columns", "models", "by_transform", "by_source"],
+              "additionalProperties": false,
+              "properties": {
+                "edges": { "type": "integer", "minimum": 0 },
+                "columns": { "type": "integer", "minimum": 0 },
+                "models": { "type": "integer", "minimum": 0 },
+                "by_transform": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } },
+                "by_source": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } }
+              }
+            },
+            "consumers": {
+              "type": "object",
+              "required": ["total", "by_source", "by_type"],
+              "additionalProperties": false,
+              "properties": {
+                "total": { "type": "integer", "minimum": 0 },
+                "by_source": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } },
+                "by_type": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } }
+              }
+            }
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["from", "to", "transform", "status", "source", "direction", "distance"],
+            "additionalProperties": false,
+            "properties": {
+              "from": { "$ref": "#/$defs/columnNode" },
+              "to": { "$ref": "#/$defs/columnNode" },
+              "transform": { "enum": ["passthrough", "rename", "computed", "aggregated", "windowed", "literal", "union", "unknown"] },
+              "status": { "enum": ["traced", "constant", "unknown"] },
+              "source": { "enum": ["project", "jobs"] },
+              "direction": { "const": "downstream" },
+              "distance": { "type": "integer", "minimum": 1 }
+            }
+          }
+        },
+        "consumers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["consumer", "type", "source", "table", "via", "distance", "columns_known"],
+            "additionalProperties": false,
+            "properties": {
+              "consumer": { "type": "string", "minLength": 1 },
+              "type": { "type": "string", "minLength": 1 },
+              "source": { "enum": ["bi", "jobs", "warehouse", "other"] },
+              "table": { "type": "string", "minLength": 1 },
+              "via": { "$ref": "#/$defs/columnNode" },
+              "distance": { "type": "integer", "minimum": 0 },
+              "columns": { "type": "array", "items": { "type": "string" } },
+              "columns_known": { "type": "boolean" },
+              "last_seen": { "type": "string" },
+              "frequency": { "type": "integer", "minimum": 0 }
+            }
+          }
         }
       }
     },

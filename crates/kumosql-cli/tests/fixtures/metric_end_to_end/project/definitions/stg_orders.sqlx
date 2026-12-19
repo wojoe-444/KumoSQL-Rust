@@ -1,0 +1,14 @@
+config {
+  type: "view",
+  schema: "core"
+}
+
+-- Orders of real customers: test accounts are dropped here.
+SELECT
+  o.order_id,
+  o.customer_id,
+  o.region,
+  o.status
+FROM ${ref("orders")} AS o
+JOIN ${ref("stg_customers")} AS c ON c.customer_id = o.customer_id
+WHERE NOT c.is_test

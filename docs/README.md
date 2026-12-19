@@ -21,7 +21,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Violation SQL and Dataform assertions](violation-sql.md) | Turn a fact into a zero-row check, a standalone script or a Dataform assertion |
 | [Relational checks](relational-checks.md) | Require each row to match a bounded number of rows in another table, or two tables to share no key |
 | [Cube planning](cube-plan.md) | Plan shared intermediate cubes for aggregate outputs over fact and dimension tables, with cube-on-cube roll-up proofs and a cost comparison |
-| [Metric consistency](metric-consistency.md) | State what each output column computes (aggregate, measure, condition, ratio, scale, row scope, time window, grain, fan-out risk, null handling) in one canonical form that two columns can be compared by |
+| [Metric consistency](metric-consistency.md) | Find output columns that compute the same metric differently and explain how they differ: a canonical definition of each column (aggregate, measure, condition, ratio, scale, row scope, time window, grain, fan-out risk, null handling), candidate discovery, a logic diff, a proof or counterexample, and a ranked report with acknowledgements and a CI gate. Includes a worked example |
 | [Typed business checks](business-checks.md) | Generate zero-row checks for non-overlapping effective periods and invoice-to-line reconciliation, and run all four business checks from the CLI or Python in one request |
 | [Functional dependencies](functional-dependencies.md) | Declare `a -> b`, with scope and `NULL` semantics, and let the prover simplify `GROUP BY`/`DISTINCT`, prove grouping rewrites and judge tie determinism, with the exact premises listed |
 | [Standalone contracts and the prover](contracts.md) | Load a manifest of contracts, admit them under a policy and hand the prover only what is admitted |
@@ -42,6 +42,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [The `kumosql` command](cli.md) | Print JSON reports on actions, Malloy models, transforms, serving and containment |
 | [Python bindings](python.md) | Get the same reports as Python dicts from the `kumosql` package |
 | [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find references, and plan renames |
+| [Targeted lineage and column impact](targeted-lineage.md) | Ask where one column comes from and what is built on it, count edges, and stream one record per edge |
 | [Readers outside the project](external-consumers.md) | Read BI workbook, scheduled job and warehouse reader exports in one format, and list the consumers a change reaches |
 | [Importing report dependencies](report-dependencies.md) | Assess report impact from local declarations and OpenMetadata records |
 | [Walkthrough: removing an unused join](join-removal-walkthrough.md) | Follow one join removal from proofs and contracts to dashboard fields, with the evidence still missing |

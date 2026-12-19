@@ -71,6 +71,12 @@ pub(crate) struct Analysis {
     pub filters: BTreeMap<String, Option<ModelFilters>>,
     /// Models whose column tracing hit the time limit.
     pub skipped: BTreeSet<String>,
+    /// Models whose queries were column-traced (every model, unless the pipeline has a
+    /// [`crate::targeted::TraceScope`]).
+    pub traced: BTreeSet<String>,
+    /// With a trace scope: the models of the requested neighborhood (the rest of `traced` is
+    /// only there so the neighborhood's columns resolve).
+    pub shown: Option<BTreeSet<String>>,
     /// Each model's own traced query (final statement, temporary tables spliced in).
     pub queries: BTreeMap<String, Query>,
     /// Each model's unresolved column references.
@@ -603,6 +609,8 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
             star_branch_tables,
             filters,
             skipped,
+            traced,
+            shown: _,
             queries,
             unresolved,
             udfs,
@@ -654,6 +662,7 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
         out.filters
             .extend(filters.iter().map(|(k, v)| (k.clone(), v.clone())));
         out.skipped.extend(skipped.iter().cloned());
+        out.traced.extend(traced.iter().cloned());
         out.queries
             .extend(queries.iter().map(|(k, v)| (k.clone(), v.clone())));
         union(&mut out.unresolved, unresolved);
@@ -1519,6 +1528,15 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     a.diagnostics = diagnostics;
     a.opaque_readers_of = operation_readers;
 
+    // A targeted query (see `crate::targeted`) traces only the neighborhood it asks about and what
+    // that neighborhood needs to resolve its columns; every other model is read for its table
+    // edges above and left alone below.
+    let scope = pipeline
+        .trace_scope
+        .as_ref()
+        .map(|scope| scope.neighborhood(&a.upstream));
+    a.shown = scope.as_ref().map(|(shown, _)| shown.clone());
+
     // the schema every query is traced against: declared sources, then each model's outputs
     // (the warehouse schema snapshot answers for tables none of these knows: SchemaCatalog)
     let mut schema: HashMap<String, Vec<String>> = HashMap::new();
@@ -1560,6 +1578,13 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         }
     }
     for key in a.order.clone() {
+        if scope
+            .as_ref()
+            .is_some_and(|(_, needed)| !needed.contains(&key))
+        {
+            continue;
+        }
+        a.traced.insert(key.clone());
         let mut units: Vec<Unit> = Vec::new();
         let job_model = pipeline
             .models

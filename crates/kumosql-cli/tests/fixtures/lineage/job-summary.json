@@ -1,0 +1,8 @@
+[
+  {
+    "job_id": "summary_job",
+    "statement_type": "SELECT",
+    "destination_table": "shop.job_summary",
+    "query": "SELECT total AS grand FROM `shop.rpt_daily`"
+  }
+]

@@ -99,7 +99,7 @@ schema` name is the first column.
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
-The request documents of `business-checks` and `cube-plan` and the plan file of `apply-plan` have their own schemas in
+The request documents of `business-checks` and `cube-plan`, the `output-spec` document `cube-plan --outputs` reads, and the plan file of `apply-plan` have their own schemas in
 `crates/kumosql-api/schemas/v1/requests/`. The `kumosql/error/v1` document of a failed run has a
 schema (`kumosql schema error`) but no command line of its own.
 
@@ -133,6 +133,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `known-differences` | A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner) |
 | `cost-stats` | A table statistics export for cost estimates: bq show --format=json output, INFORMATION_SCHEMA TABLE_STORAGE, TABLES or PARTITIONS rows, or key profiles with approx_count_distinct (CSV, a JSON array or JSON lines) |
 | `dry-run-bytes` | A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object) |
+| `output-spec` | An output spec (YAML or JSON, kumosql/output-spec/v1): the outputs a report needs, each a Malloy source with group-by paths, row filters and measures, or merged families; read over a Malloy model folder |
 | `reduction-plan` | A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit) to apply in memory (schema: kumosql schema apply-plan, `$defs.plan`) |
 
 ## Library modules and their commands
@@ -152,6 +153,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
 | `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
+| `kumosql_analysis::cube_semantic` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |
 | `kumosql_analysis::duckdb_executor` | | Runs generated SQL on a caller's DuckDB database. The command line runs no SQL. |
 | `kumosql_analysis::duplicates` | `duplicates` | |
@@ -231,6 +233,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::sqlutil` | | Support module: SQL helpers. |
 | `kumosql_pipeline::sqlx_config` | | Support module: SQLX config block reader. |
 | `kumosql_pipeline::table_profile` | `table-profile` | |
+| `kumosql_pipeline::targeted` | `lineage`, `impact` | |
 | `kumosql_pipeline::templates` | | Support module: Dataform template expansion. |
 | `kumosql_pipeline::to_sqlx` | `to-sqlx` | |
 | `kumosql_pipeline::transforms` | `transforms` | |

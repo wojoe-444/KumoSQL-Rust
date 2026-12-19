@@ -1780,8 +1780,16 @@ pub(crate) fn ci_check_with_schema(
     let base_pipeline = load_project(base, schema)?;
     let head_pipeline = load_project(head, schema)?;
     let mut raw = build_change_report(&base_pipeline, &head_pipeline, &options);
-    let changes: Vec<crate::ModelChange> = serde_json::from_value(raw["changes"].take())
+    let mut changes: Vec<crate::ModelChange> = serde_json::from_value(raw["changes"].take())
         .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
+    // the check is redacted: the class stays, the SQL that backs it does not
+    for change in &mut changes {
+        if let Some(Value::Object(evidence)) = &mut change.class_evidence {
+            for key in ["predicate_changes", "difference_surface", "affected_rows"] {
+                evidence.remove(key);
+            }
+        }
+    }
     let mut diagnostics = Vec::new();
     for (snapshot, pipeline) in [("base", &base_pipeline), ("head", &head_pipeline)] {
         for diagnostic in pipeline.all_diagnostics() {

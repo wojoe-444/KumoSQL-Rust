@@ -240,6 +240,57 @@
         }
       }
     },
+    "changeClass": {
+      "description": "Exactly one class per modified model. config_only: description, tags, assertions or column docs changed and the query is identical after normalization (the prover is not run). refactor: the query changed and was proved equivalent and admitted. behavior_change: a difference is established (a witnessed difference, an exact difference surface, moved output columns or a changed execution setting). unclassified: nothing establishes either; the evidence carries the typed unknown_reason.",
+      "enum": ["config_only", "refactor", "behavior_change", "unclassified"]
+    },
+    "classEvidence": {
+      "description": "The evidence for a change's class.",
+      "type": "object",
+      "required": ["reason", "prover_run"],
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "type": "string", "minLength": 1 },
+        "prover_run": { "description": "Whether the equivalence prover or the difference search ran for this model; always false for config_only.", "type": "boolean" },
+        "changed": { "description": "config_only: which of description, tags, assertions and column_docs changed.", "type": "array", "items": { "enum": ["description", "tags", "assertions", "column_docs"] } },
+        "sql": { "description": "config_only: the query reads the same after normalization.", "const": "identical_after_normalization" },
+        "admitted": { "description": "refactor: the proof was admitted under the active policy.", "type": "boolean" },
+        "proof_methods": { "$ref": "#/$defs/strings" },
+        "assumption_categories": { "description": "refactor: the categories of the assumptions the proof rests on.", "type": "array", "items": { "enum": ["universal", "execution", "data", "user"] } },
+        "assumptions": { "$ref": "#/$defs/strings" },
+        "bases": { "description": "behavior_change: what established the difference.", "type": "array", "minItems": 1, "items": { "enum": ["execution_settings", "output_columns", "counterexample", "difference_surface"] } },
+        "definition_changed": { "$ref": "#/$defs/strings" },
+        "affected_columns": { "$ref": "#/$defs/strings" },
+        "affected_rows": { "description": "A summary of the rows that differ. Absent from ci-check, which carries no SQL.", "type": "string" },
+        "predicate_changes": {
+          "description": "Each WHERE, HAVING or QUALIFY that reads differently, as written before and after. Absent from ci-check, which carries no SQL.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["in", "clause", "before", "after"],
+            "additionalProperties": false,
+            "properties": {
+              "in": { "type": "string" },
+              "clause": { "enum": ["where", "having", "qualify"] },
+              "before": { "type": ["string", "null"] },
+              "after": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "difference_surface": {
+          "type": "object",
+          "required": ["predicate_sql", "tables", "exact", "description"],
+          "additionalProperties": false,
+          "properties": {
+            "predicate_sql": { "type": "string" },
+            "tables": { "$ref": "#/$defs/strings" },
+            "exact": { "type": "boolean" },
+            "description": { "type": "string" }
+          }
+        },
+        "unknown_reason": { "$ref": "#/$defs/unknown_reason" }
+      }
+    },
     "strings": { "type": "array", "items": { "type": "string" } },
     "change": {
       "type": "object",
@@ -289,6 +340,8 @@
           }
         },
         "definition_changed": { "$ref": "#/$defs/strings" },
+        "class": { "$ref": "#/$defs/changeClass" },
+        "class_evidence": { "$ref": "#/$defs/classEvidence" },
         "external_consumers": {
           "description": "Readers outside the project (from --usage) that this change reaches, with the columns they read and why they are listed.",
           "type": "array",
