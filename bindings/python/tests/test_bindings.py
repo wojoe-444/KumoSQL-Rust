@@ -777,7 +777,8 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "--schema",
             METRIC_DIFF / "schema.json",
         ],
-    ),    (
+    ),
+    (
         "metric-candidates",
         lambda: kumosql.metric_candidates(
             METRIC_CANDIDATES / "project",
@@ -785,7 +786,17 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             candidate_threshold=0.4,
             schema=METRIC_CANDIDATES / "schema.json",
         ),
-
+        [
+            "metric-candidates",
+            METRIC_CANDIDATES / "project",
+            "--abbreviation",
+            "rev=revenue",
+            "--candidate-threshold",
+            "0.4",
+            "--schema",
+            METRIC_CANDIDATES / "schema.json",
+        ],
+    ),
     (
         "duplicate-drift",
         lambda: kumosql.duplicate_drift(
