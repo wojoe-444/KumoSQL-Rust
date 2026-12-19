@@ -372,7 +372,7 @@ fn ci_check(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false))]
 #[allow(clippy::too_many_arguments)]
 fn consolidate(
     py: Python<'_>,
@@ -383,6 +383,7 @@ fn consolidate(
     timeout_seconds: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    include_generated: bool,
 ) -> (i32, String) {
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
@@ -395,6 +396,7 @@ fn consolidate(
             tables,
             target,
             stable_selection,
+            include_generated,
             timeout_seconds,
             schema,
         },
@@ -471,7 +473,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -487,6 +489,7 @@ fn reduce(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     compiled: Option<PathBuf>,
+    include_generated: bool,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -511,6 +514,7 @@ fn reduce(
             timeout_seconds,
             work_budget: None,
             proof_cache: None,
+            include_generated,
             schema,
         },
         schema_text,

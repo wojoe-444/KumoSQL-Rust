@@ -351,6 +351,10 @@ pub enum ParityAnalysis {
         /// Accept proofs assuming LIMIT picks stable rows.
         #[arg(long)]
         stable_selection: bool,
+        /// Allow folding files whose header marks them as generated from a spec. Without it such
+        /// a table is refused.
+        #[arg(long)]
+        include_generated: bool,
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
@@ -445,6 +449,10 @@ pub enum ParityAnalysis {
         /// operation of this command). Without it nothing is cached.
         #[arg(long, value_name = "DIR")]
         proof_cache: Option<PathBuf>,
+        /// Allow edits to files whose header marks them as generated from a spec. Without it a
+        /// generated file is never rewritten or deleted, and findings name its spec.
+        #[arg(long)]
+        include_generated: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -941,6 +949,7 @@ impl ParityAnalysis {
                 tables,
                 target,
                 stable_selection,
+                include_generated,
                 timeout_seconds,
                 common,
             } => (
@@ -949,6 +958,7 @@ impl ParityAnalysis {
                     tables,
                     target,
                     stable_selection,
+                    include_generated,
                     timeout_seconds: parse_float(timeout_seconds)?,
                     schema: common.schema,
                 },
@@ -1015,6 +1025,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 work_budget,
                 proof_cache,
+                include_generated,
                 common,
             } => (
                 Request::Reduce {
@@ -1030,6 +1041,7 @@ impl ParityAnalysis {
                     timeout_seconds: parse_float(timeout_seconds)?,
                     work_budget,
                     proof_cache,
+                    include_generated,
                     schema: common.schema,
                 },
                 common.pretty,

@@ -127,6 +127,7 @@ fn untangle(project: &Path, compare: &Path, repo: Option<&Path>) -> (i32, Value)
             usage: Vec::new(),
             generated_tags: Vec::new(),
             generated_paths: Vec::new(),
+            options: Default::default(),
             schema: None,
         },
         false,

@@ -44,6 +44,8 @@ Use `kumosql::refactor::pipeline_equivalence::prove_pair` to compare two models 
 
 Use `kumosql::refactor::project_reduction::reduce_project` with `ReduceOptions` to search for a smaller project that preserves the selected outputs. Inspect the proposed edits and proof evidence before applying changes. A timeout or unknown result leaves the proposed change unproven. Set `ReduceOptions::work_budget` to bound the search by prover work instead of time (equal inputs and budget give the same patch) and `ReduceOptions::proof_cache` to reuse proofs across runs; see [proof records](proof-records.md).
 
+A file whose header marks it as generated from a spec (see [generated files](config.md#generated-files)) is left as written by `reduce_project` and refused by `consolidate_tables`: the next generation run would overwrite the edit. Set `ReduceOptions::include_generated` or `ConsolidateOptions::include_generated` (CLI `--include-generated`, Python `include_generated=True`) to allow it. `ReduceOptions::generated_marker` overrides the default marker. The reduction lists each generated file in `ProjectReduction::generated` and names its spec in the `removed` and `fixed` entries.
+
 Set `ReduceOptions::compiled_graph` to a parsed `dataform compile --json` value to take dependencies and declarations from the compiled graph. The edits still apply to the original `.sqlx` text, so `${...}` expressions and `js` blocks keep their bytes. `ProjectReduction::resolution` counts actions taken from the graph and from raw SQLX.
 
 ### Congruence

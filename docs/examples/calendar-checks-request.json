@@ -1,0 +1,66 @@
+{
+  "request": "kumosql/business-checks-request/v1",
+  "checks": [
+    {
+      "id": "weekly_sales_has_every_week",
+      "check": "period_calendar",
+      "rule": "coverage",
+      "table": "shop.weekly_sales",
+      "period": "sales_date",
+      "entity": [],
+      "calendar": {"type": "iso_week"},
+      "from": "2024-01-01",
+      "to": "2024-12-31"
+    },
+    {
+      "id": "weekly_sales_one_row_per_store_week",
+      "check": "period_calendar",
+      "rule": "duplicates",
+      "table": "shop.weekly_sales",
+      "period": "sales_date",
+      "entity": ["store_id"],
+      "calendar": {"type": "iso_week"}
+    },
+    {
+      "id": "weekly_sales_fiscal_weeks_are_continuous",
+      "check": "period_calendar",
+      "rule": "continuity",
+      "table": "shop.weekly_sales",
+      "period": "sales_date",
+      "entity": ["store_id"],
+      "calendar": {
+        "type": "fiscal_year_starts",
+        "year_starts": ["2023-01-30", "2024-01-29", "2025-02-03", "2026-02-02"]
+      }
+    },
+    {
+      "id": "weekly_sales_is_fresh",
+      "check": "period_calendar",
+      "rule": "freshness",
+      "table": "shop.weekly_sales",
+      "period": "fiscal_week",
+      "entity": [],
+      "calendar": {
+        "type": "table",
+        "table": "shop.fiscal_calendar",
+        "key": "week_key",
+        "start": "week_start",
+        "end": "week_end",
+        "period_value": "key"
+      },
+      "max_lag": 1
+    },
+    {
+      "id": "fiscal_calendar_is_sound",
+      "check": "calendar_integrity",
+      "calendar": {
+        "type": "table",
+        "table": "shop.fiscal_calendar",
+        "key": "week_key",
+        "start": "week_start",
+        "end": "week_end",
+        "period_value": "key"
+      }
+    }
+  ]
+}

@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 11] = [
+pub const KEYS: [&str; 12] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -39,6 +39,7 @@ pub const KEYS: [&str; 11] = [
     "tag_groups",
     "protected",
     "score_weights",
+    "suppressions",
     "known_differences",
     "metrics",
 ];
@@ -110,6 +111,9 @@ pub struct ProjectConfig {
     /// Weights per score axis.
     #[serde(default)]
     pub score_weights: BTreeMap<String, f64>,
+    /// A local YAML or JSON file of finding suppressions (`untangle --suppressions`).
+    #[serde(default)]
+    pub suppressions: Option<String>,
     /// A local file of accepted differences.
     #[serde(default)]
     pub known_differences: Option<String>,
@@ -152,11 +156,13 @@ impl LoadedConfig {
             serde_yaml::from_value(value)
                 .map_err(|e| bad(name, &e.to_string().replace("unknown field", "unknown key")))?
         };
-        for (axis, weight) in &settings.score_weights {
-            if !weight.is_finite() || *weight < 0.0 {
+        crate::check_score_weights(&settings.score_weights).map_err(|detail| bad(name, &detail))?;
+        if let Some(marker) = &settings.generated_marker {
+            let limit = kumosql_pipeline::generated_files::MAX_MARKER_BYTES;
+            if marker.len() > limit {
                 return Err(bad(
                     name,
-                    &format!("score_weights.{axis} must be a finite number, not below 0"),
+                    &format!("generated_marker must be at most {limit} bytes"),
                 ));
             }
         }
@@ -369,6 +375,10 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
         file_or_default(!from_file.score_weights.is_empty()),
     );
     origins.insert(
+        "suppressions",
+        file_or_default(from_file.suppressions.is_some()),
+    );
+    origins.insert(
         "known_differences",
         file_or_default(from_file.known_differences.is_some()),
     );
@@ -535,6 +545,14 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         let error = parse("ignore: ['[']\n").unwrap_err();
         assert_eq!(error.kind, ErrorKind::BadInput);
         assert!(error.message.contains("ignore"), "{error}");
+    }
+
+    #[test]
+    fn an_oversized_generated_marker_is_rejected() {
+        assert!(parse("generated_marker: '-- Generated from {spec}'\n").is_ok());
+        let long = "x".repeat(300);
+        let error = parse(&format!("generated_marker: '{long}'\n")).unwrap_err();
+        assert!(error.message.contains("generated_marker"), "{error}");
     }
 
     #[test]

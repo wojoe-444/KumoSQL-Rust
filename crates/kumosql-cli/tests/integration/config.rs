@@ -221,7 +221,7 @@ fn config_prints_every_key_with_its_schema() {
         "project_dir: proj\ncompiled: build/compiled.json\nschema: snap.json\nusage: [exports/a.csv]\n\
 generated_marker: \"-- Generated from\"\ntag_groups: { reporting: [TAG_A, TAG_B] }\n\
 protected: { schemas: [\"reporting_*\"], names: [\"fct_*\"] }\nscore_weights: { complexity: 1, depth: 2.5 }\n\
-known_differences: docs/known_differences.yaml\n\
+suppressions: docs/suppress.yaml\nknown_differences: docs/known_differences.yaml\n\
 metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45 }\n",
     );
     let doc = valid(&repo.run("sub", &["config"]), "config");
@@ -232,6 +232,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45 }\n",
     assert_eq!(settings["tag_groups"]["reporting"][1], "TAG_B");
     assert_eq!(settings["protected"]["schemas"][0], "reporting_*");
     assert_eq!(settings["score_weights"]["depth"], 2.5);
+    assert_eq!(settings["suppressions"], "docs/suppress.yaml");
     assert_eq!(settings["known_differences"], "docs/known_differences.yaml");
     assert_eq!(settings["metrics"]["abbreviations"]["rev"], "revenue");
     assert_eq!(settings["metrics"]["candidate_threshold"], 0.45);
@@ -264,6 +265,7 @@ fn explain_shows_file_flag_and_default() {
     assert_eq!(origins["usage"], "flag");
     assert_eq!(origins["tag_groups"], "file");
     assert_eq!(origins["compiled"], "default");
+    assert_eq!(origins["suppressions"], "default");
     assert_eq!(origins["known_differences"], "default");
     assert_eq!(origins["metrics"], "file");
     assert_eq!(doc["settings"]["schema"], "other.json");

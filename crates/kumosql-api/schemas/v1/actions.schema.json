@@ -23,6 +23,7 @@
     "project": { "$ref": "#/$defs/projectLocation" },
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
     "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } },
+    "generated_files": { "description": "Files whose header marks them as generated from a spec: the spec each names, the action key each defines and why a file is not a live, configured action. Left out when no file is marked. Ordered by file.", "type": "array", "items": { "$ref": "#/$defs/generated_file" } },
     "unknown": {
       "description": "Files, configs and refs that could not be read, ordered by file. Never skipped silently.",
       "type": "array",
@@ -30,6 +31,24 @@
     }
   },
   "$defs": {
+    "generated_reason": {
+      "description": "Why a generated file is not a live, configured action, or what is odd about its spec.",
+      "enum": ["no_config_block", "disabled_action", "name_collision", "spec_outside_project", "spec_not_named", "unreadable_file", "outside_definitions", "in_nested_project", "defines_no_action"]
+    },
+    "generated_file": {
+      "description": "A file whose header marks it as generated from a spec.",
+      "type": "object",
+      "required": ["file", "spec", "action", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "description": "Project-relative path, forward slashes.", "type": "string", "minLength": 1 },
+        "spec": { "description": "The spec path the marker names, relative to the project root; null when it names none or names one outside the project.", "type": ["string", "null"] },
+        "action": { "description": "The key of the action the file defines; null when it defines none.", "type": ["string", "null"] },
+        "reasons": { "description": "Why the file is not a live, configured action, sorted. Empty for an ordinary action.", "type": "array", "items": { "$ref": "#/$defs/generated_reason" } },
+        "conflicts_with": { "description": "For name_collision, the file whose definition was kept.", "type": "string" },
+        "edited": { "description": "Whether the patch edits the file (only in a reduction).", "type": "boolean" }
+      }
+    },
     "projectLocation": {
       "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
       "type": "object",

@@ -17,7 +17,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 
 | Command | What it reports |
 | --- | --- |
-| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
+| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions; plus the generated files, their specs and action keys |
 | `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
 | `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
@@ -48,12 +48,13 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
-| `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
+| `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps, invoice reconciliation and calendar completeness, continuity and freshness, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql metric-candidates <project-dir>` | [Candidate discovery](metric-consistency.md#candidate-discovery): clusters of output columns that are probably the same metric, from names, descriptions, definitions and readers, with each pair's signal breakdown and evidence. Not a claim of equality |
 | `kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN` | A [logic diff](metric-consistency.md#logic-diff) of two output columns: typed differences (aggregate, measure, row scope, ratio parts, scale, NULL handling, grain, time window, fan-out) with severity, file and line on both sides, as JSON or a Markdown table |
 | `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
+| `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 
 Every command with its library function and schema is in the [command map](command-map.md). Scripts can ask a binary what it has with `kumosql capabilities`.
@@ -95,7 +96,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 
 | Flag | Meaning |
 | --- | --- |
-| `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). |
+| `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). A table object may carry `"column_source"` (`declared`, `snapshot`, `inferred_from_usage`); a snapshot is labeled `snapshot`, and an `inferred_from_usage` list is partial, so it never expands a `*` and is not a table's declared columns in a proof. |
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
@@ -186,6 +187,43 @@ kumosql change-report v1.2.0 ./analytics
 
 **Local side effect.** A revision is read by running the `git` program on this computer, read-only: `git rev-parse` resolves the revision, `git ls-tree` lists the commit and `git cat-file --batch` reads the files. This is a local subprocess, not a network call: nothing is fetched, checked out or written, the index is not refreshed (no `git status`), no lock is taken (`--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`), no credentials are used or prompted for, and missing objects of a partial clone are not downloaded (`GIT_NO_LAZY_FETCH=1`), so a revision not yet fetched is reported as unreadable. `git` must be on `PATH`; without it a revision is a `not_readable` error and folders work as before. The repository is treated as untrusted input: the listing size, file count and total bytes are capped, and no file contents appear in an error.
 
+## Untangle: groups, axes and noise control
+
+`kumosql untangle` scores a project along six **axes**: `complexity`, `duplication`, `depth` (report-on-report chains and excess DAG depth), `wrappers` (reshape-only models), `filter_drift` (diamonds whose branches filter differently) and `orphans` (unused models, with `--usage`). The output's `axes` lists each axis with its `weight`, its `total`, and every model's `score` and `share` of that total. A finding's penalty is split equally over the models it names. `total_score` is the sum of the weighted axis totals; `score_weights` in [`kumosql.yaml`](config.md) multiplies an axis (default 1), and `components` always stays unweighted.
+
+```sh
+kumosql untangle analytics --group-by tag --group-by folder
+kumosql untangle origin/main --compare HEAD --group-by tag
+kumosql untangle analytics --top 20 --kinds exact_duplicate,repeated_expression --min-nodes 12
+kumosql untangle analytics --suppressions untangle-suppressions.yaml
+```
+
+**Groups (`--group-by`, repeatable).** `tag` (one group per tag), `tag-group` (one group per entry of `tag_groups` in the config: a model is in the group when it has any of the group's tags, compared case-insensitively), `folder` (the first folder below `definitions`; a file directly in `definitions` is `(root)`) and `schema` (the model's target schema). A model without a group is in `(none)`. `groups` has one entry per grouping with `total_models` and `total_score`, and for each group its model count, `score`, `share` of the total, finding count and weighted score per axis. A model with several tags counts fully in each of its tags and once in the totals, so shares of a grouping can add up to more than 1. Every finding carries `groups`: its groups per grouping. With `--compare`, `diff.group_deltas` lists the change of each group (score, models and axes), largest absolute change first; a group on one side only is compared with an empty group.
+
+**Findings: top N.** The findings are ranked by `impact`, `size x copies x readers`: `size` is the AST node count of the duplicated SELECT or expression (1 for findings without a size), `copies` the number of models the finding names and `readers` 1 plus the models downstream of them. By default only the **top 50** are listed. `--top N` changes the limit; `--top 0` or `--all` lists every finding. The listing never changes the scores. `findings_summary` says how many findings there are and where the unlisted ones went, so nothing disappears silently: `total = shown + hidden_by_filters + suppressed + hidden_by_top`, with the same counts per kind in `by_kind`.
+
+**Filters.** `--kinds a,b` lists only those kinds (`exact_duplicate`, `near_duplicate`, `repeated_expression`, `repeated_case_ladder`, `shared_join_shape`, `wrapper_model`, `report_chain`, `diamond_drift`, `excess_depth`, `orphan_model`). `--min-nodes N` hides duplicate and repeated-code findings smaller than N AST nodes; findings without a size (chains, depth, wrappers, drift, orphans, join shapes) are kept. Hidden findings are counted in `hidden_by_filters`.
+
+**Repeated expressions.** One finding per expression: `sites` lists each model and place (`column name`, `WHERE`, ...; never a line number) with a count. A small expression that only occurs inside a larger repeated one, in the same models and places, is part of that finding (`detail` says how many sub-expressions it covers) and is charged once.
+
+**Fingerprints.** Each finding has a `fingerprint` of 16 hex characters: a digest of the finding kind, the normalized SQL it is about (the canonical form the duplicate and expression analyses use: whitespace, keyword case, comments and operand order do not matter) and the model keys. Never a line number or raw text. Reformatting a model keeps the fingerprint; changing what the duplicated code does, or the set of models, changes it. A near-duplicate finding is identified by its models only, so it stays the same while the copies drift.
+
+**Suppressions (`--suppressions FILE`).** A local YAML or JSON file (at most 1 MiB and 10,000 entries) read once, never written:
+
+```yaml
+suppressions:
+  - fingerprint: 0123456789abcdef      # one finding
+    reason: summary mirrored on purpose for two audiences
+    expires: 2027-03-01                # optional ISO date
+  - models: [shop.orders_exec, shop.orders_ops]   # findings that name both models
+    kind: exact_duplicate              # optional: only this kind
+    reason: kept identical by design
+  - glob: "shop.staging_*"             # findings whose models all match (* and ?)
+    reason: staging copies are generated
+```
+
+Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`. Names match case-insensitively on the model key. A suppressed finding is not listed; it is counted in `findings_summary.suppressed`. The scores still include it. `suppressions` in the output lists every entry with its `status`: `applied`, `expired` or `unmatched` (a live entry that matches no finding: probably stale), and `matched_findings`. An entry whose `expires` date is before today is **expired**: it is reported and not applied, so its findings are listed again. It still applies on the day it expires. Today is the system date (UTC); `--today YYYY-MM-DD` fixes it for reproducible runs, and `suppressions.today` records the date used. A malformed file is an input error that names the entry's position, never its contents. The `suppressions` key of `kumosql.yaml` sets the file, relative to the config file; the flag wins.
+
 ## Exit status
 
 | Status | Meaning | stdout | stderr |
@@ -225,6 +263,18 @@ kumosql actions my_dataform_project
 ```json
 {"schema":"kumosql/actions/v1","kumosql_version":"0.4.1","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
+
+#### Generated files
+
+A file whose header carries the generated-file marker (default `-- Generated from {spec}. Do not edit.`, set with `generated_marker` in [`kumosql.yaml`](config.md#generated-files)) is listed in an optional `generated_files` array, ordered by file. The array is absent when no file is marked.
+
+```json
+"generated_files":[{"file":"definitions/fct_sales.sqlx","spec":"specs/sales.yaml","action":"proj.core.fct_sales","reasons":[]},{"file":"definitions/dim_shop.sqlx","spec":null,"action":null,"reasons":["name_collision"],"conflicts_with":"definitions/shops/dim_shop.sqlx"}]
+```
+
+`spec` is the path the marker names, relative to the project root with forward slashes. It is recorded, never opened. `action` is the key of the action the file defines. `reasons` says why the file is not a live, configured action, as one or more of `no_config_block`, `disabled_action`, `name_collision`, `spec_outside_project`, `spec_not_named`, `unreadable_file`, `outside_definitions`, `in_nested_project` and `defines_no_action`. A file with no `action` always has at least one reason. A spec outside the project (absolute, or climbing out with `..`) gives `spec_outside_project`, `spec: null`, and the path is not echoed.
+
+`reduce` leaves a generated file as written: it is never rewritten, deleted or folded away, and everything it reads stays. `consolidate` refuses a generated target or member. Both name the spec. Pass `--include-generated` to allow the edit. The `reduce` document gets a `generated` array with each generated file and whether the patch edits it (`edited`), and its `removed` and `fixed` entries for a generated file carry `generated_from` with the spec.
 
 ### Malloy from text or stdin
 
@@ -388,7 +438,7 @@ Every `prove` report carries a `record`: the version and commit, the rules that 
 
 ### `kumosql business-checks [REQUEST]`
 
-Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps and invoice reconciliation. Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
+Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps, invoice reconciliation and calendar checks of period columns (with Dataform assertion text). Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
 
 ### `kumosql cube-plan [REQUEST]`
 
@@ -401,6 +451,10 @@ The resolved settings of `kumosql.yaml` after flags are applied, as `kumosql/con
 ### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N]`
 
 Finds work that repeats across the models of a Dataform project: identical logic, similar logic (Jaccard similarity of at least `--similarity`, default 0.7, for SELECTs of at least `--min-nodes` nodes, default 12) and tables read by at least `--min-readers` models (default 3). Each finding carries `certainty` (`identical_text`, `similar` or `same_source`) so similarity is never mistaken for identity. Detection only: it never says how often something runs or what it costs.
+
+### `kumosql infer-schema <project-dir> [--schema FILE]`
+
+Reads a Dataform project (or a folder of SQL) and, for every table the models read that no model writes and no schema lists, derives the columns the project reads from it (select lists, filters, joins, grouping). Each source carries `column_source: "inferred_from_usage"`, `complete: false`, a `confidence` (`high` when every reading names its columns and every column resolved, `low` when a `*` or an unresolved column makes the list partial), the models that read it, and `existence_check_sql`: a read-only query over the dataset's `INFORMATION_SCHEMA.COLUMNS` that returns the expected columns the table lacks (an empty result means all exist). Run it yourself, where you choose; the command runs nothing and contacts no warehouse. `inferred_schema` repeats the lists in the `--schema` shape, marked `inferred_from_usage`, so a later run reads them back as partial. `--schema` names tables already known (a declaration or a snapshot); they are not inferred. See [column lists](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage).
 
 ### `kumosql capabilities`
 

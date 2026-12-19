@@ -63,6 +63,7 @@ pub mod definition_conflicts;
 pub mod docs_keys;
 pub mod error;
 pub mod fact_propagation;
+pub mod generated_files;
 pub mod git_repo;
 pub mod git_snapshot;
 pub mod graph;
@@ -90,6 +91,7 @@ pub mod project_discovery;
 pub mod ratios;
 pub mod schema_change;
 pub mod schema_file;
+pub mod schema_infer;
 mod script_models;
 pub mod session;
 pub mod sqlutil;
@@ -159,7 +161,9 @@ pub use project_checks::{findings as project_findings, Finding};
 pub use schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
-pub use schema_file::{parse_ddl_schema, DdlSchema, PathMiss, SchemaField, SchemaFile};
+pub use schema_file::{
+    parse_ddl_schema, ColumnSource, DdlSchema, PathMiss, SchemaField, SchemaFile,
+};
 pub use session::{
     AffectedNode, BuildMode, BuildReport, DocumentId, DocumentInfo, NodeId, NodeKind,
     ProjectSession, ProjectSnapshot, RebuildReason, SessionError, SessionGraph, SessionLimits,
