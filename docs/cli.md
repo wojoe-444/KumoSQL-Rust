@@ -48,6 +48,7 @@ Every command below is in the 0.4.0 CLI. The first table lists the commands of t
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
+| `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 
 For the same tasks in the **Rust library**, see [mining assertions](assertion-facts.md)
 for `facts`, [generating checks](violation-sql.md) for `checks` and
@@ -299,6 +300,10 @@ The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, 
 ### `kumosql business-checks [REQUEST]`
 
 Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps and invoice reconciliation. Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
+
+### `kumosql cube-plan [REQUEST]`
+
+Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. Errors name the field by position, never the request's values.
 
 ### `kumosql schema <command>`
 
