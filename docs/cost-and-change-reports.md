@@ -61,3 +61,18 @@ The CLI change report also lists `metric_consistency.findings`, computed with `k
 Use `kumosql::refactor::costs` to process saved BigQuery job records. Use `kumosql::refactor::ci_check::build_check` for a structured check and `render_comment` for a Markdown review comment.
 
 A change to how a model runs is reported even when its full-refresh query is unchanged. `definition_changed` names each changed part: `disabled`, `pre_operations`, `post_operations`, and for an incremental table `incremental_query`, `incremental_pre_operations`, `incremental_post_operations`, `merge_key`, `update_partition_filter` and `incremental_settings`. The comparison reads the loaded models, so it works the same for SQLX folders, in-memory files and compiled graphs. When any part changed, a proof or planner check of the query text is not presented as verification: the label is `unproven` and the reason names the parts without quoting their SQL.
+
+### Change classes
+
+Each modified model carries exactly one `class` and the `class_evidence` for it, so a reviewer sees the category before the verification label. Added and removed models have no class.
+
+| `class` | Meaning | Evidence |
+| --- | --- | --- |
+| `config_only` | The description, tags, assertions or column docs changed and the query is identical after normalization (layout and keyword case aside). Nothing else changed: not the resolved output, the execution settings, partitioning, clustering or policy tags. | `changed` (which of `description`, `tags`, `assertions`, `column_docs`), `sql: identical_after_normalization`, `prover_run: false` |
+| `refactor` | The query changed, the verification label is `proven` and the proof was admitted under the active admission policy. | `proof_methods`, `assumption_categories` (`universal`, `execution`, `data`, `user`), `assumptions`, `admitted` |
+| `behavior_change` | A difference is established, not merely unproven: the prover witnessed a difference, the difference surface is exact, the output columns moved, or an execution setting changed (`disabled`, an incremental setting, operations, `kind`). | `bases` (`counterexample`, `difference_surface`, `output_columns`, `execution_settings`), `affected_columns`, `affected_rows`, `predicate_changes` (each `WHERE`, `HAVING` or `QUALIFY` before and after), `difference_surface`, `definition_changed` |
+| `unclassified` | Nothing establishes either that the behavior is kept or that it changed. An unproven change with no evidence of a difference is always `unclassified`. | the typed `unknown_reason` of the verification, and `predicate_changes` when a predicate reads differently |
+
+A config-only change never runs the prover or the difference search: its verification label is `unchanged` with no checks, and `prover_run` is `false`. A config edit made together with a query change is classified by the query change. A change to `dependencies` alone is `unclassified`, since the report cannot say what a different run order does. `ReportOptions::prover_runs` takes an `AtomicUsize` that counts the runs of the prover and of the difference search, so a caller can verify that.
+
+`predicate_changes` and `difference_surface` quote SQL from the caller's own models; `kumosql ci-check` leaves them out and keeps the class. The difference search is bounded: only the first 25 unproven models of a report are searched for a difference surface, and a model past the limit is classified on its other evidence.
