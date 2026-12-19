@@ -479,7 +479,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -502,6 +502,7 @@ fn reduce(
     protect_schemas: Option<Vec<String>>,
     protect_names: Option<Vec<String>>,
     preview: bool,
+    strict_assertions: bool,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -534,6 +535,7 @@ fn reduce(
                 protect_schemas: protect_schemas.unwrap_or_default(),
                 protect_names: protect_names.unwrap_or_default(),
                 preview,
+                strict_assertions,
             },
             schema,
         },

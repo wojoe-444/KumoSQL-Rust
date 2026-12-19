@@ -62,6 +62,17 @@
     "added": { "type": "array", "items": { "type": "object" } },
     "fixed": { "type": "array", "items": { "type": "object" } },
     "dropped_assertions": { "type": "array", "items": { "type": "object" } },
+    "retained_assertions": {
+      "description": "Every assertion that stays, with the dependency that keeps it. An assertion goes only when it checks nothing a kept action reads (see dropped_assertions), and never with --keep-assertions strict.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/retained_assertion" }
+    },
+    "assertion_mode": { "description": "guarding: an assertion goes only when it guards nothing a kept action reads. strict (--keep-assertions strict): none goes.", "enum": ["guarding", "strict"] },
+    "fact_dependencies": {
+      "description": "Each declared key and NOT NULL column the reduction may prove with: who supplies it (a running assertion that states it, or the declaration alone) and the kept outputs whose proofs may rest on it. A fact whose assertions are all dropped or disabled is stripped (stripped: true) and no move rests on it. Left out when no source declares a fact.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/fact_dependency" }
+    },
     "moves": { "$ref": "#/$defs/strings" },
     "rejected_moves": { "type": "array", "items": { "type": "object" } },
     "tried": { "type": "integer", "minimum": 0 },
@@ -190,6 +201,52 @@
         "assertion_readers": { "$ref": "#/$defs/strings" },
         "in_usage_export": { "type": "boolean" },
         "usage_evidence": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "dependency": {
+      "description": "What keeps an assertion.",
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "enum": ["checks_kept_input", "checks_kept_action", "config_assertions_on_kept_table", "named", "supplies_fact", "strict_mode"] },
+        "table": { "description": "The table checked (lower-case key).", "type": "string" },
+        "read_by": { "description": "The kept actions that read it, or that list the assertion in their dependencies.", "$ref": "#/$defs/strings" },
+        "fact": { "description": "For supplies_fact: the declared fact, such as key (id).", "type": "string" }
+      }
+    },
+    "retained_assertion": {
+      "type": "object",
+      "required": ["model", "path", "kind", "kept_by", "handling"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "path": { "type": ["string", "null"] },
+        "kind": { "enum": ["assertion", "config_assertions"] },
+        "kept_by": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/dependency" } },
+        "handling": { "description": "as_written: the file is not edited. proved_same_rows: its SQL may change only when proved to return the same rows.", "enum": ["as_written", "proved_same_rows"] }
+      }
+    },
+    "fact_dependency": {
+      "type": "object",
+      "required": ["table", "fact", "supplied_by", "used_by_proofs", "stripped"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "fact": { "type": "string" },
+        "supplied_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "enum": ["assertion", "declaration"] },
+              "model": { "type": "string" }
+            }
+          }
+        },
+        "used_by_proofs": { "$ref": "#/$defs/strings" },
+        "stripped": { "type": "boolean" }
       }
     },
     "strings": { "type": "array", "items": { "type": "string" } },

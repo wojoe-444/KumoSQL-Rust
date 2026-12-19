@@ -455,6 +455,7 @@ def reduce(
     protect_schemas: list[str] | None = None,
     protect_names: list[str] | None = None,
     preview: bool = False,
+    strict_assertions: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
