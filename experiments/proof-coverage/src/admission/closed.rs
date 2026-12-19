@@ -167,8 +167,8 @@ pub fn run() -> Result<()> {
     });
     check(text(&actual) == text(expected), "closed kinds")?;
 
-    let signature: syn::Signature = syn::parse_quote!(fn prove_closed(l: &Query, r: &Query, compare_names: bool) -> Option<String>);
-    let actual = function(&closed, "", "prove_closed", &text(signature))?;
+    let signature: syn::Signature = syn::parse_quote!(fn legacy_prove_closed(l: &Query, r: &Query, compare_names: bool) -> Option<String>);
+    let actual = function(&closed, "", "legacy_prove_closed", &text(signature))?;
     let (types_src, types) = slot(
         &actual,
         quote!(l_types != r_types),
@@ -212,7 +212,10 @@ pub fn run() -> Result<()> {
             a.rows.len()
         ))
     });
-    check(text(&actual) == text(expected), "closed prove_closed")?;
+    check(
+        text(&actual) == text(expected),
+        "closed legacy_prove_closed",
+    )?;
     println!(
         r#"import ClosedInput
 
