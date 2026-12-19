@@ -148,7 +148,7 @@ fn transforms(
 
 /// `kumosql untangle`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None))]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None, repo=None))]
 #[allow(clippy::too_many_arguments)]
 fn untangle(
     py: Python<'_>,
@@ -161,6 +161,7 @@ fn untangle(
     schema_text: Option<String>,
     compiled: Option<PathBuf>,
     compare_compiled: Option<PathBuf>,
+    repo: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
@@ -168,6 +169,7 @@ fn untangle(
             project_dir,
             compiled,
             compare_compiled,
+            repo,
             compare_dir: compare,
             usage: usage.into_iter().collect(),
             generated_tags: generated_tags.unwrap_or_default(),
