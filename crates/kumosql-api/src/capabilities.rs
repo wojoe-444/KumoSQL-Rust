@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 24] = [
+pub const INPUT_FORMATS: [InputFormat; 25] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -116,6 +116,10 @@ pub const INPUT_FORMATS: [InputFormat; 24] = [
     InputFormat {
         id: "dry-run-bytes",
         description: "A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object)",
+    },
+    InputFormat {
+        id: "output-spec",
+        description: "An output spec (YAML or JSON, kumosql/output-spec/v1): the outputs a report needs, each a Malloy source with group-by paths, row filters and measures, or merged families; read over a Malloy model folder",
     },
 ];
 
@@ -284,7 +288,14 @@ fn entry(command: Command) -> Option<Entry> {
             "cube-plan",
             "cube_plan_with_contracts",
             "kumosql_analysis::cube_plan",
-            &["request-json", "contracts", "cost-stats", "dry-run-bytes"],
+            &[
+                "request-json",
+                "contracts",
+                "cost-stats",
+                "dry-run-bytes",
+                "malloy-dir",
+                "output-spec",
+            ],
         ),
         Command::SemanticParity => e(
             "semantic-parity",
@@ -353,7 +364,12 @@ fn entry(command: Command) -> Option<Entry> {
             "impact",
             "impact",
             "kumosql_pipeline::impact",
-            &["dataform-project", "table-schema", "usage-export"],
+            &[
+                "dataform-project",
+                "table-schema",
+                "usage-export",
+                "job-history",
+            ],
         ),
         Command::SchemaChange => e(
             "schema-change",

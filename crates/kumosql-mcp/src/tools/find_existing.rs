@@ -240,6 +240,9 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             }
         })
         .collect();
+    for m in &found {
+        answer.reference(&m.table, p.file_of(&m.table));
+    }
     answer.list("matches", Listing::page(&items, offset, PAGE).primary());
     let mut grouped: BTreeMap<(String, String), Vec<&kumosql_analysis::rollups::Rollup>> =
         BTreeMap::new();

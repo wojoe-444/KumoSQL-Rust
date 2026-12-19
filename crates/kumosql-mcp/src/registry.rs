@@ -8,7 +8,8 @@
 use serde_json::{json, Map, Value};
 
 use crate::answer::{
-    bytes_wanted, clip, render, Answer, ToolError, DEFAULT_BYTES, MAX_BYTES, MIN_BYTES,
+    bytes_wanted, clip, cursor, hard_cap, render_for, Answer, ToolError, DEFAULT_BYTES, MAX_BYTES,
+    MIN_BYTES,
 };
 use crate::json::J;
 use crate::project::Project;
@@ -95,6 +96,10 @@ fn common() -> Vec<(&'static str, Value)> {
             )),
         ),
         ("offset", integer("Skip this many items of the answer's main list (paging).")),
+        (
+            "cursor",
+            string("The `cursor` of a cut answer of this tool: asks for the next page (instead of `offset`)."),
+        ),
     ]
 }
 
@@ -129,7 +134,11 @@ impl Tool {
         json!({
             "name": self.name,
             "title": self.title,
-            "description": self.description,
+            "description": format!(
+                "{} Answer size: at most {MAX_BYTES} bytes (default {DEFAULT_BYTES}, `max_bytes` asks for less or more, from {MIN_BYTES}); a cut answer says `truncated: true` and gives a `cursor` for the next part, and cites files and action keys under `references`.",
+                self.description
+            ),
+            "_meta": {"kumosql/response_bytes": {"default": DEFAULT_BYTES, "min": MIN_BYTES, "max": MAX_BYTES}},
             "inputSchema": {
                 "type": "object",
                 "properties": properties,
@@ -236,7 +245,29 @@ impl Tool {
                 })?;
             }
         }
-        Ok(Args { map: map.clone() })
+        let mut map = map.clone();
+        if let Some(token) = map.get("cursor").and_then(Value::as_str) {
+            if map.contains_key("offset") {
+                return Err(ToolError::new("pass cursor or offset, not both"));
+            }
+            match cursor::decode(self.name, token) {
+                Some(('o', offset)) => {
+                    map.insert("offset".into(), json!(offset));
+                }
+                Some((_, bytes)) => {
+                    let wanted = map.get("max_bytes").and_then(Value::as_u64).unwrap_or(0);
+                    map.insert("max_bytes".into(), json!(wanted.max(bytes as u64)));
+                }
+                None => {
+                    return Err(ToolError::new(format!(
+                        "cursor is not one that {} gave",
+                        self.name
+                    ))
+                    .with_next("Ask the question again without cursor."))
+                }
+            }
+        }
+        Ok(Args { map })
     }
 }
 
@@ -309,8 +340,19 @@ pub fn call(tool: &Tool, project: &Project, arguments: Option<&Value>) -> (J, bo
     }
     let log = project.ui_log();
     finish(tool, arguments, log.as_deref(), |args| {
-        (tool.run)(project, args)
+        let mut answer = (tool.run)(project, args)?;
+        cite_targets(project, args, &mut answer);
+        Ok(answer)
     })
+}
+
+/// The tables the question named are always cited: their action key and project-relative file.
+fn cite_targets(project: &Project, args: &Args, answer: &mut Answer) {
+    for name in ["table", "left_table", "right_table"] {
+        if let Some(key) = args.str(name).and_then(|t| project.resolve(t).0) {
+            answer.reference(&key, project.file_of(&key));
+        }
+    }
 }
 
 /// Handle an explicit result before fetching a project or resolving its log path.
@@ -348,9 +390,11 @@ pub(crate) fn finish(
         Err(error) => return (error.body(), true),
     };
     let max_bytes = args.max_bytes();
-    match crate::failure::guarded(|| run(&args).map(|answer| render(&answer, max_bytes))) {
-        Ok(Ok(body)) => (body, false),
-        Ok(Err(error)) => (error.body(), true),
+    let salt = tool.name;
+    match crate::failure::guarded(|| run(&args).map(|answer| render_for(&answer, max_bytes, salt)))
+    {
+        Ok(Ok(body)) => (hard_cap(body, max_bytes), false),
+        Ok(Err(error)) => (hard_cap(error.body(), max_bytes), true),
         Err(place) => (crate::failure::answer(tool.name, &place, log), true),
     }
 }

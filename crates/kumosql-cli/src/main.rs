@@ -14,7 +14,8 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{
     attach_config_ref, run_with_options, CliError, Command, ConfigOverrides, ErrorKind, GroupBy,
-    LoadedConfig, Output, Request, RunOptions, SqlInput, UntangleOptions,
+    LineageView, LoadedConfig, Output, RecordFormat, Request, RunOptions, SqlInput,
+    UntangleOptions,
 };
 use malloy_args::{bad_args, TextArgs};
 
@@ -318,6 +319,22 @@ enum Cmd {
         /// Source table schema for expanding stars in the compiled graph.
         #[arg(long, requires = "compiled_graph", value_name = "FILE")]
         schema: Option<PathBuf>,
+        /// Report only this model (or declared source) and the columns above and below it; models
+        /// that are neither its ancestors nor its descendants are not column-traced.
+        #[arg(long, requires = "compiled_graph", value_name = "MODEL")]
+        model: Option<String>,
+        /// Limit --model to one output column (a.b is field b of struct column a).
+        #[arg(long, requires = "model", value_name = "COLUMN")]
+        column: Option<String>,
+        /// Limit --model to this many hops above and below (default: all).
+        #[arg(long, requires = "model", value_name = "N")]
+        depth: Option<usize>,
+        /// Counts of edges only, no rows or edges.
+        #[arg(long, requires = "compiled_graph", conflicts_with = "format")]
+        summary: bool,
+        /// json (one document) or ndjson (one record per edge, one JSON object per line).
+        #[arg(long, value_enum, requires = "compiled_graph", value_name = "FORMAT")]
+        format: Option<RecordFormat>,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -408,9 +425,17 @@ enum Cmd {
     /// one kumosql/cube-plan-request/v1 file: roll-up proofs, SQL sketches and costs. Nothing is
     /// run.
     CubePlan {
-        /// The request JSON file, or - for stdin (up to 1 MiB).
-        #[arg(value_name = "REQUEST", default_value = "-")]
-        request: PathBuf,
+        /// The request JSON file, or - for stdin (up to 1 MiB). Optional with --outputs.
+        #[arg(value_name = "REQUEST")]
+        request: Option<PathBuf>,
+        /// An output spec (YAML or JSON, kumosql/output-spec/v1) to plan over the Malloy model
+        /// given by --model: its measures, group-by paths and joins become cubes, and the plan
+        /// reports the share of measures covered and a typed reason for each that is not.
+        #[arg(long, value_name = "FILE", requires = "model")]
+        outputs: Option<PathBuf>,
+        /// The folder of .malloy files the output spec's sources come from.
+        #[arg(long, value_name = "DIR", requires = "outputs")]
+        model: Option<PathBuf>,
         /// Contract manifest (JSON or YAML) or saved facts report supplying column-agreement join shortcuts.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
@@ -1260,6 +1285,11 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             compiled_graph,
             jobs,
             schema,
+            model,
+            column,
+            depth,
+            summary,
+            format,
             output,
         } => {
             let request = match compiled_graph {
@@ -1267,7 +1297,20 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     compiled_graph,
                     jobs,
                     schema,
+                    view: LineageView {
+                        model,
+                        column,
+                        depth,
+                        summary,
+                        format: format.unwrap_or_default(),
+                    },
                 },
+                None if model.is_some() || summary || format.is_some() => {
+                    return Err(CliError::new(
+                        ErrorKind::BadArguments,
+                        "--model, --summary and --format need --compiled-graph",
+                    ));
+                }
                 None => Request::Lineage {
                     sql: input(sql.unwrap_or_else(|| "-".into()))?,
                 },
@@ -1365,11 +1408,33 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
         }
         Cmd::CubePlan {
             request,
+            outputs: Some(outputs),
+            model,
+            contracts,
+            policy,
+            cost,
+            output,
+        } => (
+            Request::CubePlanOutputs {
+                request: request.filter(|r| r.as_os_str() != "-"),
+                outputs,
+                model,
+                contracts,
+                policy,
+                cost: cost.options(),
+            },
+            output.pretty,
+        ),
+        Cmd::CubePlan {
+            request,
+            outputs: None,
+            model: _,
             contracts,
             policy,
             cost,
             output,
         } => {
+            let request = request.unwrap_or_else(|| PathBuf::from("-"));
             let request = if request.as_os_str() == "-" {
                 Request::CubePlanJson {
                     json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,

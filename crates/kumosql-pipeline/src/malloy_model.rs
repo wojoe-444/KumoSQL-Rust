@@ -147,6 +147,9 @@ pub struct MalloyJoinRecord {
     pub on_columns: Vec<String>,
     /// The ancestor source that defines it; `None` for the source's own.
     pub inherited_from: Option<String>,
+    /// The condition as tokens, for planners. Never serialized or compared.
+    #[serde(skip)]
+    pub condition: crate::malloy::JoinCondition,
 }
 
 // ------------------------------------------------------------------------------ reading
@@ -623,6 +626,7 @@ impl World<'_> {
                     kind: j.kind.clone(),
                     on_columns: j.on_columns.clone(),
                     inherited_from: j.inherited_from.clone(),
+                    condition: j.condition.clone(),
                 }
             })
             .collect();

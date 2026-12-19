@@ -1,0 +1,4 @@
+consumer,consumer_type,table,columns,last_seen,frequency
+Weekly sales board,bi_workbook,shop.fct_sales,doubled,2026-11-12,42
+Region board,dashboard,shop.fct_sales,region,2026-11-11,7
+nightly_export,scheduled_job,shop.rpt_daily,,2026-11-12,30

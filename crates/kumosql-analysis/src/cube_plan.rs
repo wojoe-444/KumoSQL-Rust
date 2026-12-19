@@ -427,10 +427,41 @@ pub struct CubePlan {
     /// present when cost inputs were given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_estimate: Option<PlanCost>,
+    /// How much of a semantic model and output spec could be planned, and why the rest could
+    /// not; present when the plan came from an output spec (see [`crate::cube_semantic`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<crate::cube_semantic::SemanticReport>,
     /// For every `count_distinct` measure of an output: the exact distinct-key bridge and the
     /// approximate sketch, each sized (omitted when no output counts distinct values).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct_options: Vec<DistinctCountOption>,
+}
+
+impl CubePlan {
+    /// The plan of a request with nothing to plan: no outputs, no cost.
+    pub fn empty(cost_model: CostModel) -> CubePlan {
+        CubePlan {
+            executed: false,
+            search: "exhaustive",
+            cost_model,
+            naive_cost: 0.0,
+            planned_cost: 0.0,
+            pinned_cost: 0.0,
+            savings: 0.0,
+            shortcut_savings: None,
+            candidates_considered: 0,
+            intermediates: Vec::new(),
+            outputs: Vec::new(),
+            existing: Vec::new(),
+            refusals: Vec::new(),
+            shortcuts_applied: Vec::new(),
+            shortcuts_skipped: Vec::new(),
+            stats_applied: Vec::new(),
+            cost_estimate: None,
+            semantic: None,
+            distinct_options: Vec::new(),
+        }
+    }
 }
 
 /// One join shortcut applied to a cube specification.
@@ -2683,6 +2714,7 @@ impl Planner {
             shortcuts_skipped: self.shortcuts_skipped.clone(),
             stats_applied: Vec::new(),
             cost_estimate: None,
+            semantic: None,
             distinct_options: Vec::new(),
         }
     }

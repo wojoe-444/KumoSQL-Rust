@@ -1,0 +1,2 @@
+config { type: "table" }
+select id, doubled as total from ${ref("fct_sales")}

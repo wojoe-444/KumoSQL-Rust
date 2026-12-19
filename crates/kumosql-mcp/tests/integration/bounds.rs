@@ -337,3 +337,205 @@ fn bigquery_errors_are_findings_and_an_unreachable_bigquery_is_not_checked() {
     );
     assert_eq!(c["mode"], "not_run");
 }
+
+/// Follow `cursor` from the first answer to the last; every page but the last says `truncated`.
+/// Returns the items of `list` of every page, in order, and the number of pages.
+fn follow(p: &Project, tool: &str, args: Value, list: &str) -> (Vec<Value>, usize) {
+    let mut items = Vec::new();
+    let mut asked = args.clone();
+    for pages in 1..=500 {
+        let page = common::ask(p, tool, asked.clone());
+        assert!(common::size(&page) <= 2000, "{tool} page {pages} {page}");
+        items.extend(page[list].as_array().cloned().unwrap_or_default());
+        if page["truncated"] != json!(true) {
+            assert!(
+                page.get("cursor").is_none(),
+                "{tool}: cursor on a whole answer"
+            );
+            return (items, pages);
+        }
+        let cursor = page["cursor"]
+            .as_str()
+            .expect("a cut answer gives a cursor");
+        assert!(page["more"].as_str().unwrap().contains(cursor));
+        asked = args.clone();
+        asked["cursor"] = json!(cursor);
+    }
+    panic!("{tool}: the cursor never ends");
+}
+
+#[test]
+fn every_tool_documents_the_response_bound() {
+    for tool in kumosql_mcp::tools::all() {
+        let definition = tool.definition();
+        let text = definition["description"].as_str().unwrap();
+        assert!(
+            text.contains("at most 20000 bytes") && text.contains("truncated: true"),
+            "{}: {text}",
+            tool.name
+        );
+        assert_eq!(definition["_meta"]["kumosql/response_bytes"]["max"], 20000);
+        assert!(definition["inputSchema"]["properties"]["cursor"].is_object());
+    }
+}
+
+#[test]
+fn a_cursor_walks_a_cut_list_exactly_once() {
+    let (_f, p) = wide();
+    let (columns, pages) = follow(&p, "describe_table", json!({"table": "wide"}), "columns");
+    assert!(pages > 1);
+    assert_eq!(columns.len(), 301);
+    let distinct: std::collections::BTreeSet<String> =
+        columns.iter().map(|c| c.to_string()).collect();
+    assert_eq!(distinct.len(), 301, "no column twice");
+    // the same question gives the same cursor
+    let first = common::ask(&p, "describe_table", json!({"table": "wide"}));
+    let again = common::ask(&p, "describe_table", json!({"table": "wide"}));
+    assert_eq!(first, again);
+    assert_eq!(first["truncated"], true);
+    // the answer cites the file and the action key
+    let reference = &first["references"][0];
+    assert_eq!(reference["action"], "acme.core.wide");
+    assert_eq!(reference["path"], "definitions/marts/wide.sqlx");
+}
+
+#[test]
+fn a_cursor_belongs_to_its_tool_and_excludes_offset() {
+    let (_f, p) = wide();
+    let first = common::ask(&p, "describe_table", json!({"table": "wide"}));
+    let cursor = first["cursor"].as_str().unwrap();
+    let (body, failed) = common::call(&p, "list_tables", json!({"cursor": cursor}));
+    assert!(failed && body["error"].as_str().unwrap().contains("cursor"));
+    let (body, failed) = common::call(
+        &p,
+        "describe_table",
+        json!({"table": "wide", "cursor": cursor, "offset": 3}),
+    );
+    assert!(failed && body["error"].as_str().unwrap().contains("not both"));
+    let (_, failed) = common::call(
+        &p,
+        "describe_table",
+        json!({"table": "wide", "cursor": "c1.o5.00000000"}),
+    );
+    assert!(failed);
+}
+
+#[test]
+fn impact_pages_by_cursor_and_cites_files() {
+    let f = common::fixture();
+    for i in 0..150 {
+        common::write(
+            f.root(),
+            &format!("definitions/many/m_{i:03}.sqlx"),
+            "config { type: \"view\" }\nSELECT order_id, amount FROM ${ref(\"stg_orders\")}\n",
+        );
+    }
+    let p = common::project(&f, false);
+    let args = json!({"table": "stg_orders", "column": "amount"});
+    let first = common::ask(&p, "impact", args.clone());
+    assert_eq!(first["truncated"], true);
+    let (affected, pages) = follow(&p, "impact", args, "affected");
+    assert!(pages > 1);
+    let models: std::collections::BTreeSet<String> = affected
+        .iter()
+        .map(|a| a["model"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(models.len(), affected.len(), "no model twice");
+    assert!(affected.len() >= 150);
+    for item in &affected {
+        let model = item["model"].as_str().unwrap();
+        if model.starts_with("core.m_") {
+            assert_eq!(
+                item["path"],
+                format!("definitions/many/{}.sqlx", &model["core.".len()..])
+            );
+        }
+    }
+    assert_eq!(first["references"][0]["action"], "acme.core.stg_orders");
+}
+
+#[test]
+fn list_tables_cursor_covers_every_table_once() {
+    let f = common::fixture();
+    for i in 0..120 {
+        common::write(
+            f.root(),
+            &format!("definitions/many/m_{i:03}.sqlx"),
+            "config { type: \"view\" }\nSELECT order_id FROM ${ref(\"stg_orders\")}\n",
+        );
+    }
+    let p = common::project(&f, false);
+    let args = json!({"folder": "definitions/many"});
+    let (tables, pages) = follow(&p, "list_tables", args, "tables");
+    assert!(pages > 1);
+    let expected: Vec<String> = (0..120).map(|i| format!("core.m_{i:03}")).collect();
+    let got: Vec<String> = tables
+        .iter()
+        .map(|t| t.as_str().unwrap().split(' ').next().unwrap().to_string())
+        .collect();
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn a_larger_bound_through_the_cursor_when_only_other_lists_were_cut() {
+    let (_f, p) = wide();
+    // a tiny bound cuts several lists; a b-cursor asks for the bound that shows them
+    let first = common::ask(
+        &p,
+        "trace_column",
+        json!({"table": "wide", "column": "a_fairly_long_column_name_007", "max_bytes": 1000}),
+    );
+    assert!(common::size(&first) <= 1000);
+    if first["truncated"] == json!(true) {
+        let cursor = first["cursor"].as_str().unwrap();
+        let next = common::ask(
+            &p,
+            "trace_column",
+            json!({"table": "wide", "column": "a_fairly_long_column_name_007", "max_bytes": 1000, "cursor": cursor}),
+        );
+        assert!(common::size(&next) > common::size(&first) || next["truncated"] != json!(true));
+    }
+}
+
+#[test]
+fn no_answer_exceeds_its_bound_at_either_end_of_the_range() {
+    let (_f, p) = wide();
+    for bound in [1000usize, 20_000] {
+        for (tool, args) in [
+            ("describe_table", json!({"table": "wide"})),
+            ("impact", json!({"table": "stg_orders"})),
+            (
+                "trace_column",
+                json!({"table": "wide", "column": "order_id"}),
+            ),
+            ("find_existing", json!({"table": "wide"})),
+            ("find_tables", json!({"need": "orders"})),
+            ("list_tables", json!({})),
+            ("project_checks", json!({})),
+            ("profile_table", json!({"table": "wide"})),
+            ("check_query", json!({"sql": "SELECT * FROM `core.wide`"})),
+            ("clean_query", json!({"table": "wide"})),
+            ("format_query", json!({"sql": "select 1 as a"})),
+            (
+                "rows_filtered",
+                json!({"table": "wide", "column": "order_id"}),
+            ),
+        ] {
+            let mut args = args;
+            args["max_bytes"] = json!(bound);
+            let (answer, _) = common::call(&p, tool, args);
+            assert!(
+                common::size(&answer) <= bound,
+                "{tool} at {bound}: {} bytes",
+                common::size(&answer)
+            );
+        }
+    }
+    // an error answer is bounded too
+    let (error, failed) = common::call(
+        &p,
+        "describe_table",
+        json!({"table": "x".repeat(50_000), "max_bytes": 1000}),
+    );
+    assert!(failed && common::size(&error) <= 1000);
+}
