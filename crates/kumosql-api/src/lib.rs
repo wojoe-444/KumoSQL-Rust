@@ -69,6 +69,8 @@ pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
 mod local;
 pub use local::*;
+mod semantic_parity;
+pub use semantic_parity::{extract_workbook_columns, semantic_parity, MAX_STAR_BYTES};
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -110,12 +112,13 @@ pub enum Command {
     Checks,
     BusinessChecks,
     CubePlan,
+    SemanticParity,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 24] = [
+    pub const ALL: [Command; 25] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -139,6 +142,7 @@ impl Command {
         Command::Checks,
         Command::BusinessChecks,
         Command::CubePlan,
+        Command::SemanticParity,
         Command::Error,
     ];
 
@@ -168,6 +172,7 @@ impl Command {
             Command::Checks => "checks",
             Command::BusinessChecks => "business-checks",
             Command::CubePlan => "cube-plan",
+            Command::SemanticParity => "semantic-parity",
             Command::Error => "error",
         }
     }
@@ -203,6 +208,7 @@ impl Command {
             Command::Checks => "kumosql/checks/v1",
             Command::BusinessChecks => "kumosql/business-checks/v1",
             Command::CubePlan => "kumosql/cube-plan/v1",
+            Command::SemanticParity => "kumosql/semantic-parity/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -235,6 +241,7 @@ impl Command {
             Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::BusinessChecks => include_str!("../schemas/v1/business-checks.schema.json"),
             Command::CubePlan => include_str!("../schemas/v1/cube-plan.schema.json"),
+            Command::SemanticParity => include_str!("../schemas/v1/semantic-parity.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -1084,6 +1091,17 @@ pub enum Request {
     CubePlanJson {
         json: String,
     },
+    /// Check semantic information parity between legacy SQL and a replacement SQL or star spec.
+    SemanticParity {
+        legacy_sql: String,
+        replacement_sql: Option<String>,
+        columns: Option<Vec<String>>,
+        star: Option<PathBuf>,
+        workbook: Option<PathBuf>,
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
+        same_tie_breaking: bool,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1177,6 +1195,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
         | Request::ProveWithContracts { schema, .. }
+        | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
         | Request::ChangeReport { schema, .. }
         | Request::McpCall { schema, .. } => schema.as_deref(),
@@ -1397,6 +1416,28 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         }
         Request::CubePlan { request } => Output::document(cube_plan(request), pretty),
         Request::CubePlanJson { json } => Output::document(cube_plan_json(json), pretty),
+        Request::SemanticParity {
+            legacy_sql,
+            replacement_sql,
+            columns,
+            star,
+            workbook,
+            contracts,
+            same_tie_breaking,
+            ..
+        } => Output::document(
+            semantic_parity::semantic_parity_with_schema(
+                legacy_sql,
+                replacement_sql.as_deref(),
+                columns.as_deref(),
+                star.as_deref(),
+                workbook.as_deref(),
+                contracts.as_deref(),
+                schema,
+                *same_tie_breaking,
+            ),
+            pretty,
+        ),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

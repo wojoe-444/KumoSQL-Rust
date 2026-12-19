@@ -8,6 +8,7 @@ KumoSQL is a Rust library for analyzing GoogleSQL and Dataform projects. It can 
 
 - [Cube planning](docs/cube-plan.md) proposes shared intermediate tables for aggregate outputs and proves each roll-up from them.
 - `kumosql untangle` scores a pipeline's complexity, duplication, wrapper models and DAG tangle, with optional usage rollup from local exports.
+- `kumosql semantic-parity` checks whether a legacy query can be rebuilt from a replacement table, view or star schema.
 - Column-agreement facts, YAML contract manifests, and a new `kumosql-lineage` crate that interprets whole BigQuery scripts.
 - `DISTINCT` over a declared key and statement proofs now check column types and collations. See the [changelog](CHANGELOG.md#041).
 

@@ -1,5 +1,7 @@
 # Embed the MCP protocol
 
+In brief: KumoSQL includes an optional library for applications that speak the Model Context Protocol. Pass SQL or Dataform SQLX directly to check, compare, clean, rewrite or format queries. Load a project to ask where a column comes from or what depends on a table.
+
 Enable the optional `mcp` Cargo feature.
 
 ```sh

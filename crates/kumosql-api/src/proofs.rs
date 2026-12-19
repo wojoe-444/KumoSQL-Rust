@@ -92,7 +92,7 @@ fn read_text(path: &Path, role: &str, limit: u64) -> Result<String, CliError> {
 }
 
 /// A saved facts report is only a container. Only its strict manifest supplies evidence.
-fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
+pub(crate) fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
     let invalid = || {
         CliError::new(
             ErrorKind::BadInput,
