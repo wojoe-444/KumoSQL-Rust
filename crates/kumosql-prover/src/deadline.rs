@@ -11,14 +11,6 @@
 //! [`scope`] installs a deadline for the current thread (nested scopes keep the earlier of the
 //! two) and [`hit`] tells whether any check has seen it pass. Without a scope every check is a
 //! single thread-local read.
-//!
-//! A scope may also carry a *work budget*: a number of [`tick`]s, which the hot loops of the
-//! canonicalizer, the predicate search, the bounded evaluator and the exact-arithmetic code
-//! count. Unlike a wall clock it does not depend on the machine or its load, so two runs on the
-//! same input and budget stop at the same step and give the same answer. Exhausting it acts
-//! exactly like a passed deadline: the work is cut short and never read as a proof or a
-//! refutation. Nested scopes draw from one shared budget, so work done inside an inner call
-//! counts against the outer one.
 
 use std::cell::Cell;
 use std::marker::PhantomData;
@@ -45,10 +37,6 @@ thread_local! {
     static LIMIT: Cell<Option<Instant>> = const { Cell::new(None) };
     static HIT: Cell<bool> = const { Cell::new(false) };
     static TICKS: Cell<u32> = const { Cell::new(0) };
-    /// Ticks left in the innermost work budget; `None` without one.
-    static WORK_LEFT: Cell<Option<u64>> = const { Cell::new(None) };
-    /// Ticks seen on this thread (only differences are meaningful).
-    static WORK_USED: Cell<u64> = const { Cell::new(0) };
 }
 
 /// Parse a timeout in whole milliseconds, with an error that names the accepted range.
@@ -64,21 +52,12 @@ pub fn parse_timeout_ms(text: &str) -> Result<u64, String> {
     }
 }
 
-/// What a scope that installed a work budget gives back when it ends.
-struct WorkRestore {
-    /// The outer budget before this scope began.
-    outer_left: Option<u64>,
-    /// [`work_used`] when this scope began.
-    used_at_start: u64,
-}
-
 /// Keeps a deadline installed; dropping it restores the previous one.
 #[must_use = "the deadline ends when the scope is dropped"]
 pub struct Scope {
     installed: bool,
     previous: Option<Instant>,
     previous_hit: bool,
-    work: Option<WorkRestore>,
     _thread_bound: PhantomData<*const ()>,
 }
 
@@ -86,46 +65,30 @@ pub struct Scope {
 /// force. Inside an outer scope the earlier deadline wins, so a nested call can only tighten the
 /// limit.
 pub fn scope(timeout: Option<Duration>) -> Scope {
-    scope_with_work(timeout, None)
-}
-
-/// [`scope`] with an optional work budget in [`tick`]s. Inside an outer budget the smaller
-/// remainder wins, and what this scope uses is subtracted from the outer budget when it ends.
-pub fn scope_with_work(timeout: Option<Duration>, work: Option<u64>) -> Scope {
     let previous = LIMIT.get();
     let previous_hit = HIT.get();
-    if timeout.is_none() && work.is_none() {
+    let Some(timeout) = timeout else {
         return Scope {
             installed: false,
             previous,
             previous_hit,
-            work: None,
             _thread_bound: PhantomData,
         };
-    }
+    };
     // a limit too far away to represent is no limit
-    let own = timeout.and_then(|t| Instant::now().checked_add(t));
+    let own = Instant::now().checked_add(timeout);
     let merged = match (previous, own) {
         (Some(a), Some(b)) => Some(a.min(b)),
         (a, b) => a.or(b),
     };
     LIMIT.set(merged);
-    let work = work.map(|units| {
-        let outer_left = WORK_LEFT.get();
-        WORK_LEFT.set(Some(outer_left.map_or(units, |left| left.min(units))));
-        WorkRestore {
-            outer_left,
-            used_at_start: WORK_USED.get(),
-        }
-    });
-    if matches!(merged, Some(limit) if Instant::now() >= limit) || WORK_LEFT.get() == Some(0) {
+    if matches!(merged, Some(limit) if Instant::now() >= limit) {
         HIT.set(true);
     }
     Scope {
         installed: true,
         previous,
         previous_hit,
-        work,
         _thread_bound: PhantomData,
     }
 }
@@ -140,15 +103,10 @@ impl Drop for Scope {
         // its next check.)
         LIMIT.set(self.previous);
         HIT.set(self.previous_hit);
-        if let Some(work) = &self.work {
-            let used = WORK_USED.get().saturating_sub(work.used_at_start);
-            WORK_LEFT.set(work.outer_left.map(|left| left.saturating_sub(used)));
-        }
     }
 }
 
-/// Whether the deadline has passed or a step has asked for work the budget did not have (reads
-/// the clock).
+/// Whether the deadline has passed (reads the clock).
 pub fn expired() -> bool {
     if HIT.get() {
         return true;
@@ -162,22 +120,10 @@ pub fn expired() -> bool {
     }
 }
 
-/// [`expired`] for hot loops: counts one unit of work and reads the clock once every few calls.
+/// [`expired`] for hot loops: reads the clock once every few calls.
 pub fn tick() -> bool {
-    let budgeted = match WORK_LEFT.get() {
-        Some(0) => {
-            HIT.set(true);
-            return true;
-        }
-        Some(left) => {
-            WORK_LEFT.set(Some(left - 1));
-            true
-        }
-        None => false,
-    };
-    WORK_USED.set(WORK_USED.get().wrapping_add(1));
     if LIMIT.get().is_none() {
-        return budgeted && HIT.get();
+        return false;
     }
     if HIT.get() {
         return true;
@@ -185,38 +131,6 @@ pub fn tick() -> bool {
     let n = TICKS.get().wrapping_add(1);
     TICKS.set(n);
     n.is_multiple_of(CHECK_EVERY) && expired()
-}
-
-/// Ticks counted on this thread so far. Only differences are meaningful: the work a call used is
-/// the difference around it.
-pub fn work_used() -> u64 {
-    WORK_USED.get()
-}
-
-/// Ticks left in the innermost work budget, `None` when there is none.
-pub fn work_remaining() -> Option<u64> {
-    WORK_LEFT.get()
-}
-
-/// Whether a step was cut short because the work budget ran out (as opposed to a wall-clock
-/// deadline having passed): the budget is spent and some step asked for more.
-pub fn work_exhausted() -> bool {
-    HIT.get() && WORK_LEFT.get() == Some(0)
-}
-
-/// Run `f` with a work budget of `units` ticks (see [`scope_with_work`]).
-pub fn with_work<T>(units: u64, f: impl FnOnce() -> T) -> T {
-    let _scope = scope_with_work(None, Some(units));
-    f()
-}
-
-/// Count `units` of work done elsewhere (a proof taken from a cache) against the budget, the way
-/// running it would have. Never raises the deadline flag: the proof is complete.
-pub fn charge(units: u64) {
-    WORK_USED.set(WORK_USED.get().wrapping_add(units));
-    if let Some(left) = WORK_LEFT.get() {
-        WORK_LEFT.set(Some(left.saturating_sub(units)));
-    }
 }
 
 /// Whether some check has seen the deadline pass since the outermost [`scope`] began.
@@ -298,54 +212,6 @@ mod tests {
         let _outer = scope(Some(Duration::ZERO));
         let _inner = scope(None);
         assert!(expired());
-    }
-
-    #[test]
-    fn a_work_budget_allows_exactly_its_ticks_then_expires() {
-        let _s = scope_with_work(None, Some(3));
-        assert!(!tick() && !tick() && !tick());
-        // spending the whole budget is not exceeding it
-        assert_eq!(work_remaining(), Some(0));
-        assert!(!hit() && !expired() && !work_exhausted());
-        assert!(tick());
-        assert!(work_exhausted());
-        assert!(hit());
-        assert!(expired());
-    }
-
-    #[test]
-    fn work_is_counted_and_shared_with_the_outer_budget() {
-        let outer = scope_with_work(None, Some(10));
-        let before = work_used();
-        {
-            let _inner = scope_with_work(None, Some(4));
-            for _ in 0..4 {
-                assert!(!tick());
-            }
-            assert!(tick());
-        }
-        // the inner scope spent 4 units of the outer budget and its hit does not leak
-        assert_eq!(work_used() - before, 4);
-        assert_eq!(work_remaining(), Some(6));
-        assert!(!hit());
-        drop(outer);
-        assert_eq!(work_remaining(), None);
-    }
-
-    #[test]
-    fn an_inner_budget_cannot_exceed_the_outer_remainder() {
-        let _outer = scope_with_work(None, Some(2));
-        let _inner = scope_with_work(None, Some(100));
-        assert_eq!(work_remaining(), Some(2));
-    }
-
-    #[test]
-    fn charging_work_lowers_the_budget_without_raising_the_flag() {
-        let _s = scope_with_work(None, Some(5));
-        charge(7);
-        assert_eq!(work_remaining(), Some(0));
-        assert!(!hit() && !expired());
-        assert!(tick());
     }
 
     #[test]

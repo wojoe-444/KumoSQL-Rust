@@ -98,6 +98,7 @@ pub mod tie_determinism;
 pub mod util;
 pub mod value;
 pub mod volatile;
+pub mod work;
 pub mod z3;
 
 pub use admission::{
@@ -127,8 +128,8 @@ pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnost
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
 pub use record::{
-    kumosql_commit, rule_id, rule_ids, FactSource, ProofRecord, RecordFact, RecordInputs,
-    RecordStatus, KUMOSQL_VERSION, PROOF_RECORD_SCHEMA,
+    fd_rule_ids, kumosql_commit, rule_id, rule_ids, FactSource, ProofRecord, RecordFact,
+    RecordInputs, RecordStatus, KUMOSQL_VERSION, PROOF_RECORD_SCHEMA,
 };
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{

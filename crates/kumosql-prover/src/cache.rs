@@ -16,7 +16,7 @@
 //!
 //! # Work budgets
 //!
-//! An entry records how many units of work ([`crate::deadline::tick`]) its proof took. A hit
+//! An entry records how many units of work ([`crate::work::tick`]) its proof took. A hit
 //! charges that work to the budget in force, as running the proof would, so a budgeted run behaves
 //! the same with a cold or a warm cache. An entry that would not have fit in the remaining budget
 //! is not used.
@@ -33,13 +33,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
-use crate::deadline;
-use crate::equivalence::{prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions};
+use crate::equivalence::{EquivalenceResult, EquivalenceStatus, ProveOptions};
 use crate::record::{kumosql_commit, KUMOSQL_VERSION};
 use crate::util::fingerprint;
+use crate::work;
 
 const ENTRY_SCHEMA: &str = "kumosql/proof-cache-entry/v1";
 const STEP_PREFIX: &str = "step: ";
+const RULE_PREFIX: &str = "rule: ";
 
 /// How a cache was used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -185,9 +186,7 @@ impl ProofCache {
         let Ok(text) = serde_json::to_string(entry) else {
             return;
         };
-        let temp = self
-            .dir
-            .join(format!("{key}.{}.tmp", std::process::id()));
+        let temp = self.dir.join(format!("{key}.{}.tmp", std::process::id()));
         // a cache that cannot be written is only slower
         if std::fs::write(&temp, text).is_ok() {
             if std::fs::rename(&temp, self.path(key)).is_ok() {
@@ -201,21 +200,21 @@ impl ProofCache {
     /// [`prove_equivalent`], answered from the cache when it holds this exact question's proof.
     pub fn prove(&self, left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
         let Some(key) = Self::key(left, right, opts) else {
-            return prove_equivalent(left, right, opts);
+            return work::prove_equivalent(left, right, opts);
         };
         self.lookups.fetch_add(1, Ordering::Relaxed);
         if let Some(entry) = self.read(&key) {
-            let fits = deadline::work_remaining().is_none_or(|left| entry.work_units <= left);
+            let fits = work::remaining().is_none_or(|left| entry.work_units <= left);
             if fits {
                 self.hits.fetch_add(1, Ordering::Relaxed);
-                deadline::charge(entry.work_units);
+                work::charge(entry.work_units);
                 return proven_from(entry);
             }
         }
         self.misses.fetch_add(1, Ordering::Relaxed);
-        let before = deadline::work_used();
-        let result = prove_equivalent(left, right, opts);
-        let work_units = deadline::work_used().wrapping_sub(before);
+        let before = work::used();
+        let result = work::prove_equivalent(left, right, opts);
+        let work_units = work::used().wrapping_sub(before);
         if cacheable(&result) {
             let entry = Entry {
                 schema: ENTRY_SCHEMA.into(),
@@ -228,7 +227,7 @@ impl ProofCache {
                 steps: result
                     .diagnostics
                     .iter()
-                    .filter(|d| d.starts_with(STEP_PREFIX))
+                    .filter(|d| d.starts_with(STEP_PREFIX) || d.starts_with(RULE_PREFIX))
                     .cloned()
                     .collect(),
                 left_fingerprint: result.left_fingerprint.clone(),
@@ -245,7 +244,7 @@ impl ProofCache {
 fn cacheable(result: &EquivalenceResult) -> bool {
     result.status == EquivalenceStatus::Proven
         && !result.timed_out
-        && !deadline::hit()
+        && !work::exhausted()
         && result.conditions.is_empty()
         && result.conditional_assumptions.is_empty()
         && result.counterexample.is_none()
@@ -270,10 +269,8 @@ mod tests {
     use crate::schema::{ProverSchema, TableSchema};
 
     fn dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "kumosql_proof_cache_{name}_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kumosql_proof_cache_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -331,7 +328,9 @@ mod tests {
             ProofCache::key(DISTINCT, PLAIN, &typed)
         );
         // a different query is a different key
-        assert!(!cache.prove(DISTINCT, "SELECT id FROM orders WHERE id > 1", &keyed()).proven());
+        assert!(!cache
+            .prove(DISTINCT, "SELECT id FROM orders WHERE id > 1", &keyed())
+            .proven());
         assert_eq!(cache.stats().hits, 0);
         let _ = std::fs::remove_dir_all(&path);
     }
@@ -382,21 +381,21 @@ mod tests {
         let path = dir("work");
         let cache = ProofCache::open(&path).unwrap();
         let cold_used = {
-            let before = deadline::work_used();
+            let before = work::used();
             assert!(cache.prove(DISTINCT, PLAIN, &keyed()).proven());
-            deadline::work_used() - before
+            work::used() - before
         };
         let warm_used = {
-            let before = deadline::work_used();
+            let before = work::used();
             assert!(cache.prove(DISTINCT, PLAIN, &keyed()).proven());
-            deadline::work_used() - before
+            work::used() - before
         };
         assert_eq!(cache.stats().hits, 1);
         assert_eq!(cold_used, warm_used);
         // a proof that does not fit the remaining budget is run live, as without a cache
         assert!(cold_used > 0, "the proof ticks no work");
         {
-            let _scope = deadline::scope_with_work(None, Some(cold_used - 1));
+            let _scope = work::scope(cold_used - 1);
             let cut = cache.prove(DISTINCT, PLAIN, &keyed());
             assert!(!cut.proven());
             assert_eq!(cache.stats().hits, 1);

@@ -42,7 +42,7 @@ Use `advise_sqlx_with_options` in either module to pass the same pairs with cust
 
 Use `kumosql::refactor::pipeline_equivalence::prove_pair` to compare two models in a loaded pipeline. The `consolidate`, `shared_models`, and `table_minimizer` modules expose other specific refactor proposals and their proofs.
 
-Use `kumosql::refactor::project_reduction::reduce_project` with `ReduceOptions` to search for a smaller project that preserves the selected outputs. Inspect the proposed edits and proof evidence before applying changes. A timeout or unknown result leaves the proposed change unproven.
+Use `kumosql::refactor::project_reduction::reduce_project` with `ReduceOptions` to search for a smaller project that preserves the selected outputs. Inspect the proposed edits and proof evidence before applying changes. A timeout or unknown result leaves the proposed change unproven. Set `ReduceOptions::work_budget` to bound the search by prover work instead of time (equal inputs and budget give the same patch) and `ReduceOptions::proof_cache` to reuse proofs across runs; see [proof records](proof-records.md).
 
 ## Refactor inline SQL and SQLX
 

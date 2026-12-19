@@ -410,6 +410,16 @@ fn prove_core(
     facts.sort_by(|a, b| a.id.cmp(&b.id));
     facts.dedup();
     let mut evidence = ProofRecord::from_result(&result, facts);
+    // the dependencies the contracts add to the schema are part of what the rewrites used
+    let mut effective = options.clone();
+    let mut with_contracts = options.schema.clone().unwrap_or_default();
+    bridge.apply(&mut with_contracts);
+    effective.schema = (!with_contracts.is_empty()).then_some(with_contracts);
+    evidence = evidence.with_fd_rules(kumosql_prover::fd_rule_ids(
+        bridged.rewritten_left.as_deref().unwrap_or(&l),
+        bridged.rewritten_right.as_deref().unwrap_or(&r),
+        &effective,
+    ));
     // the contract notes are assumptions of this proof too
     for note in &bridged.notes.assumptions {
         if !evidence.assumptions.contains(note) {
@@ -473,12 +483,42 @@ fn check_record_target(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
+/// `path` made absolute with Windows' extended-length prefix, also when its last parts do not
+/// exist yet (`extended_path` alone would prefix an unnormalized path then).
+pub(crate) fn extended_target(path: &Path) -> std::path::PathBuf {
+    let mut missing = Vec::new();
+    let mut current = path;
+    loop {
+        if current.exists() {
+            let mut base = kumosql_pipeline::loader::extended_path(current);
+            for part in missing.iter().rev() {
+                base.push(part);
+            }
+            return base;
+        }
+        match (current.file_name(), current.parent()) {
+            (Some(name), Some(parent)) => {
+                missing.push(name.to_owned());
+                current = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+            }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 fn write_record(path: &Path, record: &ProofRecord) -> Result<(), CliError> {
-    let target = kumosql_pipeline::loader::extended_path(path);
+    let target = extended_target(path);
     std::fs::write(&target, record.to_json_pretty()).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
-            format!("cannot write the proof record {}", crate::display_name(path)),
+            format!(
+                "cannot write the proof record {}",
+                crate::display_name(path)
+            ),
         )
     })
 }
@@ -542,7 +582,8 @@ pub(crate) fn replay_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReplayOutput>, CliError> {
     let text = read_text(record, "proof record", MAX_RECORD_BYTES)?;
-    let recorded = ProofRecord::from_json(&text).map_err(|e| CliError::new(ErrorKind::BadInput, e))?;
+    let recorded =
+        ProofRecord::from_json(&text).map_err(|e| CliError::new(ErrorKind::BadInput, e))?;
     let inputs = recorded.inputs.clone().ok_or_else(|| {
         CliError::new(
             ErrorKind::BadInput,

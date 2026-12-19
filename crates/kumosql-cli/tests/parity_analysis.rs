@@ -470,3 +470,82 @@ fn errors_never_echo_private_sql_or_values() {
         assert!(!err.contains(marker), "{args:?} leaked in stderr: {err}");
     }
 }
+
+#[test]
+fn reduce_under_a_work_budget_is_reproducible_and_reuses_a_proof_cache() {
+    let project = parity_fixtures().join("project");
+    let p = project.to_str().unwrap();
+    let schema = parity_fixtures().join("schema.json");
+    let s = schema.to_str().unwrap();
+    let cache =
+        std::env::temp_dir().join(format!("kumosql_cli_proof_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let c = cache.to_str().unwrap();
+    let before = snapshot_tree(&project);
+
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "reduce",
+            p,
+            "--keep",
+            "sales_daily",
+            "--schema",
+            s,
+            "--work-budget",
+            "100000",
+        ];
+        args.extend_from_slice(extra);
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        let mut doc = assert_valid(Command::Reduce, &out);
+        doc.as_object_mut().unwrap().remove("seconds");
+        doc
+    };
+
+    // equal inputs and budget: the same document (the wall-clock `seconds` aside)
+    let first = run(&[]);
+    assert_eq!(first, run(&[]));
+    assert_eq!(first["work_budget"], 100000);
+    assert!(first["work_units"].as_u64().unwrap() > 0);
+    assert!(first.get("proof_cache").is_none());
+    assert!(!cache.exists(), "no cache folder without --proof-cache");
+
+    // a cold cache stores the proofs; a warm one answers from them and reports the hit rate
+    let cold = run(&["--proof-cache", c]);
+    assert_eq!(cold["proof_cache"]["hits"], 0);
+    assert!(cold["proof_cache"]["stored"].as_u64().unwrap() > 0);
+    let warm = run(&["--proof-cache", c]);
+    assert!(warm["proof_cache"]["hits"].as_u64().unwrap() > 0, "{warm}");
+    assert_eq!(warm["proof_cache"]["hit_rate"], 1.0);
+    let strip = |mut doc: Value| {
+        doc.as_object_mut().unwrap().remove("proof_cache");
+        doc
+    };
+    assert_eq!(strip(cold), strip(warm.clone()));
+    assert_eq!(strip(warm), first);
+
+    // a budget of nothing stops the search and still verifies the project as written
+    let none = run(&[]);
+    assert_eq!(none["verified"], true);
+    let (out, err, code) = cli(&[
+        "reduce",
+        p,
+        "--keep",
+        "sales_daily",
+        "--schema",
+        s,
+        "--work-budget",
+        "0",
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Reduce, &out);
+    assert_eq!(doc["verified"], true);
+    assert_eq!(doc["work_units"], 0);
+
+    assert_eq!(
+        before,
+        snapshot_tree(&project),
+        "the project is never written"
+    );
+    let _ = std::fs::remove_dir_all(&cache);
+}

@@ -1082,6 +1082,7 @@ def test_json_schema_returns_dicts() -> None:
         "reduce",
         "advisor",
         "repeated-work",
+        "replay",
         "capabilities",
         "error",
     )

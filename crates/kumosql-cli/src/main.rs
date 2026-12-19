@@ -31,7 +31,8 @@ Malloy serving, saved data profiles and assets.
 
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
-no files.";
+no files unless you ask: `prove --record FILE` writes a proof record and `reduce --proof-cache DIR` \
+keeps a cache folder.";
 
 const AFTER_HELP: &str = "Each document starts with \"schema\": \"kumosql/<command>/v1\" and \
 \"kumosql_version\". `kumosql schema <command>` prints its JSON Schema.
@@ -210,6 +211,23 @@ enum Cmd {
         /// Local table schema with column names and types.
         #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
+        /// Write a replayable proof record to FILE (JSON). It holds both queries and the
+        /// declarations as written, so it is the one thing this command writes, and only when
+        /// asked. Check it with `kumosql replay`.
+        #[arg(long, value_name = "FILE")]
+        record: Option<PathBuf>,
+    },
+    /// Re-check a proof record written by `prove --record`, offline.
+    Replay {
+        /// The proof record.
+        #[arg(value_name = "RECORD")]
+        record: PathBuf,
+        /// Current contract manifest (JSON or YAML) or saved facts report to check the record
+        /// against instead of the declarations stored in it.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
+        #[command(flatten)]
+        common: Common,
     },
     /// Run static BigQuery checks and identify tie-dependent results.
     Check(Query),
@@ -492,6 +510,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
+        | Cmd::Replay { common, .. }
         | Cmd::Checks { common, .. } => (&mut common.schema, common.pretty, false),
         Cmd::Serve { common, input, .. } => (&mut common.schema, common.pretty, input.uses_stdin()),
         Cmd::Malloy(args) => match &mut args.sub {
@@ -793,6 +812,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             pair,
             contracts,
             schema,
+            record,
         } => {
             let (left, right) = inputs(pair.left, pair.right)?;
             (
@@ -802,10 +822,23 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     left,
                     right,
                     same_tie_breaking: pair.same_tie_breaking,
+                    record,
                 },
                 pair.output.pretty,
             )
         }
+        Cmd::Replay {
+            record,
+            contracts,
+            common,
+        } => (
+            Request::Replay {
+                record,
+                contracts,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
         Cmd::Check(q) => (Request::Check { sql: input(q.sql)? }, q.output.pretty),
         Cmd::Lineage {
             sql,

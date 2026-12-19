@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use kumosql_prover::{deadline, EquivalenceStatus, ProofCache, ProverSchema, TableSchema};
+use kumosql_prover::{work, EquivalenceStatus, ProofCache, ProverSchema, TableSchema};
 use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Map, Value};
@@ -199,7 +199,7 @@ pub struct MinimizeOptions {
     pub max_seconds: Option<f64>,
     pub max_steps: Option<usize>,
     /// A deterministic limit on the search: units of prover work (see
-    /// [`kumosql_prover::deadline::tick`]) shared by every move it checks. Unlike
+    /// [`kumosql_prover::work::tick`]) shared by every move it checks. Unlike
     /// [`MinimizeOptions::max_seconds`] it does not depend on the machine, so equal inputs and an
     /// equal budget give equal output. The search stops with `stopped: "work limit"` and keeps
     /// what it had proved; a proof the budget cut short is not a proof. The final check of the
@@ -2179,10 +2179,8 @@ pub fn minimize_tables(
     let Prepared { setup, order } = prepare(tables, protected, options, &[])?;
     let table_map: BTreeMap<String, String> = tables.iter().cloned().collect();
     // The budget covers the search only: the final check of the answer must not be cut short.
-    let work_start = deadline::work_used();
-    let work_scope = options
-        .work_budget
-        .map(|units| deadline::scope_with_work(None, Some(units)));
+    let work_start = work::used();
+    let work_scope = options.work_budget.map(work::scope);
     let max_seconds = options.max_seconds.unwrap_or(120.0);
     let max_steps = options.max_steps.unwrap_or(200);
     let start = setup.original.clone();
@@ -2224,7 +2222,7 @@ pub fn minimize_tables(
         let mut path = path;
         loop {
             if stop.is_empty() {
-                if deadline::work_remaining() == Some(0) {
+                if work::remaining() == Some(0) {
                     *stop = "work limit".into();
                 } else if started.elapsed().as_secs_f64() > max_seconds {
                     *stop = "time limit".into();
@@ -2260,7 +2258,7 @@ pub fn minimize_tables(
             });
             let mut moved = false;
             for (cost, label, candidate) in candidates {
-                if deadline::work_remaining() == Some(0) {
+                if work::remaining() == Some(0) {
                     *stop = "work limit".into();
                     return (state, path);
                 }
@@ -2319,7 +2317,7 @@ pub fn minimize_tables(
             }
         }
     }
-    let work_units = deadline::work_used().wrapping_sub(work_start);
+    let work_units = work::used().wrapping_sub(work_start);
     drop(work_scope);
     let mut result_state = best_state;
     let mut moves_taken = best_path;

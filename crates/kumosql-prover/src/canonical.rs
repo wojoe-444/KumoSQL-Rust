@@ -1500,7 +1500,7 @@ impl<'a> Canon<'a> {
     // ----------------------------------------------------------- normalization
 
     fn norm_query(&mut self, q: Query, pos: Pos) -> CResult<Query> {
-        if crate::deadline::tick() {
+        if crate::work::tick() {
             return unsupported("the time limit was reached");
         }
         let mut q = q;
@@ -3386,7 +3386,7 @@ impl<'a> Canon<'a> {
     // ----------------------------------------------------------- expressions
 
     fn norm_expr(&mut self, e: Expr) -> CResult<Expr> {
-        if crate::deadline::tick() {
+        if crate::work::tick() {
             return unsupported("the time limit was reached");
         }
         Ok(match e {

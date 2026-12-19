@@ -15,7 +15,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::equivalence::{EquivalenceResult, EquivalenceStatus};
+use crate::equivalence::{EquivalenceResult, EquivalenceStatus, ProveOptions};
 
 /// The `schema` value of a record.
 pub const PROOF_RECORD_SCHEMA: &str = "kumosql/proof-record/v1";
@@ -129,6 +129,22 @@ impl ProofRecord {
         }
     }
 
+    /// Name the functional-dependency rewrites (see [`fd_rule_ids`]) before the rules already
+    /// listed: they fired first.
+    pub fn with_fd_rules(mut self, fd: Vec<String>) -> Self {
+        if self.status != RecordStatus::Proven {
+            return self;
+        }
+        let rest = std::mem::take(&mut self.rule_ids);
+        self.rule_ids = fd;
+        for id in rest {
+            if !self.rule_ids.contains(&id) {
+                self.rule_ids.push(id);
+            }
+        }
+        self
+    }
+
     /// The same record, able to be replayed.
     pub fn with_inputs(mut self, inputs: RecordInputs) -> Self {
         self.inputs = Some(inputs);
@@ -161,6 +177,8 @@ impl ProofRecord {
 
 /// The prefix of the diagnostic the canonicalizer reports each fired step with.
 const STEP_PREFIX: &str = "step: ";
+/// The prefix of the diagnostic another rewrite reports its stable ID with (`fd/...`).
+const RULE_PREFIX: &str = "rule: ";
 
 /// A stable ID for a canonicalizer step: `canonical/` and the step's description in lower-case
 /// words joined by `-`. The description is the rule's name in the source, so an ID changes only
@@ -182,14 +200,55 @@ pub fn rule_id(step: &str) -> String {
     format!("canonical/{slug}")
 }
 
-/// The IDs of the rules the canonicalizer fired for `result`, in the order they first fired.
+/// The IDs of the rules that fired for `result`, in the order they first fired: the functional
+/// dependency rewrites (`fd/...`) that preceded the comparison, then the canonicalizer's steps
+/// (`canonical/...`). Only a proof reports them; a pair that was not proven names none.
 pub fn rule_ids(result: &EquivalenceResult) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
     for diagnostic in &result.diagnostics {
-        if let Some(step) = diagnostic.strip_prefix(STEP_PREFIX) {
-            let id = rule_id(step);
-            if !ids.contains(&id) {
-                ids.push(id);
+        let id = match (
+            diagnostic.strip_prefix(RULE_PREFIX),
+            diagnostic.strip_prefix(STEP_PREFIX),
+        ) {
+            (Some(id), _) => id.to_owned(),
+            (None, Some(step)) => rule_id(step),
+            (None, None) => continue,
+        };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// The IDs of the functional-dependency rewrites (`fd/...`) that make `left` and `right` comparable
+/// under the dependencies of `opts.schema`, in the order made. They are recomputed here with the
+/// same rewrite the prover applies, so a proof carries them without the prover reporting them.
+pub fn fd_rule_ids(left: &str, right: &str, opts: &ProveOptions) -> Vec<String> {
+    use crate::fd_rewrite::{simplify_query, RewriteKind, SimplifyOptions};
+    let Some(schema) = opts
+        .schema
+        .as_ref()
+        .filter(|s| s.has_functional_dependencies())
+    else {
+        return Vec::new();
+    };
+    let options = SimplifyOptions::for_comparison();
+    let mut ids: Vec<String> = Vec::new();
+    for sql in [left, right] {
+        let Ok(query) = kumosql_sql::parse_query(sql) else {
+            continue;
+        };
+        for rewrite in simplify_query(&query, schema, &options).applied {
+            let id = match rewrite.kind {
+                RewriteKind::GroupByDependentsRemoved => "fd/group-by-dependents-removed",
+                RewriteKind::PartitionByDependentsRemoved => "fd/partition-by-dependents-removed",
+                RewriteKind::DistinctToGroupBy => "fd/distinct-to-group-by",
+                RewriteKind::DistinctRemovedByKey => "fd/distinct-removed-by-key",
+                RewriteKind::AggregateOverDetermined => "fd/aggregate-over-determined",
+            };
+            if !ids.iter().any(|known| known == id) {
+                ids.push(id.to_owned());
             }
         }
     }
@@ -207,7 +266,10 @@ mod tests {
             rule_id("LEFT JOIN to INNER JOIN (the WHERE clause rejects the NULL row)"),
             "canonical/left-join-to-inner-join-the-where-clause-rejects-the-null-row"
         );
-        assert_eq!(rule_id("WHERE TRUE dropped"), "canonical/where-true-dropped");
+        assert_eq!(
+            rule_id("WHERE TRUE dropped"),
+            "canonical/where-true-dropped"
+        );
     }
 
     #[test]

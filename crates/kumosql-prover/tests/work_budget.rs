@@ -1,7 +1,7 @@
 //! A work budget cuts a proof short at the same step on every run, and what it cuts short is
 //! never a proof.
 
-use kumosql_prover::{deadline, prove_equivalent, EquivalenceStatus, ProveOptions};
+use kumosql_prover::{deadline, work, EquivalenceStatus, ProveOptions};
 
 const LEFT: &str = "SELECT o.id, SUM(o.amount) AS total FROM orders o \
     JOIN customers c ON o.customer_id = c.id WHERE o.status = 'paid' AND c.region = 'north' \
@@ -11,18 +11,18 @@ const RIGHT: &str = "SELECT o.id, SUM(o.amount) AS total FROM orders AS o \
     GROUP BY o.id";
 
 fn units_needed() -> u64 {
-    let before = deadline::work_used();
-    let result = prove_equivalent(LEFT, RIGHT, &ProveOptions::default());
+    let before = work::used();
+    let result = work::prove_equivalent(LEFT, RIGHT, &ProveOptions::default());
     assert!(result.proven(), "{result:?}");
-    deadline::work_used() - before
+    work::used() - before
 }
 
 #[test]
 fn a_budget_below_the_work_needed_is_not_a_proof() {
     let needed = units_needed();
     assert!(needed > 1, "the pair needs no work: {needed}");
-    let cut = deadline::with_work(needed - 1, || {
-        prove_equivalent(LEFT, RIGHT, &ProveOptions::default())
+    let cut = work::with_budget(needed - 1, || {
+        work::prove_equivalent(LEFT, RIGHT, &ProveOptions::default())
     });
     assert_eq!(cut.status, EquivalenceStatus::Unknown);
     assert!(cut.timed_out);
@@ -35,14 +35,14 @@ fn a_budget_below_the_work_needed_is_not_a_proof() {
 fn the_exact_budget_proves_and_every_run_agrees() {
     let needed = units_needed();
     let run = || {
-        deadline::with_work(needed, || {
-            let result = prove_equivalent(LEFT, RIGHT, &ProveOptions::default());
+        work::with_budget(needed, || {
+            let result = work::prove_equivalent(LEFT, RIGHT, &ProveOptions::default());
             (
                 result.status,
                 result.reason,
                 result.diagnostics,
                 result.left_fingerprint,
-                deadline::work_used(),
+                work::used(),
             )
         })
     };
@@ -60,8 +60,8 @@ fn the_exact_budget_proves_and_every_run_agrees() {
 fn a_cut_run_is_identical_every_time() {
     let needed = units_needed();
     let run = |budget| {
-        deadline::with_work(budget, || {
-            let r = prove_equivalent(LEFT, RIGHT, &ProveOptions::default());
+        work::with_budget(budget, || {
+            let r = work::prove_equivalent(LEFT, RIGHT, &ProveOptions::default());
             (r.status, r.reason, r.timed_out, r.diagnostics)
         })
     };

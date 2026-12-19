@@ -336,6 +336,27 @@ fn checks(
     run(py, Request::Checks { contracts, schema }, schema_text)
 }
 
+/// `kumosql replay <record>`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (record, contracts=None, schema=None, schema_text=None))]
+fn replay(
+    py: Python<'_>,
+    record: PathBuf,
+    contracts: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Replay {
+            record,
+            contracts,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 /// `kumosql business-checks <request>`: `(exit_status, json_text)`.
 #[pyfunction]
 fn business_checks(py: Python<'_>, request: PathBuf) -> (i32, String) {
@@ -584,6 +605,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
     m.add_function(wrap_pyfunction!(checks, m)?)?;
+    m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add(
         "MAX_BUSINESS_CHECKS_BYTES",
         kumosql_api::MAX_BUSINESS_CHECKS_BYTES,

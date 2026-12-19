@@ -2254,7 +2254,7 @@ pub(crate) fn reduce_with_schema(
             .proof_cache
             .as_deref()
             .map(|dir| {
-                kumosql_prover::ProofCache::open(kumosql_pipeline::loader::extended_path(dir))
+                kumosql_prover::ProofCache::open(crate::proofs::extended_target(dir))
                     .map(std::sync::Arc::new)
                     .map_err(|_| {
                         CliError::new(

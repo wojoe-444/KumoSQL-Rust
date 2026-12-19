@@ -872,7 +872,7 @@ pub fn prove_pair_cached(
     let options = pair_options(schema, conditional, timeout);
     match cache {
         Some(cache) => cache.prove(left, right, &options),
-        None => prove_equivalent(left, right, &options),
+        None => kumosql_prover::work::prove_equivalent(left, right, &options),
     }
 }
 

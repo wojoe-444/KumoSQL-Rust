@@ -76,7 +76,11 @@ fn output(reduction: &ProjectReduction) -> String {
 fn equal_inputs_and_work_budget_give_byte_identical_output() {
     let full = run(&options(Some(u64::MAX / 2)));
     assert!(full.verified, "{:?}", full.notes);
-    assert!(full.work_units > 4, "the search did no work: {}", full.work_units);
+    assert!(
+        full.work_units > 4,
+        "the search did no work: {}",
+        full.work_units
+    );
     assert!(full.stopped.is_empty(), "{}", full.stopped);
 
     let mut cut_somewhere = false;
