@@ -560,4 +560,656 @@ theorem infer_sources_erase : ∀ (f : From) (ks : List CSource), eraseF f = som
     · cases h
 end
 
+/-! ## Evaluation: a simulation -/
+
+theorem int64Of_checked {r : Int} {z : Int64} (h : Rust.int64Of r = some z) :
+    checked r = .ok (.int z.toInt) := by
+  have e := Rust.int64Of_toInt h
+  unfold Rust.int64Of at h
+  split at h
+  · rename_i hr
+    subst e
+    unfold checked
+    rw [if_pos (by simp only [inRange, Bool.and_eq_true, decide_eq_true_eq]; exact hr)]
+  · cases h
+
+theorem toInt_ofInt_of_inRange {i : Int} (h : inRange i = true) : (Int64.ofInt i).toInt = i := by
+  have : Rust.int64Of i = some (Int64.ofInt i) := by
+    simp only [inRange, Bool.and_eq_true, decide_eq_true_eq] at h
+    unfold Rust.int64Of; rw [if_pos h]
+  exact Rust.int64Of_toInt this
+
+theorem compare_int (x y : Int) : compare x y = intCmp x y := by
+  unfold intCmp
+  by_cases h1 : x < y
+  · simp [h1, compare, compareOfLessAndEq]
+  · by_cases h2 : y < x
+    · have : x ≠ y := by omega
+      simp [h1, h2, this, compare, compareOfLessAndEq]
+    · have : x = y := by omega
+      subst this; simp [compare, compareOfLessAndEq]
+
+theorem compare_nat (x y : Nat) : compare x y = intCmp x y := by
+  unfold intCmp
+  by_cases h1 : x < y
+  · simp [h1, compare, compareOfLessAndEq]
+  · by_cases h2 : y < x
+    · have : x ≠ y := by omega
+      simp [h1, h2, this, compare, compareOfLessAndEq]
+    · have : x = y := by omega
+      subst this; simp [compare, compareOfLessAndEq]
+
+theorem listCmp_chars : ∀ (xs ys : List Char),
+    Rust.listCmp xs ys = lexCmp (xs.map Char.toNat) (ys.map Char.toNat)
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | a :: as, b :: bs => by
+    simp only [Rust.listCmp, List.map_cons, lexCmp]
+    have hc : Rust.Cmp.cmp a b = intCmp a.toNat b.toNat := compare_nat _ _
+    rw [hc, listCmp_chars as bs]
+    unfold intCmp
+    by_cases h1 : (a.toNat : Int) < b.toNat
+    · have : a.toNat < b.toNat := by omega
+      simp [h1, this]
+    · by_cases h2 : (b.toNat : Int) < a.toNat
+      · have : b.toNat < a.toNat := by omega
+        have : ¬ a.toNat < b.toNat := by omega
+        simp [*]
+      · have : ¬ a.toNat < b.toNat := by omega
+        have : ¬ b.toNat < a.toNat := by omega
+        simp [*]
+
+theorem cmp_int64 (x y : Int64) : Rust.cmp x y = intCmp x.toInt y.toInt := compare_int _ _
+
+theorem cmp_string (x y : String) : Rust.cmp x y = strCmp x y := listCmp_chars x.toList y.toList
+
+theorem cmp_bool (x y : Bool) : Rust.cmp x y = BqClosed.boolCmp x y := by
+  cases x <;> cases y <;> rfl
+
+theorem truth_val : ∀ a : CValue, BqClosed.truth (val a) = ClosedKernel.truth a := by
+  intro a; cases a <;> rfl
+
+theorem negate_sim {a v : CValue} (h : negate a = some v) : unV .neg (val a) = some (.ok (val v)) := by
+  cases a with
+  | Null => simp only [negate, Option.some.injEq] at h; subst h; rfl
+  | Int i =>
+    simp only [negate, Rust.map_option, Option.map_eq_some_iff, Rust.checked_neg] at h
+    obtain ⟨z, hz, rfl⟩ := h
+    simp [unV, val, int64Of_checked hz]
+  | Bool _ => simp [negate] at h
+  | Str _ => simp [negate] at h
+
+theorem not_sim {a v : CValue} (h : ClosedKernel.not a = some v) :
+    unV .not (val a) = some (.ok (val v)) := by
+  cases a with
+  | Null => simp only [ClosedKernel.not, Option.some.injEq] at h; subst h; rfl
+  | Bool b => simp only [ClosedKernel.not, Option.some.injEq] at h; subst h; rfl
+  | Int _ => simp [ClosedKernel.not] at h
+  | Str _ => simp [ClosedKernel.not] at h
+
+theorem logic_sim {op : BinOp} (hop : op = .and ∨ op = .or) {a b v : CValue}
+    (h : binary (cop op) a b = some v) : binV op (val a) (val b) = some (.ok (val v)) := by
+  rcases hop with rfl | rfl <;>
+  rcases a with _ | ⟨_ | _⟩ | _ | _ <;> rcases b with _ | ⟨_ | _⟩ | _ | _ <;>
+    simp [binary, cop, ClosedKernel.truth] at h <;> subst h <;> rfl
+
+theorem arith_sim {op : BinOp} (hop : op = .add ∨ op = .sub ∨ op = .mul) {a b v : CValue}
+    (h : binary (cop op) a b = some v) : binV op (val a) (val b) = some (.ok (val v)) := by
+  rcases hop with rfl | rfl | rfl <;>
+  rcases a with _ | _ | x | _ <;> rcases b with _ | _ | y | _ <;>
+    simp [binary, cop, arith] at h <;>
+    first
+    | (subst h; rfl)
+    | (obtain ⟨z, hz, rfl⟩ := h
+       simp only [binV, val, arithInt]
+       first
+       | exact congrArg some (int64Of_checked hz)
+       | (simp only [Rust.checked_add, Rust.checked_sub, Rust.checked_mul] at hz
+          exact congrArg some (int64Of_checked hz)))
+
+theorem cmp_sim {op : BinOp} (hop : op.isCmp = true) {a b v : CValue}
+    (h : binary (cop op) a b = some v) : binV op (val a) (val b) = some (.ok (val v)) := by
+  cases op <;> simp only [BinOp.isCmp, Bool.false_eq_true] at hop <;>
+  rcases a with _ | _ | _ | _ <;> rcases b with _ | _ | _ | _ <;>
+    simp [binary, cop, compare_values] at h <;> subst h <;>
+    simp [binV, val, cmpVal, cmpHolds, cmp_int64, cmp_string, cmp_bool]
+
+theorem binary_sim {op : BinOp} {a b v : CValue} (h : binary (cop op) a b = some v) :
+    binV op (val a) (val b) = some (.ok (val v)) := by
+  cases op
+  · exact arith_sim (Or.inl rfl) h
+  · exact arith_sim (Or.inr (Or.inl rfl)) h
+  · exact arith_sim (Or.inr (Or.inr rfl)) h
+  all_goals first
+    | exact cmp_sim rfl h
+    | exact logic_sim (Or.inl rfl) h
+    | exact logic_sim (Or.inr rfl) h
+
+/-- The specification scope of a kernel-valued scope. -/
+abbrev sEnv (sc : List (Src CValue)) : BqClosed.Env := sc.map (Src.map val)
+
+/-- Expression evaluation: a kernel value is the specification's only outcome, and no error is
+possible. -/
+theorem eval_sim (sc : List (Src CValue)) : ∀ (e : Expr) (k : CExpr) (v : CValue),
+    eraseE e = some k → eval_expr k (sc.map kV) = some v → outE (sEnv sc) e = (some (val v), false)
+  | .lit l, k, v, h, hv => by
+    cases l with
+    | int i =>
+      simp only [eraseE] at h
+      split at h
+      · rename_i hi
+        cases h
+        simp only [eval_expr, Option.some.injEq] at hv
+        subst hv
+        simp [outE, litVal, val, toInt_ofInt_of_inRange hi]
+      · cases h
+    | null =>
+      simp only [eraseE, Option.some.injEq] at h; subst h
+      simp only [eval_expr, Option.some.injEq] at hv; subst hv; rfl
+    | bool b =>
+      simp only [eraseE, Option.some.injEq] at h; subst h
+      simp only [eval_expr, Option.some.injEq] at hv; subst hv; rfl
+    | string s =>
+      simp only [eraseE, Option.some.injEq] at h; subst h
+      simp only [eval_expr, Rust.clone_eq, Option.some.injEq] at hv; subst hv; rfl
+  | .ref r, k, v, h, hv => by
+    obtain ⟨_, rfl⟩ := erase_ref h
+    simp only [eval_expr, resolve_value_kV] at hv
+    simp [outE, resolve_map, hv]
+  | .paren e, k, v, h, hv => eval_sim sc e k v h hv
+  | .unary op e, k, v, h, hv => by
+    cases op <;> simp only [eraseE, Option.map_eq_some_iff] at h <;> obtain ⟨x, hx, rfl⟩ := h <;>
+      simp only [eval_expr] at hv <;> split at hv <;> (try cases hv) <;>
+      rename_i w hw <;> have ih := eval_sim sc e x w hx hw
+    · simp [outE, ih, negate_sim hv, okOf, errOf]
+    · simp [outE, ih, not_sim hv, okOf, errOf]
+  | .isNull e n, k, v, h, hv => by
+    simp only [eraseE, Option.map_eq_some_iff] at h
+    obtain ⟨x, hx, rfl⟩ := h
+    simp only [eval_expr] at hv
+    split at hv
+    · rename_i w hw
+      simp only [Option.some.injEq] at hv
+      subst hv
+      have ih := eval_sim sc e x w hx hw
+      simp only [outE, ih, Option.map_some, Prod.mk.injEq, and_true, Option.some.injEq]
+      cases w <;> rfl
+    · cases hv
+  | .binary op l r, k, v, h, hv => by
+    simp only [eraseE, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨x, hx, y, hy, rfl⟩ := h
+    simp only [eval_expr] at hv
+    split at hv
+    · rename_i a ha
+      split at hv
+      · rename_i b hb
+        have il := eval_sim sc l x a hx ha
+        have ir := eval_sim sc r y b hy hb
+        have hbin := binary_sim hv
+        simp only [outE, il, ir, binErr, hbin, errOf, Bool.or_false, Prod.mk.injEq, and_true]
+        simp only [binOut]
+        split
+        · rename_i z hz
+          split
+          · rename_i hor
+            rcases hor with g | g
+            · rw [Option.some.inj g] at hbin; cases binV_absorb_left hz hbin; rfl
+            · rw [Option.some.inj g] at hbin; cases binV_absorb_right hz hbin; rfl
+          · simp [hbin, okOf]
+        · simp [hbin, okOf]
+      · cases hv
+    · cases hv
+
+theorem colFree_erase : ∀ (e : Expr) (k : CExpr), eraseE e = some k → column_free k = e.colFree
+  | .lit l, k, h => by
+    cases l with
+    | int i =>
+      simp only [eraseE] at h
+      split at h
+      · cases h; rfl
+      · cases h
+    | null | bool _ | string _ => simp only [eraseE, Option.some.injEq] at h; subst h; rfl
+  | .ref r, k, h => by obtain ⟨_, rfl⟩ := erase_ref h; rfl
+  | .paren e, k, h => colFree_erase e k h
+  | .unary op e, k, h => by
+    cases op <;> simp only [eraseE, Option.map_eq_some_iff] at h <;> obtain ⟨x, hx, rfl⟩ := h <;>
+      simp [column_free, Expr.colFree, colFree_erase e x hx]
+  | .isNull e n, k, h => by
+    simp only [eraseE, Option.map_eq_some_iff] at h
+    obtain ⟨x, hx, rfl⟩ := h
+    simp [column_free, Expr.colFree, colFree_erase e x hx]
+  | .binary op l r, k, h => by
+    simp only [eraseE, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨x, hx, y, hy, rfl⟩ := h
+    simp [column_free, Expr.colFree, colFree_erase l x hx, colFree_erase r y hy]
+
+theorem const_here {e : Expr} {k : CExpr} (h : eraseE e = some k) (hk : constants_ok k = true)
+    (he : e.colFree = true) : (outE [] e).2 = false := by
+  unfold constants_ok at hk
+  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hk
+  rcases hk.1 with g | g
+  · rw [colFree_erase e k h, he] at g; cases g
+  · obtain ⟨w, hw⟩ := Option.isSome_iff_exists.1 g
+    have := eval_sim [] e k w h hw
+    show (outE (sEnv []) e).2 = false
+    rw [this]
+
+/-- The kernel's constant check rules out the specification's constant-folding errors. -/
+theorem const_sim : ∀ (e : Expr) (k : CExpr), eraseE e = some k → constants_ok k = true →
+    ∀ s ∈ e.subterms, s.colFree = true → (outE [] s).2 = false
+  | .lit l, k, h, hk, s, hs, hc => by
+    simp only [Expr.subterms, List.mem_singleton] at hs; subst hs; exact const_here h hk hc
+  | .ref r, k, h, hk, s, hs, hc => by
+    simp only [Expr.subterms, List.mem_singleton] at hs; subst hs; exact const_here h hk hc
+  | .paren e, k, h, hk, s, hs, hc => by
+    simp only [Expr.subterms, List.mem_cons] at hs
+    rcases hs with rfl | hs
+    · have : eraseE e = some k := h
+      simpa [outE, Expr.colFree] using const_here this hk hc
+    · exact const_sim e k h hk s hs hc
+  | .unary op e, k, h, hk, s, hs, hc => by
+    simp only [Expr.subterms, List.mem_cons] at hs
+    rcases hs with rfl | hs
+    · exact const_here h hk hc
+    · cases op <;> simp only [eraseE, Option.map_eq_some_iff] at h <;> obtain ⟨x, hx, rfl⟩ := h <;>
+        (unfold constants_ok at hk; simp only [Bool.and_eq_true] at hk) <;>
+        exact const_sim e x hx hk.2 s hs hc
+  | .isNull e n, k, h, hk, s, hs, hc => by
+    simp only [Expr.subterms, List.mem_cons] at hs
+    rcases hs with rfl | hs
+    · exact const_here h hk hc
+    · simp only [eraseE, Option.map_eq_some_iff] at h
+      obtain ⟨x, hx, rfl⟩ := h
+      unfold constants_ok at hk; simp only [Bool.and_eq_true] at hk
+      exact const_sim e x hx hk.2 s hs hc
+  | .binary op l r, k, h, hk, s, hs, hc => by
+    simp only [Expr.subterms, List.mem_cons, List.mem_append] at hs
+    rcases hs with rfl | hs | hs
+    · exact const_here h hk hc
+    all_goals
+      simp only [eraseE, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+      obtain ⟨x, hx, y, hy, rfl⟩ := h
+      unfold constants_ok at hk; simp only [Bool.and_eq_true] at hk
+    · exact const_sim l x hx hk.2.1 s hs hc
+    · exact const_sim r y hy hk.2.2 s hs hc
+
+theorem selectExprs_cons_expr (e : Expr) (a : Option String) (rest : List Item) :
+    selectExprs (.expr e a :: rest) none = e :: selectExprs rest none := by simp [selectExprs]
+
+theorem selectExprs_cons_star (rest : List Item) :
+    selectExprs (.star :: rest) none = selectExprs rest none := by simp [selectExprs]
+
+theorem selectExprs_where (items : List Item) (w : Option Expr) :
+    selectExprs items w = w.toList ++ selectExprs items none := by simp [selectExprs]
+
+theorem star_values_kV (sc : List (Src CValue)) :
+    (star_values (sc.map kV)).map val = starVals (sEnv sc) := by
+  simp only [star_values, starVals, sEnv, kV, kCols, Rust.collect_eq, Rust.flat_map_eq, Rust.iter_eq,
+    Rust.map_list, Rust.clone_eq, List.flatMap_map, List.map_flatMap, List.map_map, Src.map]
+  rfl
+
+/-- Projection: the kernel row is the specification's row, and no item can fail. -/
+theorem project_sim (sc : List (Src CValue)) : ∀ (items : List Item) (ks : List CItem),
+    eraseItems items = some ks → ∀ row, project ks (sc.map kV) = some row →
+      itemsFn (sEnv sc) items = some (row.map val) ∧
+        ∀ e ∈ selectExprs items none, (outE (sEnv sc) e).2 = false
+  | [], ks, h, row, hr => by
+    simp only [eraseItems, Option.some.injEq] at h; subst h
+    simp only [project, Option.some.injEq] at hr; subst hr
+    simp [itemsFn, selectExprs]
+  | .expr e a :: rest, ks, h, row, hr => by
+    simp only [eraseItems, eraseItem, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨c, hc, tail, ht, rfl⟩ := h
+    split at hc
+    · simp only [Option.map_eq_some_iff] at hc
+      obtain ⟨x, hx, rfl⟩ := hc
+      simp only [project] at hr
+      split at hr
+      · rename_i v hv
+        split at hr
+        · rename_i tl htl
+          simp only [Rust.collect_eq, Rust.into_iter_eq, Rust.chain_eq, Option.some.injEq] at hr
+          subst hr
+          have ie := eval_sim sc e x v hx hv
+          obtain ⟨ih1, ih2⟩ := project_sim sc rest tail ht tl htl
+          refine ⟨by simp [itemsFn, ie, ih1], ?_⟩
+          intro e' he'
+          rw [selectExprs_cons_expr, List.mem_cons] at he'
+          rcases he' with rfl | he'
+          · rw [ie]
+          · exact ih2 e' he'
+        · cases hr
+      · cases hr
+    · cases hc
+  | .star :: rest, ks, h, row, hr => by
+    simp only [eraseItems, eraseItem, Option.bind_eq_some_iff, Option.map_eq_some_iff,
+      Option.some.injEq] at h
+    obtain ⟨c, rfl, tail, ht, rfl⟩ := h
+    simp only [project] at hr
+    split at hr
+    · rename_i tl htl
+      simp only [Rust.collect_eq, Rust.into_iter_eq, Rust.chain_eq, Option.some.injEq] at hr
+      subst hr
+      obtain ⟨ih1, ih2⟩ := project_sim sc rest tail ht tl htl
+      refine ⟨by simp [itemsFn, ih1, ← star_values_kV], ?_⟩
+      rw [selectExprs_cons_star]
+      exact ih2
+    · cases hr
+
+theorem keep_val {v : CValue} {t : Option Bool} (h : ClosedKernel.truth v = some t) :
+    (t == some true) = decide (val v = .bool true) := by
+  cases v with
+  | Null => simp only [ClosedKernel.truth, Option.some.injEq] at h; subst h; rfl
+  | Bool b =>
+    simp only [ClosedKernel.truth, Option.some.injEq] at h; subst h
+    cases b <;> rfl
+  | Int _ => simp [ClosedKernel.truth] at h
+  | Str _ => simp [ClosedKernel.truth] at h
+
+/-- `WHERE` and projection over every row of the `FROM` product: the kernel's rows are the
+specification's rows, and no row can make an expression fail (the kernel evaluates the items on
+rows `WHERE` discards too). -/
+theorem select_rows_sim (items : List Item) (ks : List CItem) (hks : eraseItems items = some ks)
+    (w : Option Expr) (kw : Option CExpr) (hw : eraseWhere w = some kw) :
+    ∀ (envs : List (List (Src CValue))) (rows : List (List CValue)),
+      select_rows kw ks (envs.map (·.map kV)) = some rows →
+      (∃ kept, keepOpt w (envs.map sEnv) = some kept ∧ projFn items kept = some (rows.map (·.map val))) ∧
+      ∀ env ∈ envs, ∀ e ∈ selectExprs items w, (outE (sEnv env) e).2 = false
+  | [], rows, h => by
+    simp only [List.map_nil, select_rows, Option.some.injEq] at h; subst h
+    refine ⟨⟨[], ?_, rfl⟩, by simp⟩
+    cases w <;> rfl
+  | env :: rest, rows, h => by
+    simp only [List.map_cons, select_rows] at h
+    split at h
+    · rename_i keep hkeep
+      split at h
+      · rename_i row hrow
+        split at h
+        · rename_i tail htail
+          obtain ⟨⟨kept, hk, hp⟩, herr⟩ := select_rows_sim items ks hks w kw hw rest tail htail
+          obtain ⟨hi, hie⟩ := project_sim env items ks hks row hrow
+          have rowsEq : rows = if keep then row :: tail else tail := by
+            cases keep <;> simp_all
+          subst rowsEq
+          cases w with
+          | none =>
+            simp only [eraseWhere, Option.some.injEq] at hw; subst hw
+            simp only [passes, Option.some.injEq] at hkeep; subst hkeep
+            simp only [keepOpt, Option.some.injEq] at hk; subst hk
+            refine ⟨⟨_, rfl, ?_⟩, ?_⟩
+            · simp [projFn, hi, hp]
+            · intro env' hm e he
+              rcases List.mem_cons.1 hm with rfl | hm
+              · exact hie e he
+              · exact herr env' hm e he
+          | some e0 =>
+            simp only [eraseWhere, Option.map_eq_some_iff] at hw
+            obtain ⟨x, hx, rfl⟩ := hw
+            simp only [passes] at hkeep
+            split at hkeep
+            · rename_i v hv
+              split at hkeep
+              · rename_i t ht
+                simp only [Option.some.injEq] at hkeep
+                subst hkeep
+                have ie := eval_sim env e0 x v hx hv
+                simp only [keepOpt] at hk
+                refine ⟨⟨if val v = .bool true then sEnv env :: kept else kept, ?_, ?_⟩, ?_⟩
+                · simp [keepOpt, keepFn, ie, hk]
+                · rw [keep_val ht]
+                  by_cases g : val v = .bool true
+                  · simp [g, projFn, hi, hp]
+                  · simp [g, hp]
+                · intro env' hm e he
+                  rcases List.mem_cons.1 hm with rfl | hm
+                  · rw [selectExprs_where, Option.toList_some, List.singleton_append,
+                      List.mem_cons] at he
+                    rcases he with rfl | he
+                    · rw [ie]
+                    · exact hie e he
+                  · exact herr env' hm e he
+              · cases hkeep
+            · cases hkeep
+        · cases h
+      · cases h
+    · cases h
+
+theorem items_const {items : List Item} {ks : List CItem} (h : eraseItems items = some ks)
+    (p : CItem → Bool) (hall : Rust.all ks p = true) (h1 : ∀ n x, p (.Expr n x) = constants_ok x) :
+    ∀ e ∈ selectExprs items none, ∀ s ∈ e.subterms, s.colFree = true → (outE [] s).2 = false := by
+  induction items generalizing ks with
+  | nil => simp [selectExprs]
+  | cons i rest ih =>
+    simp only [eraseItems, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨c, hc, tail, ht, rfl⟩ := h
+    simp only [Rust.all, List.all_cons, Bool.and_eq_true] at hall
+    cases i with
+    | expr e a =>
+      simp only [eraseItem] at hc
+      split at hc
+      · simp only [Option.map_eq_some_iff] at hc
+        obtain ⟨x, hx, rfl⟩ := hc
+        rw [h1] at hall
+        intro e' he'
+        rw [selectExprs_cons_expr, List.mem_cons] at he'
+        rcases he' with rfl | he'
+        · exact const_sim e' x hx hall.1
+        · exact ih ht hall.2 e' he'
+      · cases hc
+    | star =>
+      rw [selectExprs_cons_star]
+      exact ih ht hall.2
+
+theorem fromOut_some (q : Query) (a : Option String) (rows : List Row) (envs : List BqClosed.Env) :
+    fromOut q a (some rows) (some envs) = some (crossRows q a rows envs) := by
+  unfold fromOut
+  split
+  · rename_i h
+    simp only [Option.any_some, Bool.or_eq_true, List.isEmpty_iff] at h
+    rcases h with rfl | rfl
+    · rfl
+    · simp [crossRows]
+  · rfl
+
+theorem guard_some {c : Bool} {x : Option α} {r : α} (h : (if (!c) = true then none else x) = some r) :
+    c = true ∧ x = some r := by
+  cases c <;> simp_all
+
+/-- One `FROM` row as a kernel-valued scope entry. -/
+def rsrc (q : Query) (a : Option String) (row : List CValue) : Src CValue := ⟨a, q.names.zip row⟩
+
+mutual
+/-- Query evaluation: a kernel result is the specification's only outcome, and no error is
+possible. -/
+theorem eval_query_sim : ∀ (q : Query) (k : CQuery) (rows : List (List CValue)),
+    eraseQ q = some k → eval_query k = some rows → outQ q = (some (rows.map (·.map val)), false)
+  | .select items f w, k, rows, h, hr => by
+    simp only [eraseQ, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨fs, hf, kw, hw, ks, hks, rfl⟩ := h
+    simp only [eval_query] at hr
+    split at hr
+    · rename_i kenvs hkenvs
+      obtain ⟨envs, rfl, hout⟩ := eval_from_sim f fs kenvs hf hkenvs
+      obtain ⟨hok, hr⟩ := guard_some hr
+      simp only [Bool.and_eq_true] at hok
+      obtain ⟨⟨kept, hk, hp⟩, herr⟩ := select_rows_sim items ks hks w kw hw envs rows hr
+      have ic := items_const hks _ hok.2 (by intro _ _; rfl)
+      have wc : ∀ e ∈ w.toList, ∀ s ∈ e.subterms, s.colFree = true → (outE [] s).2 = false := by
+        cases w with
+        | none => simp
+        | some e0 =>
+          simp only [eraseWhere, Option.map_eq_some_iff] at hw
+          obtain ⟨x, hx, rfl⟩ := hw
+          intro e' he'
+          simp only [Option.toList_some, List.mem_singleton] at he'
+          subst he'
+          exact const_sim e' x hx (by simpa using hok.1)
+      simp only [outQ, hout, Option.bind_some, hk, hp, Bool.false_or, Prod.mk.injEq, true_and]
+      simp only [selErr, Option.any_some, Bool.or_eq_false_iff, List.any_eq_false, List.mem_map,
+        Bool.not_eq_true, Bool.and_eq_false_iff]
+      constructor
+      · rintro _ ⟨env, hm, rfl⟩ e he
+        exact herr env hm e he
+      · intro e he s hs
+        by_cases hc : s.colFree = true
+        · right
+          rw [selectExprs_where, List.mem_append] at he
+          rcases he with he | he
+          · exact wc e he s hs hc
+          · exact ic e he s hs hc
+        · left; simpa using hc
+    · cases hr
+  | .paren q, k, rows, h, hr => by
+    simp only [eraseQ, Option.map_eq_some_iff] at h
+    obtain ⟨k', hk, rfl⟩ := h
+    simp only [eval_query] at hr
+    simp only [outQ]
+    exact eval_query_sim q k' rows hk hr
+  | .unionAll l r, k, rows, h, hr => by
+    simp only [eraseQ, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+    obtain ⟨x, hx, y, hy, rfl⟩ := h
+    simp only [eval_query] at hr
+    split at hr
+    · rename_i a ha
+      split at hr
+      · rename_i b hb
+        simp only [Rust.collect_eq, Rust.into_iter_eq, Rust.chain_eq, Option.some.injEq] at hr
+        subst hr
+        simp [outQ, eval_query_sim l x a hx ha, eval_query_sim r y b hy hb]
+      · cases hr
+    · cases hr
+
+/-- `FROM` evaluation: the kernel's environments are the specification's, renamed. -/
+theorem eval_from_sim : ∀ (f : From) (ks : List CSource) (kenvs : List ClosedKernel.Env),
+    eraseF f = some ks → eval_from ks = some kenvs →
+      ∃ envs : List (List (Src CValue)), kenvs = envs.map (·.map kV) ∧
+        outF f = (some (envs.map sEnv), false)
+  | .nil, ks, kenvs, h, hk => by
+    simp only [eraseF, Option.some.injEq] at h; subst h
+    simp only [eval_from, Option.some.injEq] at hk; subst hk
+    exact ⟨[[]], rfl, rfl⟩
+  | .cons q a rest, ks, kenvs, h, hk => by
+    simp only [eraseF] at h
+    split at h
+    · simp only [Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+      obtain ⟨k, hkq, tail, ht, rfl⟩ := h
+      simp only [eval_from] at hk
+      split at hk
+      · rename_i rows hrows
+        split at hk
+        · rename_i kenvs' hkenvs'
+          simp only [Option.some.injEq] at hk; subst hk
+          have iq := eval_query_sim q k rows hkq hrows
+          obtain ⟨envs', rfl, hf⟩ := eval_from_sim rest tail kenvs' ht hkenvs'
+          obtain ⟨_, hqn⟩ := infer_query_erase q k hkq
+          refine ⟨rows.flatMap fun row => envs'.map (rsrc q a row :: ·), ?_, ?_⟩
+          · simp only [Rust.collect_eq, Rust.flat_map_eq, Rust.iter_eq, Rust.map_list, prepend,
+              row_source, Rust.clone_eq, Rust.cloned_eq, Rust.zip, Rust.into_iter_eq, Rust.chain_eq,
+              hqn, List.map_flatMap, List.map_map]
+            congr 1; funext row
+            simp only [Function.comp_def, List.map_cons, List.singleton_append, rsrc, kV, kCols,
+              List.zip_map_left]
+            rfl
+          · simp only [outF, iq, hf, fromOut_some, crossRows, List.map_flatMap, List.map_map,
+              Bool.or_false, Prod.mk.injEq, and_true, Option.some.injEq]
+            simp only [List.flatMap_map]
+            congr 1; funext row
+            simp only [Function.comp_def, List.map_cons, srcOf, rsrc, Src.map, List.zip_map_right]
+            rfl
+        · cases hk
+      · cases hk
+    · cases h
+end
+
+/-! ## The decision -/
+
+theorem perm_of_same_bag {a b : List (List CValue)} (h : same_bag a b = true) : a.Perm b := by
+  simp only [same_bag, sorted_rows, Rust.to_vec_eq, beq_iff_eq] at h
+  have hb : (Rust.sort a).Perm b := by rw [h]; exact Rust.sort_perm b
+  exact (Rust.sort_perm a).symm.trans hb
+
+theorem map_cty_inj : ∀ {xs ys : List Ty}, xs.map cty = ys.map cty → xs = ys
+  | [], [], _ => rfl
+  | x :: xs, y :: ys, h => by
+    simp only [List.map_cons, List.cons.injEq] at h
+    rw [cty_inj h.1, map_cty_inj h.2]
+  | [], _ :: _, h | _ :: _, [], h => by simp at h
+
+theorem final_types (ts : List STy) :
+    Rust.collect (Rust.map (Rust.into_iter (ts.map cOf)) finalized) = (ts.map STy.finalize).map cty := by
+  simp only [Rust.collect_eq, Rust.into_iter_eq, Rust.map_list, List.map_map]
+  apply List.map_congr_left; intro s _; exact finalized_cOf s
+
+theorem foldNames_low (xs : List (Option String)) :
+    foldNames xs = (xs.map (·.map low)).map (·.map String.data) := by
+  simp only [foldNames, List.map_map, Function.comp_def, Option.map_map]
+  rfl
+
+/-- The production decision, on erasures, is sound for the specification: equal BigQuery output
+types (the final untyped `NULL` → `INT64` included), names agreeing case-insensitively when
+asked, the same bag of rows with no possible error, and `n` rows. -/
+theorem decide_erase {ql qr : Query} {kl kr : CQuery} {cn : Bool} {n : Nat}
+    (hl : eraseQ ql = some kl) (hr : eraseQ qr = some kr) (h : ClosedKernel.decide kl kr cn = some n) :
+    EquivOk (if cn then .caseless else .ignore) ql qr ∧
+      ∃ rows, EvalQ ql (.ok rows) ∧ rows.length = n := by
+  obtain ⟨tl, nl⟩ := infer_query_erase ql kl hl
+  obtain ⟨tr, nr⟩ := infer_query_erase qr kr hr
+  simp only [ClosedKernel.decide] at h
+  split at h
+  · rename_i a ha
+    split at h
+    · rename_i b hb
+      split at h
+      · cases h
+      · rename_i hty
+        split at h
+        · rename_i x hx
+          split at h
+          · rename_i y hy
+            split at h
+            · cases h
+            · rename_i hnm
+              split at h
+              · cases h
+              · rename_i hbag
+                simp only [Rust.len_list, Option.some.injEq] at h
+                subst h
+                rw [tl] at ha; obtain ⟨tsl, htsl, rfl⟩ := Option.map_eq_some_iff.1 ha
+                rw [tr] at hb; obtain ⟨tsr, htsr, rfl⟩ := Option.map_eq_some_iff.1 hb
+                simp only [final_types, bne_iff_ne, ne_eq, Decidable.not_not] at hty
+                have ol := eval_query_sim ql kl x hl hx
+                have or_ := eval_query_sim qr kr y hr hy
+                have perm := (perm_of_same_bag (by simpa using hbag)).map (List.map val)
+                have noErr : ∀ q rows, outQ q = (some rows, false) → ¬ EvalQ q .err := by
+                  intro q rows ho e
+                  have := (evalQ_iff q).2.1 e
+                  rw [ho] at this; cases this
+                refine ⟨⟨⟨⟨tsl.map STy.finalize, ?_, ?_⟩, ?_, ?_⟩, noErr ql _ ol, noErr qr _ or_⟩,
+                  ⟨_, ((evalQ_iff ql).1 _).2 (by rw [ol]), by simp⟩⟩
+                · simp [typeQuery, htsl]
+                · simp [typeQuery, htsr, map_cty_inj hty]
+                · cases cn
+                  · rfl
+                  · simp only [Bool.true_and, bne_iff_ne, ne_eq, Decidable.not_not] at hnm
+                    rw [nl, nr] at hnm
+                    simp only [if_true, namesAgree, foldNames_low, hnm, beq_self_eq_true]
+                · intro o₁ o₂ e₁ e₂
+                  cases o₁ with
+                  | ok r₁ =>
+                    have h₁ := ((evalQ_iff ql).1 r₁).1 e₁
+                    rw [ol] at h₁; cases h₁
+                    cases o₂ with
+                    | ok r₂ =>
+                      have h₂ := ((evalQ_iff qr).1 r₂).1 e₂
+                      rw [or_] at h₂; cases h₂
+                      exact perm
+                    | err => exact absurd e₂ (noErr qr _ or_)
+                  | err => exact absurd e₁ (noErr ql _ ol)
+          · cases h
+        · cases h
+    · cases h
+  · cases h
+
 end ClosedRefinement
