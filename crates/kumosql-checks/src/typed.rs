@@ -135,3 +135,71 @@ pub(crate) fn each(names: &[String], f: impl Fn(&str) -> String, word: &str) -> 
 pub(crate) fn key_aliases(n: usize) -> Vec<String> {
     (0..n).map(|i| format!("k{i}")).collect()
 }
+
+/// A Dataform assertion file (`type: "assertion"`) holding one [`BusinessCheckSql`]. The query
+/// names its tables as literal quoted paths, so the file declares no `ref(...)` dependencies.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BusinessAssertion {
+    /// The check kind.
+    pub kind: String,
+    /// The assertion (action) name.
+    pub name: String,
+    /// The suggested file name, `<name>.sqlx`. Conventionally placed in `definitions/assertions/`.
+    pub file_name: String,
+    /// The file contents: a `config` block, a comment header and the query without a trailing
+    /// semicolon. A Dataform assertion passes when its query returns no rows.
+    pub source: String,
+}
+
+impl BusinessCheckSql {
+    /// The check as a Dataform SQLX assertion named `name` (letters, digits and `_`, not starting
+    /// with a digit). The text is returned, never written: place it in a project after review.
+    ///
+    /// # Errors
+    /// [`TypedCheckError::InvalidInput`] for a bad name, or for text SQLX could reinterpret
+    /// (`${`, or a backslash that needs escaping): the query is then still usable as plain SQL.
+    pub fn dataform_assertion(&self, name: &str) -> Result<BusinessAssertion, TypedCheckError> {
+        let mut chars = name.chars();
+        let ok = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !ok {
+            return Err(invalid(
+                "assertion_name",
+                "an assertion name uses letters, digits and underscores and does not start with a digit",
+            ));
+        }
+        let header = format!(
+            "-- KumoSQL business check\n\
+             -- kind: {}\n\
+             -- meaning: {}\n\
+             -- Zero rows: the rule holds on this data. Each row is one violation, labelled in `violation`.\n\
+             -- Generated text only. KumoSQL does not run it.\n",
+            self.kind,
+            crate::comment_text(&self.description),
+        );
+        let body = format!("{header}{}\n", self.sql);
+        if body.contains("${") || body.contains('\\') {
+            return Err(invalid(
+                "sql",
+                "the text contains characters Dataform SQLX could reinterpret",
+            ));
+        }
+        let description = serde_json::to_string(&format!(
+            "KumoSQL check, zero rows expected: {}",
+            self.description
+        ))
+        .expect("a string serializes");
+        let source = format!(
+            "config {{\n  type: \"assertion\",\n  name: \"{name}\",\n  description: {description},\n}}\n\n{body}"
+        );
+        Ok(BusinessAssertion {
+            kind: self.kind.clone(),
+            name: name.to_owned(),
+            file_name: format!("{name}.sqlx"),
+            source,
+        })
+    }
+}

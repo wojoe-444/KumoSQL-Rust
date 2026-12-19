@@ -648,6 +648,15 @@ def untangle(
     compiled: StrPath | None = None,
     compare_compiled: StrPath | None = None,
     repo: StrPath | None = None,
+    group_by: Sequence[str] = (),
+    top: int | None = None,
+    all_findings: bool = False,
+    min_nodes: int | None = None,
+    kinds: Sequence[str] = (),
+    suppressions: StrPath | None = None,
+    today: str | None = None,
+    tag_groups: Mapping[str, Sequence[str]] | None = None,
+    score_weights: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
     (``kumosql untangle``).
@@ -655,12 +664,25 @@ def untangle(
     ``project_dir`` and ``compare`` are each a folder or a git revision (see :func:`change_report`);
     ``repo`` is the folder inside the repository that revisions are read from.
 
+    ``group_by`` takes ``"tag"``, ``"tag-group"``, ``"folder"`` and ``"schema"`` (any number);
+    ``tag_groups`` (group name to tags) and ``score_weights`` (axis to multiplier) are the
+    ``kumosql.yaml`` keys of the same names, which Python does not read. ``top`` lists that many
+    findings (default 50), ``all_findings=True`` lists them all. ``min_nodes`` and ``kinds`` filter
+    the list, ``suppressions`` is a local YAML or JSON file, and ``today`` (``YYYY-MM-DD``) is the
+    date its expiries are compared with (default: the system date, UTC).
+
     Returns a ``kumosql/untangle/v1`` document.
     """
     if isinstance(generated_tags, str):
         raise TypeError("generated_tags must be a sequence of strings, not a single string")
     if isinstance(generated_paths, str):
         raise TypeError("generated_paths must be a sequence of strings, not a single string")
+    if isinstance(group_by, str):
+        raise TypeError("group_by must be a sequence of strings, not a single string")
+    if isinstance(kinds, str):
+        raise TypeError("kinds must be a sequence of strings, not a single string")
+    if all_findings and top is not None:
+        raise TypeError("give top or all_findings, not both")
     return _document(
         _native.untangle(
             project_dir,
@@ -672,6 +694,14 @@ def untangle(
             compiled,
             compare_compiled,
             repo,
+            list(group_by) if group_by else None,
+            0 if all_findings else top,
+            min_nodes,
+            list(kinds) if kinds else None,
+            suppressions,
+            today,
+            {k: list(v) for k, v in tag_groups.items()} if tag_groups else None,
+            dict(score_weights) if score_weights else None,
         )
     )
 
