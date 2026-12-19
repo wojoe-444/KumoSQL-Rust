@@ -389,12 +389,11 @@ def require_theorem(key, ref):
             f"{key}: missing model result {ref}")
 
 
-KERNEL_REGISTRY = HERE / "kernel_mutations.json"
-KERNEL_HEADER = "/- Generated with --kernel {}. Do not edit: change the Rust and regenerate. -/"
-# Lean features that would let a generated definition escape the theorems about it: an opaque
-# or partial definition has no unfolding equations, and the attributes swap in other code at
-# run time. A generated module may contain none of them.
-KERNEL_ESCAPES = re.compile(r"\b(partial|unsafe|opaque|implemented_by|extern|sorry|axiom)\b")
+# Shared with the verdict ledger. An opaque or partial definition has no unfolding equations,
+# and the attributes swap in other code at run time, so a generated module may contain none.
+KERNEL_REGISTRY = ROOT / verdict.KERNEL_REGISTRY
+KERNEL_HEADER = verdict.KERNEL_HEADER
+KERNEL_ESCAPES = verdict.KERNEL_ESCAPES
 
 
 def declaration(text, name):

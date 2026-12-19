@@ -1255,6 +1255,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "kumosql-lineage"
+version = "0.4.0"
+dependencies = [
+ "kumosql-eval",
+ "kumosql-sql",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "kumosql-mcp"
 version = "0.4.0"
 dependencies = [
