@@ -454,3 +454,11 @@ def metric_definition(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def metric_diff(
+    project_dir: _Path,
+    left: str,
+    right: str,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...

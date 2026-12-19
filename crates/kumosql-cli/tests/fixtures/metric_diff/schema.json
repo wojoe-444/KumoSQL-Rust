@@ -1,0 +1,20 @@
+{
+  "proj.raw.orders": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "amount", "type": "FLOAT64"},
+    {"name": "status", "type": "STRING"},
+    {"name": "order_date", "type": "DATE"}
+  ]},
+  "proj.raw.refunds": {"fields": [
+    {"name": "refund_id", "type": "INT64"},
+    {"name": "order_id", "type": "INT64"},
+    {"name": "amount", "type": "FLOAT64"},
+    {"name": "reason", "type": "STRING"},
+    {"name": "refund_date", "type": "DATE"}
+  ]},
+  "proj.raw.customers": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "region", "type": "STRING"}
+  ]}
+}

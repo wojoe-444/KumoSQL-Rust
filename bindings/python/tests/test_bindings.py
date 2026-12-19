@@ -44,6 +44,7 @@ GROUPED = (PROOFS / "grouped.sql").read_text(encoding="utf-8").strip()
 REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").strip()
 PARITY = FIXTURES / "parity_analysis"
 METRICS = FIXTURES / "metrics"
+METRIC_DIFF = FIXTURES / "metric_diff"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
 PARITY_WORKLOAD = PARITY / "workload.json"
@@ -699,6 +700,25 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             METRICS / "schema.json",
         ],
     ),
+    (
+        "metric-diff",
+        lambda: kumosql.metric_diff(
+            METRIC_DIFF / "project",
+            left="revenue_a.revenue",
+            right="revenue_b.revenue",
+            schema=METRIC_DIFF / "schema.json",
+        ),
+        [
+            "metric-diff",
+            METRIC_DIFF / "project",
+            "--left",
+            "revenue_a.revenue",
+            "--right",
+            "revenue_b.revenue",
+            "--schema",
+            METRIC_DIFF / "schema.json",
+        ],
+    ),
 ]
 
 
@@ -1097,6 +1117,7 @@ def test_json_schema_returns_dicts() -> None:
         "reduce",
         "advisor",
         "metric-definition",
+        "metric-diff",
         "repeated-work",
         "replay",
         "capabilities",
