@@ -32,8 +32,8 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 
 | Command | What it reports |
 | --- | --- |
-| `kumosql fix [SQL] [--rule CODE] [--schema FILE] [--unique-keys JSON]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied` |
-| `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
+| `kumosql fix [SQL \| PATH] [--rule CODE] [--schema FILE] [--unique-keys JSON] [--path PATH] [--write \| --check] [--sqlfluff FILE]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied`; on files and folders, a diff or an in-place edit |
+| `kumosql format [SQL \| PATH] [--path PATH] [--write \| --check] [--sqlfluff FILE]` | Formatted `sql` and whether it `changed`; on files and folders, a diff or an in-place edit that follows the project's `.sqlfluff` ([formatting SQLX files](sqlfluff-fixes.md#format-and-fix-sqlx-files-in-place)) |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
 | `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE] [--record FILE] [--as-of TIMESTAMP]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
 | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
@@ -124,7 +124,7 @@ printf '%s\n' 'SELECT 1 + 2 AS n' | kumosql prove - 'SELECT 3 AS n'
 kumosql query-containment 'SELECT id FROM items WHERE id > 2' 'SELECT id FROM items'
 ```
 
-These commands need no files, project, or schema. SQLX checks, lineage, and comparisons use the query body and interpret literal `ref` and `resolve` targets as written. They cannot determine project prefixes, `self()`, or dynamic JavaScript. Comparisons describe query results only. They do not compare configuration or operations blocks. Formatting and rewriting preserve SQLX blocks and references.
+These commands need no files, project, or schema. SQLX checks, lineage, and comparisons use the query body and interpret literal `ref` and `resolve` targets as written. They cannot determine project prefixes, `self()`, or dynamic JavaScript. Comparisons describe query results only. They do not compare configuration or operations blocks. Formatting and rewriting preserve SQLX blocks and references. `format` and `fix` also take files and folders; see [formatting SQLX files](sqlfluff-fixes.md#format-and-fix-sqlx-files-in-place).
 
 `rewrite` uses the canonical rule order unless you specify rules. It returns the original text if verification fails. For lineage, `opaque` describes output columns that cannot be expanded, such as a star over an unknown schema. `unresolved` lists unresolved references.
 

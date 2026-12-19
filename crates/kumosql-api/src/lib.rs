@@ -13,7 +13,9 @@
 //! println!("{}", kumosql_api::render(&doc, false));
 //! ```
 //!
-//! Nothing here opens a network connection or writes a file. The pipeline reads its lineage
+//! Nothing here opens a network connection or writes a file unless the request asks for it:
+//! `format` and `fix` replace the files they were given only with `write` ([`FileOptions`]), and
+//! the options documented as writers create the file the caller names. The pipeline reads its lineage
 //! time limits from the environment. The analyses live in the underlying libraries. This crate only
 //! checks arguments, loads inputs and wraps the reports.
 //!
@@ -100,6 +102,10 @@ pub use containment_input::{
 mod sql;
 pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
+mod format_files;
+pub use format_files::{
+    fix_files, format_files, FileOptions, FileReport, FilesOutput, SqlfluffReport, EXIT_CHANGES,
+};
 mod local;
 pub use local::*;
 mod capabilities;
@@ -1424,6 +1430,17 @@ pub enum Request {
     Format {
         sql: String,
     },
+    /// `format` on files and folders: a unified diff, or `write` to edit them in place.
+    FormatFiles {
+        files: FileOptions,
+    },
+    /// `fix` on files and folders.
+    FixFiles {
+        files: FileOptions,
+        rules: Vec<String>,
+        schema: Option<PathBuf>,
+        unique_keys: kumosql_rewrite::UniqueKeys,
+    },
     Rewrite {
         sql: String,
         rules: Vec<String>,
@@ -1867,6 +1884,31 @@ impl Output {
         }
     }
 
+    /// A `format` or `fix` document on paths: exit status [`EXIT_CHANGES`] when `--check` found
+    /// a file that would change.
+    fn files(result: Result<Envelope<FilesOutput>, CliError>, pretty: bool) -> Self {
+        match result {
+            Ok(doc) => {
+                let exit_code = doc.report.exit_code();
+                let stderr = (exit_code != EXIT_OK).then(|| {
+                    let n = doc
+                        .report
+                        .files
+                        .iter()
+                        .filter(|f| f.status == "changed")
+                        .count();
+                    format!("kumosql: {n} file(s) would change")
+                });
+                Output {
+                    stdout: render(&doc, pretty),
+                    stderr,
+                    exit_code,
+                }
+            }
+            Err(e) => Output::error(&e, pretty),
+        }
+    }
+
     fn document<T: Serialize>(result: Result<Envelope<T>, CliError>, pretty: bool) -> Self {
         match result {
             Ok(doc) => Output {
@@ -1943,6 +1985,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::MalloyText { schema, .. }
         | Request::ServeSql { schema, .. }
         | Request::Fix { schema, .. }
+        | Request::FixFiles { schema, .. }
         | Request::Actions { schema, .. }
         | Request::Malloy { schema, .. }
         | Request::MalloyResolve { schema, .. }
@@ -2008,6 +2051,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             );
         }
         Request::Format { .. }
+        | Request::FormatFiles { .. }
         | Request::Rewrite { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
@@ -2035,6 +2079,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             );
         }
         Request::Format { .. }
+        | Request::FormatFiles { .. }
         | Request::Rewrite { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
@@ -2173,6 +2218,13 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(fix_sql(sql, rules, schema, unique_keys), pretty),
         Request::Format { sql } => Output::document(format_sql(sql), pretty),
+        Request::FormatFiles { files } => Output::files(format_files(files), pretty),
+        Request::FixFiles {
+            files,
+            rules,
+            unique_keys,
+            ..
+        } => Output::files(fix_files(files, rules, schema, unique_keys), pretty),
         Request::Rewrite { sql, rules } => Output::document(rewrite(sql, rules), pretty),
         Request::Prove {
             left,

@@ -80,13 +80,10 @@ pub struct FormatOutput {
     pub changed: bool,
 }
 
-/// Fix SQLFluff diagnostics using the ordered fields from a local schema.
-pub fn fix_sql(
-    sql: &str,
-    rules: &[String],
+/// The ordered column lists of a schema file as a type catalog.
+pub(crate) fn catalog_from_schema(
     schema: Option<&kumosql_pipeline::SchemaFile>,
-    unique_keys: &kumosql_rewrite::UniqueKeys,
-) -> Result<Envelope<kumosql_rewrite::FixOutput>, CliError> {
+) -> kumosql_types::TypeCatalog {
     let mut catalog = kumosql_types::TypeCatalog::new();
     if let Some(schema) = schema {
         for (table, fields) in &schema.tables {
@@ -96,6 +93,17 @@ pub fn fix_sql(
             );
         }
     }
+    catalog
+}
+
+/// Fix SQLFluff diagnostics using the ordered fields from a local schema.
+pub fn fix_sql(
+    sql: &str,
+    rules: &[String],
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+    unique_keys: &kumosql_rewrite::UniqueKeys,
+) -> Result<Envelope<kumosql_rewrite::FixOutput>, CliError> {
+    let catalog = catalog_from_schema(schema);
     let rules = rules.iter().map(String::as_str).collect::<Vec<_>>();
     let result =
         kumosql_rewrite::fix_sql(sql, &rules, &catalog, unique_keys).map_err(|err| match err {

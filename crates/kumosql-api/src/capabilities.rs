@@ -212,9 +212,14 @@ fn entry(command: Command) -> Option<Entry> {
             "fix",
             "fix_sql",
             "kumosql_rewrite",
-            &["sql", "table-schema", "json-input"],
+            &["sql", "dataform-project", "table-schema", "json-input"],
         ),
-        Command::Format => e("format", "format_sql", "kumosql_sql::formatting", &["sql"]),
+        Command::Format => e(
+            "format",
+            "format_sql",
+            "kumosql_sql::formatting",
+            &["sql", "dataform-project"],
+        ),
         Command::Rewrite => e("rewrite", "rewrite", "kumosql_rewrite", &["sql"]),
         Command::Prove => e(
             "prove",
