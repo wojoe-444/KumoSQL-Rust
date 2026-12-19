@@ -41,6 +41,7 @@ A complete example is [`examples/cube-plan-request.json`](examples/cube-plan-req
 - **`pinned`** cubes are built whatever they cost; the rest of the plan is chosen around them and may read them. **`existing`** cubes are already materialized: free to read, never rebuilt.
 - **`tables`**: `rows`, `key` (columns unique together) and `distinct` counts per column, all optional.
 - **`cost`**: overrides of the cost model below.
+- **`sketch_precision`**: the precision (10 to 24, default 15) of the `HLL_COUNT` sketches offered for distinct counts; see [distinct counts](#distinct-counts).
 
 ## Roll-up rules
 
@@ -60,6 +61,22 @@ A target (an output, a pinned cube or a shared cube) is computed from a source c
    - At exactly the same grain and row filters, a measure with the same definition (an `AVG`, a `COUNT DISTINCT`) is copied.
 
 Floating-point `SUM` and `AVG` re-aggregated in a different order can differ in the last digits.
+
+## Distinct counts
+
+A distinct count cannot be pre-aggregated by summing, so every `count_distinct` measure of an output gets a `distinct_options` entry with two ways to share it. Both are sized with the cost model, each built at the output's own grain (a plan that shares a finer cube between outputs may need fewer rows).
+
+**Distinct-key bridge (exact).** A cube that keeps the counted key (and the columns of the measure's filters) in its grain, so it has at most grain x key rows. The output counts distinct keys over the rolled-up cube. It is offered only when the roll-up is proven by the same rules as every other roll-up (the proof is `check_rollup`'s, and its SQL is in `proof.sql`); otherwise `status` is `refused` with a typed `refusal.code`.
+
+- `COUNT(DISTINCT IF(c, k, NULL))` (a measure filter) needs the filter columns in the bridge grain, or the condition provably evaluable from grain columns or a joined-back dimension. A bridge cube without them is refused with `distinct_condition_not_in_grain`, one without the key with `distinct_key_not_in_grain`. The same codes appear on the `refusals` entries when a pinned or existing cube cannot serve a distinct count.
+- `NULL` keys: `COUNT(DISTINCT k)` ignores them, and the roll-up does too. A `NULL` key is one extra group row of the bridge and is never counted.
+- `estimated_rows` is the bridge's rows, `rows_without_key` the same cube without the key and `extra_rows` the difference. The estimate uses the declared (or `--stats`) distinct counts; `missing_inputs` lists the row and distinct counts that fell back to the default, so you know which input would settle the figure. `build_cost`, `consumer_cost` and `direct_cost` are the model's costs of building the bridge, computing the output from it and computing the output from the base tables.
+
+**Sketch (approximate).** A cube at the output's grain holding `HLL_COUNT.INIT(key, precision)`, merged by consumers with `HLL_COUNT.MERGE` at the same or any coarser grain (a measure filter goes inside the sketch). It is always labeled approximate: `approximate: true`, `equivalent: false`, `admitted: false`. No proof is attempted, there is no `proof` field, and the planner never reads a sketch as the source of any roll-up or output, so a sketch can never be an equivalence or an admitted rewrite. `HLL_COUNT.INIT` takes `INT64`, `NUMERIC`, `BIGNUMERIC`, `STRING` or `BYTES` keys; the planner does not know column types, so check the key's type.
+
+The error figures are HyperLogLog++'s asymptotic relative standard error `1.04 / sqrt(2^precision)` (`relative_standard_error`) and `1.96` times it (`relative_error_95`, about 95% of estimates). At the BigQuery default precision of 15 (32768 registers) that is about 0.57% (1.1% at 95%). They are statistical estimates, not guaranteed bounds, and merging sketches does not reduce the error. Precision is configurable with `sketch_precision`; each step up doubles the registers (and the sketch size) and divides the error by about 1.41.
+
+The options are computed from the request's outputs without join shortcuts.
 
 ## Candidates and search
 
@@ -93,7 +110,8 @@ Building from a table or cube of `R` rows costs `scan_row * R`, plus `join_row *
 - `outputs`: in request order, each with `source`, `late_joins`, `cost`, `naive_cost`, `sql` and what it `serves`.
 - `existing`: each existing cube and what reads it.
 - `stats_applied` and `cost_estimate`: present only with cost inputs (see above).
-- `refusals`: for each output and pinned cube, every cube of the plan on the same fact table it could not be computed from, with the reason.
+- `distinct_options`: present when an output counts distinct values: the bridge and the sketch of each (see above).
+- `refusals`: for each output and pinned cube, every cube of the plan on the same fact table it could not be computed from, with the reason (and a `code` for distinct counts).
 
 Grain columns are named `<table>__<column>` in every cube and sketch; measures keep their names. Shared cubes are named `shared_1`, `shared_2`, ... and their measures after the aggregate and column (`sum_sales__amount`, with `_f1` for a measure filter set).
 

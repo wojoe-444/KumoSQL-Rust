@@ -13,7 +13,8 @@
     "pinned": {"type": "array", "items": {"$ref": "#/$defs/cube"}},
     "existing": {"type": "array", "items": {"$ref": "#/$defs/cube"}},
     "cost": {"$ref": "#/$defs/cost"},
-    "shortcuts": {"type": "array", "items": {"$ref": "#/$defs/join_shortcut"}}
+    "shortcuts": {"type": "array", "items": {"$ref": "#/$defs/join_shortcut"}},
+    "sketch_precision": {"description": "Precision of the HLL_COUNT sketches offered for count_distinct measures. Default 15.", "type": "integer", "minimum": 10, "maximum": 24}
   },
   "$defs": {
     "count": {"type": "number", "minimum": 0},
