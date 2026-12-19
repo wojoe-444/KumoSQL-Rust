@@ -211,6 +211,7 @@ pub enum Command {
     MetricCandidates,
     MetricProof,
     DuplicateDrift,
+    JobLineageCompare,
     Config,
     Assertions,
     Usage,
@@ -222,7 +223,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 70] = [
+    pub const ALL: [Command; 71] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -286,6 +287,7 @@ impl Command {
         Command::MetricCandidates,
         Command::MetricProof,
         Command::DuplicateDrift,
+        Command::JobLineageCompare,
         Command::Config,
         Command::Assertions,
         Command::Usage,
@@ -361,6 +363,7 @@ impl Command {
             Command::MetricCandidates => "metric-candidates",
             Command::MetricProof => "metric-proof",
             Command::DuplicateDrift => "duplicate-drift",
+            Command::JobLineageCompare => "job-lineage-compare",
             Command::Config => "config",
             Command::Assertions => "assertions",
             Command::Usage => "usage",
@@ -442,6 +445,7 @@ impl Command {
             Command::MetricCandidates => "kumosql/metric-candidates/v1",
             Command::MetricProof => "kumosql/metric-proof/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
+            Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
             Command::Usage => "kumosql/usage/v1",
@@ -527,6 +531,9 @@ impl Command {
             Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
+            }
+            Command::JobLineageCompare => {
+                include_str!("../schemas/v1/job-lineage-compare.schema.json")
             }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
@@ -1816,6 +1823,18 @@ pub enum Request {
         timeout_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql job-lineage-compare`: a staged table of what jobs read (CSV or JSON lines)
+    /// against the project's lineage, in both directions. `mapping` holds `field=COLUMN` pairs;
+    /// `window_start` (inclusive) and `window_end` (exclusive) bound the rows compared.
+    JobLineageCompare {
+        project_dir: PathBuf,
+        job_lineage: Vec<PathBuf>,
+        mapping: Vec<String>,
+        window_start: Option<String>,
+        window_end: Option<String>,
+        examples: Option<usize>,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -1964,7 +1983,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricDiff { schema, .. }
         | Request::MetricCandidates { schema, .. }
         | Request::MetricProof { schema, .. }
-        | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
+        | Request::DuplicateDrift { schema, .. }
+        | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2800,6 +2820,26 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             parity_analysis::duplicate_drift_with_schema(project_dir, *timeout_seconds, schema),
+            pretty,
+        ),
+        Request::JobLineageCompare {
+            project_dir,
+            job_lineage,
+            mapping,
+            window_start,
+            window_end,
+            examples,
+            ..
+        } => Output::document(
+            parity_analysis::job_lineage_compare_with_schema(
+                project_dir,
+                job_lineage,
+                mapping,
+                window_start.as_deref(),
+                window_end.as_deref(),
+                *examples,
+                schema,
+            ),
             pretty,
         ),
         Request::Config {

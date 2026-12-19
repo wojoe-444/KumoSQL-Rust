@@ -1,0 +1,11 @@
+config {
+  type: "table",
+  schema: "mart"
+}
+
+SELECT
+  order_id,
+  customer_id,
+  amount
+FROM ${ref("raw", "orders")}
+WHERE status = 'paid'

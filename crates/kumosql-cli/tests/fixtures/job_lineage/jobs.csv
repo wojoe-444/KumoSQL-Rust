@@ -1,0 +1,7 @@
+job_id,referenced_table,referenced_column,user_email,creation_time,destination_table
+j1,acme.raw.orders,order_id,ann@example.test,2026-11-02T01:00:00Z,acme.mart.fct_sales
+j1,acme.raw.orders,amount,ann@example.test,2026-11-02T01:00:00Z,acme.mart.fct_sales
+j1,acme.raw.orders,note,ann@example.test,2026-11-02T01:00:00Z,acme.mart.fct_sales
+j2,acme.mart.fct_sales,amount,bob@example.test,2026-11-03T01:00:00Z,
+j3,acme.scratch.adhoc,x,bob@example.test,2026-11-04T01:00:00Z,
+j4,acme.raw.orders,order_id,ann@example.test,2026-12-20T01:00:00Z,acme.mart.fct_sales
