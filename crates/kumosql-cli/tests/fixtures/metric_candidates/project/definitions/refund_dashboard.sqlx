@@ -1,0 +1,11 @@
+config {
+  type: "view",
+  schema: "reporting"
+}
+
+SELECT
+  a.customer_id,
+  a.refund_rate,
+  b.pct_refunded
+FROM ${ref("refund_rate_by_customer")} AS a
+JOIN ${ref("refunded_share_by_customer")} AS b USING (customer_id)

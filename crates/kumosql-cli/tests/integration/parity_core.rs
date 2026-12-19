@@ -571,6 +571,60 @@ fn pipeline_commands_and_warehouse_lineage_match_schemas() {
 }
 
 #[test]
+fn project_checks_reports_join_key_types_from_a_csv_snapshot() {
+    let tmp = make_temp_dir("join-types");
+    let defs = tmp.join("definitions");
+    std::fs::create_dir_all(&defs).unwrap();
+    std::fs::write(
+        tmp.join("workflow_settings.yaml"),
+        "defaultProject: p\ndefaultDataset: d\n",
+    )
+    .unwrap();
+    for name in ["orders", "locations"] {
+        std::fs::write(
+            defs.join(format!("decl_{name}.sqlx")),
+            format!("config {{ type: \"declaration\", schema: \"shop\", name: \"{name}\" }}"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        defs.join("report.sqlx"),
+        "config { type: \"table\" }\nSELECT o.order_id\nFROM ${ref(\"shop\", \"orders\")} o\nJOIN ${ref(\"shop\", \"locations\")} l\n  ON o.location_key = l.location_key\n",
+    )
+    .unwrap();
+    let snapshot = tmp.join("columns.csv");
+    std::fs::write(
+        &snapshot,
+        "table_catalog,table_schema,table_name,column_name,ordinal_position,data_type\n\
+p,shop,orders,order_id,1,INT64\n\
+p,shop,orders,location_key,2,STRING\n\
+p,shop,locations,location_key,1,INT64\n",
+    )
+    .unwrap();
+    let (out, _, code) = cli(
+        &[
+            "project-checks",
+            tmp.to_str().unwrap(),
+            "--check",
+            "join_key_type_mismatch",
+            "--schema",
+            snapshot.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::ProjectChecks, &out);
+    let finding = &doc["findings"][0]["join_key"];
+    assert_eq!(finding["kind"], "type_mismatch");
+    assert_eq!(finding["file"], "definitions/report.sqlx");
+    assert_eq!(finding["line"], 5);
+    assert_eq!(finding["left"]["type"], "STRING");
+    assert_eq!(finding["left"]["type_source"], "schema_snapshot");
+    assert_eq!(finding["right"]["type"], "INT64");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
 fn pipeline_graph_explains_cycles_and_matches_schema() {
     let dir = make_temp_dir("cycle-details");
     let write = |relative: &str, text: &str| {

@@ -92,6 +92,7 @@ __all__ = [
     "advisor",
     "metric_definition",
     "metric_diff",
+    "metric_candidates",
     "duplicate_drift",
     "transforms",
     "untangle",
@@ -495,6 +496,7 @@ def prove(
     schema_text: str | None = None,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
@@ -503,6 +505,11 @@ def prove(
     excluded_contracts. ``admit`` is a comma-separated list of assumption categories that
     ``admission.permitted`` may rest on (universal, execution, data, user) and ``data`` is
     refuse, authorize or require_check_sql; the default admits none.
+
+    ``assumption_sql`` holds a read-only check query per data assumption (and an explanation
+    per execution assumption); nothing is run. ``as_of`` (a timestamp, ``auto`` or ``@as_of``)
+    pins the table reads of those queries ``FOR SYSTEM_TIME AS OF`` one snapshot, as in
+    ``semantic_parity``.
     """
     return _document(
         _native.prove(
@@ -513,6 +520,7 @@ def prove(
             *_schema_args(schema, schema_text),
             admit,
             data,
+            as_of,
         )
     )
 
@@ -1555,6 +1563,51 @@ def metric_diff(
             project_dir,
             left,
             right,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_candidates(
+    project_dir: StrPath,
+    *,
+    select: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    folders: Sequence[str] = (),
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: Mapping[str, str] | None = None,
+    compare_within_model: bool = False,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Clusters of output columns that are probably the same metric, with each pair's signal breakdown.
+
+    A candidate is not a claim that the values or the definitions are equal. ``abbreviations``
+    maps a word to its expansion and is merged over the built-in list. The config file is not read
+    here: pass thresholds and abbreviations directly.
+    """
+    for name, value in (
+        ("select", select),
+        ("tags", tags),
+        ("folders", folders),
+        ("assume_grain", assume_grain),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
+    specs = [f"{word}={expansion}" for word, expansion in (abbreviations or {}).items()]
+    return _document(
+        _native.metric_candidates(
+            project_dir,
+            list(select),
+            list(tags),
+            list(folders),
+            candidate_threshold,
+            split_threshold,
+            specs,
+            compare_within_model,
             list(assume_grain),
             *_schema_args(schema, schema_text),
         )

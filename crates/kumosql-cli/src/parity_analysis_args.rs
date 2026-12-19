@@ -559,6 +559,43 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Find output columns that are probably trying to be the same metric, from their names,
+    /// descriptions, metric definitions and readers. A candidate is not a claim that the values
+    /// or the definitions are equal.
+    MetricCandidates {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Only models whose key or name matches this glob (repeatable; `*` and `?`).
+        #[arg(long = "select", value_name = "GLOB")]
+        select: Vec<String>,
+        /// Only models with this tag (repeatable).
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// Only models whose file is in this project folder (repeatable).
+        #[arg(long = "folder", value_name = "DIR")]
+        folders: Vec<String>,
+        /// Score from which two metrics are a candidate pair (0 to 1; default 0.4). Beats the
+        /// config file's metrics.candidate_threshold.
+        #[arg(long = "candidate-threshold", value_name = "SCORE")]
+        candidate_threshold: Option<f64>,
+        /// Score below which a pair is a weak link when a group is split (0 to 1; default 0.5).
+        /// Beats the config file's metrics.split_threshold.
+        #[arg(long = "split-threshold", value_name = "SCORE")]
+        split_threshold: Option<f64>,
+        /// An abbreviation as WORD=EXPANSION, added to the built-in list (repeatable). Replaces
+        /// the config file's metrics.abbreviations.
+        #[arg(long = "abbreviation", value_name = "WORD=EXPANSION")]
+        abbreviations: Vec<String>,
+        /// Also compare metrics that are columns of the same model.
+        #[arg(long = "compare-within-model")]
+        compare_within_model: bool,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Compare the definitions of each table that more than one file defines: the kept file and the
     /// rule that picked it, a class (identical, equivalent or drifted) and, for drifted, a diff
     /// (never writes files).
@@ -595,6 +632,7 @@ impl ParityAnalysis {
             | Self::Advisor { common, .. }
             | Self::MetricDefinition { common, .. }
             | Self::MetricDiff { common, .. }
+            | Self::MetricCandidates { common, .. }
             | Self::DuplicateDrift { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -623,6 +661,7 @@ impl ParityAnalysis {
             | Self::Advisor { .. }
             | Self::MetricDefinition { .. }
             | Self::MetricDiff { .. }
+            | Self::MetricCandidates { .. }
             | Self::DuplicateDrift { .. } => false,
         }
     }
@@ -1129,6 +1168,34 @@ impl ParityAnalysis {
                     right,
                     assume_grain,
                     markdown: format == MetricDiffFormat::Markdown,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::MetricCandidates {
+                project_dir,
+                select,
+                tags,
+                folders,
+                candidate_threshold,
+                split_threshold,
+                abbreviations,
+                compare_within_model,
+                assume_grain,
+                common,
+            } => (
+                Request::MetricCandidates {
+                    project_dir,
+                    select,
+                    tags,
+                    folders,
+                    candidate_threshold: parse_float(candidate_threshold)?,
+                    split_threshold: parse_float(split_threshold)?,
+                    abbreviations,
+                    compare_within_model,
+                    assume_grain,
+                    // The loaded config file is added by the caller.
+                    config: None,
                     schema: common.schema,
                 },
                 common.pretty,
