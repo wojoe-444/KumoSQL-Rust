@@ -626,6 +626,21 @@ fn nondeterminism_with_keys(
     same_tie_breaking: bool,
     keys: &[crate::tie_determinism::SqlxKey],
 ) -> (Vec<String>, Vec<String>) {
+    let facts = crate::gate_lower::query_facts(q, schema, keys);
+    crate::gate_lower::agreed(
+        crate::gate_lower::rendered(&crate::gate_kernel::query_gate(same_tie_breaking, &facts)),
+        legacy_nondeterminism_with_keys(q, schema, same_tie_breaking, keys),
+    )
+}
+
+/// The earlier implementation of [`nondeterminism_with_keys`], checked against the kernel (the
+/// `--volatility` projection reads it).
+fn legacy_nondeterminism_with_keys(
+    q: &Query,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+    keys: &[crate::tie_determinism::SqlxKey],
+) -> (Vec<String>, Vec<String>) {
     let scan = crate::volatile::scan_query(q);
     let mut blocking = scan.hard_blocking();
     // sites that depend on ties: blocking, or an assumption when ties are taken as broken alike

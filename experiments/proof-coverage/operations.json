@@ -197,7 +197,7 @@
   "prover/volatile:<Scanner < '_ > as Visitor>::visit_query": {
     "PipeOperator::TableSample": "Block sampling in any visited pipe."
   },
-  "prover/smt:nondeterminism_with_keys": {
+  "prover/smt:legacy_nondeterminism_with_keys": {
     "crate::tie_determinism::TieKind::Array": "Expansion of a constructed array requires a supported ordering analysis and resolution of array ties.",
     "crate::tie_determinism::TieKind::Limit": "A nested LIMIT requires a supported report and resolution of LIMIT ties.",
     "crate::tie_determinism::TieKind::Window": "For positional or ordered ROWS windows require supported analysis and resolution of window ties."

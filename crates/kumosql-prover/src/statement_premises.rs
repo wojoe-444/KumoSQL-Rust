@@ -445,12 +445,13 @@ pub(crate) fn columns_agree(
 
 // ------------------------------------------------------------------ determinism
 
-const ORDERED_LIMIT: &str =
+pub(crate) const ORDERED_LIMIT: &str =
     "ORDER BY ... LIMIT in a statement can select different tied rows on each run";
-const PIPE_LIMIT: &str = "a pipe LIMIT in a statement can select different rows on each run";
-const ROW_ORDER: &str =
+pub(crate) const PIPE_LIMIT: &str =
+    "a pipe LIMIT in a statement can select different rows on each run";
+pub(crate) const ROW_ORDER: &str =
     "ARRAY(SELECT ...) or FOR ... IN in a statement can read the rows in a different order on each run";
-const NESTED_ROUTINE: &str =
+pub(crate) const NESTED_ROUTINE: &str =
     "a routine created inside a compound statement is not compared with the calls that use it";
 
 /// Whether a statement or any statement nested in it creates a routine.
@@ -777,6 +778,28 @@ pub(crate) fn header_nondeterminism(
     schema: Option<&ProverSchema>,
     same_tie_breaking: bool,
 ) -> (Vec<String>, Vec<String>) {
+    let summary = lower_header(header, left, right, schema);
+    let (blocking, assumptions) = crate::gate_lower::rendered(&crate::gate_kernel::header_gate(
+        same_tie_breaking,
+        &summary,
+    ));
+    crate::gate_lower::agreed(
+        (
+            crate::util::dedup(blocking),
+            crate::util::dedup(assumptions),
+        ),
+        legacy_header_nondeterminism(header, left, right, schema, same_tie_breaking),
+    )
+}
+
+/// The earlier implementation of [`header_nondeterminism`], checked against the kernel.
+fn legacy_header_nondeterminism(
+    header: &Statement,
+    left: &Query,
+    right: &Query,
+    schema: Option<&ProverSchema>,
+    same_tie_breaking: bool,
+) -> (Vec<String>, Vec<String>) {
     let mut blocking = Vec::new();
     let mut assumptions = Vec::new();
     for q in [left, right] {
@@ -828,10 +851,20 @@ pub(crate) fn statement_nondeterminism(
     schema: Option<&ProverSchema>,
     same_tie_breaking: bool,
 ) -> (Vec<String>, Vec<String>) {
-    gate(statement, schema, same_tie_breaking, &mut Vec::new())
+    let summary = lower_gate(statement, schema, &mut Vec::new());
+    let (blocking, assumptions) =
+        crate::gate_lower::rendered(&crate::gate_kernel::gate(same_tie_breaking, &summary));
+    crate::gate_lower::agreed(
+        (
+            crate::util::dedup(blocking),
+            crate::util::dedup(assumptions),
+        ),
+        gate(statement, schema, same_tie_breaking, &mut Vec::new()),
+    )
 }
 
-/// [`statement_nondeterminism`], inside the bodies of the views in `open` (by schema key).
+/// The earlier implementation of [`statement_nondeterminism`], checked against the kernel,
+/// inside the bodies of the views in `open` (by schema key).
 fn gate(
     statement: &Statement,
     schema: Option<&ProverSchema>,
@@ -1004,6 +1037,208 @@ fn runs(statement: &Statement) -> Vec<(Writes, &[Statement])> {
         | Statement::Repeat { body, .. } => vec![(written_in(body), body.as_slice())],
         _ => Vec::new(),
     }
+}
+
+// ------------------------------------------------------------------ lowering to the kernel
+
+/// The summary [`crate::gate_kernel::gate`] decides on: what [`gate`] reads of a statement, with
+/// raw sites, the tie reports and the facts each nested statement is judged with.
+fn lower_gate(
+    statement: &Statement,
+    schema: Option<&ProverSchema>,
+    open: &mut Vec<String>,
+) -> crate::gate_kernel::Gate {
+    use crate::gate_kernel as k;
+    let looped = matches!(
+        statement,
+        Statement::Loop { .. }
+            | Statement::While { .. }
+            | Statement::ForIn { .. }
+            | Statement::Repeat { .. }
+    );
+    let unrestricted = schema;
+    let restricted = looped
+        .then(|| schema.map(|s| restrict(s, &written(statement))))
+        .flatten();
+    let schema = restricted.as_ref().or(schema);
+    let kind = match statement {
+        Statement::ExecuteImmediate { .. } => k::StatementKind::ExecuteImmediate,
+        Statement::Raw(_) => k::StatementKind::Unmodeled,
+        Statement::Call { .. } => k::StatementKind::Call,
+        Statement::CreateFunction(_) => k::StatementKind::CreateFunction,
+        _ if creates_routine(statement) => k::StatementKind::NestedRoutine,
+        _ => k::StatementKind::Other,
+    };
+    let crate::gate_lower::Shallow {
+        outside,
+        queries,
+        arrays,
+        table_functions,
+        relations,
+    } = crate::gate_lower::shallow(statement);
+    let ordered = match statement {
+        Statement::ForIn { query, .. } => Some(query.as_ref()),
+        _ => None,
+    };
+    let orders = arrays
+        .iter()
+        .chain(ordered)
+        .map(|q| crate::gate_lower::row_order(q, schema))
+        .collect();
+    let queries = queries
+        .iter()
+        .map(|q| k::StatementQuery {
+            facts: crate::gate_lower::query_facts(q, schema, &[]),
+            top: crate::gate_lower::top_limit(q, schema),
+        })
+        .collect();
+    let defaults = lower_defaults(statement, schema);
+    let views = lower_views(statement, &relations, schema, open);
+    let mut nested = Vec::new();
+    for (mut before, run) in runs(statement) {
+        for s in run {
+            let kept = unrestricted.map(|schema| restrict(schema, &before));
+            nested.push(lower_gate(s, kept.as_ref(), open));
+            before.extend(written(s));
+        }
+    }
+    k::Gate {
+        kind,
+        outside,
+        table_functions,
+        queries,
+        defaults,
+        views,
+        orders,
+        runs: nested,
+    }
+}
+
+/// The summary [`crate::gate_kernel::header_gate`] decides on.
+fn lower_header(
+    header: &Statement,
+    left: &Query,
+    right: &Query,
+    schema: Option<&ProverSchema>,
+) -> crate::gate_kernel::Header {
+    let mut views = Vec::new();
+    if !matches!(header, Statement::CreateView(_)) {
+        for q in [left, right] {
+            views.extend(lower_views(
+                header,
+                &q.referenced_tables(),
+                schema,
+                &mut Vec::new(),
+            ));
+        }
+    }
+    crate::gate_kernel::Header {
+        tops: vec![
+            crate::gate_lower::top_limit(left, schema),
+            crate::gate_lower::top_limit(right, schema),
+        ],
+        defaults: lower_defaults(header, schema),
+        views,
+    }
+}
+
+/// The column defaults a statement writes, as [`defaults_used`] reads them.
+fn lower_defaults(
+    statement: &Statement,
+    schema: Option<&ProverSchema>,
+) -> Vec<crate::gate_kernel::DefaultUse> {
+    use crate::gate_kernel::{DeclaredDefault, DefaultUse};
+    let mut out = Vec::new();
+    for (table, used) in defaulted(statement) {
+        let known = schema.and_then(|s| s.table(&table.dotted()));
+        let Some(defaults) = known.and_then(|t| t.defaults.as_ref()) else {
+            let complete = matches!(&used, Defaulted::Omitted(listed)
+                if known.is_some_and(|t| !t.columns.is_empty()
+                    && t.columns.iter().all(|c| listed.contains(c))));
+            if !complete {
+                out.push(DefaultUse::Undeclared);
+            }
+            continue;
+        };
+        let position = |i: usize| known.and_then(|t| t.columns.get(i));
+        for (column, sql) in defaults {
+            let read = match &used {
+                Defaulted::Columns(listed) => listed.contains(column),
+                Defaulted::Position(i) => position(*i).is_none_or(|c| c == column),
+                Defaulted::Omitted(listed) => !listed.contains(column),
+                Defaulted::Any => true,
+            };
+            if !read {
+                continue;
+            }
+            let column = format!("{}.{column}", table.dotted());
+            let Ok(expr) = kumosql_sql::parse_expr(sql) else {
+                out.push(DefaultUse::Unreadable(column));
+                continue;
+            };
+            struct Reads(bool);
+            impl Visitor for Reads {
+                fn visit_query(&mut self, _query: &Query) {
+                    self.0 = true;
+                }
+            }
+            let mut reads = Reads(false);
+            walk_expr(&expr, &mut reads);
+            out.push(DefaultUse::Declared(DeclaredDefault {
+                column,
+                reads: reads.0,
+                sites: crate::gate_lower::expr_sites(&expr),
+            }));
+        }
+    }
+    out
+}
+
+/// The relations a statement reads, as [`views_read`] reads them: a recorded view body is
+/// lowered as a query statement, through the views it reads in turn.
+fn lower_views(
+    statement: &Statement,
+    relations: &[TableName],
+    schema: Option<&ProverSchema>,
+    open: &mut Vec<String>,
+) -> Vec<crate::gate_kernel::ViewRead> {
+    use crate::gate_kernel::ViewRead;
+    let target = match statement {
+        Statement::Insert(i) => Some(&i.table),
+        Statement::Update(u) => Some(&u.table),
+        Statement::Delete(d) => Some(&d.table),
+        Statement::Merge(m) => Some(&m.target),
+        _ => None,
+    }
+    .map(|t| t.table_name().key());
+    let mut out = Vec::new();
+    for relation in relations {
+        if target.as_ref() == Some(&relation.key()) {
+            continue;
+        }
+        let name = relation.dotted();
+        let entry = schema.and_then(|s| s.table(&name));
+        out.push(match entry.and_then(|t| t.kind.as_ref()) {
+            Some(RelationKind::Table) => ViewRead::Table,
+            None => ViewRead::Unrecorded,
+            Some(RelationKind::View(sql)) => {
+                let key = schema
+                    .and_then(|s| s.resolve_key(&name))
+                    .unwrap_or_else(|| relation.key());
+                if open.contains(&key) {
+                    ViewRead::Cycle(name)
+                } else if let Ok(body) = kumosql_sql::parse_query(sql) {
+                    open.push(key);
+                    let body = lower_gate(&Statement::Query(Box::new(body)), schema, open);
+                    open.pop();
+                    ViewRead::Body(name, Box::new(body))
+                } else {
+                    ViewRead::Unreadable(name)
+                }
+            }
+        });
+    }
+    out
 }
 
 #[cfg(test)]

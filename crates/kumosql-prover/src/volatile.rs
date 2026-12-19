@@ -720,6 +720,25 @@ mod tests {
     }
 
     #[test]
+    fn the_kernel_catalog_is_this_catalog() {
+        use crate::gate_kernel as k;
+        for (kernel, here) in [
+            (k::per_row(), PER_ROW),
+            (k::stable(), STABLE),
+            (k::order_dependent(), ORDER_DEPENDENT),
+            (k::approximate(), APPROXIMATE),
+            (k::positional_windows(), POSITIONAL_WINDOWS),
+            (k::aggregates(), AGGREGATES),
+            (k::deterministic_builtins(), DETERMINISTIC_BUILTINS),
+        ] {
+            assert_eq!(kernel, here.to_vec());
+            for name in here {
+                assert_eq!(k::classify(name) as u8, classify(name) as u8, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn inner_limits_are_counted() {
         let q = parse_query("SELECT * FROM (SELECT a FROM t LIMIT 5) LIMIT 3").unwrap();
         assert_eq!(scan_query(&q).inner_limits, 1);

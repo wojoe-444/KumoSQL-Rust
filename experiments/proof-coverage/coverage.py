@@ -150,7 +150,7 @@ TRANSLATED = {
                              "order_decides", "count_inner_limits", "classify",
                              "count_inner_limits::<Limits as Visitor>::visit_query")} |
                          {"prover/smt:<ArrayUse as Visitor>::visit_expr",
-                          "prover/smt:nondeterminism_with_keys"},
+                          "prover/smt:legacy_nondeterminism_with_keys"},
                          {"Disclosure." + name for name in (
                              "order_iff", "call_mem", "inner_mem", "limit_iff", "array_mem", "window_mem",
                              "array_iff", "site_iff", "tie_opt_in", "premise_iff", "project_iff", "clear_sides",
@@ -159,7 +159,7 @@ TRANSLATED = {
     "proof.volatility": ({"prover/volatile:" + name for name in (
                              "base_name", "classify", "scan_query", "hard_blocking", "tie_dependent")} |
                          {"prover/volatile:<Scanner < '_ > as Visitor>::visit_" + name for name in (
-                             "expr", "table_factor", "query")} | {"prover/smt:nondeterminism_with_keys"},
+                             "expr", "table_factor", "query")} | {"prover/smt:legacy_nondeterminism_with_keys"},
                          {"VolatilityProof." + name for name in (
                              "per_row_iff", "prefix_disjoint", "approximate_prefix", "call_iff",
                              "hard_iff", "clear_iff", "nonwindow", "no_fresh_key", "checked", "checked_calls")}),
