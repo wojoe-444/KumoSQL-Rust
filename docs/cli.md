@@ -94,6 +94,25 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
+## Compiled Dataform input
+
+Most teams already run `dataform compile --json` (or an equivalent compile script) in CI. Pass its file to a project command with `--compiled FILE` (`--compiled-graph` is an alias), and the command reads the exact SQL Dataform will run instead of masking `${...}` expressions and `includes/` helpers:
+
+| Command | Flag |
+| --- | --- |
+| `actions`, `transforms`, `reduce` | `--compiled FILE` for `PROJECT_DIR` |
+| `untangle` | `--compiled FILE` for `PROJECT_DIR`, `--compare-compiled FILE` for `--compare` |
+| `change-report` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
+| `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
+
+`cube-plan` and `semantic-parity` take a request file or SQL rather than a project, so they have no project to compile.
+
+With a graph, its SQL, targets, dependencies and declarations are the source of truth for every action it lists. `PROJECT_DIR` still supplies the project-relative `.sqlx` paths (reports point at them and patches are written to them) and any action the graph does not list, which stays read from raw files. The graph never replaces file text: a patch from a compiled run edits the original `.sqlx`, and `${...}` expressions and `js` blocks stay byte for byte where it does not edit them.
+
+Every report says how many actions came from each side in a `resolution` object (`from_compiled_graph` and `from_sqlx`; `change-report` has one for `base` and one for `head`, `untangle` adds `compare_resolution`). A declaration counts as an action. Without a graph every action counts under `from_sqlx`. The graph is read from the local file only: KumoSQL does not run Dataform.
+
+Without a graph, the loader evaluates a safe subset of `includes/*.js` itself. See [pipeline analysis](pipeline-analysis.md#includes-helpers-without-a-compiled-graph).
+
 `--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
 ## Project config

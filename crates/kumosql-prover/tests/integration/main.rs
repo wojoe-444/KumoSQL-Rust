@@ -16,6 +16,7 @@ mod exact_and_timeout;
 mod family_split_audit;
 mod features;
 mod functional_dependencies;
+mod group_key_filters;
 mod inline_facts;
 mod input_checks;
 mod join_comparisons;

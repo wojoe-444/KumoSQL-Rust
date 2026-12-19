@@ -59,7 +59,7 @@ use kumosql_pipeline::malloy_model::{
 };
 use kumosql_pipeline::to_sqlx::Conversion;
 use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTable};
-use kumosql_pipeline::{Pipeline, SchemaFile};
+use kumosql_pipeline::{InputResolution, Pipeline, SchemaFile};
 use serde::Serialize;
 
 mod business;
@@ -538,6 +538,9 @@ pub struct TransformsOutput {
     /// Files, folders and configs of the project that could not be read (as `kumosql actions`
     /// lists them in `unknown`).
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
 }
 
 /// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
@@ -552,6 +555,11 @@ pub struct UntangleOutput {
     pub unread: Vec<ActionUnknown>,
     /// Files, folders and configs of `--compare` that could not be read; empty without `--compare`.
     pub compare_unread: Vec<ActionUnknown>,
+    /// How many actions of `project_dir` were resolved from a compiled graph and how many from
+    /// raw files.
+    pub resolution: InputResolution,
+    /// The same for `--compare`; absent without it.
+    pub compare_resolution: Option<InputResolution>,
 }
 
 /// `kumosql serve`: the serving report, and what the `--project` loader could not read.
@@ -779,9 +787,45 @@ pub fn load_schema_input(
     }
 }
 
+/// The JSON of a `--compiled` file: a Dataform graph with an action list.
+pub(crate) fn read_compiled_input(path: &Path) -> Result<serde_json::Value, CliError> {
+    require_file(path, "--compiled file")?;
+    let invalid = || {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!(
+                "--compiled {} must be a Dataform JSON graph with an action list",
+                display_name(path)
+            ),
+        )
+    };
+    let graph = kumosql_pipeline::compiled_input::read_graph_file(path).map_err(|_| invalid())?;
+    if !["tables", "assertions", "operations", "declarations"]
+        .iter()
+        .any(|key| graph[*key].is_array())
+    {
+        return Err(invalid());
+    }
+    Ok(graph)
+}
+
 fn load_project(project_dir: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliError> {
+    load_project_with(project_dir, schema, None)
+}
+
+/// [`load_project`] with an optional compiled Dataform graph (`--compiled`): its SQL, targets,
+/// dependencies and declarations are the truth, and the project folder keeps supplying the
+/// `.sqlx` paths and whatever the graph does not list.
+pub(crate) fn load_project_with(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+    compiled: Option<&Path>,
+) -> Result<Pipeline, CliError> {
     require_dir(project_dir, "project folder")?;
-    let options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    let mut options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    if let Some(graph) = compiled {
+        options.compiled_graph = Some(read_compiled_input(graph)?);
+    }
     load_sqlx_project_with(project_dir, &options).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
@@ -803,14 +847,15 @@ pub fn actions(
     project_dir: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<ActionsReport>, CliError> {
-    actions_with_schema(project_dir, load_schema(schema)?.as_ref())
+    actions_with_schema(project_dir, None, load_schema(schema)?.as_ref())
 }
 
 fn actions_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ActionsReport>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     Ok(Envelope::new(Command::Actions, action_records(&pipeline)))
 }
 
@@ -875,15 +920,16 @@ pub fn transforms(
     table: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<TransformsOutput>, CliError> {
-    transforms_with_schema(project_dir, table, load_schema(schema)?.as_ref())
+    transforms_with_schema(project_dir, table, None, load_schema(schema)?.as_ref())
 }
 
 fn transforms_with_schema(
     project_dir: &Path,
     table: Option<&str>,
+    compiled: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<TransformsOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let report = transform_summary(&pipeline, table);
     Ok(Envelope::new(
         Command::Transforms,
@@ -891,6 +937,7 @@ fn transforms_with_schema(
             tables: report.tables,
             unknown: report.unknown,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -909,7 +956,9 @@ pub fn untangle(
     let usage: Vec<&Path> = usage.into_iter().collect();
     untangle_with_schema(
         project_dir,
+        None,
         compare_dir,
+        None,
         &usage,
         generated_tags,
         generated_paths,
@@ -917,9 +966,12 @@ pub fn untangle(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn untangle_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     compare_dir: Option<&Path>,
+    compare_compiled: Option<&Path>,
     usage: &[&Path],
     generated_tags: &[String],
     generated_paths: &[String],
@@ -949,19 +1001,26 @@ fn untangle_with_schema(
         .generated_paths
         .extend(generated_paths.iter().cloned());
 
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let report = score_pipeline(&pipeline, &config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
+    let resolution = pipeline.input_resolution();
 
-    let (compare_report, diff, compare_unread) = match compare_dir {
+    let (compare_report, diff, compare_unread, compare_resolution) = match compare_dir {
         Some(head_dir) => {
-            let head_pipeline = load_project(head_dir, schema)?;
+            let head_pipeline = load_project_with(head_dir, schema, compare_compiled)?;
             let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
             let delta = diff_untangle(&report, &head_report);
             let head_unread = read_gaps(&head_pipeline);
-            (Some(head_report), Some(delta), head_unread)
+            let head_resolution = head_pipeline.input_resolution();
+            (
+                Some(head_report),
+                Some(delta),
+                head_unread,
+                Some(head_resolution),
+            )
         }
-        None => (None, None, Vec::new()),
+        None => (None, None, Vec::new(), None),
     };
 
     Ok(Envelope::new(
@@ -972,6 +1031,8 @@ fn untangle_with_schema(
             diff,
             unread,
             compare_unread,
+            resolution,
+            compare_resolution,
         },
     ))
 }
@@ -1182,6 +1243,9 @@ pub enum Request {
     },
     Actions {
         project_dir: PathBuf,
+        /// A `dataform compile --json` file: the source of truth for SQL, targets, dependencies
+        /// and declarations (`.sqlx` paths still come from `project_dir`).
+        compiled: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Malloy {
@@ -1197,11 +1261,17 @@ pub enum Request {
     Transforms {
         project_dir: PathBuf,
         table: Option<String>,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Untangle {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         compare_dir: Option<PathBuf>,
+        /// A compiled Dataform graph for `compare_dir`.
+        compare_compiled: Option<PathBuf>,
         usage: Vec<PathBuf>,
         generated_tags: Vec<String>,
         generated_paths: Vec<String>,
@@ -1276,6 +1346,10 @@ pub enum Request {
     ChangeReport {
         base: PathBuf,
         head: PathBuf,
+        /// A compiled Dataform graph for `base` (see [`Request::Actions`]).
+        base_compiled: Option<PathBuf>,
+        /// A compiled Dataform graph for `head`.
+        head_compiled: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     McpTools,
@@ -1481,6 +1555,9 @@ pub enum Request {
     },
     Reduce {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir`: it supplies the dependencies and
+        /// declarations; patches still edit the original `.sqlx` text.
+        compiled: Option<PathBuf>,
         keep: Vec<String>,
         keep_assertions: bool,
         strict: bool,
@@ -1726,9 +1803,14 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
-        Request::Actions { project_dir, .. } => {
-            Output::document(actions_with_schema(project_dir, schema), pretty)
-        }
+        Request::Actions {
+            project_dir,
+            compiled,
+            ..
+        } => Output::document(
+            actions_with_schema(project_dir, compiled.as_deref(), schema),
+            pretty,
+        ),
         Request::Malloy { models_dir, .. } => Output::document(malloy(models_dir, None), pretty),
         Request::MalloyResolve {
             models_dir,
@@ -1740,14 +1822,19 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::Transforms {
-            project_dir, table, ..
+            project_dir,
+            table,
+            compiled,
+            ..
         } => Output::document(
-            transforms_with_schema(project_dir, table.as_deref(), schema),
+            transforms_with_schema(project_dir, table.as_deref(), compiled.as_deref(), schema),
             pretty,
         ),
         Request::Untangle {
             project_dir,
+            compiled,
             compare_dir,
+            compare_compiled,
             usage,
             generated_tags,
             generated_paths,
@@ -1755,7 +1842,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             untangle_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 compare_dir.as_deref(),
+                compare_compiled.as_deref(),
                 &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 generated_tags,
                 generated_paths,
@@ -1825,9 +1914,22 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
-        Request::ChangeReport { base, head, .. } => {
-            Output::document(local::change_report_with_schema(base, head, schema), pretty)
-        }
+        Request::ChangeReport {
+            base,
+            head,
+            base_compiled,
+            head_compiled,
+            ..
+        } => Output::document(
+            local::change_report_with_schema(
+                base,
+                head,
+                base_compiled.as_deref(),
+                head_compiled.as_deref(),
+                schema,
+            ),
+            pretty,
+        ),
         Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
         Request::Capabilities { features } => {
             let features: Vec<&str> = features.iter().map(String::as_str).collect();
@@ -2212,6 +2314,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::Reduce {
             project_dir,
+            compiled,
             keep,
             keep_assertions,
             strict,
@@ -2224,6 +2327,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::reduce_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 keep,
                 *keep_assertions,
                 *strict,

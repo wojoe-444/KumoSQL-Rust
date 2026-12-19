@@ -48,17 +48,19 @@ fn error_result(error: &CliError) -> (i32, String) {
 
 /// `kumosql actions`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, schema=None, schema_text=None, compiled=None))]
 fn actions(
     py: Python<'_>,
     project_dir: PathBuf,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Actions {
             project_dir,
+            compiled,
             schema,
         },
         schema_text,
@@ -123,19 +125,21 @@ fn malloy_resolve(
 
 /// `kumosql transforms`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, table=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, table=None, schema=None, schema_text=None, compiled=None))]
 fn transforms(
     py: Python<'_>,
     project_dir: PathBuf,
     table: Option<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Transforms {
             project_dir,
             table,
+            compiled,
             schema,
         },
         schema_text,
@@ -144,7 +148,7 @@ fn transforms(
 
 /// `kumosql untangle`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn untangle(
     py: Python<'_>,
@@ -155,11 +159,15 @@ fn untangle(
     generated_paths: Option<Vec<String>>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
+    compare_compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Untangle {
             project_dir,
+            compiled,
+            compare_compiled,
             compare_dir: compare,
             usage: usage.into_iter().collect(),
             generated_tags: generated_tags.unwrap_or_default(),

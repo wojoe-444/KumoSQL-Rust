@@ -198,7 +198,7 @@ fn json_shape_and_determinism() {
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(keys, ["actions", "unknown"]);
+    assert_eq!(keys, ["actions", "resolution", "unknown"]);
     let mart = json["actions"]
         .as_array()
         .unwrap()

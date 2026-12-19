@@ -5,12 +5,15 @@ use std::path::{Path, PathBuf};
 
 use kumosql_assets::asset_index::{ingest, AssetIndex};
 use kumosql_mcp::{Project, Tool};
-use kumosql_pipeline::SchemaFile;
+use kumosql_pipeline::{InputResolution, SchemaFile};
 use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind};
+use super::{
+    load_project, load_project_with, load_schema, require_file, CliError, Command, Envelope,
+    ErrorKind,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -116,6 +119,15 @@ pub fn scan_assets(kind: AssetKind, path: &Path) -> Result<Envelope<AssetReferen
 pub struct ChangeReport {
     pub changes: Vec<ModelChange>,
     pub diagnostics: Vec<SnapshotDiagnostic>,
+    /// How many actions of each snapshot were resolved from a compiled graph and how many from
+    /// raw files.
+    pub resolution: SnapshotResolution,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SnapshotResolution {
+    pub base: InputResolution,
+    pub head: InputResolution,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -161,12 +173,14 @@ pub fn change_report(
     head: &Path,
     schema: Option<&Path>,
 ) -> Result<Envelope<ChangeReport>, CliError> {
-    change_report_with_schema(base, head, load_schema(schema)?.as_ref())
+    change_report_with_schema(base, head, None, None, load_schema(schema)?.as_ref())
 }
 
 pub(crate) fn change_report_with_schema(
     base: &Path,
     head: &Path,
+    base_compiled: Option<&Path>,
+    head_compiled: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ChangeReport>, CliError> {
     let options = ReportOptions {
@@ -176,9 +190,13 @@ pub(crate) fn change_report_with_schema(
         skip_overlaps: true,
         ..Default::default()
     };
-    let base = load_project(base, schema)?;
-    let head = load_project(head, schema)?;
+    let base = load_project_with(base, schema, base_compiled)?;
+    let head = load_project_with(head, schema, head_compiled)?;
     let mut report = build_change_report(&base, &head, &options);
+    let resolution = SnapshotResolution {
+        base: base.input_resolution(),
+        head: head.input_resolution(),
+    };
     // Use diagnostic codes from both pipelines instead of the free-form messages.
     let changes = serde_json::from_value(report["changes"].take())
         .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
@@ -197,6 +215,7 @@ pub(crate) fn change_report_with_schema(
         ChangeReport {
             changes,
             diagnostics,
+            resolution,
         },
     ))
 }

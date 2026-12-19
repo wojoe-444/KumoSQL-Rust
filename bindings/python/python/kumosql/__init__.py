@@ -146,14 +146,20 @@ def _schema_args(
 
 
 def load_actions(
-    dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+    dir: StrPath,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """One record per Dataform action of the project folder ``dir`` (``kumosql actions``).
 
-    An optional schema is validated but does not change the records.
+    An optional schema is validated but does not change the records. ``compiled`` is the file
+    written by ``dataform compile --json``: its SQL, targets, dependencies and declarations are
+    the truth, and ``resolution`` says how many actions came from it versus raw files.
     Returns a ``kumosql/actions/v1`` document.
     """
-    return _document(_native.actions(dir, *_schema_args(schema, schema_text)))
+    return _document(_native.actions(dir, *_schema_args(schema, schema_text), compiled))
 
 
 def read_malloy(
@@ -260,6 +266,7 @@ def transforms(
     schema: Schema | None = None,
     *,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Per-column transform classes and the reshape-only verdict of each table built in the
     Dataform project folder ``dir`` (``kumosql transforms``).
@@ -268,7 +275,9 @@ def transforms(
     With ``schema``, declared tables' columns come from it. Returns a ``kumosql/transforms/v1``
     document.
     """
-    return _document(_native.transforms(dir, table, *_schema_args(schema, schema_text)))
+    return _document(
+        _native.transforms(dir, table, *_schema_args(schema, schema_text), compiled)
+    )
 
 
 def serve(
@@ -585,9 +594,18 @@ def change_report(
     schema: Schema | None = None,
     *,
     schema_text: str | None = None,
+    base_compiled: StrPath | None = None,
+    head_compiled: StrPath | None = None,
 ) -> dict[str, Any]:
-    """Compare two local Dataform folders, optionally using the same schema for both."""
-    return _document(_native.change_report(base, head, *_schema_args(schema, schema_text)))
+    """Compare two local Dataform folders, optionally using the same schema for both.
+
+    ``base_compiled`` and ``head_compiled`` are ``dataform compile --json`` files of each side.
+    """
+    return _document(
+        _native.change_report(
+            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled
+        )
+    )
 
 
 def untangle(
@@ -599,6 +617,8 @@ def untangle(
     generated_paths: Sequence[str] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
+    compare_compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
     (``kumosql untangle``).
@@ -617,6 +637,8 @@ def untangle(
             list(generated_tags) if generated_tags else None,
             list(generated_paths) if generated_paths else None,
             *_schema_args(schema, schema_text),
+            compiled,
+            compare_compiled,
         )
     )
 
@@ -1298,8 +1320,12 @@ def reduce(
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
-    """Dry-run project reduction proposal (never calls ``apply()`` and never writes files)."""
+    """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
+
+    ``compiled`` is a ``dataform compile --json`` file; patches still edit the original ``.sqlx``.
+    """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
     return _document(
@@ -1314,6 +1340,7 @@ def reduce(
             max_seconds,
             timeout_seconds,
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
