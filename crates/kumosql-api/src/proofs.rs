@@ -15,8 +15,8 @@ use kumosql_facts::{AdmissionContext, Fact, FactId, Origin, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{
-    Condition, EquivalenceResult, EquivalenceStatus, FactSource, ProofRecord, ProveOptions,
-    ProverSchema, RecordFact, RecordInputs, TableSchema,
+    AssumptionPolicy, Condition, EquivalenceResult, EquivalenceStatus, FactSource, ProofRecord,
+    ProveOptions, ProverSchema, RecordFact, RecordInputs, TableSchema,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -221,8 +221,36 @@ pub fn prove_with_contracts(
     contracts: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    prove_with_policy(
+        left,
+        right,
+        same_tie_breaking,
+        contracts,
+        schema,
+        &AssumptionPolicy::default(),
+    )
+}
+
+/// As [`prove_with_contracts`], deciding admission under `policy` (assumption categories to
+/// admit, and the rule for data assumptions). The output names the rule that admitted or
+/// refused.
+pub fn prove_with_policy(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+    contracts: Option<&Path>,
+    schema: Option<&Path>,
+    policy: &AssumptionPolicy,
+) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let schema = load_schema(schema)?;
-    prove_with_contracts_and_schema(left, right, same_tie_breaking, contracts, schema.as_ref())
+    prove_with_contracts_and_schema(
+        left,
+        right,
+        same_tie_breaking,
+        contracts,
+        schema.as_ref(),
+        policy,
+    )
 }
 
 pub(crate) fn prove_with_contracts_and_schema(
@@ -231,14 +259,24 @@ pub(crate) fn prove_with_contracts_and_schema(
     same_tie_breaking: bool,
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
+    policy: &AssumptionPolicy,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
-    prove_recording_with_schema(left, right, same_tie_breaking, contracts, schema, None)
+    prove_recording_with_schema(
+        left,
+        right,
+        same_tie_breaking,
+        contracts,
+        schema,
+        None,
+        policy,
+    )
 }
 
 /// [`prove_with_contracts`] that also writes a replayable proof record to `record` (see
 /// [`replay`]). The record holds both queries as written, so writing it is the caller's choice:
 /// nothing is written without a path. The report always carries the record's evidence (version,
-/// commit, rules, facts, assumptions, fingerprints) without the queries.
+/// commit, rules, facts, assumptions, fingerprints) without the queries. Admission is decided
+/// under `policy`, as in [`prove_with_policy`].
 pub fn prove_recording(
     left: &str,
     right: &str,
@@ -246,6 +284,7 @@ pub fn prove_recording(
     contracts: Option<&Path>,
     schema: Option<&Path>,
     record: Option<&Path>,
+    policy: &AssumptionPolicy,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let schema = load_schema(schema)?;
     prove_recording_with_schema(
@@ -255,6 +294,7 @@ pub fn prove_recording(
         contracts,
         schema.as_ref(),
         record,
+        policy,
     )
 }
 
@@ -265,6 +305,7 @@ pub(crate) fn prove_recording_with_schema(
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
     record: Option<&Path>,
+    policy: &AssumptionPolicy,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     if let Some(path) = record {
         check_record_target(path)?;
@@ -273,7 +314,7 @@ pub(crate) fn prove_recording_with_schema(
         .map(load_contracts)
         .transpose()?
         .unwrap_or_default();
-    let (envelope, evidence) = prove_core(left, right, same_tie_breaking, &set, schema)?;
+    let (envelope, evidence) = prove_core(left, right, same_tie_breaking, &set, schema, policy)?;
     if let Some(path) = record {
         let inputs = RecordInputs {
             left_sql: left.to_owned(),
@@ -340,6 +381,7 @@ fn prove_core(
     same_tie_breaking: bool,
     set: &ContractSet,
     schema: Option<&SchemaFile>,
+    policy: &AssumptionPolicy,
 ) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
@@ -392,9 +434,10 @@ fn prove_core(
     }
     let excluded_contracts = exclusions(set, &bridge, &bridged.applied, &consumed_carried);
     // a report compares two sources: identical text is the same query (by reflexivity)
-    let result = kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r);
-    let assessment = kumosql_prover::assess(&l, &r, &result, &options);
-    let admission = kumosql_prover::decide(&assessment, &Default::default());
+    let mut result = kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r);
+    let report = kumosql_prover::assess_assumptions(&l, &r, &result, &options);
+    let decision = report.decide(policy);
+    let admission = decision.admission;
 
     let mut facts: Vec<RecordFact> = applied_facts
         .iter()
@@ -428,12 +471,36 @@ fn prove_core(
         }
     }
 
+    let mut listed = crate::sql::assumptions(
+        std::mem::take(&mut result.assumptions),
+        left,
+        right,
+        same_tie_breaking,
+    );
+    if report.error_caveat_dropped() {
+        listed.retain(|t| t != kumosql_prover::canonical::ERRORS_ASSUMPTION);
+    }
+    let classified = report.assumptions();
+    let mut assumption_details = crate::sql::assumption_details(&classified, &listed);
+    for note in &bridged.notes.assumptions {
+        let item = kumosql_prover::Assumption::declared(
+            kumosql_prover::AssumptionCategory::Data,
+            "contract_declaration",
+            None,
+            note,
+        );
+        if !assumption_details.contains(&item) {
+            assumption_details.push(item);
+        }
+    }
+
     let envelope = Envelope::new(
         Command::Prove,
         crate::ProofOutput {
             status: result.status,
-            proof_outcome: assessment.outcome,
+            proof_outcome: report.outcome(),
             admission: admission.summary(),
+            admission_rules: decision.rules,
             semantics: None,
             unknown_reason: result.unknown_reason.clone(),
             reason: reason(&result).into(),
@@ -446,12 +513,9 @@ fn prove_core(
                 excluded_contracts,
             }),
             method: result.proof_method,
-            assumptions: crate::sql::assumptions(
-                result.assumptions,
-                left,
-                right,
-                same_tie_breaking,
-            ),
+            assumptions: listed,
+            assumption_details,
+            error_preservation: Some(report.error_preservation.clone()),
             record: Some(evidence.clone()),
         },
     );
@@ -618,6 +682,7 @@ pub(crate) fn replay_with_schema(
         inputs.same_tie_breaking,
         &set,
         current_schema.as_ref(),
+        &AssumptionPolicy::default(),
     )?;
 
     let declared: std::collections::BTreeSet<String> = set

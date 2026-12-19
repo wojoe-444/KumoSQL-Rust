@@ -141,6 +141,8 @@ def prove(
     contracts: _Path | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
+    data: str | None = None,
 ) -> tuple[int, str]: ...
 def semantic_parity(
     legacy_sql: str,
@@ -152,6 +154,10 @@ def semantic_parity(
     schema: _Path | None = None,
     schema_text: str | None = None,
     same_tie_breaking: bool = False,
+    congruence: bool = False,
+    shared_choice: bool = False,
+    admit: str | None = None,
+    data: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...

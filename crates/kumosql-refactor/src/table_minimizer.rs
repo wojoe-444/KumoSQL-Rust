@@ -228,6 +228,12 @@ pub struct MinimizeOptions {
     /// unconditional proofs: a step proved only for inputs on which both queries succeed, or only
     /// with the declared keys and NOT NULL columns of `sources`, is rejected with that reason.
     pub admission: AdmissionPolicy,
+    /// Prove a step by congruence when the whole-pair proof fails: the changed subtrees, each
+    /// proven, plus an identical context (see [`kumosql_prover::prove_by_congruence`]).
+    pub congruence: bool,
+    /// With `congruence`: state [`kumosql_prover::SHARED_CHOICE_ASSUMPTION`]. A proof resting on
+    /// it is reported but refused by every admission policy.
+    pub shared_choice: bool,
 }
 
 // ---------------------------------------------------------------------------------- setup
@@ -620,7 +626,11 @@ fn prepare(
         unscored: RefCell::new(0),
         scores: RefCell::default(),
         proofs: RefCell::default(),
-        authority: Authority::from(options.admission),
+        authority: Authority {
+            congruence: options.congruence,
+            shared_choice: options.shared_choice,
+            ..Authority::from(options.admission)
+        },
         timeout: options.timeout,
         cache: options.proof_cache.clone(),
         timed_out: std::cell::Cell::new(0),
@@ -1054,7 +1064,7 @@ fn prove_expanded(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let schema = schema_for(setup, &columns);
-    let result = prove_pair_cached(
+    let mut result = prove_pair_cached(
         &left,
         &right,
         &schema,
@@ -1062,6 +1072,21 @@ fn prove_expanded(
         setup.timeout,
         setup.cache.as_deref(),
     );
+    if result.status != EquivalenceStatus::Proven && setup.authority.congruence {
+        // `check` compared the output columns before proving, so names agree
+        let congruent = kumosql_prover::prove_by_congruence(
+            &left,
+            &right,
+            &kumosql_prover::CongruenceOptions::new(kumosql_prover::ProveOptions {
+                compare_names: true,
+                ..pair_options(&schema, false, setup.timeout)
+            })
+            .with_shared_choice(setup.authority.shared_choice),
+        );
+        if congruent.congruence && congruent.result.status == EquivalenceStatus::Proven {
+            result = congruent.result;
+        }
+    }
     if result.timed_out {
         setup.timed_out.set(setup.timed_out.get() + 1);
     }

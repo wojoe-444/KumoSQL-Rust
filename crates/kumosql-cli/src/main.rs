@@ -231,6 +231,8 @@ enum Cmd {
         /// Local table schema with column names and types.
         #[arg(long, value_name = "FILE")]
         schema: Option<PathBuf>,
+        #[command(flatten)]
+        admission: AdmissionArgs,
         /// Write a replayable proof record to FILE (JSON). It holds both queries and the
         /// declarations as written, so it is the one thing this command writes, and only when
         /// asked. Check it with `kumosql replay`.
@@ -364,6 +366,16 @@ enum Cmd {
         /// Assume ties are broken identically in both queries.
         #[arg(long)]
         same_tie_breaking: bool,
+        /// Prove by congruence: each changed subtree (a CTE body, derived table or set-operation
+        /// branch) with an identical context. Falls back to the whole-query proof and says why.
+        #[arg(long)]
+        congruence: bool,
+        /// With --congruence: state that the engine makes the same arbitrary choice for identical
+        /// inputs, so an unchanged tie-dependent clause does not block the proof.
+        #[arg(long, requires = "congruence")]
+        shared_choice: bool,
+        #[command(flatten)]
+        admission: AdmissionArgs,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -474,6 +486,28 @@ struct Pair {
     same_tie_breaking: bool,
     #[command(flatten)]
     output: SqlOutput,
+}
+
+/// Which assumptions a proof may rest on for admission (`admission_permitted`).
+#[derive(Args, Debug, Default)]
+struct AdmissionArgs {
+    /// Assumption categories to admit, comma-separated: universal (runtime errors are not
+    /// modeled), execution (deterministic functions, same tie-breaking, exact arithmetic),
+    /// data (declared columns, keys, NOT NULL, foreign keys) and user (anything unclassified).
+    /// Default: none.
+    #[arg(long, value_name = "CATEGORIES")]
+    admit: Option<String>,
+    /// What to do with data assumptions when data is not admitted: refuse (default), authorize or
+    /// require_check_sql (refuse until the generated check SQL has been run, then re-run with
+    /// --admit data).
+    #[arg(long, value_name = "RULE")]
+    data: Option<String>,
+}
+
+impl AdmissionArgs {
+    fn policy(&self) -> Result<kumosql_api::AssumptionPolicy, CliError> {
+        kumosql_api::admission_policy(self.admit.as_deref(), self.data.as_deref())
+    }
 }
 
 #[derive(Args, Debug)]
@@ -845,7 +879,9 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             record,
+            admission,
         } => {
+            let admission = admission.policy()?;
             let (left, right) = inputs(pair.left, pair.right)?;
             (
                 Request::ProveWithContracts {
@@ -855,6 +891,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     right,
                     same_tie_breaking: pair.same_tie_breaking,
                     record,
+                    admission,
                 },
                 pair.output.pretty,
             )
@@ -971,8 +1008,12 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             same_tie_breaking,
+            congruence,
+            shared_choice,
+            admission,
             output,
         } => {
+            let admission = admission.policy()?;
             if legacy_sql == "-" && replacement_sql.as_deref() == Some("-") {
                 return Err(CliError::new(
                     ErrorKind::BadArguments,
@@ -993,6 +1034,9 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     contracts,
                     schema,
                     same_tie_breaking,
+                    congruence,
+                    shared_choice,
+                    admission,
                 },
                 output.pretty,
             )

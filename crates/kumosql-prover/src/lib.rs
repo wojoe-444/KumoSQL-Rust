@@ -28,6 +28,8 @@
 //! * closed queries (no tables, parameters or functions) are compared by evaluating both, and
 //!   [`ProveOptions::extended_syntax`] reads Spark/Calcite constructs (`LEFT SEMI/ANTI JOIN`,
 //!   `VALUES` tables) as the BigQuery SQL they desugar to;
+//! * [`congruence`]: prove an edit by its changed subtrees plus an identical context, with the
+//!   shared-choice assumption and data-quality findings for unchanged unstable clauses;
 //! * [`containment`]: query containment (bags and sets);
 //! * [`sqlsolver`]: the optional external SQLSolver stage (standalone Java/JAR, bounded timeout, safe
 //!   refusal of what it cannot translate), run only by `kumosql prove-sql-sqlsolver`;
@@ -61,16 +63,19 @@
 //! while returned SQL ASTs use content-derived names for uncompiled references.
 
 pub mod admission;
+pub mod assumptions;
 pub mod cache;
 pub mod canonical;
 mod closed;
 mod closed_kernel;
 mod closed_lower;
 pub mod comparison;
+pub mod congruence;
 pub mod containment;
 pub mod deadline;
 pub mod difference_surface;
 pub mod equivalence;
+pub mod error_preservation;
 pub mod eval;
 pub mod exact;
 pub mod fd;
@@ -106,12 +111,20 @@ pub use admission::{
     assess, decide, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge,
     Observation, Premise, PremiseKind, ProofAssessment, ProofOutcome, UnresolvedCause,
 };
+pub use assumptions::{
+    assess_assumptions, classify_text, Assumption, AssumptionCategory, AssumptionPolicy,
+    AssumptionReport, AssumptionStatus, CategorySet, DataRule, PolicyDecision,
+};
 pub use cache::{CacheStats, ProofCache};
 pub use canonical::{
     canonicalize_expr, canonicalize_query, canonicalize_sql, CanonError, CanonOptions, Canonical,
 };
 #[doc(hidden)]
 pub use closed::closed_kernel_decides;
+pub use congruence::{
+    prove_by_congruence, ChangedSubtree, CongruenceOptions, CongruenceResult, SharedNondeterminism,
+    SubtreeKind, CONGRUENCE_METHOD, SHARED_CHOICE_ASSUMPTION,
+};
 pub use containment::{
     assess_containment, check_containment, check_containment_with, decide_containment,
     ContainmentAssessment, ContainmentDecision, ContainmentDirection, ContainmentObservation,
@@ -122,6 +135,7 @@ pub use equivalence::{
     build_bag_verifier_sql, prove_equivalent, prove_statements, EquivalenceResult,
     EquivalenceStatus, ProveOptions, IDENTICAL_SOURCE_PREMISE,
 };
+pub use error_preservation::ErrorPreservation;
 pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
 pub use fd::{DeterminantMatching, FunctionalDependency};

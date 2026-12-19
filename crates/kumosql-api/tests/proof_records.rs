@@ -50,6 +50,7 @@ fn prove(contracts: Option<PathBuf>, schema: Option<PathBuf>, record: Option<Pat
         contracts,
         schema,
         record,
+        admission: Default::default(),
     })
 }
 
@@ -337,6 +338,7 @@ fn a_record_is_never_written_through_a_missing_folder_or_over_a_folder() {
                 contracts: Some(fixture("fd.json")),
                 schema: None,
                 record: Some(target),
+                admission: Default::default(),
             },
             false,
         );

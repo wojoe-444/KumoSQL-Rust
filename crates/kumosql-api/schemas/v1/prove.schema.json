@@ -32,12 +32,15 @@
         "reasons": {"type": "array", "items": {"type": "string"}}
       }
     },
+    "admission_rules": {"type": "array", "items": {"type": "string"}},
     "status": {"enum": ["proven", "not_equivalent", "unknown"]},
     "reason": {"type": "string"},
     "unknown_reason": {"$ref": "#/$defs/unknown_reason"},
     "limitations": {"type": "array", "items": {"type": "string"}},
     "method": {"type": ["string", "null"]},
     "assumptions": {"type": "array", "items": {"type": "string"}},
+    "assumption_details": {"type": "array", "items": {"$ref": "#/$defs/assumption"}},
+    "error_preservation": {"$ref": "#/$defs/error_preservation"},
     "conditions": {"type": "array", "items": {"$ref": "#/$defs/condition"}},
     "timed_out": {"type": "boolean"},
     "applied_facts": {"type": "array", "items": {"type": "string", "pattern": "^fact1:[0-9a-f]{32}$"}},
@@ -86,6 +89,28 @@
             "schema": {"type": ["object", "null"]}
           }
         }
+      }
+    },
+    "assumption": {
+      "type": "object",
+      "required": ["category", "code", "subject", "text", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "category": {"enum": ["universal", "execution", "data", "user"]},
+        "code": {"type": "string"},
+        "subject": {"type": ["string", "null"]},
+        "text": {"type": "string"},
+        "status": {"enum": ["input", "proved", "scope", "external"]},
+        "by": {"type": "string"}
+      }
+    },
+    "error_preservation": {
+      "type": "object",
+      "required": ["preserved", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "preserved": {"type": "boolean"},
+        "reason": {"type": "string"}
       }
     },
     "unknown_reason": {
