@@ -18,6 +18,9 @@
 //! * An ignore glob without `/` matches a folder name at any depth (`build`, `legacy_*`); one with
 //!   `/` matches the path relative to the given folder (`docs/site`, `**/generated`). `*` and `?`
 //!   stay inside a path segment; `**` crosses them.
+//! * Only an unreadable given folder, or a settings file that is there but cannot be read, stops
+//!   discovery. A folder below that cannot be looked into is skipped and listed with the reason
+//!   `unreadable: <kind>`.
 //! * Every path in a result or an error is relative to the given folder, with forward slashes.
 //!   Nothing but names and the OS error kind (never file text) appears in an error.
 
@@ -198,25 +201,36 @@ fn join(prefix: &str, name: &str) -> String {
     }
 }
 
+/// Why a folder could not be probed.
+#[derive(Debug, PartialEq, Eq)]
+enum Probe {
+    /// The folder's entries cannot be inspected (no permission to look inside).
+    Folder(String),
+    /// A settings file is there but cannot be read: the folder's own project file.
+    Settings(DiscoveryError),
+}
+
+/// A failed `stat` of an entry of a folder means the folder cannot be looked into.
+fn stat_failure(error: &std::io::Error) -> Probe {
+    Probe::Folder(io_reason(error).into())
+}
+
 /// Whether `dir` (at `relative` from the given folder) holds a settings file or a `definitions/`
-/// folder. A settings file that cannot be read is an error naming it.
-fn is_project(dir: &Path, relative: &str) -> Result<bool, DiscoveryError> {
+/// folder. A settings file that is there but cannot be read is an error naming it.
+fn is_project(dir: &Path, relative: &str) -> Result<bool, Probe> {
     let mut found = false;
     for name in CONFIG_FILES {
         let path = dir.join(name);
         let metadata = match std::fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => {
-                return Err(DiscoveryError::Unreadable {
-                    path: join(relative, name),
-                    reason: io_reason(&e).into(),
-                })
-            }
+            Err(e) => return Err(stat_failure(&e)),
         };
-        let unreadable = |reason: &str| DiscoveryError::Unreadable {
-            path: join(relative, name),
-            reason: reason.into(),
+        let unreadable = |reason: &str| {
+            Probe::Settings(DiscoveryError::Unreadable {
+                path: join(relative, name),
+                reason: reason.into(),
+            })
         };
         if !metadata.is_file() {
             return Err(unreadable(if metadata.is_dir() {
@@ -233,7 +247,11 @@ fn is_project(dir: &Path, relative: &str) -> Result<bool, DiscoveryError> {
     if found {
         return Ok(true);
     }
-    Ok(std::fs::symlink_metadata(dir.join("definitions")).is_ok_and(|m| m.is_dir()))
+    match std::fs::symlink_metadata(dir.join("definitions")) {
+        Ok(m) => Ok(m.is_dir()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(stat_failure(&e)),
+    }
 }
 
 /// Find the Dataform project under `root`, skipping `node_modules`, hidden folders and `ignore`.
@@ -242,7 +260,13 @@ fn is_project(dir: &Path, relative: &str) -> Result<bool, DiscoveryError> {
 pub fn discover_project(root: &Path, ignore: &[String]) -> Result<Discovery, DiscoveryError> {
     let rules = IgnoreRules::new(ignore).map_err(DiscoveryError::BadGlob)?;
     let root = extended_path(root);
-    if is_project(&root, "")? {
+    if is_project(&root, "").map_err(|probe| match probe {
+        Probe::Settings(error) => error,
+        Probe::Folder(reason) => DiscoveryError::Unreadable {
+            path: ".".into(),
+            reason,
+        },
+    })? {
         return Ok(Discovery {
             folder: String::new(),
             ignored: Vec::new(),
@@ -294,9 +318,21 @@ pub fn discover_project(root: &Path, ignore: &[String]) -> Result<Discovery, Dis
             walk.skip_current_dir();
             continue;
         }
-        if is_project(entry.path(), &relative)? {
-            candidates.push(relative);
-            walk.skip_current_dir();
+        match is_project(entry.path(), &relative) {
+            Ok(true) => {
+                candidates.push(relative);
+                walk.skip_current_dir();
+            }
+            Ok(false) => {}
+            // A folder that cannot be looked into during the search is skipped and listed.
+            Err(Probe::Folder(reason)) => {
+                ignored.push(IgnoredFolder {
+                    path: relative,
+                    reason: format!("unreadable: {reason}"),
+                });
+                walk.skip_current_dir();
+            }
+            Err(Probe::Settings(error)) => return Err(error),
         }
     }
     ignored.sort();
@@ -412,6 +448,22 @@ mod tests {
         assert!(rules.reason("x/outer", "outer").is_none());
         assert!(IgnoreRules::new(&["[".into()]).is_err());
         assert!(IgnoreRules::new(&[" ".into()]).is_err());
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_looked_into_is_a_folder_problem_not_a_settings_problem() {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            stat_failure(&denied),
+            Probe::Folder("permission denied".into())
+        );
+        // A settings file that is there but unreadable stays fatal (see the next test).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app/dataform.json")).unwrap();
+        assert!(matches!(
+            is_project(&dir.path().join("app"), "app"),
+            Err(Probe::Settings(_))
+        ));
     }
 
     #[test]

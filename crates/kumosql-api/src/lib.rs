@@ -167,6 +167,7 @@ pub enum Command {
     Minimize,
     Reduce,
     Advisor,
+    MetricDefinition,
     Config,
     RepeatedWork,
     Capabilities,
@@ -175,7 +176,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 61] = [
+    pub const ALL: [Command; 62] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -233,6 +234,7 @@ impl Command {
         Command::Minimize,
         Command::Reduce,
         Command::Advisor,
+        Command::MetricDefinition,
         Command::Config,
         Command::RepeatedWork,
         Command::Capabilities,
@@ -299,6 +301,7 @@ impl Command {
             Command::Minimize => "minimize",
             Command::Reduce => "reduce",
             Command::Advisor => "advisor",
+            Command::MetricDefinition => "metric-definition",
             Command::Config => "config",
             Command::RepeatedWork => "repeated-work",
             Command::Capabilities => "capabilities",
@@ -371,6 +374,7 @@ impl Command {
             Command::Minimize => "kumosql/minimize/v1",
             Command::Reduce => "kumosql/reduce/v1",
             Command::Advisor => "kumosql/advisor/v1",
+            Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::Config => "kumosql/config/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
@@ -442,6 +446,9 @@ impl Command {
             Command::Minimize => include_str!("../schemas/v1/minimize.schema.json"),
             Command::Reduce => include_str!("../schemas/v1/reduce.schema.json"),
             Command::Advisor => include_str!("../schemas/v1/advisor.schema.json"),
+            Command::MetricDefinition => {
+                include_str!("../schemas/v1/metric-definition.schema.json")
+            }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
@@ -1467,6 +1474,13 @@ pub enum Request {
         limit: Option<usize>,
         schema: Option<PathBuf>,
     },
+    MetricDefinition {
+        project_dir: PathBuf,
+        model: Option<String>,
+        column: Option<String>,
+        assume_grain: Vec<String>,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -1607,7 +1621,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::SharedModels { schema, .. }
         | Request::Minimize { schema, .. }
         | Request::Reduce { schema, .. }
-        | Request::Advisor { schema, .. } => schema.as_deref(),
+        | Request::Advisor { schema, .. }
+        | Request::MetricDefinition { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2229,6 +2244,22 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *days,
                 *budget_bytes,
                 *limit,
+                schema,
+            ),
+            pretty,
+        ),
+        Request::MetricDefinition {
+            project_dir,
+            model,
+            column,
+            assume_grain,
+            ..
+        } => Output::document(
+            parity_analysis::metric_definition_with_schema(
+                project_dir,
+                model.as_deref(),
+                column.as_deref(),
+                assume_grain,
                 schema,
             ),
             pretty,

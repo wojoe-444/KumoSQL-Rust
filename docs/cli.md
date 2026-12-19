@@ -35,7 +35,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql fix [SQL] [--rule CODE] [--schema FILE] [--unique-keys JSON]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied` |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
-| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
+| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
@@ -49,6 +49,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
+| `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 
@@ -128,7 +129,7 @@ The document of every such command gets a `project` member after `kumosql_versio
 
 `folder` is the project folder relative to the folder you gave (`.` when it is that folder). `ignored` lists the skipped folders, sorted by path, with their count; `reason` is `node_modules`, `hidden folder`, `ignore pattern "<glob>"` or `unreadable: <kind>` (a folder that could not be listed). Paths inside the project in other fields (such as an action's `file`) stay relative to the project folder.
 
-A project folder that cannot be read is an error document that names the path, relative to the folder you gave and with forward slashes, and the OS error kind in words, never the raw OS message (which can hold an absolute path), for example `cannot read analytics/workflow_settings.yaml: permission denied`. This covers the settings files and the folders searched. A source file inside the project that cannot be read does not stop the run: it is listed in `unknown` or `unread` with its path and reason, as before.
+A project folder that cannot be read is an error document that names the path, relative to the folder you gave and with forward slashes, and the OS error kind in words, never the raw OS message (which can hold an absolute path), for example `cannot read analytics/workflow_settings.yaml: permission denied`. This covers the given folder itself and a settings file that is there but cannot be read. A folder below it that cannot be looked into during the search is skipped and listed in `ignored` with the reason `unreadable: permission denied`. A source file inside the project that cannot be read does not stop the run: it is listed in `unknown` or `unread` with its path and reason, as before.
 
 ## Exit status
 
@@ -306,7 +307,7 @@ Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau
 kumosql change-report base head --pretty
 ```
 
-Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data. Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
+Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
 
 ### Discover and call local MCP tools
 
