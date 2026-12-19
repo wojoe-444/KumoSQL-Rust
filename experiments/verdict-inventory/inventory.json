@@ -147,7 +147,7 @@
     {"id": "RF-STATEMENT-PREMISES-FILE", "file": "statement_premises.rs", "item": "*", "paths": ["VP-05", "VP-06", "VP-07"], "sha256": "e4ae0981a22eb41c8dac6e6b5d80fae27b74f851230183ca1c3d1b896c6ec69f"},
     {"id": "RF-INPUT-CHECKS-FILE", "file": "input_checks.rs", "item": "*", "paths": ["VP-01", "VP-02", "VP-03", "VP-04", "VP-08", "VP-09"], "sha256": "40cfaa8969d70240366dfb6215964234afe932b09106f20a4c99cd624c22d24d"},
     {"id": "RF-CLOSED-FILE", "file": "closed.rs", "item": "*", "paths": ["VP-02"], "sha256": "03639e5453b5a2fda825139a9bc4c238c3abe3feb7a9ecc5514400cdc1402f95"},
-    {"id": "RF-CLOSED-KERNEL-FILE", "file": "closed_kernel.rs", "item": "*", "paths": ["VP-02"], "sha256": "3cb5393748116aa1eeba9a65410502b9e538cb8864a6b02031076b5e89b052ab"},
+    {"id": "RF-CLOSED-KERNEL-FILE", "file": "closed_kernel.rs", "item": "*", "paths": ["VP-02"], "sha256": "2e85b02642998c98917ed2007aa3f68300249699275013e11822759dd533b403"},
     {"id": "RF-CLOSED-LOWER-FILE", "file": "closed_lower.rs", "item": "*", "paths": ["VP-02"], "sha256": "9435826efde5783dc8594386f0a44589e90c5f06f04a148a92c0372ea493bc57"},
     {"id": "RF-SQLSOLVER-ENTRY", "file": "sqlsolver.rs", "item": "fn prove_equivalent_sqlsolver", "paths": ["VP-08"], "sha256": "e7ac280ecd4a926b942388dab49ae4b99a362288611f211e54327e5c22415e7c"},
     {"id": "RF-BACKEND", "file": "sqlsolver.rs", "item": "fn prove_equivalent_with_backend", "paths": ["VP-01", "VP-08", "VP-09"], "sha256": "06e76ecfaeb988897bfd6147737e0cfb104a6d0ebc0c04afb67a33a83b614d1b"},

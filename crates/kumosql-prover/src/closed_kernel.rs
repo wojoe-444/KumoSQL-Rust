@@ -530,9 +530,9 @@ fn arith(op: CBinOp, a: CValue, b: CValue) -> Option<CValue> {
             CBinOp::Mul => x.checked_mul(y).map(CValue::Int),
             _ => None,
         },
-        (CValue::Null, CValue::Null) | (CValue::Null, CValue::Int(_)) | (CValue::Int(_), CValue::Null) => {
-            Some(CValue::Null)
-        }
+        (CValue::Null, CValue::Null)
+        | (CValue::Null, CValue::Int(_))
+        | (CValue::Int(_), CValue::Null) => Some(CValue::Null),
         _ => None,
     }
 }
@@ -695,7 +695,10 @@ fn row_source(alias: &Option<String>, names: &[Option<String>], row: &[CValue]) 
 }
 
 fn prepend(source: RowSource, env: &[RowSource]) -> Env {
-    vec![source].into_iter().chain(env.iter().cloned()).collect()
+    vec![source]
+        .into_iter()
+        .chain(env.iter().cloned())
+        .collect()
 }
 
 /// The rows of a `FROM` product, each with every source: the first source's rows in order,
