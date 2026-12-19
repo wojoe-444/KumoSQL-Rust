@@ -260,8 +260,6 @@
         "assumptions": { "$ref": "#/$defs/strings" },
         "bases": { "description": "behavior_change: what established the difference.", "type": "array", "minItems": 1, "items": { "enum": ["execution_settings", "output_columns", "counterexample", "difference_surface"] } },
         "definition_changed": { "$ref": "#/$defs/strings" },
-        "class": { "$ref": "#/$defs/changeClass" },
-        "class_evidence": { "$ref": "#/$defs/classEvidence" },
         "affected_columns": { "$ref": "#/$defs/strings" },
         "affected_rows": { "description": "A summary of the rows that differ. Absent from ci-check, which carries no SQL.", "type": "string" },
         "predicate_changes": {
@@ -342,6 +340,8 @@
           }
         },
         "definition_changed": { "$ref": "#/$defs/strings" },
+        "class": { "$ref": "#/$defs/changeClass" },
+        "class_evidence": { "$ref": "#/$defs/classEvidence" },
         "external_consumers": {
           "description": "Readers outside the project (from --usage) that this change reaches, with the columns they read and why they are listed.",
           "type": "array",
