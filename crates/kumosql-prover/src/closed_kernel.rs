@@ -2,6 +2,13 @@
 //! comparison. `closed_lower` builds the IR from parsed SQL and `closed::prove_closed` reports
 //! what [`decide`] returns.
 //!
+//! The rules follow the independent BigQuery specification in
+//! `experiments/sql-foundations/bigquery` (namespace `BqClosed`), and
+//! `experiments/sql-foundations/kernel/ClosedRefinement.lean` proves that every success of
+//! [`decide`] on lowered queries is an equivalence there. Where BigQuery leaves an outcome open
+//! (an item evaluated on a row `WHERE` discards, a constant folded before any row exists), the
+//! decision refuses unless every allowed outcome agrees.
+//!
 //! This module is kernel Rust: it stays inside the subset that
 //! `experiments/proof-coverage` translates to Lean with `--kernel` (see KERNEL.md there), and the
 //! committed translation must match it byte for byte. Keep every function total and pure: no
@@ -49,8 +56,8 @@ pub enum CBinOp {
 pub enum CExpr {
     Null,
     Bool(bool),
-    /// An integer literal as written (decimal or `0x` hexadecimal). It is parsed when evaluated.
-    Int(String),
+    /// An `INT64` literal, parsed when lowered.
+    Int(i64),
     Str(String),
     /// A column reference by lower-case name parts (`a` or `t.a`).
     Column(Vec<String>),
@@ -61,10 +68,11 @@ pub enum CExpr {
     Binary(Box<CExpr>, CBinOp, Box<CExpr>),
 }
 
-/// A select item: an expression with its lower-case output name, or a plain `*`.
+/// A select item: an expression with its lower-case output name (`None` for an anonymous
+/// column), or a plain `*`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CItem {
-    Expr(String, CExpr),
+    Expr(Option<String>, CExpr),
     Star,
 }
 
@@ -87,77 +95,170 @@ pub struct CSelect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CQuery {
     Select(CSelect),
+    /// A parenthesized query: its untyped `NULL` columns become `INT64`.
+    Paren(Box<CQuery>),
     UnionAll(Box<CQuery>, Box<CQuery>),
 }
 
-/// An output column and its inferred type.
+/// One `FROM` item as name resolution sees it: its alias and its named, typed columns.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CColumn {
-    pub name: String,
-    pub ty: CType,
-}
-
-/// The names one `FROM` source makes visible.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scope {
+pub struct TypeSource {
     pub alias: Option<String>,
-    pub names: Vec<String>,
+    pub cols: Vec<(Option<String>, CType)>,
 }
 
-/// A query result: column names and rows.
+/// One `FROM` item in one row of the product: its alias and its named cells.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Relation {
-    pub names: Vec<String>,
-    pub rows: Vec<Vec<CValue>>,
+pub struct RowSource {
+    pub alias: Option<String>,
+    pub cols: Vec<(Option<String>, CValue)>,
 }
 
-/// One row of a `FROM` clause: the cells of each source in order.
-pub type Env = Vec<Vec<CValue>>;
+/// One row of a `FROM` clause: every source with its cells, in order.
+pub type Env = Vec<RowSource>;
 
 // ------------------------------------------------------------------ names
 
-/// The positions of `column` in `names`.
-fn column_hits(names: &[String], column: &str) -> Vec<usize> {
-    names
+fn named(name: &Option<String>, wanted: &str) -> bool {
+    name.as_deref() == Some(wanted)
+}
+
+/// The output names of a query, `None` for an anonymous column. `*` names every column of
+/// every `FROM` item; `UNION ALL` takes the names of its left input.
+pub fn query_names(q: &CQuery) -> Vec<Option<String>> {
+    match q {
+        CQuery::Select(s) => {
+            let CSelect {
+                from,
+                filter: _,
+                items,
+            } = s;
+            let star = from_names(from);
+            items
+                .iter()
+                .flat_map(|i| match i {
+                    CItem::Expr(name, _) => vec![name.clone()],
+                    CItem::Star => star.clone(),
+                })
+                .collect()
+        }
+        CQuery::Paren(inner) => query_names(inner),
+        CQuery::UnionAll(left, _) => query_names(left),
+    }
+}
+
+fn from_names(from: &[CSource]) -> Vec<Option<String>> {
+    match from {
+        [] => Vec::new(),
+        [first, rest @ ..] => {
+            let CSource { alias: _, query } = first;
+            let head = query_names(query);
+            let tail = from_names(rest);
+            head.into_iter().chain(tail).collect()
+        }
+    }
+}
+
+fn from_aliases(from: &[CSource]) -> Vec<String> {
+    match from {
+        [] => Vec::new(),
+        [first, rest @ ..] => {
+            let tail = from_aliases(rest);
+            match &first.alias {
+                Some(a) => vec![a.clone()].into_iter().chain(tail).collect(),
+                None => tail,
+            }
+        }
+    }
+}
+
+fn all_distinct(names: &[String]) -> bool {
+    match names {
+        [] => true,
+        [first, rest @ ..] => !rest.contains(first) && all_distinct(rest),
+    }
+}
+
+fn type_hits(s: &TypeSource, column: &str) -> Vec<CType> {
+    s.cols
         .iter()
-        .enumerate()
-        .filter(|(_, n)| *n == column)
-        .map(|(i, _)| i)
+        .filter(|(n, _)| named(n, column))
+        .map(|(_, t)| *t)
         .collect()
 }
 
-/// The source and column a reference names: the one source with the alias and its one column of
-/// that name, or the one column of that name over all sources. Anything else is refused.
-pub fn resolve(scopes: &[Scope], parts: &[String]) -> Option<(usize, usize)> {
+fn type_has_column(s: &TypeSource, column: &str) -> bool {
+    s.cols.iter().any(|(n, _)| named(n, column))
+}
+
+/// The type a reference names. A bare name must not be a range variable and must name one
+/// column over all sources; in `t.a`, `t` must not be a column name and must be the alias of
+/// one source, which has one column `a`. Anything else is refused.
+pub fn resolve_type(scope: &[TypeSource], parts: &[String]) -> Option<CType> {
     match parts {
-        [alias, column] => {
-            let owners: Vec<usize> = scopes
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.alias.as_ref() == Some(alias))
-                .map(|(i, _)| i)
-                .collect();
-            let [owner] = owners.as_slice() else {
+        [column] => {
+            if scope.iter().any(|s| named(&s.alias, column)) {
                 return None;
-            };
-            let scope = scopes.get(*owner)?;
-            match column_hits(&scope.names, column).as_slice() {
-                [hit] => Some((*owner, *hit)),
+            }
+            let hits: Vec<CType> = scope.iter().flat_map(|s| type_hits(s, column)).collect();
+            match hits.as_slice() {
+                [t] => Some(*t),
                 _ => None,
             }
         }
+        [alias, column] => {
+            if scope.iter().any(|s| type_has_column(s, alias)) {
+                return None;
+            }
+            let owners: Vec<&TypeSource> =
+                scope.iter().filter(|s| named(&s.alias, alias)).collect();
+            match owners.as_slice() {
+                [owner] => match type_hits(owner, column).as_slice() {
+                    [t] => Some(*t),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn value_hits(s: &RowSource, column: &str) -> Vec<CValue> {
+    s.cols
+        .iter()
+        .filter(|(n, _)| named(n, column))
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+fn value_has_column(s: &RowSource, column: &str) -> bool {
+    s.cols.iter().any(|(n, _)| named(n, column))
+}
+
+/// The value a reference names in one row, by the rules of [`resolve_type`].
+pub fn resolve_value(env: &[RowSource], parts: &[String]) -> Option<CValue> {
+    match parts {
         [column] => {
-            let hits: Vec<(usize, usize)> = scopes
-                .iter()
-                .enumerate()
-                .flat_map(|(i, s)| {
-                    column_hits(&s.names, column)
-                        .into_iter()
-                        .map(move |c| (i, c))
-                })
-                .collect();
+            if env.iter().any(|s| named(&s.alias, column)) {
+                return None;
+            }
+            let hits: Vec<CValue> = env.iter().flat_map(|s| value_hits(s, column)).collect();
             match hits.as_slice() {
-                [hit] => Some(*hit),
+                [v] => Some(v.clone()),
+                _ => None,
+            }
+        }
+        [alias, column] => {
+            if env.iter().any(|s| value_has_column(s, alias)) {
+                return None;
+            }
+            let owners: Vec<&RowSource> = env.iter().filter(|s| named(&s.alias, alias)).collect();
+            match owners.as_slice() {
+                [owner] => match value_hits(owner, column).as_slice() {
+                    [v] => Some(v.clone()),
+                    _ => None,
+                },
                 _ => None,
             }
         }
@@ -175,7 +276,7 @@ pub fn finalized(t: CType) -> CType {
     }
 }
 
-/// The common type of two branches or comparison operands.
+/// The common type of two comparison operands.
 pub fn unify(a: CType, b: CType) -> Option<CType> {
     match (a, b) {
         (CType::Null, t) | (t, CType::Null) => Some(t),
@@ -184,18 +285,19 @@ pub fn unify(a: CType, b: CType) -> Option<CType> {
     }
 }
 
+/// The `UNION ALL` column type: the supertype of both inputs, which is never an untyped
+/// `NULL` (two untyped `NULL`s give `INT64`).
+pub fn supertype(a: CType, b: CType) -> Option<CType> {
+    let t = unify(a, b)?;
+    Some(finalized(t))
+}
+
 fn numeric(t: CType) -> bool {
     matches!(t, CType::Int64 | CType::Null)
 }
 
 fn boolean(t: CType) -> bool {
     matches!(t, CType::Bool | CType::Null)
-}
-
-fn type_at(types: &[Vec<CType>], at: (usize, usize)) -> Option<CType> {
-    let (source, column) = at;
-    let cells = types.get(source)?;
-    cells.get(column).copied()
 }
 
 fn binary_type(op: CBinOp, lt: CType, rt: CType) -> Option<CType> {
@@ -210,125 +312,94 @@ fn binary_type(op: CBinOp, lt: CType, rt: CType) -> Option<CType> {
     }
 }
 
-/// The type of an expression over sources with the given column types.
-pub fn infer_expr(e: &CExpr, scopes: &[Scope], types: &[Vec<CType>]) -> Option<CType> {
+/// The type of an expression over the given sources.
+pub fn infer_expr(e: &CExpr, scope: &[TypeSource]) -> Option<CType> {
     match e {
         CExpr::Null => Some(CType::Null),
         CExpr::Bool(_) => Some(CType::Bool),
         CExpr::Int(_) => Some(CType::Int64),
         CExpr::Str(_) => Some(CType::Str),
-        CExpr::Column(parts) => {
-            let at = resolve(scopes, parts)?;
-            type_at(types, at)
-        }
+        CExpr::Column(parts) => resolve_type(scope, parts),
         CExpr::Neg(inner) => {
-            let t = infer_expr(inner, scopes, types)?;
+            let t = infer_expr(inner, scope)?;
             numeric(t).then_some(CType::Int64)
         }
         CExpr::Not(inner) => {
-            let t = infer_expr(inner, scopes, types)?;
+            let t = infer_expr(inner, scope)?;
             boolean(t).then_some(CType::Bool)
         }
         CExpr::IsNull(inner, _) => {
-            let _ = infer_expr(inner, scopes, types)?;
+            let _ = infer_expr(inner, scope)?;
             Some(CType::Bool)
         }
         CExpr::Binary(left, op, right) => {
-            let lt = infer_expr(left, scopes, types)?;
-            let rt = infer_expr(right, scopes, types)?;
+            let lt = infer_expr(left, scope)?;
+            let rt = infer_expr(right, scope)?;
             binary_type(*op, lt, rt)
         }
     }
 }
 
-fn scope_of(alias: &Option<String>, columns: &[CColumn]) -> Scope {
-    Scope {
-        alias: alias.clone(),
-        names: columns.iter().map(|c| c.name.clone()).collect(),
-    }
+fn star_types(scope: &[TypeSource]) -> Vec<CType> {
+    scope
+        .iter()
+        .flat_map(|s| s.cols.iter().map(|(_, t)| *t))
+        .collect()
 }
 
-fn item_columns(item: &CItem, scopes: &[Scope], types: &[Vec<CType>]) -> Option<Vec<CColumn>> {
-    match item {
-        CItem::Expr(name, e) => {
-            let ty = infer_expr(e, scopes, types)?;
-            Some(vec![CColumn {
-                name: name.clone(),
-                ty,
-            }])
-        }
-        CItem::Star => {
-            if scopes.is_empty() {
-                return None;
-            }
-            Some(
-                scopes
-                    .iter()
-                    .zip(types)
-                    .flat_map(|(s, ts)| {
-                        s.names.iter().zip(ts).map(|(n, t)| CColumn {
-                            name: n.clone(),
-                            ty: *t,
-                        })
-                    })
-                    .collect(),
-            )
-        }
-    }
-}
-
-fn infer_items(items: &[CItem], scopes: &[Scope], types: &[Vec<CType>]) -> Option<Vec<CColumn>> {
+fn infer_items(items: &[CItem], scope: &[TypeSource]) -> Option<Vec<CType>> {
     match items {
         [] => Some(Vec::new()),
-        [item, rest @ ..] => {
-            let head = item_columns(item, scopes, types)?;
-            let tail = infer_items(rest, scopes, types)?;
-            Some(head.into_iter().chain(tail).collect())
+        [CItem::Expr(_, e), rest @ ..] => {
+            let t = infer_expr(e, scope)?;
+            let tail = infer_items(rest, scope)?;
+            Some(vec![t].into_iter().chain(tail).collect())
+        }
+        [CItem::Star, rest @ ..] => {
+            let tail = infer_items(rest, scope)?;
+            Some(star_types(scope).into_iter().chain(tail).collect())
         }
     }
 }
 
-/// The column types of every derived table, with the names they make visible.
-fn infer_sources(from: &[CSource]) -> Option<Vec<(Scope, Vec<CType>)>> {
+/// The scope of a `FROM` clause. A derived table's columns are typed: an untyped `NULL`
+/// column becomes `INT64`.
+fn infer_sources(from: &[CSource]) -> Option<Vec<TypeSource>> {
     match from {
         [] => Some(Vec::new()),
         [first, rest @ ..] => {
             let CSource { alias, query } = first;
-            let columns = infer_query(query)?;
+            let types = infer_query(query)?;
             let tail = infer_sources(rest)?;
-            let types: Vec<CType> = columns.iter().map(|c| c.ty).collect();
-            Some(
-                vec![(scope_of(alias, &columns), types)]
-                    .into_iter()
-                    .chain(tail)
-                    .collect(),
-            )
+            let cols: Vec<(Option<String>, CType)> = query_names(query)
+                .into_iter()
+                .zip(types.into_iter().map(finalized))
+                .collect();
+            let source = TypeSource {
+                alias: alias.clone(),
+                cols,
+            };
+            Some(vec![source].into_iter().chain(tail).collect())
         }
     }
 }
 
-fn merge_columns(l: &[CColumn], r: &[CColumn]) -> Option<Vec<CColumn>> {
-    match (l, r) {
+fn supertypes(a: &[CType], b: &[CType]) -> Option<Vec<CType>> {
+    match (a, b) {
         ([], []) => Some(Vec::new()),
-        ([a, ls @ ..], [b, rs @ ..]) => {
-            let ty = unify(a.ty, b.ty)?;
-            let tail = merge_columns(ls, rs)?;
-            Some(
-                vec![CColumn {
-                    name: a.name.clone(),
-                    ty,
-                }]
-                .into_iter()
-                .chain(tail)
-                .collect(),
-            )
+        ([x, xs @ ..], [y, ys @ ..]) => {
+            let t = supertype(*x, *y)?;
+            let tail = supertypes(xs, ys)?;
+            Some(vec![t].into_iter().chain(tail).collect())
         }
         _ => None,
     }
 }
 
-/// The output columns of a closed query with their types. `None` refuses the query.
-pub fn infer_query(q: &CQuery) -> Option<Vec<CColumn>> {
+/// The output column types of a closed query, before an untyped `NULL` column becomes
+/// `INT64`. `None` refuses the query: an empty select list, `*` or `WHERE` without `FROM`,
+/// a repeated range variable, an unresolved or ambiguous name, or a type error.
+pub fn infer_query(q: &CQuery) -> Option<Vec<CType>> {
     match q {
         CQuery::Select(s) => {
             let CSelect {
@@ -336,21 +407,28 @@ pub fn infer_query(q: &CQuery) -> Option<Vec<CColumn>> {
                 filter,
                 items,
             } = s;
-            let sources = infer_sources(from)?;
-            let scopes: Vec<Scope> = sources.iter().map(|(sc, _)| sc.clone()).collect();
-            let types: Vec<Vec<CType>> = sources.iter().map(|(_, ts)| ts.clone()).collect();
+            let no_from = from.is_empty()
+                && (filter.is_some() || items.iter().any(|i| matches!(i, CItem::Star)));
+            if items.is_empty() || no_from || !all_distinct(&from_aliases(from)) {
+                return None;
+            }
+            let scope = infer_sources(from)?;
             if let Some(f) = filter {
-                let t = infer_expr(f, &scopes, &types)?;
+                let t = infer_expr(f, &scope)?;
                 if !boolean(t) {
                     return None;
                 }
             }
-            infer_items(items, &scopes, &types)
+            infer_items(items, &scope)
+        }
+        CQuery::Paren(inner) => {
+            let types = infer_query(inner)?;
+            Some(types.into_iter().map(finalized).collect())
         }
         CQuery::UnionAll(left, right) => {
-            let lc = infer_query(left)?;
-            let rc = infer_query(right)?;
-            merge_columns(&lc, &rc)
+            let a = infer_query(left)?;
+            let b = infer_query(right)?;
+            supertypes(&a, &b)
         }
     }
 }
@@ -379,9 +457,8 @@ fn digit_value(c: char) -> Option<i64> {
     }
 }
 
-/// Accumulate digits the way `i64::from_str_radix` does: a negative number is built by
-/// subtraction, so `i64::MIN` is representable, and any overflow fails.
-fn parse_digits(chars: &[char], radix: i64, negative: bool, acc: i64) -> Option<i64> {
+/// Accumulate digits; any overflow fails.
+fn parse_digits(chars: &[char], radix: i64, acc: i64) -> Option<i64> {
     match chars {
         [] => Some(acc),
         [c, rest @ ..] => {
@@ -390,28 +467,22 @@ fn parse_digits(chars: &[char], radix: i64, negative: bool, acc: i64) -> Option<
                 return None;
             }
             let shifted = acc.checked_mul(radix)?;
-            let next = if negative {
-                shifted.checked_sub(d)
-            } else {
-                shifted.checked_add(d)
-            }?;
-            parse_digits(rest, radix, negative, next)
+            let next = shifted.checked_add(d)?;
+            parse_digits(rest, radix, next)
         }
     }
 }
 
-/// `i64::from_str_radix` for radix 10 or 16: an optional sign, then at least one digit.
+/// At least one digit of the radix.
 fn parse_radix(chars: &[char], radix: i64) -> Option<i64> {
-    match chars {
-        [] | ['+'] | ['-'] => None,
-        ['+', rest @ ..] => parse_digits(rest, radix, false, 0),
-        ['-', rest @ ..] => parse_digits(rest, radix, true, 0),
-        _ => parse_digits(chars, radix, false, 0),
+    if chars.is_empty() {
+        return None;
     }
+    parse_digits(chars, radix, 0)
 }
 
-/// The value of an integer literal as written: `0x`/`0X` hexadecimal or decimal. Out of range
-/// literals are refused.
+/// The value of an integer literal as written: `0x`/`0X` hexadecimal or decimal digits, with
+/// no sign. Out of range literals are refused.
 pub fn parse_int_literal(text: &str) -> Option<i64> {
     let hex = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X"));
     match hex {
@@ -424,12 +495,6 @@ pub fn parse_int_literal(text: &str) -> Option<i64> {
             parse_radix(&chars, 10)
         }
     }
-}
-
-fn value_at(row: &[Vec<CValue>], at: (usize, usize)) -> Option<CValue> {
-    let (source, column) = at;
-    let cells = row.get(source)?;
-    cells.get(column).cloned()
 }
 
 /// A condition's truth value: `None` for `NULL`. Other values are an error.
@@ -459,13 +524,15 @@ fn not(v: CValue) -> Option<CValue> {
 
 fn arith(op: CBinOp, a: CValue, b: CValue) -> Option<CValue> {
     match (a, b) {
-        (CValue::Null, _) | (_, CValue::Null) => Some(CValue::Null),
         (CValue::Int(x), CValue::Int(y)) => match op {
             CBinOp::Add => x.checked_add(y).map(CValue::Int),
             CBinOp::Sub => x.checked_sub(y).map(CValue::Int),
             CBinOp::Mul => x.checked_mul(y).map(CValue::Int),
             _ => None,
         },
+        (CValue::Null, CValue::Null) | (CValue::Null, CValue::Int(_)) | (CValue::Int(_), CValue::Null) => {
+            Some(CValue::Null)
+        }
         _ => None,
     }
 }
@@ -520,59 +587,99 @@ fn binary(op: CBinOp, a: CValue, b: CValue) -> Option<CValue> {
 }
 
 /// The value of an expression in one row. `None` is an evaluation error.
-pub fn eval_expr(e: &CExpr, scopes: &[Scope], row: &[Vec<CValue>]) -> Option<CValue> {
+pub fn eval_expr(e: &CExpr, env: &[RowSource]) -> Option<CValue> {
     match e {
         CExpr::Null => Some(CValue::Null),
         CExpr::Bool(b) => Some(CValue::Bool(*b)),
-        CExpr::Int(text) => {
-            let i = parse_int_literal(text)?;
-            Some(CValue::Int(i))
-        }
+        CExpr::Int(i) => Some(CValue::Int(*i)),
         CExpr::Str(s) => Some(CValue::Str(s.clone())),
-        CExpr::Column(parts) => {
-            let at = resolve(scopes, parts)?;
-            value_at(row, at)
-        }
+        CExpr::Column(parts) => resolve_value(env, parts),
         CExpr::Neg(inner) => {
-            let v = eval_expr(inner, scopes, row)?;
+            let v = eval_expr(inner, env)?;
             negate(v)
         }
         CExpr::Not(inner) => {
-            let v = eval_expr(inner, scopes, row)?;
+            let v = eval_expr(inner, env)?;
             not(v)
         }
         CExpr::IsNull(inner, negated) => {
-            let v = eval_expr(inner, scopes, row)?;
+            let v = eval_expr(inner, env)?;
             Some(CValue::Bool((v == CValue::Null) != *negated))
         }
         CExpr::Binary(left, op, right) => {
-            let a = eval_expr(left, scopes, row)?;
-            let b = eval_expr(right, scopes, row)?;
+            let a = eval_expr(left, env)?;
+            let b = eval_expr(right, env)?;
             binary(*op, a, b)
         }
     }
 }
 
+fn column_free(e: &CExpr) -> bool {
+    match e {
+        CExpr::Column(_) => false,
+        CExpr::Neg(inner) | CExpr::Not(inner) | CExpr::IsNull(inner, _) => column_free(inner),
+        CExpr::Binary(left, _, right) => column_free(left) && column_free(right),
+        _ => true,
+    }
+}
+
+/// Every column-free subexpression evaluates without a row. BigQuery may fold such a
+/// subexpression before reading any row, so its error is possible even when no row exists.
+fn constants_ok(e: &CExpr) -> bool {
+    let here = !column_free(e) || eval_expr(e, &Vec::new()).is_some();
+    let below = match e {
+        CExpr::Neg(inner) | CExpr::Not(inner) | CExpr::IsNull(inner, _) => constants_ok(inner),
+        CExpr::Binary(left, _, right) => constants_ok(left) && constants_ok(right),
+        _ => true,
+    };
+    here && below
+}
+
 /// Whether a row passes the `WHERE` clause: only `TRUE` passes, and a non-Boolean is an error.
-fn passes(filter: &Option<CExpr>, scopes: &[Scope], row: &[Vec<CValue>]) -> Option<bool> {
+fn passes(filter: &Option<CExpr>, env: &[RowSource]) -> Option<bool> {
     match filter {
         None => Some(true),
         Some(f) => {
-            let v = eval_expr(f, scopes, row)?;
+            let v = eval_expr(f, env)?;
             let t = truth(&v)?;
             Some(t == Some(true))
         }
     }
 }
 
-fn keep_rows(filter: &Option<CExpr>, scopes: &[Scope], rows: &[Env]) -> Option<Vec<Env>> {
-    match rows {
+fn star_values(env: &[RowSource]) -> Vec<CValue> {
+    env.iter()
+        .flat_map(|s| s.cols.iter().map(|(_, v)| v.clone()))
+        .collect()
+}
+
+fn project(items: &[CItem], env: &[RowSource]) -> Option<Vec<CValue>> {
+    match items {
         [] => Some(Vec::new()),
-        [row, rest @ ..] => {
-            let keep = passes(filter, scopes, row)?;
-            let tail = keep_rows(filter, scopes, rest)?;
+        [CItem::Expr(_, e), rest @ ..] => {
+            let v = eval_expr(e, env)?;
+            let tail = project(rest, env)?;
+            Some(vec![v].into_iter().chain(tail).collect())
+        }
+        [CItem::Star, rest @ ..] => {
+            let tail = project(rest, env)?;
+            Some(star_values(env).into_iter().chain(tail).collect())
+        }
+    }
+}
+
+/// The rows a `SELECT` returns. Every item is evaluated on every row of the product, kept or
+/// not: BigQuery may evaluate an item before `WHERE` discards its row, so an error there is a
+/// possible outcome.
+fn select_rows(filter: &Option<CExpr>, items: &[CItem], envs: &[Env]) -> Option<Vec<Vec<CValue>>> {
+    match envs {
+        [] => Some(Vec::new()),
+        [env, rest @ ..] => {
+            let keep = passes(filter, env)?;
+            let row = project(items, env)?;
+            let tail = select_rows(filter, items, rest)?;
             if keep {
-                Some(vec![row.clone()].into_iter().chain(tail).collect())
+                Some(vec![row].into_iter().chain(tail).collect())
             } else {
                 Some(tail)
             }
@@ -580,77 +687,41 @@ fn keep_rows(filter: &Option<CExpr>, scopes: &[Scope], rows: &[Env]) -> Option<V
     }
 }
 
-fn item_names(item: &CItem, scopes: &[Scope]) -> Vec<String> {
-    match item {
-        CItem::Expr(name, _) => vec![name.clone()],
-        CItem::Star => scopes.iter().flat_map(|s| s.names.clone()).collect(),
+fn row_source(alias: &Option<String>, names: &[Option<String>], row: &[CValue]) -> RowSource {
+    RowSource {
+        alias: alias.clone(),
+        cols: names.iter().cloned().zip(row.iter().cloned()).collect(),
     }
 }
 
-fn item_values(item: &CItem, scopes: &[Scope], row: &[Vec<CValue>]) -> Option<Vec<CValue>> {
-    match item {
-        CItem::Expr(_, e) => {
-            let v = eval_expr(e, scopes, row)?;
-            Some(vec![v])
-        }
-        CItem::Star => Some(row.concat()),
-    }
+fn prepend(source: RowSource, env: &[RowSource]) -> Env {
+    vec![source].into_iter().chain(env.iter().cloned()).collect()
 }
 
-fn project_row(items: &[CItem], scopes: &[Scope], row: &[Vec<CValue>]) -> Option<Vec<CValue>> {
-    match items {
-        [] => Some(Vec::new()),
-        [item, rest @ ..] => {
-            let head = item_values(item, scopes, row)?;
-            let tail = project_row(rest, scopes, row)?;
-            Some(head.into_iter().chain(tail).collect())
-        }
-    }
-}
-
-fn project_rows(items: &[CItem], scopes: &[Scope], rows: &[Env]) -> Option<Vec<Vec<CValue>>> {
-    match rows {
-        [] => Some(Vec::new()),
-        [row, rest @ ..] => {
-            let head = project_row(items, scopes, row)?;
-            let tail = project_rows(items, scopes, rest)?;
-            Some(vec![head].into_iter().chain(tail).collect())
-        }
-    }
-}
-
-fn snoc(env: &[Vec<CValue>], cells: &[CValue]) -> Env {
-    let mut out = env.to_vec();
-    out.push(cells.to_vec());
-    out
-}
-
-/// Every combination of the rows so far with one row of the next source, in order.
-fn product(acc: &[Env], rows: &[Vec<CValue>]) -> Vec<Env> {
-    acc.iter()
-        .flat_map(|a| rows.iter().map(move |r| snoc(a, r)))
-        .collect()
-}
-
-/// Every derived table's result, with the names it makes visible.
-fn eval_sources(from: &[CSource]) -> Option<Vec<(Scope, Vec<Vec<CValue>>)>> {
+/// The rows of a `FROM` product, each with every source: the first source's rows in order,
+/// each combined with every row of the rest.
+fn eval_from(from: &[CSource]) -> Option<Vec<Env>> {
     match from {
-        [] => Some(Vec::new()),
+        [] => Some(vec![Vec::new()]),
         [first, rest @ ..] => {
             let CSource { alias, query } = first;
-            let rel = eval_query(query)?;
-            let tail = eval_sources(rest)?;
-            let scope = Scope {
-                alias: alias.clone(),
-                names: rel.names,
-            };
-            Some(vec![(scope, rel.rows)].into_iter().chain(tail).collect())
+            let rows = eval_query(query)?;
+            let envs = eval_from(rest)?;
+            let names = query_names(query);
+            Some(
+                rows.iter()
+                    .flat_map(|row| {
+                        envs.iter()
+                            .map(|env| prepend(row_source(alias, &names, row), env))
+                    })
+                    .collect(),
+            )
         }
     }
 }
 
-/// The result of a closed query. `None` is an evaluation error or a refused construct.
-pub fn eval_query(q: &CQuery) -> Option<Relation> {
+/// The rows of a closed query. `None` is a possible evaluation error or a refused construct.
+pub fn eval_query(q: &CQuery) -> Option<Vec<Vec<CValue>>> {
     match q {
         CQuery::Select(s) => {
             let CSelect {
@@ -658,26 +729,25 @@ pub fn eval_query(q: &CQuery) -> Option<Relation> {
                 filter,
                 items,
             } = s;
-            let sources = eval_sources(from)?;
-            let scopes: Vec<Scope> = sources.iter().map(|(sc, _)| sc.clone()).collect();
-            let rows = sources
-                .iter()
-                .fold(vec![Vec::new()], |acc, (_, rs)| product(&acc, rs));
-            let kept = keep_rows(filter, &scopes, &rows)?;
-            let names: Vec<String> = items.iter().flat_map(|i| item_names(i, &scopes)).collect();
-            let out = project_rows(items, &scopes, &kept)?;
-            Some(Relation { names, rows: out })
+            let envs = eval_from(from)?;
+            let filter_ok = match filter {
+                Some(f) => constants_ok(f),
+                None => true,
+            };
+            let items_ok = items.iter().all(|i| match i {
+                CItem::Expr(_, e) => constants_ok(e),
+                CItem::Star => true,
+            });
+            if !(filter_ok && items_ok) {
+                return None;
+            }
+            select_rows(filter, items, &envs)
         }
+        CQuery::Paren(inner) => eval_query(inner),
         CQuery::UnionAll(left, right) => {
             let a = eval_query(left)?;
             let b = eval_query(right)?;
-            if a.names.len() != b.names.len() {
-                return None;
-            }
-            Some(Relation {
-                names: a.names,
-                rows: a.rows.into_iter().chain(b.rows).collect(),
-            })
+            Some(a.into_iter().chain(b).collect())
         }
     }
 }
@@ -695,23 +765,22 @@ pub fn same_bag(a: &[Vec<CValue>], b: &[Vec<CValue>]) -> bool {
     sorted_rows(a) == sorted_rows(b)
 }
 
-/// `Some(row count)` when both queries type, their finalized column types agree, both evaluate,
-/// their names agree when `compare_names` is set and their rows form the same bag.
+/// `Some(row count)` when both queries type, their finalized column types agree, both evaluate
+/// with no possible error, their names agree when `compare_names` is set and their rows form
+/// the same bag.
 pub fn decide(l: &CQuery, r: &CQuery, compare_names: bool) -> Option<usize> {
-    let lc = infer_query(l)?;
-    let rc = infer_query(r)?;
-    let lt: Vec<CType> = lc.iter().map(|c| finalized(c.ty)).collect();
-    let rt: Vec<CType> = rc.iter().map(|c| finalized(c.ty)).collect();
+    let lt: Vec<CType> = infer_query(l)?.into_iter().map(finalized).collect();
+    let rt: Vec<CType> = infer_query(r)?.into_iter().map(finalized).collect();
     if lt != rt {
         return None;
     }
     let a = eval_query(l)?;
     let b = eval_query(r)?;
-    if compare_names && a.names != b.names {
+    if compare_names && query_names(l) != query_names(r) {
         return None;
     }
-    if !same_bag(&a.rows, &b.rows) {
+    if !same_bag(&a, &b) {
         return None;
     }
-    Some(a.rows.len())
+    Some(a.len())
 }
