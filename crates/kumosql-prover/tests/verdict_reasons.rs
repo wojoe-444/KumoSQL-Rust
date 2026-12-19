@@ -158,14 +158,14 @@ fn cases() -> Vec<Case> {
     vec![
         rule(
             "filter above an aggregate",
-            "SELECT k, c FROM (SELECT k, COUNT(*) AS c FROM t GROUP BY k) WHERE k > 1",
-            "SELECT k, COUNT(*) AS c FROM t WHERE k > 1 GROUP BY k",
+            "SELECT k2, c FROM (SELECT k + 1 AS k2, COUNT(*) AS c FROM t GROUP BY k + 1) WHERE k2 > 1",
+            "SELECT k + 1 AS k2, COUNT(*) AS c FROM t WHERE k + 1 > 1 GROUP BY k + 1",
             "filter on a grouping key above an aggregate",
         ),
         rule(
             "filter above an aggregating CTE",
-            "WITH g AS (SELECT k, COUNT(*) AS c FROM t GROUP BY k) SELECT k, c FROM g WHERE k > 1",
-            "SELECT k, COUNT(*) AS c FROM t WHERE k > 1 GROUP BY k",
+            "WITH g AS (SELECT k + 1 AS k2, COUNT(*) AS c FROM t GROUP BY k + 1) SELECT k2, c FROM g WHERE k2 > 1",
+            "SELECT k + 1 AS k2, COUNT(*) AS c FROM t WHERE k + 1 > 1 GROUP BY k + 1",
             "filter on a grouping key above an aggregate",
         ),
         rule(
@@ -295,8 +295,8 @@ fn every_unknown_in_the_corpus_has_a_code_a_location_and_a_resolution() {
 #[test]
 fn a_missing_rule_points_at_the_place_the_queries_differ() {
     let result = prove_equivalent(
-        "SELECT k, c FROM (SELECT k, COUNT(*) AS c FROM t GROUP BY k) WHERE k > 1",
-        "SELECT k, COUNT(*) AS c FROM t WHERE k > 1 GROUP BY k",
+        "SELECT k2, c FROM (SELECT k + 1 AS k2, COUNT(*) AS c FROM t GROUP BY k + 1) WHERE k2 > 1",
+        "SELECT k + 1 AS k2, COUNT(*) AS c FROM t WHERE k + 1 > 1 GROUP BY k + 1",
         &bare(),
     );
     let reason = result.unknown_reason.unwrap();
