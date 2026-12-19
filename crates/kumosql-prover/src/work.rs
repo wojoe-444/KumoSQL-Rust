@@ -151,7 +151,9 @@ pub fn settle(mut result: EquivalenceResult) -> EquivalenceResult {
 /// [`crate::prove_equivalent`] under the work budget in force, never reporting a proof the
 /// budget cut short.
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
-    settle(crate::equivalence::prove_equivalent(left, right, opts))
+    settle(crate::shared_templates::prove_equivalent_shared(
+        left, right, opts,
+    ))
 }
 
 #[cfg(test)]
