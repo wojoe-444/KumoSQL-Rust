@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/duplicates.schema.json",
+  "title": "kumosql duplicates",
+  "description": "Exact canonical duplicates and near-duplicate clusters across a Dataform project.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "exact", "near", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/duplicates/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "exact": { "type": "array", "items": { "$ref": "#/$defs/exact_group" } },
+    "near": { "type": "array", "items": { "$ref": "#/$defs/near_cluster" } },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "nullable_string": { "type": ["string", "null"] },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "occurrence": {
+      "type": "object",
+      "required": ["model", "location"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "location": { "type": "string" }
+      }
+    },
+    "exact_group": {
+      "type": "object",
+      "required": ["fingerprint", "node_count", "sql", "occurrences"],
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": { "type": "string" },
+        "node_count": { "type": "integer", "minimum": 0 },
+        "sql": { "type": "string" },
+        "occurrences": { "type": "array", "items": { "$ref": "#/$defs/occurrence" } }
+      }
+    },
+    "difference": {
+      "type": "object",
+      "required": ["clause", "change", "representative", "variant"],
+      "additionalProperties": false,
+      "properties": {
+        "clause": { "type": "string" },
+        "change": { "type": "string" },
+        "representative": { "$ref": "#/$defs/nullable_string" },
+        "variant": { "$ref": "#/$defs/nullable_string" }
+      }
+    },
+    "variant": {
+      "type": "object",
+      "required": ["fingerprint", "node_count", "similarity", "occurrences", "sql", "differences"],
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": { "type": "string" },
+        "node_count": { "type": "integer", "minimum": 0 },
+        "similarity": { "type": "number" },
+        "occurrences": { "type": "array", "items": { "type": "string" } },
+        "sql": { "type": "string" },
+        "differences": { "type": "array", "items": { "$ref": "#/$defs/difference" } },
+        "residual_filters": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "parameter": {
+      "type": "object",
+      "required": ["name", "type", "values"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "type": { "type": "string" },
+        "values": { "type": "object", "additionalProperties": { "type": "string" } }
+      }
+    },
+    "near_cluster": {
+      "type": "object",
+      "required": ["kind", "min_similarity", "variants", "shared_sql", "parameters"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "type": "string" },
+        "min_similarity": { "type": "number" },
+        "variants": { "type": "array", "items": { "$ref": "#/$defs/variant" } },
+        "shared_sql": { "$ref": "#/$defs/nullable_string" },
+        "parameters": { "type": "array", "items": { "$ref": "#/$defs/parameter" } }
+      }
+    }
+  }
+}

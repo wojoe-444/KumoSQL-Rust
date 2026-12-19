@@ -1,0 +1,4 @@
+{
+  "stg_orders": "SELECT id, amount FROM orders WHERE amount > 0",
+  "sales_daily": "SELECT id, amount FROM stg_orders"
+}

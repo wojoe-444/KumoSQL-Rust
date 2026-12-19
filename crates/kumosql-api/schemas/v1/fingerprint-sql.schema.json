@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/fingerprint-sql.schema.json",
+  "title": "kumosql fingerprint-sql",
+  "description": "Read-only before/after output comparison fingerprint SQL. Nothing was run.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "executed", "tables", "diagnostics", "unmatched"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/fingerprint-sql/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "executed": { "const": false },
+    "tables": { "type": "array", "items": { "$ref": "#/$defs/table" } },
+    "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } },
+    "unmatched": { "$ref": "#/$defs/strings" }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "table": {
+      "type": "object",
+      "required": ["model", "before_table", "after_table", "columns", "only_before", "only_after", "ignored", "before_sql", "after_sql", "compare_sql", "diff_sql"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "before_table": { "type": "string" },
+        "after_table": { "type": "string" },
+        "columns": { "anyOf": [{ "$ref": "#/$defs/strings" }, { "type": "null" }] },
+        "only_before": { "$ref": "#/$defs/strings" },
+        "only_after": { "$ref": "#/$defs/strings" },
+        "ignored": { "$ref": "#/$defs/strings" },
+        "before_sql": { "type": "string" },
+        "after_sql": { "type": "string" },
+        "compare_sql": { "type": "string" },
+        "diff_sql": { "type": ["string", "null"] }
+      }
+    },
+    "diagnostic": {
+      "type": "object",
+      "required": ["model", "code"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "code": { "type": "string" }
+      }
+    }
+  }
+}

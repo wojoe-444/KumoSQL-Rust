@@ -1,0 +1,7 @@
+[
+  {
+    "job_id": "job_1",
+    "referenced_tables": ["proj.staging.stg_orders"],
+    "total_bytes_billed": 15000000
+  }
+]

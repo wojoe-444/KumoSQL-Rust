@@ -1,0 +1,17 @@
+{
+  "proj.raw.orders": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "amount", "type": "FLOAT64"},
+    {"name": "status", "type": "STRING"}
+  ]},
+  "proj.raw.customers": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "region", "type": "STRING"}
+  ]},
+  "proj.core.sales_daily": {"fields": [
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "total_amount", "type": "FLOAT64"}
+  ]}
+}
