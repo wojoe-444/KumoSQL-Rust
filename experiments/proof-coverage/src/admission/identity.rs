@@ -281,6 +281,7 @@ pub fn run() -> Result<()> {
                     timed_out: false,
                     conditional_assumptions: Vec::new(),
                     unsupported: false,
+                    unknown_reason: None,
                 }
             }
         ),
@@ -334,6 +335,7 @@ pub fn run() -> Result<()> {
                     timed_out: smt.timed_out,
                     conditional_assumptions: Vec::new(),
                     unsupported: smt.unsupported,
+                    unknown_reason: None,
                 };
                 if smt.status == SmtStatus::ProvenConditionally {
                     out.reason = format!(
@@ -347,7 +349,22 @@ pub fn run() -> Result<()> {
                         consult_oracle(l, r, opts, oracle.as_ref(), &mut out);
                     }
                 }
+                if out.status == EquivalenceStatus::Unknown {
+                    out.unknown_reason = Some(reason_of(&out, Some((l, r)), "query"));
+                }
                 out
+            }
+        ),
+    )?;
+    // The public entry points only attach a typed reason to an unknown result: `settle` never
+    // changes a status, so the verdict of `prove_pair` is the public verdict.
+    pin(
+        &equivalence,
+        "",
+        syn::parse_quote!(
+            fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+                let result = prove_pair(left, right, opts);
+                settle(result, left, right, opts.extended_syntax)
             }
         ),
     )?;
@@ -355,7 +372,29 @@ pub fn run() -> Result<()> {
         &equivalence,
         "",
         syn::parse_quote!(
-            fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+            fn settle(
+                mut result: EquivalenceResult,
+                left: &str,
+                right: &str,
+                extended: bool,
+            ) -> EquivalenceResult {
+                if result.status == EquivalenceStatus::Unknown && result.unknown_reason.is_none() {
+                    let pair = parse_pair(left, right, extended);
+                    result.unknown_reason = Some(reason_of(
+                        &result,
+                        pair.as_ref().map(|(l, r)| (l, r)),
+                        "query",
+                    ));
+                }
+                result
+            }
+        ),
+    )?;
+    pin(
+        &equivalence,
+        "",
+        syn::parse_quote!(
+            fn prove_pair(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
                 let (left, right) = match Input::pair(left, right) {
                     Ok(pair) => pair,
                     Err(reason) => return EquivalenceResult::unsupported(reason),

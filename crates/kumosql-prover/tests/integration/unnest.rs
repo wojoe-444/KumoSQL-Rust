@@ -2,6 +2,13 @@
 use kumosql_prover::equivalence::{prove_equivalent, ProveOptions};
 
 fn check(left: &str, right: &str, expected: bool) {
+    // identical text is proven by the identity rule; these checks exercise the prover proper
+    let respelled = format!("{right} ");
+    let right = if left == right {
+        respelled.as_str()
+    } else {
+        right
+    };
     let opts = ProveOptions {
         counterexamples: false,
         conditional: false,

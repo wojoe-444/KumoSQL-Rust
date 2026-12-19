@@ -137,6 +137,9 @@ pub struct ModelChange {
 pub struct Verification {
     pub label: String,
     pub checks: Vec<Check>,
+    /// For an unproven label: why, where, and what would settle it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<kumosql_prover::VerdictReason>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
