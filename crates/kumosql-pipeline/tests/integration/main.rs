@@ -1,5 +1,6 @@
 mod actions_report;
 mod assertion_scope;
+mod compiled_input;
 mod context;
 mod dataform_project;
 mod declared_keys;

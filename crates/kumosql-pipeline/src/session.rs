@@ -716,6 +716,7 @@ impl ProjectSession {
             compiled_targets: None,
             limits: self.options.lineage_limits,
             warehouse_schema: None,
+            compiled_graph: None,
         };
         crate::loader::load_named_sql_with(&inputs, &options)
     }

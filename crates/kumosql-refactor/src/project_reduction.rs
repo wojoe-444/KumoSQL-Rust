@@ -130,6 +130,8 @@ pub struct ProjectReduction {
     pub notes: Vec<String>,
     /// Some prover call reached [`ReduceOptions::timeout`] and counted as not proved.
     pub timed_out: bool,
+    /// How many actions were resolved from a compiled graph and how many from raw files.
+    pub resolution: kumosql_pipeline::InputResolution,
 }
 
 impl ProjectReduction {
@@ -269,6 +271,10 @@ impl ProjectReduction {
             "changed_files": self.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
             "diff": self.patch(), "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
             "notes": self.notes,
+            "resolution": {
+                "from_compiled_graph": self.resolution.from_compiled_graph,
+                "from_sqlx": self.resolution.from_sqlx,
+            },
             "evidence": "proof: every kept output of the patched project is re-proved equal to the original",
         });
         if self.timed_out {
@@ -499,9 +505,31 @@ fn load_project(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
 ) -> Result<Project, ReductionError> {
+    load_project_with_graph(files, pipeline, None)
+}
+
+/// [`load_project`], giving a pipeline loaded here the dependencies and declarations of a compiled
+/// graph. The models keep their raw SQLX text: a patch still edits it, `${...}` and `js` blocks
+/// untouched.
+fn load_project_with_graph(
+    files: BTreeMap<String, String>,
+    pipeline: Option<Pipeline>,
+    graph: Option<&Value>,
+) -> Result<Project, ReductionError> {
     let pipeline = match pipeline {
         Some(p) => p,
-        None => load_from_files(&files, None).map_err(|e| ReductionError(e.to_string()))?,
+        None => {
+            let mut loaded =
+                load_from_files(&files, None).map_err(|e| ReductionError(e.to_string()))?;
+            if let Some(graph) = graph {
+                kumosql_pipeline::compiled_input::adopt_structure(
+                    &mut loaded,
+                    graph,
+                    &kumosql_pipeline::LoadOptions::default(),
+                );
+            }
+            loaded
+        }
     };
     let includes: BTreeSet<String> = files
         .keys()
@@ -1425,6 +1453,10 @@ pub struct ReduceOptions {
     /// [`crate::table_minimizer::MinimizeOptions::admission`]). The default admits only
     /// unconditional proofs.
     pub admission: kumosql_prover::admission::AdmissionPolicy,
+    /// The output of `dataform compile --json` for the project. Its dependencies and
+    /// declarations complete what the raw files name; the patch still edits the original `.sqlx`
+    /// text, and `ProjectReduction::resolution` counts the actions it covered.
+    pub compiled_graph: Option<Value>,
 }
 
 impl Default for ReduceOptions {
@@ -1440,6 +1472,7 @@ impl Default for ReduceOptions {
             timeout: None,
             progress: None,
             admission: Default::default(),
+            compiled_graph: None,
         }
     }
 }
@@ -1483,7 +1516,7 @@ pub fn reduce_files(
     options: &ReduceOptions,
 ) -> Result<ProjectReduction, ReductionError> {
     let started = Instant::now();
-    let project = load_project(files, None)?;
+    let project = load_project_with_graph(files, None, options.compiled_graph.as_ref())?;
     run_reduction(&project, keep, options, started, false)
 }
 
@@ -1820,6 +1853,7 @@ fn build_with_state(
         notes: notes.to_vec(),
         score_before: project_score(&project.pipeline),
         actions_before: models.len(),
+        resolution: project.pipeline.input_resolution(),
         ..ProjectReduction::default()
     };
     if let Some(m) = minimized {
