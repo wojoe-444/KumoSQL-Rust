@@ -13,7 +13,9 @@
 //! println!("{}", kumosql_api::render(&doc, false));
 //! ```
 //!
-//! Nothing here opens a network connection or writes a file. The pipeline reads its lineage
+//! Nothing here opens a network connection or writes a file unless the request asks for it:
+//! `format` and `fix` replace the files they were given only with `write` ([`FileOptions`]), and
+//! the options documented as writers create the file the caller names. The pipeline reads its lineage
 //! time limits from the environment. The analyses live in the underlying libraries. This crate only
 //! checks arguments, loads inputs and wraps the reports.
 //!
@@ -100,6 +102,10 @@ pub use containment_input::{
 mod sql;
 pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
+mod format_files;
+pub use format_files::{
+    fix_files, format_files, FileOptions, FileReport, FilesOutput, SqlfluffReport, EXIT_CHANGES,
+};
 mod local;
 pub use local::*;
 mod capabilities;
@@ -111,8 +117,12 @@ mod assertions;
 pub use assertions::{assertions, AssertionsOutput};
 mod infer_schema;
 mod repeated_work;
+mod usage_input;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
+pub use usage_input::{
+    load_usage, load_usage_file, load_usage_opt, usage, usage_table, UsageOutput,
+};
 mod parity_models;
 pub use parity_models::ModelSelection;
 mod semantic_parity;
@@ -137,6 +147,9 @@ pub const EXIT_INTERNAL: i32 = 1;
 /// Exit status of an input error: a missing or unreadable argument, a bad schema file, bad
 /// arguments.
 pub const EXIT_INPUT: i32 = 2;
+/// Exit status of a run whose gate flag tripped (`--fail-on`): the document was printed in full,
+/// and stderr names what tripped the gate.
+pub const EXIT_GATE: i32 = 3;
 
 // ================================================================================ commands
 
@@ -206,9 +219,13 @@ pub enum Command {
     MetricDiff,
     MetricCandidates,
     MetricProof,
+    MetricConsistency,
+    MetricAcknowledge,
     DuplicateDrift,
+    JobLineageCompare,
     Config,
     Assertions,
+    Usage,
     RepeatedWork,
     Replay,
     Capabilities,
@@ -217,7 +234,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 69] = [
+    pub const ALL: [Command; 73] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -280,9 +297,13 @@ impl Command {
         Command::MetricDiff,
         Command::MetricCandidates,
         Command::MetricProof,
+        Command::MetricConsistency,
+        Command::MetricAcknowledge,
         Command::DuplicateDrift,
+        Command::JobLineageCompare,
         Command::Config,
         Command::Assertions,
+        Command::Usage,
         Command::RepeatedWork,
         Command::Replay,
         Command::Capabilities,
@@ -354,9 +375,13 @@ impl Command {
             Command::MetricDiff => "metric-diff",
             Command::MetricCandidates => "metric-candidates",
             Command::MetricProof => "metric-proof",
+            Command::MetricConsistency => "metric-consistency",
+            Command::MetricAcknowledge => "metric-acknowledge",
             Command::DuplicateDrift => "duplicate-drift",
+            Command::JobLineageCompare => "job-lineage-compare",
             Command::Config => "config",
             Command::Assertions => "assertions",
+            Command::Usage => "usage",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
             Command::Capabilities => "capabilities",
@@ -434,9 +459,13 @@ impl Command {
             Command::MetricDiff => "kumosql/metric-diff/v1",
             Command::MetricCandidates => "kumosql/metric-candidates/v1",
             Command::MetricProof => "kumosql/metric-proof/v1",
+            Command::MetricConsistency => "kumosql/metric-consistency/v1",
+            Command::MetricAcknowledge => "kumosql/metric-acknowledge/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
+            Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
+            Command::Usage => "kumosql/usage/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
@@ -517,11 +546,21 @@ impl Command {
                 include_str!("../schemas/v1/metric-candidates.schema.json")
             }
             Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
+            Command::MetricConsistency => {
+                include_str!("../schemas/v1/metric-consistency.schema.json")
+            }
+            Command::MetricAcknowledge => {
+                include_str!("../schemas/v1/metric-acknowledge.schema.json")
+            }
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
             }
+            Command::JobLineageCompare => {
+                include_str!("../schemas/v1/job-lineage-compare.schema.json")
+            }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
+            Command::Usage => include_str!("../schemas/v1/usage.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
@@ -1047,19 +1086,11 @@ fn untangle_with_schema(
 ) -> Result<Envelope<UntangleOutput>, CliError> {
     let prepared = options.prepare(generated_tags, generated_paths)?;
     let cost_context = options.cost.context()?;
-    // Several usage exports are one table: their rows are added together.
+    // Several usage exports are one table: their rows are added together. A consumer export
+    // (`kumosql/usage/v1`) counts as the readers' views and queries.
     let mut loaded_usage: Option<UsageTable> = None;
     for path in usage {
-        require_file(path, "usage file")?;
-        let table = UsageTable::load(path).map_err(|e| {
-            CliError::new(
-                ErrorKind::BadInput,
-                format!(
-                    "the usage file {} could not be read: {e}",
-                    display_name(path)
-                ),
-            )
-        })?;
+        let table = usage_input::usage_table(path)?;
         match &mut loaded_usage {
             Some(all) => all.rows.extend(table.rows),
             None => loaded_usage = Some(table),
@@ -1416,6 +1447,17 @@ pub enum Request {
     Format {
         sql: String,
     },
+    /// `format` on files and folders: a unified diff, or `write` to edit them in place.
+    FormatFiles {
+        files: FileOptions,
+    },
+    /// `fix` on files and folders.
+    FixFiles {
+        files: FileOptions,
+        rules: Vec<String>,
+        schema: Option<PathBuf>,
+        unique_keys: kumosql_rewrite::UniqueKeys,
+    },
     Rewrite {
         sql: String,
         rules: Vec<String>,
@@ -1459,6 +1501,8 @@ pub enum Request {
         /// side, else the current folder).
         repo: Option<PathBuf>,
         schema: Option<PathBuf>,
+        /// Usage exports of readers outside the project: each change lists the ones it reaches.
+        usage: Vec<PathBuf>,
         /// Statistics, dry-run bytes and rates: each change gets a `cost_estimate`.
         cost: CostOptions,
     },
@@ -1479,6 +1523,10 @@ pub enum Request {
         project_dir: PathBuf,
         /// Tables already known: they are not inferred.
         schema: Option<PathBuf>,
+    },
+    /// Read usage exports (consumers, tables, columns) and print them as one document.
+    Usage {
+        files: Vec<PathBuf>,
     },
     RepeatedWork {
         project_dir: PathBuf,
@@ -1801,12 +1849,40 @@ pub enum Request {
         snapshot: Option<String>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metrics consistency`: the ranked consistency report of the metric clusters, with
+    /// acknowledgements, the optional prover verdicts and the CI gate against a baseline.
+    MetricConsistency {
+        project_dir: PathBuf,
+        params: parity_analysis::MetricConsistencyParams,
+        format: parity_analysis::ConsistencyFormat,
+        json_link: Option<String>,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql metrics acknowledge`: record an intended difference between two output columns
+    /// in the crosswalk (writes `crosswalk.json` in the crosswalk folder).
+    MetricAcknowledge {
+        project_dir: PathBuf,
+        params: parity_analysis::MetricAcknowledgeParams,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
     /// compare (identical, equivalent or drifted, with a diff). `timeout_seconds` limits each
     /// prover call.
     DuplicateDrift {
         project_dir: PathBuf,
         timeout_seconds: Option<FloatArg>,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql job-lineage-compare`: a staged table of what jobs read (CSV or JSON lines)
+    /// against the project's lineage, in both directions. `mapping` holds `field=COLUMN` pairs;
+    /// `window_start` (inclusive) and `window_end` (exclusive) bound the rows compared.
+    JobLineageCompare {
+        project_dir: PathBuf,
+        job_lineage: Vec<PathBuf>,
+        mapping: Vec<String>,
+        window_start: Option<String>,
+        window_end: Option<String>,
+        examples: Option<usize>,
         schema: Option<PathBuf>,
     },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
@@ -1838,6 +1914,31 @@ impl Output {
             stdout: render(&error.document(), pretty),
             stderr: Some(format!("kumosql: error: {}", error.message)),
             exit_code: error.exit_code(),
+        }
+    }
+
+    /// A `format` or `fix` document on paths: exit status [`EXIT_CHANGES`] when `--check` found
+    /// a file that would change.
+    fn files(result: Result<Envelope<FilesOutput>, CliError>, pretty: bool) -> Self {
+        match result {
+            Ok(doc) => {
+                let exit_code = doc.report.exit_code();
+                let stderr = (exit_code != EXIT_OK).then(|| {
+                    let n = doc
+                        .report
+                        .files
+                        .iter()
+                        .filter(|f| f.status == "changed")
+                        .count();
+                    format!("kumosql: {n} file(s) would change")
+                });
+                Output {
+                    stdout: render(&doc, pretty),
+                    stderr,
+                    exit_code,
+                }
+            }
+            Err(e) => Output::error(&e, pretty),
         }
     }
 
@@ -1917,6 +2018,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::MalloyText { schema, .. }
         | Request::ServeSql { schema, .. }
         | Request::Fix { schema, .. }
+        | Request::FixFiles { schema, .. }
         | Request::Actions { schema, .. }
         | Request::Malloy { schema, .. }
         | Request::MalloyResolve { schema, .. }
@@ -1957,7 +2059,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricDiff { schema, .. }
         | Request::MetricCandidates { schema, .. }
         | Request::MetricProof { schema, .. }
-        | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
+        | Request::MetricConsistency { schema, .. }
+        | Request::MetricAcknowledge { schema, .. }
+        | Request::DuplicateDrift { schema, .. }
+        | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -1981,6 +2086,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             );
         }
         Request::Format { .. }
+        | Request::FormatFiles { .. }
         | Request::Rewrite { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
@@ -1993,6 +2099,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
+        | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
         | Request::ToSqlx { .. }
@@ -2007,6 +2114,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             );
         }
         Request::Format { .. }
+        | Request::FormatFiles { .. }
         | Request::Rewrite { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
@@ -2019,6 +2127,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
+        | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
         | Request::ToSqlx { .. }
@@ -2144,6 +2253,13 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(fix_sql(sql, rules, schema, unique_keys), pretty),
         Request::Format { sql } => Output::document(format_sql(sql), pretty),
+        Request::FormatFiles { files } => Output::files(format_files(files), pretty),
+        Request::FixFiles {
+            files,
+            rules,
+            unique_keys,
+            ..
+        } => Output::files(fix_files(files, rules, schema, unique_keys), pretty),
         Request::Rewrite { sql, rules } => Output::document(rewrite(sql, rules), pretty),
         Request::Prove {
             left,
@@ -2176,6 +2292,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             base_compiled,
             head_compiled,
             repo,
+            usage,
             cost,
             ..
         } => Output::document(
@@ -2186,6 +2303,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 head_compiled.as_deref(),
                 repo.as_deref(),
                 schema,
+                usage,
                 cost,
             ),
             pretty,
@@ -2335,6 +2453,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             infer_schema::infer_schema_with_schema(project_dir, schema),
             pretty,
         ),
+        Request::Usage { files } => Output::document(usage_input::usage(files), pretty),
         Request::RepeatedWork {
             project_dir,
             min_nodes,
@@ -2782,12 +2901,62 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::MetricConsistency {
+            project_dir,
+            params,
+            format,
+            json_link,
+            ..
+        } => {
+            if let Some(link) = json_link {
+                if let Err(e) = parity_analysis::check_json_link(link) {
+                    return Output::error(&e, pretty);
+                }
+            }
+            match parity_analysis::metric_consistency_with_schema(project_dir, params, schema) {
+                Ok(document) => parity_analysis::consistency_output(
+                    &document,
+                    *format,
+                    json_link.as_deref(),
+                    pretty,
+                ),
+                Err(e) => Output::error(&e, pretty),
+            }
+        }
+        Request::MetricAcknowledge {
+            project_dir,
+            params,
+            ..
+        } => Output::document(
+            parity_analysis::metric_acknowledge_with_schema(project_dir, params, schema),
+            pretty,
+        ),
         Request::DuplicateDrift {
             project_dir,
             timeout_seconds,
             ..
         } => Output::document(
             parity_analysis::duplicate_drift_with_schema(project_dir, *timeout_seconds, schema),
+            pretty,
+        ),
+        Request::JobLineageCompare {
+            project_dir,
+            job_lineage,
+            mapping,
+            window_start,
+            window_end,
+            examples,
+            ..
+        } => Output::document(
+            parity_analysis::job_lineage_compare_with_schema(
+                project_dir,
+                job_lineage,
+                mapping,
+                window_start.as_deref(),
+                window_end.as_deref(),
+                *examples,
+                schema,
+            ),
             pretty,
         ),
         Request::Config {

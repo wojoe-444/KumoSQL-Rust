@@ -6,6 +6,7 @@
 //! * [`printer`]: a deterministic printer whose output parses back to an equal tree.
 //! * [`formatting`]: the formatter (comments kept, meaning checked) and structural complexity scoring.
 //! * [`validation`]: the read-only query check and strict table path quoting.
+//! * [`sqlfluff_config`]: a project's `.sqlfluff` read into formatter settings, listing what it cannot honor.
 //! * [`sqlx`]: Dataform SQLX sections, config blocks, interpolation masking and restoring.
 //! * [`scripts`]: BigQuery script splitting and data-flow analysis (temp tables, variables, MERGE, procedures).
 //! * [`source_map`]: opt-in sidecar from AST expressions back to their exact source byte spans.
@@ -21,6 +22,7 @@ pub mod printer;
 pub mod scripts;
 pub mod source_map;
 pub mod splice;
+pub mod sqlfluff_config;
 pub mod sqlx;
 pub mod token;
 pub mod udf;

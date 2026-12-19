@@ -1,0 +1,9 @@
+config {
+  type: "table",
+  schema: "mart"
+}
+
+SELECT
+  customer_id,
+  region
+FROM ${ref("raw", "customers")}

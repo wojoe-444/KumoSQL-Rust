@@ -95,7 +95,10 @@ __all__ = [
     "metric_diff",
     "metric_candidates",
     "metric_proof",
+    "metric_consistency",
+    "metric_acknowledge",
     "duplicate_drift",
+    "job_lineage_compare",
     "transforms",
     "untangle",
 ]
@@ -701,6 +704,7 @@ def change_report(
     slot_ms_per_gb: float | None = None,
     usd_per_tb: float | None = None,
     usd_per_slot_hour: float | None = None,
+    usage: Sequence[StrPath] = (),
 ) -> dict[str, Any]:
     """Compare two Dataform project states, optionally using the same schema for both.
 
@@ -717,6 +721,8 @@ def change_report(
     the repository, which is also the project folder inside every revision (default: the folder
     side, else the current folder). The document records ``snapshots`` (the commit of each side).
     ``base_compiled`` and ``head_compiled`` are ``dataform compile --json`` files of each side.
+    ``usage`` names usage exports of readers outside the project (see :func:`usage`): each change
+    then lists the consumers it reaches as ``external_consumers``.
     """
     return _document(
         _native.change_report(
@@ -727,6 +733,7 @@ def change_report(
             head_compiled,
             repo,
             *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
+            list(usage),
         )
     )
 
@@ -1789,6 +1796,114 @@ def metric_proof(
     )
 
 
+def metric_consistency(
+    project_dir: StrPath,
+    *,
+    select: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    folders: Sequence[str] = (),
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: Mapping[str, str] | None = None,
+    compare_within_model: bool = False,
+    assume_grain: Sequence[str] = (),
+    assets: Sequence[StrPath] = (),
+    top: int | None = None,
+    min_score: float | None = None,
+    prove: bool = False,
+    max_age_days: int | None = None,
+    as_of: str | None = None,
+    baseline: StrPath | None = None,
+    fail_on: Sequence[str] = (),
+    data_dir: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """The ranked consistency report of the metric clusters (``kumosql metrics consistency``).
+
+    Clusters are ordered by consumer reach x difference severity x candidate confidence, with every
+    ranking input shown; each has a suggested canonical member and the diff of every other member
+    against it. A crosswalk ``differs`` entry in ``data_dir`` (default: the KumoSQL data folder)
+    makes its pair ``acknowledged``; one older than ``max_age_days`` is
+    ``stale_acknowledgement`` and no longer suppresses. ``prove`` adds the ``metric_proof``
+    verdict per pair (an ``unknown`` stays ``unknown``). ``baseline`` is a previous report
+    (a file); the document then has a ``gate``, and with ``fail_on=["new-metric-divergence"]`` a
+    tripped gate is ``document["gate"]["tripped"]`` (the command line exits with status 3).
+    The config file is not read here.
+    """
+    for name, value in (
+        ("select", select),
+        ("tags", tags),
+        ("folders", folders),
+        ("assume_grain", assume_grain),
+        ("assets", assets),
+        ("fail_on", fail_on),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
+    specs = [f"{word}={expansion}" for word, expansion in (abbreviations or {}).items()]
+    status, text = _native.metric_consistency(
+        project_dir,
+        list(select),
+        list(tags),
+        list(folders),
+        candidate_threshold,
+        split_threshold,
+        specs,
+        compare_within_model,
+        list(assume_grain),
+        [str(path) for path in assets],
+        top,
+        min_score,
+        prove,
+        max_age_days,
+        as_of,
+        baseline,
+        list(fail_on),
+        data_dir,
+        *_schema_args(schema, schema_text),
+    )
+    if status == 3:
+        # A tripped gate still prints the whole document.
+        document: dict[str, Any] = json.loads(text)
+        return document
+    return _document((status, text))
+
+
+def metric_acknowledge(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    explanation: str,
+    evidence: str | None = None,
+    renew: bool = False,
+    as_of: str | None = None,
+    data_dir: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Record an intended difference between two output columns (``"model.column"``).
+
+    Writes a ``differs`` entry, dated ``as_of`` (default today), to ``crosswalk.json`` in
+    ``data_dir`` (default: the KumoSQL data folder; refused there unless the process is the
+    ``kumosql`` command). ``renew=True`` replaces an earlier acknowledgement of the same pair.
+    """
+    return _document(
+        _native.metric_acknowledge(
+            project_dir,
+            left,
+            right,
+            explanation,
+            evidence,
+            renew,
+            as_of,
+            data_dir,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
 def duplicate_drift(
     project_dir: StrPath,
     *,
@@ -1810,6 +1925,50 @@ def duplicate_drift(
         )
     )
 
+
+def job_lineage_compare(
+    project_dir: StrPath,
+    job_lineage: StrPath | Sequence[StrPath],
+    *,
+    mapping: Mapping[str, str] | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Compare a staged table of what jobs read with the project's lineage, in both directions.
+
+    ``job_lineage`` is one export file or several (CSV or JSON lines). ``mapping`` names the export
+    column of each field (``job_id``, ``table``, ``column``, ``user``, ``time``, ``destination``).
+    ``window_start`` (inclusive) and ``window_end`` (exclusive) are dates or timestamps. The result
+    lists reads no model of the project explains and project edges no job exercised, with counts
+    and at most ``examples`` examples each. User names are never returned.
+    """
+    files = (
+        [job_lineage]
+        if isinstance(job_lineage, (str, os.PathLike))
+        else list(job_lineage)
+    )
+    pairs = [f"{field}={column}" for field, column in (mapping or {}).items()]
+    return _document(
+        _native.job_lineage_compare(
+            project_dir,
+            files,
+            pairs,
+            window_start,
+            window_end,
+            examples,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+
+def usage(files: Sequence[StrPath]) -> dict[str, Any]:
+    """Read usage exports of the readers outside the project (BI workbooks, scheduled jobs,
+    warehouse readers) and return them as one ``kumosql/usage/v1`` document."""
+    return _document(_native.usage([os.fspath(f) for f in files]))
 
 
 def repeated_work(

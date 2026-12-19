@@ -1,0 +1,19 @@
+config {
+  type: "table",
+  description: `Totals for ${"acme"} reporting {braces} stay`,
+  columns: { total: `sum of ${ {k: "}"}.k } amounts` }
+}
+
+js {
+  const parts = { first: "order_id", note: `a ${ "}" } b` };
+  function wrap(expr) { return `(${ expr })`; }
+}
+
+select   ${ parts.first }   as   id,
+  'n=${ {k: "}"}.k } and ${ `x${ 1 }` } done'   as   label,
+  tbl_${ parts.first.length }_end   as   suffix_col,   -- keep ${ "this" } comment
+  ${ wrap("1 + 1") } + 2   as   two,
+  max(o.amount)   as   biggest
+from ${ref("orders")}   o
+where o.amount   >   0 ${ when(true, `and o.flag = '${ "y" }'`) }
+group by 1, 2, 3,   4

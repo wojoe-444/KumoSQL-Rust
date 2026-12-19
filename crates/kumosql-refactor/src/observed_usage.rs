@@ -133,6 +133,8 @@ struct Outcome {
     grouped: BTreeMap<String, BTreeSet<String>>,
     aggregated: BTreeMap<String, BTreeSet<String>>,
     selected: BTreeMap<String, BTreeSet<String>>,
+    /// Every column mentioned anywhere in a select (projection, joins, filters, grouping).
+    read: BTreeMap<String, BTreeSet<String>>,
     temporary: usize,
     folded: usize,
 }
@@ -153,6 +155,7 @@ impl Reader {
             (&mut self.facts.grouped, outcome.grouped),
             (&mut self.facts.aggregated, outcome.aggregated),
             (&mut self.facts.selected, outcome.selected),
+            (&mut self.facts.read, outcome.read),
         ] {
             for (table, values) in source {
                 target.entry(table).or_default().extend(values);
@@ -427,6 +430,34 @@ fn examine(pipeline: Option<&Pipeline>, fields: &UsageRecord) -> Result<Outcome,
     Ok(outcome)
 }
 
+/// Every column of every table one SQL text reads, by table as written, with `*` for a star.
+/// Columns come from projections, join conditions, filters, grouping and `HAVING`/`QUALIFY`; a
+/// column used only in `ORDER BY`, or in a subquery through an outer alias, is not found, so a
+/// caller that needs every column treats the result as a lower bound. `Err` says why the text
+/// could not be read (`no_query_text`, `parse_error`, `no_known_tables`). Nothing of the text is
+/// kept.
+pub fn columns_read_sql(sql: &str) -> Result<BTreeMap<String, BTreeSet<String>>, &'static str> {
+    if sql.trim().is_empty() {
+        return Err("no_query_text");
+    }
+    let statements = parse_text(sql);
+    if statements.is_empty() {
+        return Err("parse_error");
+    }
+    let temp_names = temporary_tables(&statements);
+    let mut outcome = Outcome::default();
+    for statement in &statements {
+        let mut ctes = CteCollector(BTreeSet::new());
+        walk_statement(statement, &mut ctes);
+        statement
+            .walk_selects(|select| scan_select(None, select, &mut outcome, &temp_names, &ctes.0));
+    }
+    if outcome.joined.is_empty() {
+        return Err("no_known_tables");
+    }
+    Ok(outcome.read)
+}
+
 fn own_factors(select: &Select) -> Vec<(&TableFactor, Option<JoinKind>, bool)> {
     // (factor, join kind, is the FROM's first table)
     let mut out = Vec::new();
@@ -585,6 +616,11 @@ fn scan_select(
             match &join.constraint {
                 JoinConstraint::On(on) => walk_columns(on, false, &mut |parts, _| {
                     if let Some((key, column)) = owner(parts) {
+                        outcome
+                            .read
+                            .entry(key.clone())
+                            .or_default()
+                            .insert(column.clone());
                         outcome.join_cols.entry(key).or_default().insert(column);
                     }
                 }),
@@ -604,6 +640,11 @@ fn scan_select(
                         for alias in joined.iter().chain(from_alias.iter()) {
                             if let Some(key) = aliases.get(alias) {
                                 outcome
+                                    .read
+                                    .entry(key.clone())
+                                    .or_default()
+                                    .insert(column.clone());
+                                outcome
                                     .join_cols
                                     .entry(key.clone())
                                     .or_default()
@@ -622,6 +663,11 @@ fn scan_select(
             SelectItem::Wildcard(_) => {
                 for key in aliases.values() {
                     outcome
+                        .read
+                        .entry(key.clone())
+                        .or_default()
+                        .insert("*".into());
+                    outcome
                         .selected
                         .entry(key.clone())
                         .or_default()
@@ -636,11 +682,21 @@ fn scan_select(
                     None => aliases.values().cloned().collect(),
                 };
                 for key in targets {
+                    outcome
+                        .read
+                        .entry(key.clone())
+                        .or_default()
+                        .insert("*".into());
                     outcome.selected.entry(key).or_default().insert("*".into());
                 }
             }
             SelectItem::Expr { expr, .. } => walk_columns(expr, false, &mut |parts, agg| {
                 if let Some((key, column)) = owner(parts) {
+                    outcome
+                        .read
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(column.clone());
                     let target = if agg {
                         &mut outcome.aggregated
                     } else {
@@ -656,8 +712,13 @@ fn scan_select(
         .flatten()
     {
         walk_columns(clause, false, &mut |parts, agg| {
-            if agg {
-                if let Some((key, column)) = owner(parts) {
+            if let Some((key, column)) = owner(parts) {
+                outcome
+                    .read
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(column.clone());
+                if agg {
                     outcome.aggregated.entry(key).or_default().insert(column);
                 }
             }
@@ -733,6 +794,11 @@ fn scan_select(
     for e in grouped_exprs {
         walk_columns(e, false, &mut |parts, _| {
             if let Some((key, column)) = owner(parts) {
+                outcome
+                    .read
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(column.clone());
                 outcome.grouped.entry(key).or_default().insert(column);
             }
         });

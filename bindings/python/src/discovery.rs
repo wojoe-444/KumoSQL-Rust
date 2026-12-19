@@ -19,6 +19,12 @@ fn capabilities(py: Python<'_>) -> (i32, String) {
     )
 }
 
+/// Usage exports of the readers outside the project, as one `kumosql/usage/v1` document.
+#[pyfunction]
+fn usage(py: Python<'_>, files: Vec<PathBuf>) -> (i32, String) {
+    run(py, Request::Usage { files }, None)
+}
+
 #[pyfunction]
 #[pyo3(signature = (project_dir, min_nodes=12, similarity=0.7, min_readers=3, schema=None, schema_text=None))]
 fn repeated_work(
@@ -72,6 +78,7 @@ fn error_document(error: CliError) -> (i32, String) {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(capabilities, m)?)?;
+    m.add_function(wrap_pyfunction!(usage, m)?)?;
     m.add_function(wrap_pyfunction!(repeated_work, m)?)?;
     m.add_function(wrap_pyfunction!(infer_schema, m)?)?;
     Ok(())

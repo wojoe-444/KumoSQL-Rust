@@ -1,0 +1,7 @@
+config { type: "view" }
+
+with  active as (select customer_id,upper(name) as name_upper, cast(signup_ts as date) as signup_date from ${ref("customers_raw")} where is_active = true),
+regions as (select  region_id,region_name from ${ref("regions")})
+select a.customer_id, a.name_upper,   r.region_name, coalesce(a.signup_date, date '2020-01-01') as signup_date
+from active a inner join regions r on a.customer_id = r.region_id
+order by a.customer_id desc limit 10

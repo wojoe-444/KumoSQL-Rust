@@ -28,6 +28,7 @@ pub mod impact;
 pub mod join_profile;
 pub mod list;
 pub mod malloy;
+pub mod metric_consistency;
 pub mod profile;
 pub mod project_checks;
 pub mod reconcile;
@@ -63,6 +64,7 @@ pub fn all() -> Vec<Tool> {
     tools.extend(assets::tools());
     tools.push(malloy::tool());
     tools.extend(reconcile::tools());
+    tools.push(metric_consistency::tool());
     tools
 }
 
