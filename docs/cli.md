@@ -82,7 +82,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 
 | Flag | Meaning |
 | --- | --- |
-| `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). |
+| `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`), `CREATE TABLE` DDL, or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). The nested shape also accepts BigQuery table resources (`schema.fields`, as `bq show --schema` writes), `{"columns": [...]}`, `tables`/`schemas`/`connections` wrappers, and lists of tables named by `tableReference` or `tablePath`; see `kumosql_pipeline::schema_file`. |
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
@@ -294,7 +294,7 @@ Each call uses the given Dataform project in memory. It starts no server or exte
 
 ### Facts, proofs and checks
 
-The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
+The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest (JSON, or YAML when the file ends in `.yaml`/`.yml` or does not start with `{`) or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
 
 ### `kumosql business-checks [REQUEST]`
 

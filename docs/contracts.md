@@ -63,6 +63,11 @@ below and retain its admission report.
 ## The manifest: `kumosql/contracts/v1`
 
 A JSON document, conventionally `kumosql.facts.json` ([example](../crates/kumosql-contracts/examples/kumosql.facts.json)).
+The same document may be written in YAML (`kumosql.facts.yaml` or `.yml`): `ContractSet::from_yaml`
+and `to_yaml` read and write it, and `ContractSet::from_manifest_str(name, text)` picks the format
+from the file extension, else JSON when the text starts with `{`. The YAML reader is just as strict
+and also refuses anchors and aliases, tags, non-string or duplicate keys, non-finite numbers and
+more than one document. `kumosql prove --contracts` and `checks` accept either form.
 
 ```json
 {

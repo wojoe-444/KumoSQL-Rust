@@ -658,9 +658,10 @@ impl ContractSet {
             let contract = read_contract(item, &path)?;
             set.add(contract).map_err(|e| match e {
                 // the id is a value of the file: name the place, not the id
-                ContractError::DuplicateLabel(_) => {
-                    ManifestError::new(path, "id is used twice: an earlier contract has the same id")
-                }
+                ContractError::DuplicateLabel(_) => ManifestError::new(
+                    path,
+                    "id is used twice: an earlier contract has the same id",
+                ),
                 e => ManifestError::new(path, e.to_string()),
             })?;
         }

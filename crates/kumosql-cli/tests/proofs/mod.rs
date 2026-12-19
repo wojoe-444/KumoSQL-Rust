@@ -21,6 +21,8 @@ fn grouping_requires_an_admitted_dependency() {
     assert_eq!(proof["contract_assumptions"].as_array().unwrap().len(), 1);
     assert_eq!(proof["applied_facts"].as_array().unwrap().len(), 1);
     assert_eq!(compare(&["--contracts", &fd])["status"], "proven");
+    let yaml = compare(&["--contracts", &fixture("proofs/fd.yaml")]);
+    assert_eq!(yaml["status"], "proven", "{yaml}");
     assert_eq!(compare(&["--schema", &schema])["status"], "not_equivalent");
     let excluded = compare(&["--contracts", &fixture("proofs/disabled.json")]);
     assert_ne!(excluded["status"], "proven");

@@ -7,7 +7,9 @@ use kumosql_analysis::assertion_facts::{mine_pipeline, MiningReport};
 use kumosql_checks::{
     dataform_assertion, violation_sql, CheckOptions, DataformAssertion, TableRef, ViolationSql,
 };
-use kumosql_contracts::{ApplyReport, Contract, ContractSet, ProverBridge, MAX_MANIFEST_BYTES};
+use kumosql_contracts::{
+    ApplyReport, Contract, ContractSet, ManifestFormat, ProverBridge, MAX_MANIFEST_BYTES,
+};
 use kumosql_facts::{AdmissionContext, Fact, FactId, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::SchemaFile;
@@ -94,10 +96,19 @@ fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
     let invalid = || {
         CliError::new(
             ErrorKind::BadInput,
-            "expected a valid kumosql/contracts/v1 manifest or facts report",
+            "expected a valid kumosql/contracts/v1 manifest (JSON or YAML) or facts report",
         )
     };
     let text = read_text(path, "contracts file", (MAX_MANIFEST_BYTES * 4) as u64)?;
+    // A `.yaml`/`.yml` manifest, or one that does not start with `{`, is read as YAML; a facts
+    // report is always JSON.
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    if ManifestFormat::detect(&name, &text) == ManifestFormat::Yaml {
+        return ContractSet::from_yaml(&text).map_err(|_| invalid());
+    }
     let mut doc: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
     let manifest = if doc["schema"] == Command::Facts.schema_id() {
         doc.get_mut("manifest")

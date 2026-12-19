@@ -445,10 +445,40 @@ fn every_kind_round_trips_through_yaml() {
 #[test]
 fn strings_that_look_like_other_yaml_round_trip_as_strings() {
     let tricky = [
-        "true", "no", "yes", "on", "~", "null", "123", "-7", "1e3", "0x10", "0o17", ".inf",
-        ".nan", "a & b", "&anchor", "*alias", "- dash", "key: value", "#hash", "a #b", "!tag",
-        "'quoted'", "\"dq\"", " lead", "trail ", "{x}", "[y]", "|", ">", "%", "@", "`tick`",
-        "ünïcødé", "",
+        "true",
+        "no",
+        "yes",
+        "on",
+        "~",
+        "null",
+        "123",
+        "-7",
+        "1e3",
+        "0x10",
+        "0o17",
+        ".inf",
+        ".nan",
+        "a & b",
+        "&anchor",
+        "*alias",
+        "- dash",
+        "key: value",
+        "#hash",
+        "a #b",
+        "!tag",
+        "'quoted'",
+        "\"dq\"",
+        " lead",
+        "trail ",
+        "{x}",
+        "[y]",
+        "|",
+        ">",
+        "%",
+        "@",
+        "`tick`",
+        "ünïcødé",
+        "",
     ];
     let mut set = ContractSet::new();
     for (i, word) in tricky.iter().enumerate() {
@@ -546,12 +576,18 @@ fn the_format_is_picked_from_the_file_name_or_the_text() {
         Some(ManifestFormat::Json)
     );
     assert_eq!(ManifestFormat::from_source("contracts"), None);
-    assert_eq!(ManifestFormat::detect("contracts", json), ManifestFormat::Json);
+    assert_eq!(
+        ManifestFormat::detect("contracts", json),
+        ManifestFormat::Json
+    );
     assert_eq!(
         ManifestFormat::detect("contracts", &format!("\u{feff}  {json}")),
         ManifestFormat::Json
     );
-    assert_eq!(ManifestFormat::detect("contracts", yaml), ManifestFormat::Yaml);
+    assert_eq!(
+        ManifestFormat::detect("contracts", yaml),
+        ManifestFormat::Yaml
+    );
     let a = ContractSet::from_manifest_str("c.yml", yaml).unwrap();
     let b = ContractSet::from_manifest_str("c.yml", json).unwrap(); // JSON is YAML too
     let c = ContractSet::from_manifest_str("c.yml", yaml).unwrap();
@@ -569,17 +605,28 @@ fn the_yaml_reader_keeps_every_rule_of_the_json_reader() {
     let e = refused_yaml("contracts: []\nextra: 1\n");
     assert_eq!(e.path, "extra");
     assert!(e.message.contains("unknown field"), "{e}");
-    let e = refused_yaml("contracts:\n  - orgin: declared\n    fact: {kind: not_null, relation: t, column: a}\n");
+    let e = refused_yaml(
+        "contracts:\n  - orgin: declared\n    fact: {kind: not_null, relation: t, column: a}\n",
+    );
     assert_eq!(e.path, "contracts[0].orgin");
-    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    origin: trusted\n");
+    let e = refused_yaml(
+        "contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    origin: trusted\n",
+    );
     assert_eq!(e.path, "contracts[0].origin");
-    let e = refused_yaml("contracts:\n  - id: 123\n    fact: {kind: not_null, relation: t, column: a}\n");
+    let e = refused_yaml(
+        "contracts:\n  - id: 123\n    fact: {kind: not_null, relation: t, column: a}\n",
+    );
     assert_eq!(e.path, "contracts[0].id");
     assert!(e.message.contains("string"), "{e}");
     let e = refused_yaml("contracts:\n  - fact: {kind: unique, relation: t, columns: [1]}\n");
     assert_eq!(e.path, "contracts[0].fact.columns[0]");
-    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    disabled: yes\n");
-    assert_eq!(e.path, "contracts[0].disabled", "YAML 1.2: `yes` is a string");
+    let e = refused_yaml(
+        "contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    disabled: yes\n",
+    );
+    assert_eq!(
+        e.path, "contracts[0].disabled",
+        "YAML 1.2: `yes` is a string"
+    );
     let e = refused_yaml("schema: kumosql/contracts/v2\ncontracts: []\n");
     assert_eq!(e.path, "schema");
     let e = refused_yaml("contracts:\n");
@@ -610,9 +657,8 @@ fn what_only_yaml_can_say_is_refused() {
     // duplicate mapping keys, at any depth
     let e = refused_yaml("contracts: []\ncontracts: []\n");
     assert!(e.message.contains("duplicate mapping key"), "{e}");
-    let e = refused_yaml(
-        "contracts:\n  - fact: {kind: not_null, relation: t, column: a, column: b}\n",
-    );
+    let e =
+        refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a, column: b}\n");
     assert!(e.message.contains("duplicate mapping key"), "{e}");
     // anchors and aliases, merge keys included, used or not
     for text in [
@@ -629,13 +675,17 @@ fn what_only_yaml_can_say_is_refused() {
         assert!(e.message.contains("anchors and aliases"), "{text}: {e}");
     }
     // tags, non-string keys, non-finite numbers, two documents
-    let e = refused_yaml("contracts:\n  - fact: !custom {kind: not_null, relation: t, column: a}\n");
+    let e =
+        refused_yaml("contracts:\n  - fact: !custom {kind: not_null, relation: t, column: a}\n");
     assert_eq!(e.path, "contracts[0].fact");
     assert!(e.message.contains("tags"), "{e}");
-    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    1: x\n");
+    let e =
+        refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    1: x\n");
     assert_eq!(e.path, "contracts[0]");
     assert!(e.message.contains("not a string"), "{e}");
-    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    ? [x]\n    : y\n");
+    let e = refused_yaml(
+        "contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    ? [x]\n    : y\n",
+    );
     assert!(e.message.contains("not a string"), "{e}");
     let e = refused_yaml(
         "contracts:\n  - fact: {kind: custom, name: acme/x, parameters: {limit: .nan}}\n",

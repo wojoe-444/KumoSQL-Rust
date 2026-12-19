@@ -32,8 +32,8 @@ pub use bridge::{
     ProverBridge, ProverFact, Support, UnresolvedFact,
 };
 pub use manifest::{
-    Contract, ContractError, ContractSet, ManifestError, ManifestFormat, MANIFEST_SCHEMA, MAX_CONTRACTS,
-    MAX_MANIFEST_BYTES,
+    Contract, ContractError, ContractSet, ManifestError, ManifestFormat, MANIFEST_SCHEMA,
+    MAX_CONTRACTS, MAX_MANIFEST_BYTES,
 };
 pub use withdrawal::{
     compare_withdrawal, ComparisonOutcome, QueryComparison, RuleUse, RunResults, RunSummary,

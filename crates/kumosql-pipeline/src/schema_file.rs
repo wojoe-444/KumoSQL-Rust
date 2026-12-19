@@ -569,11 +569,9 @@ fn container(
     let key = match wrappers.as_slice() {
         [] => return table_map(map, source, out),
         [key] => *key,
-        _ => {
-            return Err(invalid(format!(
-                "{source}: more than one of \"tables\", \"schemas\" and \"connections\" holds tables"
-            )))
-        }
+        _ => return Err(invalid(format!(
+            "{source}: more than one of \"tables\", \"schemas\" and \"connections\" holds tables"
+        ))),
     };
     if let Some((other, _)) = map
         .iter()
@@ -585,6 +583,9 @@ fn container(
     }
     match (key, &map[key]) {
         ("connections", Value::Object(connections)) => {
+            if connections.is_empty() {
+                return Err(invalid(format!("{source}: lists no tables")));
+            }
             for (name, tables) in connections {
                 let Value::Object(tables) = tables else {
                     return Err(invalid(format!(
@@ -949,7 +950,10 @@ mod tests {
 
     fn assert_rest_table(schema: &SchemaFile, key: &str) {
         assert_eq!(schema.tables.len(), 1, "{schema:?}");
-        let fields = schema.tables.get(key).unwrap_or_else(|| panic!("{schema:?}"));
+        let fields = schema
+            .tables
+            .get(key)
+            .unwrap_or_else(|| panic!("{schema:?}"));
         let types: Vec<_> = fields.iter().map(|f| f.field_type.as_deref()).collect();
         assert_eq!(
             types,
@@ -962,7 +966,11 @@ mod tests {
             ]
         );
         assert_eq!(fields[0].mode.as_deref(), Some("REQUIRED"));
-        assert_eq!(fields[2].mode.as_deref(), Some("NULLABLE"), "modes kept upper case");
+        assert_eq!(
+            fields[2].mode.as_deref(),
+            Some("NULLABLE"),
+            "modes kept upper case"
+        );
         let city = schema
             .field_path("orders", &["customer", "address", "city"])
             .unwrap()
@@ -989,17 +997,31 @@ mod tests {
             format!(r#"{{"proj.ds.orders": {{"fields": {f}}}}}"#),
             format!(r#"{{"proj.ds.orders": {f}}}"#),
             format!(r#"{{"proj.ds.orders": {{"columns": {f}}}}}"#),
-            format!(r#"{{"proj.ds.orders": {{"kind": "bigquery#table", "schema": {{"fields": {f}}}}}}}"#),
+            format!(
+                r#"{{"proj.ds.orders": {{"kind": "bigquery#table", "schema": {{"fields": {f}}}}}}}"#
+            ),
             format!(r#"{{"`proj.ds.orders`": {{"fields": {f}}}}}"#),
             format!(r#"{{"PROJ.DS.Orders": {{"fields": {f}}}}}"#),
             format!(r#"{{"tables": {{"proj.ds.orders": {{"fields": {f}}}}}}}"#),
-            format!(r#"{{"schemas": {{"proj.ds.orders": {{"type": "table", "fields": {f}}}}}, "errors": {{}}}}"#),
-            format!(r#"{{"version": 1, "tables": {{"proj.ds.orders": {{"schema": {{"fields": {f}}}}}}}}}"#),
-            format!(r#"{{"connections": {{"bigquery": {{"proj.ds.orders": {{"fields": {f}}}}}}}}}"#),
-            format!(r#"{{"connections": {{"bigquery": {{"schemas": {{"proj.ds.orders": {{"fields": {f}}}}}}}}}}}"#),
-            format!(r#"{{"tables": [{{"tableReference": {{"projectId": "proj", "datasetId": "ds", "tableId": "orders"}}, "schema": {{"fields": {f}}}}}]}}"#),
+            format!(
+                r#"{{"schemas": {{"proj.ds.orders": {{"type": "table", "fields": {f}}}}}, "errors": {{}}}}"#
+            ),
+            format!(
+                r#"{{"version": 1, "tables": {{"proj.ds.orders": {{"schema": {{"fields": {f}}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"connections": {{"bigquery": {{"proj.ds.orders": {{"fields": {f}}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"connections": {{"bigquery": {{"schemas": {{"proj.ds.orders": {{"fields": {f}}}}}}}}}}}"#
+            ),
+            format!(
+                r#"{{"tables": [{{"tableReference": {{"projectId": "proj", "datasetId": "ds", "tableId": "orders"}}, "schema": {{"fields": {f}}}}}]}}"#
+            ),
             format!(r#"{{"schemas": [{{"tablePath": "proj.ds.orders", "fields": {f}}}]}}"#),
-            format!(r#"[{{"tableReference": {{"projectId": "proj", "datasetId": "ds", "tableId": "orders"}}, "schema": {{"fields": {f}}}}}]"#),
+            format!(
+                r#"[{{"tableReference": {{"projectId": "proj", "datasetId": "ds", "tableId": "orders"}}, "schema": {{"fields": {f}}}}}]"#
+            ),
             format!("\u{feff}\n  {{\"proj.ds.orders\": {{\"fields\": {f}}}}}\n"),
         ];
         let first = tree(&layouts[0]);
@@ -1033,7 +1055,11 @@ mod tests {
             ["old.sales.orders", "proj.sales.items", "proj.sales.orders"]
         );
         assert_eq!(schema.resolve("items"), Some("proj.sales.items"));
-        assert_eq!(schema.resolve("orders"), None, "a bare name two tables share");
+        assert_eq!(
+            schema.resolve("orders"),
+            None,
+            "a bare name two tables share"
+        );
         assert_eq!(
             schema.resolve("`proj.sales.orders`"),
             Some("proj.sales.orders")
@@ -1053,9 +1079,19 @@ mod tests {
         );
         let fields = schema.fields("t").unwrap();
         assert_eq!(fields[0].field_type.as_deref(), Some("INT64"));
-        assert_eq!(fields[1], SchemaField { name: "b".into(), ..SchemaField::default() });
+        assert_eq!(
+            fields[1],
+            SchemaField {
+                name: "b".into(),
+                ..SchemaField::default()
+            }
+        );
         assert!(fields[2].is_repeated());
-        assert_eq!(fields[3].field_type.as_deref(), Some("STRUCT<x INTEGER>"), "kept as written");
+        assert_eq!(
+            fields[3].field_type.as_deref(),
+            Some("STRUCT<x INTEGER>"),
+            "kept as written"
+        );
         let miss = schema.field_path("t", &["c", "x"]).unwrap().unwrap_err();
         assert_eq!(miss.reason, "record_fields_unknown");
     }
@@ -1066,32 +1102,83 @@ mod tests {
             (r#"{"t": {"fields": "a"}}"#, "is not a list"),
             (r#"{"t": {"columns": {"a": 1}}}"#, "is not a list"),
             (r#"{"t": {"schema": {"fields": 3}}}"#, "is not a list"),
-            (r#"{"t": {"fields": ["a"], "columns": ["a"]}}"#, "more than once"),
-            (r#"{"t": {"fields": ["a"], "schema": {"fields": ["a"]}}}"#, "more than once"),
-            (r#"{"t": {"fields": ["a"]}, "u": {"description": "x"}}"#, "table u has no"),
-            (r#"{"t": {"fields": [{"type": "INT64"}]}}"#, "has no \"name\""),
+            (
+                r#"{"t": {"fields": ["a"], "columns": ["a"]}}"#,
+                "more than once",
+            ),
+            (
+                r#"{"t": {"fields": ["a"], "schema": {"fields": ["a"]}}}"#,
+                "more than once",
+            ),
+            (
+                r#"{"t": {"fields": ["a"]}, "u": {"description": "x"}}"#,
+                "table u has no",
+            ),
+            (
+                r#"{"t": {"fields": [{"type": "INT64"}]}}"#,
+                "has no \"name\"",
+            ),
             (r#"{"t": {"fields": [{"name": 3}]}}"#, "has no \"name\""),
             (r#"{"t": {"fields": [""]}}"#, "empty name"),
             (r#"{"t": {"fields": [1]}}"#, "neither a name nor an object"),
-            (r#"{"t": {"fields": [{"name": "a", "type": 5}]}}"#, "type of field a"),
-            (r#"{"t": {"fields": [{"name": "a", "mode": "OPTIONAL"}]}}"#, "mode of field a"),
-            (r#"{"t": {"fields": [{"name": "a", "mode": true}]}}"#, "mode of field a"),
-            (r#"{"t": {"fields": [{"name": "a", "fields": "x"}]}}"#, "is not a list"),
-            (r#"{"t": {"fields": [{"name": "a", "fields": [], "columns": []}]}}"#, "both"),
+            (
+                r#"{"t": {"fields": [{"name": "a", "type": 5}]}}"#,
+                "type of field a",
+            ),
+            (
+                r#"{"t": {"fields": [{"name": "a", "mode": "OPTIONAL"}]}}"#,
+                "mode of field a",
+            ),
+            (
+                r#"{"t": {"fields": [{"name": "a", "mode": true}]}}"#,
+                "mode of field a",
+            ),
+            (
+                r#"{"t": {"fields": [{"name": "a", "fields": "x"}]}}"#,
+                "is not a list",
+            ),
+            (
+                r#"{"t": {"fields": [{"name": "a", "fields": [], "columns": []}]}}"#,
+                "both",
+            ),
             (r#"{"t": {"fields": ["a", "A"]}}"#, "lists field A twice"),
-            (r#"{"t": {"fields": [{"name": "r", "fields": ["x", "x"]}]}}"#, "lists field x twice"),
+            (
+                r#"{"t": {"fields": [{"name": "r", "fields": ["x", "x"]}]}}"#,
+                "lists field x twice",
+            ),
             (r#"{"`ds.t`": ["a"], "DS.T": ["a"]}"#, "listed twice"),
-            (r#"{"connections": {"a": {"ds.t": ["x"]}, "b": {"ds.t": ["x"]}}}"#, "listed twice"),
-            (r#"{"connections": {"a": ["x"]}}"#, "is not an object of tables"),
+            (
+                r#"{"connections": {"a": {"ds.t": ["x"]}, "b": {"ds.t": ["x"]}}}"#,
+                "listed twice",
+            ),
+            (
+                r#"{"connections": {"a": ["x"]}}"#,
+                "is not an object of tables",
+            ),
             (r#"{"connections": {}}"#, "lists no tables"),
             (r#"{"tables": {}}"#, "lists no tables"),
             (r#"{"tables": {"ds.t": "x"}}"#, "table ds.t has no"),
-            (r#"{"tables": {"ds.t": ["a"]}, "ds.u": ["b"]}"#, "listed beside"),
-            (r#"{"tables": {"ds.t": ["a"]}, "schemas": {"ds.u": ["b"]}}"#, "more than one"),
-            (r#"{"tables": [{"tableReference": {"datasetId": "ds"}, "fields": ["a"]}]}"#, "has no tableReference"),
-            (r#"{"tables": [{"tableReference": {"tableId": "t"}}]}"#, "table t has no"),
+            (
+                r#"{"tables": {"ds.t": ["a"]}, "ds.u": ["b"]}"#,
+                "listed beside",
+            ),
+            (
+                r#"{"tables": {"ds.t": ["a"]}, "schemas": {"ds.u": ["b"]}}"#,
+                "more than one",
+            ),
+            (
+                r#"{"tables": [{"tableReference": {"datasetId": "ds"}, "fields": ["a"]}]}"#,
+                "has no tableReference",
+            ),
+            (
+                r#"{"tables": [{"tableReference": {"tableId": "t"}}]}"#,
+                "table t has no",
+            ),
             (r#"{"": ["a"]}"#, "empty name"),
-            (r#"{"connections": {"a": {"connections": {"b": {"connections": {"c": {"connections": {"d": {"connections": {"e": {"t": ["x"]}}}}}}}}}}}"#, "wrapped more than"),
+            (
+                r#"{"connections": {"a": {"connections": {"b": {"connections": {"c": {"connections": {"d": {"connections": {"e": {"t": ["x"]}}}}}}}}}}}"#,
+                "wrapped more than",
+            ),
         ];
         for (text, needle) in cases {
             let e = refused(text);
@@ -1113,7 +1200,9 @@ mod tests {
     fn errors_name_the_file_and_tables_but_never_a_value() {
         let secret = "s3cr3t-value";
         for text in [
-            format!(r#"{{"t": {{"fields": [{{"name": "a", "type": "INT64", "mode": "{secret}"}}]}}}}"#),
+            format!(
+                r#"{{"t": {{"fields": [{{"name": "a", "type": "INT64", "mode": "{secret}"}}]}}}}"#
+            ),
             format!(r#"{{"t": {{"fields": [{{"name": "a", "type": ["{secret}"]}}]}}}}"#),
             format!(r#"{{"t": {{"fields": [{{"name": 7, "type": "{secret}"}}]}}}}"#),
             format!(r#"{{"t": {{"fields": "{secret}"}}}}"#),
@@ -1122,23 +1211,29 @@ mod tests {
             let e = refused(&text);
             assert!(!e.contains(secret), "{text}: {e}");
         }
-        let path = std::env::temp_dir().join(format!(
-            "kumosql-schema-file-test-{}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("kumosql-schema-file-test-{}", std::process::id()));
         std::fs::create_dir_all(&path).unwrap();
         let file = path.join("bad.json");
         std::fs::write(&file, r#"{"t": {"fields": [{"name": "a", "mode": "x"}]}}"#).unwrap();
         let e = SchemaFile::load(&file).unwrap_err().to_string();
         std::fs::remove_dir_all(&path).unwrap();
-        assert!(e.starts_with("bad.json: ") || e.contains(" bad.json: "), "{e}");
-        assert!(!e.contains(&path.display().to_string()), "base name only: {e}");
+        assert!(
+            e.starts_with("bad.json: ") || e.contains(" bad.json: "),
+            "{e}"
+        );
+        assert!(
+            !e.contains(&path.display().to_string()),
+            "base name only: {e}"
+        );
     }
 
     #[test]
     fn scalar_objects_and_row_lists_are_still_snapshots() {
         // one JSON line of INFORMATION_SCHEMA.COLUMNS
-        let schema = tree(r#"{"table_schema": "ds", "table_name": "orders", "column_name": "id", "data_type": "INT64"}"#);
+        let schema = tree(
+            r#"{"table_schema": "ds", "table_name": "orders", "column_name": "id", "data_type": "INT64"}"#,
+        );
         assert_eq!(schema.fields("orders").unwrap()[0].name, "id");
         // a JSON array of rows
         let schema = tree(
@@ -1147,12 +1242,15 @@ mod tests {
         );
         let fields = schema.fields("ds.orders").unwrap();
         assert_eq!(fields.len(), 2);
-        assert_eq!(fields[0].field_type.as_deref(), Some("INTEGER"), "rows keep their type text");
+        assert_eq!(
+            fields[0].field_type.as_deref(),
+            Some("INTEGER"),
+            "rows keep their type text"
+        );
         // JSON lines
         let schema = tree(
             "{\"table_name\": \"a\", \"column_name\": \"x\", \"data_type\": \"INT64\"}\n{\"table_name\": \"b\", \"column_name\": \"y\", \"data_type\": \"STRING\"}\n",
         );
         assert_eq!(schema.tables.len(), 2);
     }
-
 }
