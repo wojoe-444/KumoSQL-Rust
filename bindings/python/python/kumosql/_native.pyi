@@ -483,3 +483,9 @@ def metric_diff(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def duplicate_drift(
+    project_dir: _Path,
+    timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...

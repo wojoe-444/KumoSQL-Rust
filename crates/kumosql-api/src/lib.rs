@@ -195,6 +195,7 @@ pub enum Command {
     Advisor,
     MetricDefinition,
     MetricDiff,
+    DuplicateDrift,
     Config,
     RepeatedWork,
     Replay,
@@ -204,7 +205,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 65] = [
+    pub const ALL: [Command; 66] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -265,6 +266,7 @@ impl Command {
         Command::Advisor,
         Command::MetricDefinition,
         Command::MetricDiff,
+        Command::DuplicateDrift,
         Command::Config,
         Command::RepeatedWork,
         Command::Replay,
@@ -335,6 +337,7 @@ impl Command {
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
+            Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
@@ -411,6 +414,7 @@ impl Command {
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
+            Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
@@ -488,6 +492,9 @@ impl Command {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
             Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
+            Command::DuplicateDrift => {
+                include_str!("../schemas/v1/duplicate-drift.schema.json")
+            }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
@@ -1674,6 +1681,14 @@ pub enum Request {
         markdown: bool,
         schema: Option<PathBuf>,
     },
+    /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
+    /// compare (identical, equivalent or drifted, with a diff). `timeout_seconds` limits each
+    /// prover call.
+    DuplicateDrift {
+        project_dir: PathBuf,
+        timeout_seconds: Option<FloatArg>,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -1818,7 +1833,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Reduce { schema, .. }
         | Request::Advisor { schema, .. }
         | Request::MetricDefinition { schema, .. }
-        | Request::MetricDiff { schema, .. } => schema.as_deref(),
+        | Request::MetricDiff { schema, .. }
+        | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2563,6 +2579,14 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 other => Output::document(other, pretty),
             }
         }
+        Request::DuplicateDrift {
+            project_dir,
+            timeout_seconds,
+            ..
+        } => Output::document(
+            parity_analysis::duplicate_drift_with_schema(project_dir, *timeout_seconds, schema),
+            pretty,
+        ),
         Request::Config {
             config,
             overrides,

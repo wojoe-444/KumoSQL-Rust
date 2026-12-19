@@ -92,6 +92,7 @@ __all__ = [
     "advisor",
     "metric_definition",
     "metric_diff",
+    "duplicate_drift",
     "transforms",
     "untangle",
 ]
@@ -1531,6 +1532,29 @@ def metric_diff(
             *_schema_args(schema, schema_text),
         )
     )
+
+
+def duplicate_drift(
+    project_dir: StrPath,
+    *,
+    timeout_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """How the definitions of each table defined by more than one file compare.
+
+    Each group lists every file in load order, the kept file and the rule that picked it, and a class
+    (``identical``, ``equivalent`` or ``drifted``); drifted pairs carry a unified diff. A pair the
+    prover could not decide is drifted with ``proof`` ``unknown``, never equivalent.
+    """
+    return _document(
+        _native.duplicate_drift(
+            project_dir,
+            timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
 
 
 def repeated_work(
