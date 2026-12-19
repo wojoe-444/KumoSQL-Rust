@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/semantic-parity.schema.json",
+  "title": "kumosql semantic-parity",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "status",
+    "derivation_sql",
+    "derivations",
+    "masked_columns",
+    "ignored_columns",
+    "breaks",
+    "proof_status",
+    "proof_reason",
+    "admission_permitted",
+    "assumptions",
+    "reconciliation_sql",
+    "assumption_sql",
+    "unknown"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/semantic-parity/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "status": {"enum": ["equivalent", "parity_with_assumptions", "broken", "unknown"]},
+    "derivation_sql": {"type": ["string", "null"]},
+    "derivations": {"type": "array", "items": {"$ref": "#/$defs/derivation_step"}},
+    "masked_columns": {"type": "array", "items": {"type": "string"}},
+    "ignored_columns": {"type": "array", "items": {"type": "string"}},
+    "breaks": {"type": "array", "items": {"$ref": "#/$defs/parity_break"}},
+    "proof_status": {"type": ["string", "null"]},
+    "proof_reason": {"type": ["string", "null"]},
+    "admission_permitted": {"type": ["boolean", "null"]},
+    "assumptions": {"type": "array", "items": {"type": "string"}},
+    "reconciliation_sql": {"type": ["string", "null"]},
+    "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
+    "unknown": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "derivation_step": {
+      "type": "object",
+      "required": ["kind", "column", "source_columns", "expression", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "rename_or_cast",
+            "filtered_atomic_measure",
+            "ratio_from_additive_parts",
+            "one_hot",
+            "row_family_slice",
+            "coarser_grain_rollup",
+            "scope_filter"
+          ]
+        },
+        "column": {"type": ["string", "null"]},
+        "source_columns": {"type": "array", "items": {"type": "string"}},
+        "expression": {"type": "string"},
+        "detail": {"type": "string"}
+      }
+    },
+    "parity_break": {
+      "type": "object",
+      "required": ["kind", "column", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "lost_grain",
+            "non_additive_measure",
+            "lost_rows",
+            "formula_drift",
+            "missing_column"
+          ]
+        },
+        "column": {"type": ["string", "null"]},
+        "detail": {"type": "string"}
+      }
+    },
+    "assumption_check": {
+      "type": "object",
+      "required": ["assumption", "sql", "validated_readonly"],
+      "additionalProperties": false,
+      "properties": {
+        "assumption": {"type": "string"},
+        "sql": {"type": "string"},
+        "validated_readonly": {"type": "boolean"}
+      }
+    }
+  }
+}

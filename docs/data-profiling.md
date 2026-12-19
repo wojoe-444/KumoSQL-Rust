@@ -1,5 +1,7 @@
 # Data profiling and reconciliation
 
+In brief: KumoSQL can summarize values in a local file, check whether a set of columns makes a reliable key, and compare rows between versions of a table.
+
 Use `LocalExecutor::load_text` to profile a UTF-8 string in memory. The executor infers types from the rows and runs the profile locally. Saving a result requires a separate call to `data_profile::save_profile`.
 
 ```rust

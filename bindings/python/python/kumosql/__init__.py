@@ -51,10 +51,12 @@ __all__ = [
     "resolve_fields_text",
     "request_json",
     "rewrite",
+    "semantic_parity",
     "serve",
     "to_sqlx",
     "serve_text",
     "transforms",
+    "untangle",
 ]
 
 __version__: str = _native.VERSION
@@ -533,6 +535,37 @@ def change_report(
     return _document(_native.change_report(base, head, *_schema_args(schema, schema_text)))
 
 
+def untangle(
+    project_dir: StrPath,
+    *,
+    compare: StrPath | None = None,
+    usage: StrPath | None = None,
+    generated_tags: Sequence[str] = (),
+    generated_paths: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
+    (``kumosql untangle``).
+
+    Returns a ``kumosql/untangle/v1`` document.
+    """
+    if isinstance(generated_tags, str):
+        raise TypeError("generated_tags must be a sequence of strings, not a single string")
+    if isinstance(generated_paths, str):
+        raise TypeError("generated_paths must be a sequence of strings, not a single string")
+    return _document(
+        _native.untangle(
+            project_dir,
+            compare,
+            usage,
+            list(generated_tags) if generated_tags else None,
+            list(generated_paths) if generated_paths else None,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
 def mcp_tools() -> dict[str, Any]:
     """List supported offline MCP tools with their input schemas."""
     return _document(_native.mcp_tools())
@@ -568,3 +601,39 @@ def request_json(request: str) -> dict[str, Any]:
         code = "too_large" if size > _native.MAX_REQUEST_BYTES else "invalid_request"
         return {"version": 1, "status": "error", "code": code}
     return json.loads(response)
+
+
+def semantic_parity(
+    legacy_sql: str,
+    replacement_sql: str | None = None,
+    *,
+    columns: Sequence[str] | None = None,
+    star: StrPath | None = None,
+    workbook: StrPath | None = None,
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    same_tie_breaking: bool = False,
+) -> dict[str, Any]:
+    """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
+    or ``star`` specification file (``kumosql semantic-parity``).
+
+    Returns a ``kumosql/semantic-parity/v1`` document.
+    """
+    if isinstance(columns, str):
+        raise TypeError("columns must be a list of strings, not a single string")
+    col_list = list(columns) if columns is not None else None
+    schema_path, schema_body = _schema_args(schema, schema_text)
+    return _document(
+        _native.semantic_parity(
+            legacy_sql,
+            replacement_sql,
+            col_list,
+            star,
+            workbook,
+            contracts,
+            schema_path,
+            schema_body,
+            same_tie_breaking,
+        )
+    )

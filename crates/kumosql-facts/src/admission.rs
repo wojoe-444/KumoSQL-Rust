@@ -58,7 +58,7 @@ use crate::evidence::{
     Enforcement, Evidence, EvidenceTable, ObservationResult, Origin, Population, SnapshotId,
     Timestamp,
 };
-use crate::fact::{DisjointKeysFact, Fact, Matching, Scope, UnknownHandling};
+use crate::fact::{ColumnAgreementFact, DisjointKeysFact, Fact, Matching, Scope, UnknownHandling};
 use crate::graph::{Derivation, FactGraph, GraphError};
 use crate::ident::{Column, DerivationId, FactId};
 use crate::predicate::{col, CmpOp, Predicate, Term};
@@ -1207,6 +1207,14 @@ fn relational_claim(fact: &Fact) -> Option<Fact> {
             columns(&mut d.left_columns);
             columns(&mut d.right_columns);
         }
+        Fact::ColumnAgreement(ca) => {
+            ca.source = conflict_scope(&ca.source);
+            ca.reference = conflict_scope(&ca.reference);
+            columns(&mut ca.source_keys);
+            columns(&mut ca.reference_keys);
+            columns(&mut ca.source_columns);
+            columns(&mut ca.reference_columns);
+        }
         _ => return None,
     }
     Some(claim)
@@ -1232,6 +1240,25 @@ fn disjoint_implies(source: &DisjointKeysFact, target: &DisjointKeysFact) -> boo
             .all(|p| goal.contains(p));
     (source.matching == Matching::NullSafe || target.matching == Matching::Sql)
         && (forward || backward)
+}
+
+/// Column agreement of `source` implies `target` when `source` covers wider scopes on both sides,
+/// uses a subset of `target`'s join key pairs (matching on more columns implies matching on
+/// fewer), covers all of `target`'s value column pairs, and null-safe key matching backs a SQL
+/// goal.
+fn column_agreement_implies(source: &ColumnAgreementFact, target: &ColumnAgreementFact) -> bool {
+    let pairs = |a: &[Column], b: &[Column]| -> Vec<(Column, Column)> {
+        a.iter().cloned().zip(b.iter().cloned()).collect()
+    };
+    let source_keys = pairs(&source.source_keys, &source.reference_keys);
+    let target_keys = pairs(&target.source_keys, &target.reference_keys);
+    let source_cols = pairs(&source.source_columns, &source.reference_columns);
+    let target_cols = pairs(&target.source_columns, &target.reference_columns);
+    covers(&source.source, &target.source)
+        && covers(&source.reference, &target.reference)
+        && (source.key_matching == Matching::NullSafe || target.key_matching == Matching::Sql)
+        && source_keys.iter().all(|p| target_keys.contains(p))
+        && target_cols.iter().all(|p| source_cols.contains(p))
 }
 
 fn relational_implies(source: &Fact, target: &Fact) -> bool {
@@ -1283,6 +1310,9 @@ fn relational_implies(source: &Fact, target: &Fact) -> bool {
                     })
         }
         (Fact::DisjointKeys(source), Fact::DisjointKeys(goal)) => disjoint_implies(source, goal),
+        (Fact::ColumnAgreement(source), Fact::ColumnAgreement(goal)) => {
+            column_agreement_implies(source, goal)
+        }
         _ => false,
     }
 }

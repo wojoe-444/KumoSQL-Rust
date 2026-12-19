@@ -1,7 +1,27 @@
 name: Lean SQL and SQLX
 
+# Replays the Lean models against the crates check_lean.py exercises. Pull requests run it only
+# when those crates or the Lean sources change; every push to main runs it. The ledger check that
+# used to share this job lives in proof-ledger.yml.
+
 on:
   pull_request:
+    paths:
+      # The crates check_lean.py tests and their workspace dependencies.
+      - 'experiments/**'
+      - 'crates/kumosql-bq/**'
+      - 'crates/kumosql-core/**'
+      - 'crates/kumosql-eval/**'
+      - 'crates/kumosql-facts/**'
+      - 'crates/kumosql-googlesql-fixtures/**'
+      - 'crates/kumosql-pipeline/**'
+      - 'crates/kumosql-prover/**'
+      - 'crates/kumosql-rewrite/**'
+      - 'crates/kumosql-sql/**'
+      - 'crates/kumosql-types/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/lean.yml'
   push:
     branches: [main]
   workflow_dispatch:
@@ -22,16 +42,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
       - uses: Swatinem/rust-cache@v2
-      - name: Check production coverage and evidence links
-        run: |
-          cargo fmt --manifest-path experiments/proof-coverage/Cargo.toml --check
-          python3 -ISB experiments/proof-coverage/coverage.py
-          python3 -ISB experiments/proof-coverage/test_coverage.py
-          python3 -ISB experiments/verdict-inventory/test_check_inventory.py
-          cargo test --locked -p kumosql-prover --test certificate
       - name: Install the pinned Lean compiler
         working-directory: ${{ runner.temp }}
         run: |

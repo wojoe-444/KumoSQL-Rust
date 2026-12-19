@@ -38,8 +38,8 @@ pub use admission::{
     ReasonCode, SelectionPolicy, Status, MAX_ALTERNATIVES,
 };
 pub use builder::{
-    CustomBuilder, DisjointKeysBuilder, FunctionalDependencyBuilder, InclusionBuilder,
-    NotNullBuilder, RowPredicateBuilder, UniqueBuilder,
+    ColumnAgreementBuilder, CustomBuilder, DisjointKeysBuilder, FunctionalDependencyBuilder,
+    InclusionBuilder, NotNullBuilder, RowPredicateBuilder, UniqueBuilder,
 };
 pub use check::{row, Instance, Violation, ViolationReason};
 pub use consistency::{
@@ -51,9 +51,9 @@ pub use evidence::{
     Population, SnapshotId, Timestamp, MAX_LABEL_BYTES,
 };
 pub use fact::{
-    CustomFact, DisjointKeysFact, Fact, FactError, FunctionalDependencyFact, InclusionFact,
-    InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact,
-    UnknownHandling,
+    ColumnAgreementFact, CustomFact, DisjointKeysFact, Fact, FactError, FunctionalDependencyFact,
+    InclusionFact, InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope,
+    UniqueFact, UnknownHandling,
 };
 pub use graph::{
     Derivation, DerivationStep, Explanation, ExplanationStep, FactGraph, GraphError, GRAPH_SCHEMA,
