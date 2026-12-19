@@ -16,7 +16,7 @@ score_weights: { complexity: 1, duplication: 1, depth: 1 }
 suppressions: docs/untangle_suppressions.yaml
 known_differences: docs/known_differences.yaml
 documented_keys: [docs/tables]
-metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6 }
+metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6, acknowledgement_max_age_days: 180 }
 conventions: docs/model_conventions.yaml
 cost_rates: { slot_ms_per_gb: 1500, usd_per_tb: 6.25, usd_per_slot_hour: 0.04 }
 ```
@@ -48,7 +48,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `project_dir` | path | the `PROJECT_DIR` argument of every command whose last required argument it is (`actions`, `transforms`, `facts`, `untangle`, and the parity and refactor commands that take one project folder). Commands with another required argument after it, or where the folder is an alternative to another input, still need it on the command line. |
 | `ignore` | list of globs | the project scan of every command that loads a Dataform project: folders left out on top of `node_modules` and hidden folders (see [Repository roots](cli.md#repository-roots-and-project-discovery)). Globs are relative to the project folder the command is given. |
 | `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts` and `serve` |
-| `usage` | list of paths | `untangle --usage` (the exports are read as one table) and `reduce --usage` (every table an export names stays) |
+| `usage` | list of paths | `--usage` of `untangle` (the exports are read as one table), `reduce` (every table an export names stays), `change-report` and `impact` (the consumers a change reaches are listed); every export is read in the [consumer usage format](external-consumers.md) |
 | `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
 | `generated_marker` | string | the project scan of every command that loads a Dataform project, and `reduce` ([generated files](#generated-files)) |
 | `tag_groups` | map of name to tags | `untangle --group-by tag-group`: one group per name; a model is in the group when it has any of its tags (compared case-insensitively). Without `--group-by tag-group` it is not used. |
@@ -57,7 +57,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
 | `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
 | `documented_keys` | list of paths | `assertions --documented-keys`, when the flag is absent: the flag replaces the whole list. Each path is a Markdown file (YAML front matter), a YAML file or a folder of them, read for a `keys` mapping of table names to key columns (see [assertion audit](assertion-audit.md#documented-keys)). Nothing is written. |
-| `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
+| `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1, acknowledgement_max_age_days: integer}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)) and `metrics consistency`, which also reads `acknowledgement_max_age_days` (`--max-age-days`; an acknowledgement older than that is stale and no longer suppresses, see [acknowledging a known difference](metric-consistency.md#acknowledging-a-known-difference)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
 | `conventions` | path | `shared-models --conventions`, when the flag is absent: the flag wins. A local YAML file of rules a new model must follow (see [convention file](refactor.md#convention-file)). |
 | `cost_rates` | `{slot_ms_per_gb, usd_per_tb, usd_per_slot_hour}`, each a number not below 0 | `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` of `change-report`, `untangle` and `cube-plan`; a flag wins rate by rate. With a rate set, those commands add cost fields even without `--stats`: each names the statistics it is missing (see [cost estimates](cost-estimates.md)). `kumosql config` prints the key only when the file sets it. |
 

@@ -1,0 +1,13 @@
+{
+  "acme.raw.orders": {"fields": [
+    {"name": "order_id", "type": "INT64"},
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "amount", "type": "FLOAT64"},
+    {"name": "status", "type": "STRING"},
+    {"name": "note", "type": "STRING"}
+  ]},
+  "acme.raw.customers": {"fields": [
+    {"name": "customer_id", "type": "INT64"},
+    {"name": "region", "type": "STRING"}
+  ]}
+}

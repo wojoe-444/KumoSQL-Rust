@@ -63,6 +63,7 @@ mod advisor_inputs;
 pub mod backtest;
 pub mod change_report;
 pub mod ci_check;
+pub mod consumer_usage;
 pub mod cost_model;
 pub mod costs;
 pub mod incremental_fit;

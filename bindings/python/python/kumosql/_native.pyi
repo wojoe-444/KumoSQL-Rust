@@ -34,6 +34,7 @@ def change_report(
     slot_ms_per_gb: float | None = None,
     usd_per_tb: float | None = None,
     usd_per_slot_hour: float | None = None,
+    usage: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
@@ -497,6 +498,7 @@ def infer_schema(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def usage(files: list[_Path]) -> tuple[int, str]: ...
 def repeated_work(
     project_dir: _Path,
     min_nodes: int = 12,
@@ -549,6 +551,40 @@ def metric_proof(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def metric_consistency(
+    project_dir: _Path,
+    select: list[str] = ...,
+    tags: list[str] = ...,
+    folders: list[str] = ...,
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: list[str] = ...,
+    compare_within_model: bool = False,
+    assume_grain: list[str] = ...,
+    assets: list[_Path] = ...,
+    top: int | None = None,
+    min_score: float | None = None,
+    prove: bool = False,
+    max_age_days: int | None = None,
+    as_of: str | None = None,
+    baseline: _Path | None = None,
+    fail_on: list[str] = ...,
+    data_dir: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def metric_acknowledge(
+    project_dir: _Path,
+    left: str,
+    right: str,
+    explanation: str,
+    evidence: str | None = None,
+    renew: bool = False,
+    as_of: str | None = None,
+    data_dir: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def metric_diff(
     project_dir: _Path,
     left: str,
@@ -560,6 +596,16 @@ def metric_diff(
 def duplicate_drift(
     project_dir: _Path,
     timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def job_lineage_compare(
+    project_dir: _Path,
+    job_lineage: list[_Path],
+    mapping: list[str] = ...,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

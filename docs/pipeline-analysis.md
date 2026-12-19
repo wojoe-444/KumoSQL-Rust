@@ -189,7 +189,7 @@ Analysis has these limits:
 
 A lineage table built from job history needs three answers for each column: why it is incomplete, what writes each table, and where lineage is meant to end. These APIs give them. They read the loaded pipeline only. Nothing contacts BigQuery.
 
-To get the whole table in one call, with one row per table, writer and column and one row per referenced table, ready to write as JSON, JSON lines or CSV, see [Warehouse column lineage from job history](warehouse-lineage.md).
+To get the whole table in one call, with one row per table, writer and column and one row per referenced table, ready to write as JSON, JSON lines or CSV, see [Warehouse column lineage from job history](warehouse-lineage.md). To compare a staged table of what jobs read (job, table, column, user, time) with the repository, see [Compare a job-lineage table with the repository](job-lineage-compare.md).
 
 ```rust
 use kumosql::pipeline::{job_sql, ColumnRef, Pipeline, RootSet, TraceOptions};

@@ -19,6 +19,7 @@ use kumosql_cli::{
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
+mod metrics_args;
 mod parity_analysis_args;
 mod parity_core_args;
 
@@ -243,9 +244,16 @@ enum Cmd {
         /// JSON object mapping table names to arrays of unique column sets.
         #[arg(long)]
         unique_keys: Option<String>,
+        #[command(flatten)]
+        files: FileArgs,
     },
-    /// Format SQL or the query body of a SQLX model.
-    Format(Query),
+    /// Format SQL, the query body of a SQLX model, or SQLX files and folders (a diff, or --write).
+    Format {
+        #[command(flatten)]
+        query: Query,
+        #[command(flatten)]
+        files: FileArgs,
+    },
     /// Apply verified rewrites in canonical order or specify rules in order.
     Rewrite {
         #[command(flatten)]
@@ -325,6 +333,9 @@ enum Cmd {
     Local(local_args::Local),
     #[command(flatten)]
     ParityAnalysis(parity_analysis_args::ParityAnalysis),
+    /// Metric consistency: the ranked report of metric clusters and acknowledgements of intended
+    /// differences (`metrics consistency`, `metrics acknowledge`).
+    Metrics(metrics_args::MetricsArgs),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -469,6 +480,18 @@ enum Cmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Read usage exports of the readers outside the project (BI workbooks, scheduled jobs,
+    /// warehouse readers) and print them as one kumosql/usage/v1 document.
+    Usage {
+        /// Usage exports: a kumosql/usage/v1 document, rows of consumer, consumer_type, table,
+        /// columns, last_seen and frequency (CSV, JSON or JSON lines), an INFORMATION_SCHEMA.JOBS
+        /// export, a `kumosql assets` report, a flat table usage file, or a Tableau workbook
+        /// (.twb, .twbx) or notebook (.ipynb).
+        #[arg(value_name = "FILE", required = true)]
+        files: Vec<PathBuf>,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     /// List this build's commands, their output schemas, input formats and optional features.
     Capabilities {
         #[command(flatten)]
@@ -546,6 +569,55 @@ struct Query {
     sql: String,
     #[command(flatten)]
     output: SqlOutput,
+}
+
+/// Files and folders for `format` and `fix`.
+#[derive(Args, Debug, Default)]
+struct FileArgs {
+    /// A SQLX file or a folder searched for .sqlx files. Repeat for several. A SQL argument that
+    /// names an existing file or folder counts as one. Without --write the output holds a
+    /// unified diff.
+    #[arg(long, value_name = "PATH")]
+    path: Vec<PathBuf>,
+    /// Replace each changed file in place. The only file these commands write.
+    #[arg(long, conflicts_with = "check")]
+    write: bool,
+    /// Exit with status 1 when any file would change. Writes nothing.
+    #[arg(long)]
+    check: bool,
+    /// Use this .sqlfluff for every path instead of the ones found from each file up to the
+    /// repository root.
+    #[arg(long, value_name = "FILE")]
+    sqlfluff: Option<PathBuf>,
+}
+
+impl FileArgs {
+    /// The paths to edit: `--path` values plus the SQL argument when it names a file or folder.
+    /// `None` when the arguments describe SQL text.
+    fn resolve(self, sql: &str) -> Result<Option<kumosql_api::FileOptions>, CliError> {
+        let mut paths = self.path;
+        if !sql.contains(['\n', '\0'])
+            && sql != "-"
+            && !sql.is_empty()
+            && std::path::Path::new(sql).exists()
+        {
+            paths.insert(0, PathBuf::from(sql));
+        }
+        if paths.is_empty() {
+            if self.write || self.check || self.sqlfluff.is_some() {
+                return Err(bad_args(
+                    "--write, --check and --sqlfluff need a file or folder",
+                ));
+            }
+            return Ok(None);
+        }
+        Ok(Some(kumosql_api::FileOptions {
+            paths,
+            sqlfluff: self.sqlfluff,
+            write: self.write,
+            check: self.check,
+        }))
+    }
 }
 
 #[derive(Args, Debug)]
@@ -789,7 +861,16 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             common.pretty,
             *values || profiles.as_deref() == Some(std::path::Path::new("-")),
         ),
-        Cmd::Fix { query, schema, .. } => (schema, query.output.pretty, query.sql == "-"),
+        Cmd::Fix {
+            query,
+            schema,
+            files,
+            ..
+        } => (
+            schema,
+            query.output.pretty,
+            query.sql == "-" && files.path.is_empty(),
+        ),
         Cmd::Prove { pair, schema, .. } => (
             schema,
             pair.output.pretty,
@@ -822,9 +903,13 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
                 None => return Ok(None),
             }
         }
+        Cmd::Metrics(args) => {
+            let common = args.common_mut();
+            (&mut common.schema, common.pretty, false)
+        }
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
-        Cmd::Format(_)
+        Cmd::Format { .. }
         | Cmd::Rewrite { .. }
         | Cmd::Check(_)
         | Cmd::QueryContainment { .. }
@@ -833,6 +918,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::CubePlan { .. }
         | Cmd::Config { .. }
         | Cmd::Capabilities { .. }
+        | Cmd::Usage { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -1079,21 +1165,39 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             rule,
             schema,
             unique_keys,
-        } => (
-            Request::Fix {
-                sql: input(query.sql)?,
-                rules: rule,
-                schema,
-                unique_keys: unique_keys
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(|_| bad_args("invalid unique keys"))?
-                    .unwrap_or_default(),
-            },
-            query.output.pretty,
-        ),
-        Cmd::Format(q) => (Request::Format { sql: input(q.sql)? }, q.output.pretty),
+            files,
+        } => {
+            let unique_keys = unique_keys
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| bad_args("invalid unique keys"))?
+                .unwrap_or_default();
+            let request = match files.resolve(&query.sql)? {
+                Some(files) => Request::FixFiles {
+                    files,
+                    rules: rule,
+                    schema,
+                    unique_keys,
+                },
+                None => Request::Fix {
+                    sql: input(query.sql)?,
+                    rules: rule,
+                    schema,
+                    unique_keys,
+                },
+            };
+            (request, query.output.pretty)
+        }
+        Cmd::Format { query, files } => {
+            let request = match files.resolve(&query.sql)? {
+                Some(files) => Request::FormatFiles { files },
+                None => Request::Format {
+                    sql: input(query.sql)?,
+                },
+            };
+            (request, query.output.pretty)
+        }
         Cmd::Rewrite { query, rule } => (
             Request::Rewrite {
                 sql: input(query.sql)?,
@@ -1174,6 +1278,13 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             let (mut request, pretty) = cmd.request()?;
             if let Request::MetricCandidates { config: loaded, .. } = &mut request {
                 *loaded = config.cloned();
+            }
+            (request, pretty)
+        }
+        Cmd::Metrics(args) => {
+            let (mut request, pretty) = args.request()?;
+            if let Request::MetricConsistency { params, .. } = &mut request {
+                params.candidates.config = config.map(|c| c.settings.metrics.clone());
             }
             (request, pretty)
         }
@@ -1328,6 +1439,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             },
             common.pretty,
         ),
+        Cmd::Usage { files, output } => (Request::Usage { files }, output.pretty),
         Cmd::Capabilities { output } => (
             Request::Capabilities {
                 features: compiled_features(),

@@ -48,6 +48,7 @@ METRIC_DIFF = FIXTURES / "metric_diff"
 METRIC_CANDIDATES = FIXTURES / "metric_candidates"
 METRIC_PROOF = FIXTURES / "metric_proof"
 DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
+JOB_LINEAGE = FIXTURES / "job_lineage"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
 PARITY_KNOWN = PARITY / "known_differences.yaml"
@@ -829,6 +830,26 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "metric-consistency",
+        lambda: kumosql.metric_consistency(
+            METRIC_CANDIDATES / "project",
+            as_of="2026-06-01",
+            data_dir=FIXTURES / "no_crosswalk",
+            schema=METRIC_CANDIDATES / "schema.json",
+        ),
+        [
+            "metrics",
+            "consistency",
+            METRIC_CANDIDATES / "project",
+            "--as-of",
+            "2026-06-01",
+            "--data-dir",
+            FIXTURES / "no_crosswalk",
+            "--schema",
+            METRIC_CANDIDATES / "schema.json",
+        ],
+    ),
+    (
         "duplicate-drift",
         lambda: kumosql.duplicate_drift(
             DUPLICATE_DRIFT / "project",
@@ -839,6 +860,45 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             DUPLICATE_DRIFT / "project",
             "--schema",
             DUPLICATE_DRIFT / "schema.json",
+        ],
+    ),
+    (
+        "job-lineage-compare",
+        lambda: kumosql.job_lineage_compare(
+            JOB_LINEAGE / "project",
+            JOB_LINEAGE / "jobs.jsonl",
+            mapping={
+                "job_id": "id",
+                "table": "tbl",
+                "column": "cols",
+                "user": "who",
+                "time": "ts",
+            },
+            window_start="2026-11-01",
+            window_end="2026-12-01",
+            schema=JOB_LINEAGE / "schema.json",
+        ),
+        [
+            "job-lineage-compare",
+            JOB_LINEAGE / "project",
+            "--job-lineage",
+            JOB_LINEAGE / "jobs.jsonl",
+            "--map",
+            "job_id=id",
+            "--map",
+            "table=tbl",
+            "--map",
+            "column=cols",
+            "--map",
+            "user=who",
+            "--map",
+            "time=ts",
+            "--from",
+            "2026-11-01",
+            "--to",
+            "2026-12-01",
+            "--schema",
+            JOB_LINEAGE / "schema.json",
         ],
     ),
 ]
@@ -853,6 +913,44 @@ def test_document_equals_the_binary_output(kumosql_bin: Path, call: Call, args: 
     assert list(document)[:2] == ["schema", "kumosql_version"]
     assert document["kumosql_version"] == kumosql.__version__
     assert_same_document(document, run.stdout)
+
+
+def test_metric_acknowledge_and_the_gate(tmp_path: Path) -> None:
+    project = METRIC_CANDIDATES / "project"
+    schema = METRIC_CANDIDATES / "schema.json"
+    common = {"as_of": "2026-06-01", "data_dir": tmp_path, "schema": schema}
+    before = kumosql.metric_consistency(project, **common)
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps(before))
+    # Nothing is new against its own report; a baseline without the divergences makes them new.
+    same = kumosql.metric_consistency(
+        project, baseline=baseline, fail_on=["new-metric-divergence"], **common
+    )
+    assert same["gate"]["tripped"] is False
+    empty = dict(before, divergences=[])
+    baseline.write_text(json.dumps(empty))
+    tripped = kumosql.metric_consistency(
+        project, baseline=baseline, fail_on=["new-metric-divergence"], **common
+    )
+    assert tripped["gate"]["tripped"] is True
+    assert tripped["gate"]["enforced"] is True
+    # An acknowledged pair never counts as new.
+    recorded = kumosql.metric_acknowledge(
+        project,
+        left="refund_rate_by_customer.refund_rate",
+        right="refunded_share_by_customer.pct_refunded",
+        explanation="reported as a percentage on purpose",
+        **common,
+    )
+    assert recorded["recorded"]["status"] == "differs"
+    after = kumosql.metric_consistency(
+        project, baseline=baseline, fail_on=["new-metric-divergence"], **common
+    )
+    assert after["summary"]["acknowledged_divergences"] == 1
+    assert len(after["gate"]["new_divergences"]) == len(tripped["gate"]["new_divergences"]) - 1
+    with pytest.raises(kumosql.KumoSQLError) as caught:
+        kumosql.metric_consistency(project, fail_on=["new-metric-divergence"], **common)
+    assert caught.value.kind == "bad_arguments"
 
 
 @pytest.mark.parametrize("command", kumosql.COMMANDS)
@@ -1245,9 +1343,13 @@ def test_json_schema_returns_dicts() -> None:
         "metric-diff",
         "metric-candidates",
         "metric-proof",
+        "metric-consistency",
+        "metric-acknowledge",
         "duplicate-drift",
+        "job-lineage-compare",
         "config",
         "assertions",
+        "usage",
         "repeated-work",
         "replay",
         "capabilities",

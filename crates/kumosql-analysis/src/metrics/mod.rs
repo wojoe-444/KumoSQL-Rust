@@ -18,6 +18,7 @@
 //! See `docs/metric-consistency.md`.
 
 mod candidates;
+mod consistency;
 mod definition;
 mod derive;
 mod diff;
@@ -26,6 +27,7 @@ mod predicate;
 mod rational;
 
 pub use candidates::*;
+pub use consistency::*;
 pub use definition::*;
 pub use diff::*;
 

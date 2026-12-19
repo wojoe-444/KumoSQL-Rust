@@ -85,10 +85,14 @@ schema` name is the first column.
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `metric-candidates` | `kumosql metric-candidates` | `kumosql_api::metric_candidates` | `kumosql_analysis::metrics` | `kumosql/metric-candidates/v1` |
 | `metric-proof` | `kumosql metric-proof` | `kumosql_api::metric_proof` | `kumosql_refactor::metric_proof` | `kumosql/metric-proof/v1` |
+| `metric-consistency` | `kumosql metrics consistency` | `kumosql_api::metric_consistency` | `kumosql_analysis::metrics` | `kumosql/metric-consistency/v1` |
+| `metric-acknowledge` | `kumosql metrics acknowledge` | `kumosql_api::metric_acknowledge` | `kumosql_analysis::metrics` | `kumosql/metric-acknowledge/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
+| `job-lineage-compare` | `kumosql job-lineage-compare` | `kumosql_api::job_lineage_compare` | `kumosql_pipeline::job_reads` | `kumosql/job-lineage-compare/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `assertions` | `kumosql assertions` | `kumosql_api::assertions` | `kumosql_analysis::assertion_audit` | `kumosql/assertions/v1` |
+| `usage` | `kumosql usage` | `kumosql_api::usage` | `kumosql_refactor::consumer_usage` | `kumosql/usage/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
@@ -115,7 +119,9 @@ schema (`kumosql schema error`) but no command line of its own.
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
 | `compiled-graph-json` | The JSON printed by dataform compile --json |
 | `job-history` | A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them |
-| `usage-table` | A table usage file (CSV or JSON) |
+| `job-lineage-table` | A staged table of what jobs read, one row per job, referenced table and column (CSV or JSON lines; Parquet is not read), with a configurable column mapping for job id, table, column, user, time and destination |
+| `usage-table` | A table usage file (CSV or JSON); also read as a usage-export |
+| `usage-export` | Readers outside the project: a kumosql/usage/v1 document, rows of consumer, consumer_type, table, columns, last_seen and frequency (CSV, JSON or JSON lines), an INFORMATION_SCHEMA.JOBS export, a kumosql assets report, or a Tableau workbook or notebook |
 | `suppressions-file` | A file of finding suppressions (YAML or JSON), each by fingerprint, model pair or glob with a reason and an optional expiry date |
 | `tableau-workbook` | A Tableau .twb or .twbx workbook, or a JSON column list |
 | `notebook` | A Jupyter notebook, or a folder of them |
@@ -156,7 +162,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::known_differences` | `semantic-parity`, `reconcile-sql` | |
 | `kumosql_analysis::malloy_serving` | `serve` | |
 | `kumosql_analysis::model_reuse` | `model-reuse` | |
-| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff`, `metric-candidates` | |
+| `kumosql_analysis::metrics` | `metric-definition`, `metric-diff`, `metric-candidates`, `metric-consistency`, `metric-acknowledge` | |
 | `kumosql_analysis::overlap` | `overlap` | |
 | `kumosql_analysis::reconcile` | `reconcile-sql` | |
 | `kumosql_analysis::reconcile_rules` | | Support module: named known-difference predicates for a reconciliation (the predicate checker `known_differences` entries reuse); not a flag of `reconcile-sql`, whose file is `--known-differences`. |
@@ -195,6 +201,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::impact` | `impact` | |
 | `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
 | `kumosql_pipeline::incremental_execution` | `incremental` | |
+| `kumosql_pipeline::job_reads` | `job-lineage-compare` | |
 | `kumosql_pipeline::job_sql` | `lineage` | |
 | `kumosql_pipeline::join_types` | `project-checks` | |
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
@@ -236,6 +243,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::change_report` | `change-report` | |
 | `kumosql_refactor::ci_check` | `ci-check` | |
 | `kumosql_refactor::consolidate` | `consolidate` | |
+| `kumosql_refactor::consumer_usage` | `usage` | |
 | `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
 | `kumosql_refactor::costs` | `advisor` | |
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |

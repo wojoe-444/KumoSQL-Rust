@@ -182,7 +182,10 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
             return arg.default_values(values);
         }
         if top
-            && (name == "untangle" || name == "reduce")
+            && matches!(
+                name.as_str(),
+                "untangle" | "reduce" | "change-report" | "impact"
+            )
             && id == "usage"
             && !settings.usage.is_empty()
         {
