@@ -27,6 +27,11 @@
 //!   needs the remaining filter columns on the source's grain. A measure with the same
 //!   definition at exactly the same grain and row filters is copied.
 //!
+//! **Distinct counts** ([`DistinctCountOption`]): every `count_distinct` measure of an output gets an
+//! exact distinct-key bridge (a cube keeping the key and condition columns in its grain, proven
+//! by the roll-up rules above) and an approximate `HLL_COUNT` sketch that is labeled approximate
+//! and never equivalent, admitted or a roll-up source.
+//!
 //! A refusal says which rule failed and names tables, columns, measures and cube ids only, never
 //! a filter value or other data.
 //!
@@ -61,6 +66,10 @@ pub const MAX_CUBE_SPECS: usize = 256;
 pub const EXHAUSTIVE_LIMIT: usize = 14;
 /// The greedy search considers at most this many candidates.
 pub const GREEDY_LIMIT: usize = 64;
+/// The precision of `HLL_COUNT.INIT` when none is given (the BigQuery default).
+pub const DEFAULT_SKETCH_PRECISION: u8 = 15;
+/// The lowest and highest precision `HLL_COUNT.INIT` accepts.
+pub const SKETCH_PRECISION_RANGE: (u8, u8) = (10, 24);
 /// Agglomerative candidate generation runs for at most this many cubes per fact table.
 const AGGLOMERATE_LIMIT: usize = 64;
 /// Every pair of cubes becomes a candidate up to this many cubes per fact table.
@@ -90,6 +99,10 @@ pub struct CubePlanRequest {
     /// Optional admitted column-agreement join shortcuts (normally populated from `--contracts`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shortcuts: Vec<JoinShortcut>,
+    /// Precision (10 to 24) of the `HLL_COUNT` sketches offered for distinct counts; default
+    /// [`DEFAULT_SKETCH_PRECISION`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch_precision: Option<u8>,
 }
 
 /// How join key tuples containing `NULL` compare in a [`JoinShortcut`].
@@ -414,6 +427,10 @@ pub struct CubePlan {
     /// present when cost inputs were given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_estimate: Option<PlanCost>,
+    /// For every `count_distinct` measure of an output: the exact distinct-key bridge and the
+    /// approximate sketch, each sized (omitted when no output counts distinct values).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distinct_options: Vec<DistinctCountOption>,
 }
 
 /// One join shortcut applied to a cube specification.
@@ -492,6 +509,10 @@ pub struct RollupRefusal {
     pub target: String,
     pub source: String,
     pub reason: String,
+    /// A typed reason for distinct counts: `distinct_key_not_in_grain` or
+    /// `distinct_condition_not_in_grain`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
 }
 
 /// A proven roll-up of a target from a source cube.
@@ -537,6 +558,7 @@ pub fn plan_cubes_with_shortcuts(
     combined.extend(request.shortcuts.iter().cloned());
     combined.extend(shortcuts.iter().cloned());
     let has_shortcuts = !combined.is_empty();
+    let options = distinct_options(request);
     let mut planner = Planner::new(&request.tables, &request.cost, combined, has_shortcuts);
     let mut forced = Vec::new();
     for spec in &request.outputs {
@@ -549,7 +571,9 @@ pub fn plan_cubes_with_shortcuts(
         planner.add_spec(spec, Kind::Existing);
     }
     let considered = planner.propose(&forced);
-    Ok(planner.solve(considered))
+    let mut plan = planner.solve(considered);
+    plan.distinct_options = options;
+    Ok(plan)
 }
 
 /// Can `target` be computed from the materialized cube `source`? The proof carries the SQL
@@ -841,6 +865,14 @@ fn validate(request: &CubePlanRequest) -> Result<(), CubePlanError> {
         return Err(err(format!(
             "at most {MAX_CUBE_SPECS} outputs, pinned and existing cubes are accepted"
         )));
+    }
+    if let Some(p) = request.sketch_precision {
+        let (lo, hi) = SKETCH_PRECISION_RANGE;
+        if !(lo..=hi).contains(&p) {
+            return Err(err(format!(
+                "sketch_precision: expected an integer from {lo} to {hi}"
+            )));
+        }
     }
     let c = &request.cost;
     let fields = [
@@ -1644,6 +1676,11 @@ impl Planner {
     }
 
     fn estimate_rows(&self, node: &Node) -> f64 {
+        self.estimate_rows_detail(node).0
+    }
+
+    /// The estimated rows of `node` and the grain columns whose distinct count is the default.
+    fn estimate_rows_detail(&self, node: &Node) -> (f64, Vec<String>) {
         let mut input = self.table_rows(&node.fact);
         for key in &node.filters {
             let f = &self.filters[key];
@@ -1680,22 +1717,25 @@ impl Planner {
             }
         }
         let mut product = 1.0f64;
+        let mut defaulted = Vec::new();
         for col in node.grain.difference(&determined) {
-            let d = split_col(col)
+            let declared = split_col(col)
                 .and_then(|(t, c)| {
                     self.tables
                         .get(t)
                         .and_then(|d| d.distinct.get(c))
                         .or_else(|| self.distinct_hints.get(&(t.to_string(), c.to_string())))
                 })
-                .copied()
-                .unwrap_or(self.cost.default_distinct);
-            product *= d;
+                .copied();
+            if declared.is_none() {
+                defaulted.push(col.clone());
+            }
+            product *= declared.unwrap_or(self.cost.default_distinct);
         }
         if node.grain.is_empty() {
-            return input.min(1.0);
+            return (input.min(1.0), defaulted);
         }
-        input.min(product)
+        (input.min(product), defaulted)
     }
 
     // ---------------------------------------------------------------- derivation
@@ -1938,6 +1978,11 @@ impl Planner {
     }
 
     fn base_sql(&self, ni: usize) -> String {
+        self.base_sql_with(ni, &[])
+    }
+
+    /// The build SQL of the node with extra select expressions after its measures.
+    fn base_sql_with(&self, ni: usize, extra: &[String]) -> String {
         let node = &self.nodes[ni];
         let mut select = Vec::new();
         for col in &node.grain {
@@ -1975,6 +2020,7 @@ impl Planner {
             };
             select.push(format!("{expr} AS {}", ident(name)));
         }
+        select.extend(extra.iter().cloned());
         let mut sql = format!(
             "SELECT {}\nFROM {} AS f",
             select.join(", "),
@@ -2588,6 +2634,7 @@ impl Planner {
                     refusals.push(RollupRefusal {
                         target: self.nodes[i].id.clone(),
                         source: self.nodes[s].id.clone(),
+                        code: refusal_code(&reason),
                         reason,
                     });
                 }
@@ -2636,6 +2683,7 @@ impl Planner {
             shortcuts_skipped: self.shortcuts_skipped.clone(),
             stats_applied: Vec::new(),
             cost_estimate: None,
+            distinct_options: Vec::new(),
         }
     }
 
@@ -2662,6 +2710,391 @@ impl Planner {
                 .collect(),
             rows: Some(node.rows),
         }
+    }
+}
+
+// ================================================================================ distinct counts
+
+/// The two ways to share one `count_distinct` measure of an output.
+///
+/// * The **bridge** keeps the distinct key (and the columns of the measure's filters) in the grain
+///   of a cube, which therefore has at most grain x key rows. The output counts distinct keys over
+///   the rolled-up cube. It is exact: the roll-up is proven by [`check_rollup`], the same proof as
+///   every other roll-up of this module. `COUNT(DISTINCT key)` ignores `NULL` keys, and so does
+///   the roll-up: a `NULL` key stays one group row and is never counted.
+/// * The **sketch** stores `HLL_COUNT.INIT(key, precision)` in a cube at the output's grain and
+///   merges with `HLL_COUNT.MERGE`. It is approximate, labeled so, and never equivalent: no proof
+///   is attempted and the planner never reads it as a source of any roll-up.
+///
+/// Sizes and costs are the abstract cost model's (see [`CostModel`]) for each option built at the
+/// output's own grain; a plan that shares a finer cube between outputs may need fewer rows.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DistinctCountOption {
+    /// The output that counts.
+    pub output: String,
+    /// The measure of that output.
+    pub measure: String,
+    /// The counted `TABLE.COLUMN`.
+    pub column: String,
+    /// The columns of the measure's filters (`COUNT(DISTINCT IF(c, k, NULL))`), sorted.
+    pub condition_columns: Vec<String>,
+    pub bridge: DistinctBridge,
+    pub sketch: DistinctSketch,
+}
+
+/// `available` when the roll-up from the bridge cube is proven, else `refused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BridgeStatus {
+    Available,
+    Refused,
+}
+
+/// The exact option: a cube at grain + key (+ condition columns).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DistinctBridge {
+    /// Always true: the answer is exactly `COUNT(DISTINCT key)`.
+    pub exact: bool,
+    pub status: BridgeStatus,
+    /// Why the bridge is refused (absent when available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<BridgeRefusal>,
+    /// The columns the bridge cube groups by.
+    pub grain: Vec<String>,
+    /// Estimated rows of the bridge cube.
+    pub estimated_rows: f64,
+    /// Estimated rows of the same cube without the key (the output's grain and condition columns).
+    pub rows_without_key: f64,
+    /// `estimated_rows - rows_without_key`: what the bridge adds.
+    pub extra_rows: f64,
+    /// Cost of building the bridge from the base tables, writing included.
+    pub build_cost: f64,
+    /// Cost of computing the output from the bridge.
+    pub consumer_cost: f64,
+    /// Cost of computing the output from the base tables.
+    pub direct_cost: f64,
+    /// Inputs whose absence made the estimate use a default.
+    pub missing_inputs: Vec<String>,
+    /// The proof (present when available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proof: Option<DistinctProof>,
+    /// Build SQL of the bridge cube (present when available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cube_sql: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BridgeRefusal {
+    /// `distinct_key_not_in_grain`, `distinct_condition_not_in_grain` or `rollup_not_proven`.
+    pub code: &'static str,
+    pub reason: String,
+}
+
+/// The roll-up of the output from its bridge, proven by the cube roll-up rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DistinctProof {
+    /// Always true.
+    pub equivalent: bool,
+    pub late_joins: Vec<String>,
+    /// The output computed from the bridge, which is read as `bridge_table AS a`.
+    pub sql: String,
+}
+
+/// The approximate option. It is never equivalent and never admitted.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DistinctSketch {
+    /// Always true.
+    pub approximate: bool,
+    /// Always false: a sketch is never proven equal to `COUNT(DISTINCT)`.
+    pub equivalent: bool,
+    /// Always false: a sketch is never admitted as a rewrite of the exact count.
+    pub admitted: bool,
+    /// `HLL_COUNT.INIT` then `HLL_COUNT.MERGE`.
+    pub function: &'static str,
+    pub precision: u8,
+    /// Number of registers of the sketch, `2^precision`.
+    pub registers: u64,
+    /// The relative standard error of one estimate, `1.04 / sqrt(2^precision)`.
+    pub relative_standard_error: f64,
+    /// `1.96 x relative_standard_error`: about 95% of estimates lie within it.
+    pub relative_error_95: f64,
+    /// How to read the two figures above.
+    pub error_note: String,
+    /// The columns the sketch cube groups by (the output's grain).
+    pub grain: Vec<String>,
+    pub estimated_rows: f64,
+    pub build_cost: f64,
+    pub consumer_cost: f64,
+    pub missing_inputs: Vec<String>,
+    /// Build SQL of the sketch cube.
+    pub cube_sql: String,
+    /// The output's measure merged from the sketch cube (any coarser grain merges the same way).
+    pub consumer_sql: String,
+}
+
+/// Classify a roll-up refusal of a distinct count.
+fn refusal_code(reason: &str) -> Option<&'static str> {
+    if reason.contains("COUNT DISTINCT needs every measure filter column") {
+        Some("distinct_condition_not_in_grain")
+    } else if reason.contains("COUNT DISTINCT needs ") {
+        Some("distinct_key_not_in_grain")
+    } else {
+        None
+    }
+}
+
+/// The relative standard error of an HLL sketch of `precision`: `1.04 / sqrt(2^precision)`.
+pub fn sketch_relative_standard_error(precision: u8) -> f64 {
+    1.04 / f64::from(2u32.pow(u32::from(precision))).sqrt()
+}
+
+fn push_unique(cols: &mut Vec<String>, col: &str) {
+    if !cols.iter().any(|c| c == col) {
+        cols.push(col.to_string());
+    }
+}
+
+/// The measures a bridge cube holds for `spec`: its decomposable measures (`AVG` as `SUM` and
+/// `COUNT`); distinct counts come from the grain. A `COUNT(*)` keeps the cube non-empty.
+fn bridge_measures(spec: &CubeSpec) -> Vec<Measure> {
+    let mut out: Vec<Measure> = Vec::new();
+    for m in &spec.measures {
+        match m.agg {
+            Agg::CountDistinct => {}
+            Agg::Avg => {
+                for (suffix, agg) in [("sum", Agg::Sum), ("count", Agg::Count)] {
+                    out.push(Measure {
+                        name: format!("{}__{suffix}", m.name),
+                        agg,
+                        column: m.column.clone(),
+                        filters: m.filters.clone(),
+                    });
+                }
+            }
+            _ => out.push(m.clone()),
+        }
+    }
+    if out.is_empty() {
+        out.push(Measure {
+            name: "bridge_rows".into(),
+            agg: Agg::Count,
+            column: None,
+            filters: Vec::new(),
+        });
+    }
+    out
+}
+
+fn distinct_options(request: &CubePlanRequest) -> Vec<DistinctCountOption> {
+    let precision = request.sketch_precision.unwrap_or(DEFAULT_SKETCH_PRECISION);
+    let mut planner = Planner::new(&request.tables, &request.cost, Vec::new(), false);
+    let mut out = Vec::new();
+    for spec in &request.outputs {
+        for m in &spec.measures {
+            let (Agg::CountDistinct, Some(key)) = (m.agg, m.column.as_ref()) else {
+                continue;
+            };
+            out.push(distinct_option(
+                &mut planner,
+                request,
+                spec,
+                m,
+                key,
+                precision,
+            ));
+        }
+    }
+    out
+}
+
+fn distinct_option(
+    planner: &mut Planner,
+    request: &CubePlanRequest,
+    spec: &CubeSpec,
+    m: &Measure,
+    key: &str,
+    precision: u8,
+) -> DistinctCountOption {
+    let conditions: BTreeSet<String> = m.filters.iter().map(|f| f.column.clone()).collect();
+    // The consumer: the output with this one distinct measure.
+    let target = CubeSpec {
+        measures: spec
+            .measures
+            .iter()
+            .filter(|x| x.agg != Agg::CountDistinct || x.name == m.name)
+            .cloned()
+            .collect(),
+        ..spec.clone()
+    };
+    let id = format!("{}__{}", sanitize(&spec.id), sanitize(&m.name));
+    let mut without_key = spec.group_by.clone();
+    for c in &conditions {
+        push_unique(&mut without_key, c);
+    }
+    let mut grain = without_key.clone();
+    push_unique(&mut grain, key);
+    let bridge_spec = CubeSpec {
+        id: format!("{id}__bridge"),
+        table: None,
+        group_by: grain.clone(),
+        measures: bridge_measures(spec),
+        rows: None,
+        ..spec.clone()
+    };
+    let size = |planner: &mut Planner, cube: &CubeSpec, late: &BTreeSet<String>| {
+        let ni = planner.add_spec(cube, Kind::Candidate);
+        let (rows, defaulted) = planner.estimate_rows_detail(&planner.nodes[ni].clone());
+        let mut missing: Vec<String> = Vec::new();
+        if planner
+            .tables
+            .get(&cube.fact)
+            .is_none_or(|t| t.rows.is_none())
+        {
+            missing.push(format!("rows of {}", cube.fact));
+        }
+        missing.extend(
+            defaulted
+                .into_iter()
+                .map(|c| format!("distinct count of {c}")),
+        );
+        let build = planner.base_cost(ni) + planner.write_cost(ni);
+        let consumer = planner.derive_cost(ni, late);
+        (ni, rows, build, consumer, missing)
+    };
+    let (proof, refusal) = match check_rollup(&target, &bridge_spec, &request.tables) {
+        Ok(p) => (Some(p), None),
+        Err(reason) => (
+            None,
+            Some(BridgeRefusal {
+                code: refusal_code(&reason).unwrap_or("rollup_not_proven"),
+                reason,
+            }),
+        ),
+    };
+    let late: BTreeSet<String> = proof
+        .as_ref()
+        .map(|p| p.late_joins.iter().cloned().collect())
+        .unwrap_or_default();
+    let (bridge_node, bridge_rows, build_cost, consumer_cost, missing_inputs) =
+        size(planner, &bridge_spec, &late);
+    let plain = CubeSpec {
+        id: format!("{id}__grain"),
+        group_by: without_key.clone(),
+        measures: bridge_measures(spec),
+        rows: None,
+        table: None,
+        ..spec.clone()
+    };
+    let (_, rows_without_key, ..) = size(planner, &plain, &BTreeSet::new());
+    let cube_sql = proof.as_ref().map(|_| planner.base_sql(bridge_node));
+    let bridge = DistinctBridge {
+        exact: true,
+        status: if proof.is_some() {
+            BridgeStatus::Available
+        } else {
+            BridgeStatus::Refused
+        },
+        refusal,
+        grain: grain.clone(),
+        estimated_rows: bridge_rows,
+        rows_without_key,
+        extra_rows: (bridge_rows - rows_without_key).max(0.0),
+        build_cost,
+        consumer_cost,
+        direct_cost: planner.spec_base_cost(spec),
+        missing_inputs,
+        proof: proof.map(|p| DistinctProof {
+            equivalent: true,
+            late_joins: p.late_joins,
+            sql: p.sql,
+        }),
+        cube_sql,
+    };
+
+    // The sketch cube: the output's grain, one sketch per group, the measure's filters inside it.
+    let sketch_id = format!("{id}__sketch");
+    let sketch_spec = CubeSpec {
+        id: sketch_id.clone(),
+        table: None,
+        measures: bridge_measures(spec),
+        rows: None,
+        ..spec.clone()
+    };
+    let (sketch_node, sketch_rows, sketch_build, sketch_consumer, sketch_missing) =
+        size(planner, &sketch_spec, &BTreeSet::new());
+    planner.nodes[sketch_node].measures.clear();
+    let column = format!("{}_hll", sanitize(&m.name));
+    let node = planner.nodes[sketch_node].clone();
+    let arg = planner.base_col(&node, key);
+    let cond: Vec<String> = m
+        .filters
+        .iter()
+        .map(|f| filter_sql(&planner.base_col(&node, &f.column), f))
+        .collect();
+    let arg = if cond.is_empty() {
+        arg
+    } else {
+        format!("CASE WHEN {} THEN {arg} END", cond.join(" AND "))
+    };
+    let cube_sql = planner.base_sql_with(
+        sketch_node,
+        &[format!(
+            "HLL_COUNT.INIT({arg}, {precision}) AS {}",
+            ident(&column)
+        )],
+    );
+    let groups: Vec<String> = spec
+        .group_by
+        .iter()
+        .map(|c| format!("a.{}", ident(&cube_col(c))))
+        .collect();
+    let mut select: Vec<String> = spec
+        .group_by
+        .iter()
+        .zip(&groups)
+        .map(|(c, g)| format!("{g} AS {}", ident(&cube_col(c))))
+        .collect();
+    select.push(format!(
+        "HLL_COUNT.MERGE(a.{}) AS {}",
+        ident(&column),
+        ident(&m.name)
+    ));
+    let mut consumer_sql = format!(
+        "SELECT {}\nFROM {} AS a",
+        select.join(", "),
+        table_ref(&sketch_id)
+    );
+    if !groups.is_empty() {
+        consumer_sql.push_str(&format!("\nGROUP BY {}", groups.join(", ")));
+    }
+    let rse = sketch_relative_standard_error(precision);
+    let sketch = DistinctSketch {
+        approximate: true,
+        equivalent: false,
+        admitted: false,
+        function: "HLL_COUNT.INIT, HLL_COUNT.MERGE",
+        precision,
+        registers: 1u64 << precision,
+        relative_standard_error: rse,
+        relative_error_95: 1.96 * rse,
+        error_note: format!(
+            "approximate, never equal to COUNT(DISTINCT): HyperLogLog++ at precision {precision} has a relative standard error of about 1.04 / sqrt(2^{precision}), an asymptotic statistical estimate and not a guaranteed bound; small counts are usually closer, and the error does not shrink when sketches are merged"
+        ),
+        grain: spec.group_by.clone(),
+        estimated_rows: sketch_rows,
+        build_cost: sketch_build,
+        consumer_cost: sketch_consumer,
+        missing_inputs: sketch_missing,
+        cube_sql,
+        consumer_sql,
+    };
+    DistinctCountOption {
+        output: spec.id.clone(),
+        measure: m.name.clone(),
+        column: key.to_string(),
+        condition_columns: conditions.into_iter().collect(),
+        bridge,
+        sketch,
     }
 }
 
