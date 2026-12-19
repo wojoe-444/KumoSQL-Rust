@@ -82,6 +82,7 @@ schema` name is the first column.
 | `reduce` | `kumosql reduce` | `kumosql_api::reduce` | `kumosql_refactor::project_reduction` | `kumosql/reduce/v1` |
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
+| `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 

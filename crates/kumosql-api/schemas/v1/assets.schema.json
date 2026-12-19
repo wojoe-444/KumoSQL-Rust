@@ -8,6 +8,7 @@
   "properties": {
     "schema": { "const": "kumosql/assets/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "kind": { "enum": ["tableau", "notebook"] },
     "files": { "type": "integer", "minimum": 0 },
     "references": { "type": "array", "items": { "$ref": "#/$defs/reference" } },

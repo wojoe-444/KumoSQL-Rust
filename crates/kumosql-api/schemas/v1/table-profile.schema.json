@@ -9,6 +9,7 @@
   "properties": {
     "schema": { "const": "kumosql/table-profile/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "profiles": {
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/profile" }

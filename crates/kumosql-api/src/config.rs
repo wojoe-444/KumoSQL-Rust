@@ -1,0 +1,499 @@
+//! The project config file, `kumosql.yaml`.
+//!
+//! One typed struct, [`ProjectConfig`], holds every key the file may carry. Unknown keys are an
+//! input error that names the key. A command reads a key through the loaded file
+//! ([`LoadedConfig`]); a flag overrides the file value ([`resolve`]). When a file was used, the
+//! output document gets a `config` member with its path and hash ([`attach_config_ref`]).
+//!
+//! # Adding a key
+//!
+//! 1. Add the field to [`ProjectConfig`] (with `#[serde(default)]`).
+//! 2. Add its name to [`KEYS`] and to [`resolve`] (the origin of the value).
+//! 3. Add it to the `settings` definition in `schemas/v1/config.schema.json`.
+//! 4. Read it from the command that uses it and list it in `docs/config.md`.
+//!
+//! Paths in the file are relative to the directory of the file. The file is read once, locally.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{CliError, Command, Envelope, ErrorKind, Output};
+
+/// The name looked for at the repository root.
+pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
+
+/// The largest config file read.
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Every key of the file, in the order `kumosql config` prints them.
+pub const KEYS: [&str; 9] = [
+    "project_dir",
+    "compiled",
+    "schema",
+    "usage",
+    "generated_marker",
+    "tag_groups",
+    "protected",
+    "score_weights",
+    "known_differences",
+];
+
+/// Outputs and names that must not be rewritten.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Protected {
+    /// Schema name globs.
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    /// Table or model name globs.
+    #[serde(default)]
+    pub names: Vec<String>,
+}
+
+/// The settings of `kumosql.yaml`. Paths are relative to the config file's folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectConfig {
+    /// The Dataform project folder (the positional `PROJECT_DIR` of the project commands).
+    #[serde(default)]
+    pub project_dir: Option<String>,
+    /// A local `dataform compile --json` graph.
+    #[serde(default)]
+    pub compiled: Option<String>,
+    /// The table schema snapshot (`--schema`).
+    #[serde(default)]
+    pub schema: Option<String>,
+    /// Usage exports (`untangle --usage`).
+    #[serde(default)]
+    pub usage: Vec<String>,
+    /// The comment that marks a generated file.
+    #[serde(default)]
+    pub generated_marker: Option<String>,
+    /// Named groups of tags.
+    #[serde(default)]
+    pub tag_groups: BTreeMap<String, Vec<String>>,
+    /// Outputs a rewrite must leave alone.
+    #[serde(default)]
+    pub protected: Protected,
+    /// Weights per score axis.
+    #[serde(default)]
+    pub score_weights: BTreeMap<String, f64>,
+    /// A local file of accepted differences.
+    #[serde(default)]
+    pub known_differences: Option<String>,
+}
+
+// Weights are checked finite on load, so equality is reflexive.
+impl Eq for ProjectConfig {}
+
+/// The `config` member of an output document: which file was used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConfigRef {
+    /// The file's path: its name when it was found by discovery, else as given (relative).
+    pub path: String,
+    /// SHA-256 of the file's text, line endings normalised to `\n`, in lower-case hex.
+    pub sha256: String,
+}
+
+/// A parsed config file and where it lives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedConfig {
+    /// Path and hash, as recorded in output documents.
+    pub reference: ConfigRef,
+    /// The folder of the file, relative to where the search started (empty for the same folder).
+    pub dir: PathBuf,
+    pub settings: ProjectConfig,
+}
+
+impl LoadedConfig {
+    /// Parse `text` as the config file `name` in folder `dir`.
+    pub fn parse(name: &str, dir: PathBuf, text: &str) -> Result<LoadedConfig, CliError> {
+        let normalised = text.replace("\r\n", "\n");
+        let value: serde_yaml::Value = serde_yaml::from_str(&normalised)
+            .map_err(|e| bad(name, &e.to_string().replace("unknown field", "unknown key")))?;
+        let settings = if value.is_null() {
+            ProjectConfig::default()
+        } else {
+            serde_yaml::from_value(value)
+                .map_err(|e| bad(name, &e.to_string().replace("unknown field", "unknown key")))?
+        };
+        for (axis, weight) in &settings.score_weights {
+            if !weight.is_finite() || *weight < 0.0 {
+                return Err(bad(
+                    name,
+                    &format!("score_weights.{axis} must be a finite number, not below 0"),
+                ));
+            }
+        }
+        let digest = Sha256::digest(normalised.as_bytes());
+        Ok(LoadedConfig {
+            reference: ConfigRef {
+                path: name.to_string(),
+                sha256: digest.iter().map(|b| format!("{b:02x}")).collect(),
+            },
+            dir,
+            settings,
+        })
+    }
+
+    /// Read the config file `path` (a path given by the caller).
+    pub fn load_file(path: &Path) -> Result<LoadedConfig, CliError> {
+        let name = crate::display_name(path);
+        let meta = std::fs::metadata(path).map_err(|_| {
+            CliError::new(
+                ErrorKind::NotFound,
+                format!("the config file {name} does not exist"),
+            )
+        })?;
+        if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
+            return Err(CliError::new(
+                ErrorKind::NotReadable,
+                format!("the config file {name} is not a readable file of up to 1 MiB"),
+            ));
+        }
+        let text = std::fs::read_to_string(path).map_err(|_| {
+            CliError::new(
+                ErrorKind::NotReadable,
+                format!("cannot read the config file {name} as UTF-8"),
+            )
+        })?;
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut loaded = LoadedConfig::parse(&name, dir, &text)?;
+        if path.is_relative() {
+            loaded.reference.path = forward_slashes(path);
+        }
+        Ok(loaded)
+    }
+
+    /// Find `kumosql.yaml` from `start` (default: the current folder): in that folder, then each
+    /// parent up to and including the first one that holds `.git`. With no `.git` above, only the
+    /// start folder is searched. `Ok(None)` when there is no file.
+    pub fn discover(start: &Path) -> Result<Option<LoadedConfig>, CliError> {
+        let root = start.ancestors().find(|d| d.join(".git").exists());
+        let mut dir = PathBuf::new();
+        for here in start.ancestors() {
+            let candidate = here.join(CONFIG_FILE_NAME);
+            if candidate.is_file() {
+                let mut loaded = LoadedConfig::load_file(&candidate)?;
+                loaded.reference.path = CONFIG_FILE_NAME.to_string();
+                loaded.dir = dir;
+                return Ok(Some(loaded));
+            }
+            if root.is_none() || root == Some(here) {
+                break;
+            }
+            dir.push("..");
+        }
+        Ok(None)
+    }
+
+    /// `value` (a path of the file) as a path usable from the search folder.
+    pub fn resolve_path(&self, value: &str) -> PathBuf {
+        let path = Path::new(value);
+        if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            self.dir.join(path)
+        }
+    }
+}
+
+fn bad(name: &str, detail: &str) -> CliError {
+    CliError::new(
+        ErrorKind::BadInput,
+        format!("the config file {name} is not valid: {detail}"),
+    )
+}
+
+fn forward_slashes(path: &Path) -> String {
+    let parts: Vec<String> = path
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/")
+}
+
+/// Where a resolved value came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// The config file.
+    File,
+    /// A command-line flag or argument.
+    Flag,
+    /// Nothing set it: the built-in default (no value).
+    Default,
+}
+
+/// Values given as flags that override the file. A path is as the caller wrote it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigOverrides {
+    pub project_dir: Option<String>,
+    pub compiled: Option<String>,
+    pub schema: Option<String>,
+    pub usage: Vec<String>,
+}
+
+/// The settings after flags and file are combined, and where each came from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolved {
+    pub settings: ProjectConfig,
+    pub origins: BTreeMap<&'static str, Origin>,
+}
+
+/// Combine `file` with `overrides`: a flag beats the file, the file beats the default.
+pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Resolved {
+    let from_file = file.map(|f| f.settings.clone()).unwrap_or_default();
+    let mut settings = from_file.clone();
+    let mut origins = BTreeMap::new();
+    let mut scalar = |key: &'static str, flag: &Option<String>, file: &Option<String>| {
+        if flag.is_some() {
+            origins.insert(key, Origin::Flag);
+            flag.clone()
+        } else if file.is_some() {
+            origins.insert(key, Origin::File);
+            file.clone()
+        } else {
+            origins.insert(key, Origin::Default);
+            None
+        }
+    };
+    settings.project_dir = scalar(
+        "project_dir",
+        &overrides.project_dir,
+        &from_file.project_dir,
+    );
+    settings.compiled = scalar("compiled", &overrides.compiled, &from_file.compiled);
+    settings.schema = scalar("schema", &overrides.schema, &from_file.schema);
+    if overrides.usage.is_empty() {
+        origins.insert(
+            "usage",
+            if from_file.usage.is_empty() {
+                Origin::Default
+            } else {
+                Origin::File
+            },
+        );
+    } else {
+        settings.usage = overrides.usage.clone();
+        origins.insert("usage", Origin::Flag);
+    }
+    let file_or_default = |set: bool| if set { Origin::File } else { Origin::Default };
+    origins.insert(
+        "generated_marker",
+        file_or_default(from_file.generated_marker.is_some()),
+    );
+    origins.insert(
+        "tag_groups",
+        file_or_default(!from_file.tag_groups.is_empty()),
+    );
+    origins.insert(
+        "protected",
+        file_or_default(from_file.protected != Protected::default()),
+    );
+    origins.insert(
+        "score_weights",
+        file_or_default(!from_file.score_weights.is_empty()),
+    );
+    origins.insert(
+        "known_differences",
+        file_or_default(from_file.known_differences.is_some()),
+    );
+    Resolved { settings, origins }
+}
+
+/// `kumosql config`: the resolved settings.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConfigOutput {
+    /// The settings; a key nothing set is `null` (or empty).
+    pub settings: ProjectConfig,
+    /// With `--explain`: where each setting came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origins: Option<BTreeMap<&'static str, Origin>>,
+}
+
+/// The `kumosql/config/v1` document.
+pub fn config_report(
+    file: Option<&LoadedConfig>,
+    overrides: &ConfigOverrides,
+    explain: bool,
+) -> Result<Envelope<ConfigOutput>, CliError> {
+    let resolved = resolve(file, overrides);
+    Ok(Envelope::new(
+        Command::Config,
+        ConfigOutput {
+            settings: resolved.settings,
+            origins: explain.then_some(resolved.origins),
+        },
+    ))
+}
+
+/// Add the `config` member (path and hash) right after `kumosql_version` of a printed document.
+/// Error documents and anything that is not a `kumosql/...` envelope are returned unchanged.
+pub fn attach_config_ref(mut output: Output, config: &ConfigRef, pretty: bool) -> Output {
+    if output.exit_code != crate::EXIT_OK {
+        return output;
+    }
+    let text = &output.stdout;
+    let head = if pretty {
+        "{\n  \"schema\": \"kumosql/"
+    } else {
+        "{\"schema\":\"kumosql/"
+    };
+    let key = if pretty {
+        "\"kumosql_version\": \""
+    } else {
+        "\"kumosql_version\":\""
+    };
+    if !text.starts_with(head) {
+        return output;
+    }
+    let Some(at) = text.find(key) else {
+        return output;
+    };
+    let value_start = at + key.len();
+    let Some(len) = text[value_start..].find('"') else {
+        return output;
+    };
+    let end = value_start + len + 1;
+    let member = if pretty {
+        let body = serde_json::to_string_pretty(config).unwrap_or_default();
+        format!(",\n  \"config\": {}", body.replace('\n', "\n  "))
+    } else {
+        format!(
+            ",\"config\":{}",
+            serde_json::to_string(config).unwrap_or_default()
+        )
+    };
+    output.stdout.insert_str(end, &member);
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL: &str = "\
+project_dir: .
+compiled: build/compiled.json
+schema: semantic/schema_snapshot.json
+usage: [exports/a.json, exports/b.json]
+generated_marker: \"-- Generated from\"
+tag_groups: { reporting: [TAG_A, TAG_B] }
+protected: { schemas: [\"reporting_*\"], names: [\"fct_*\"] }
+score_weights: { complexity: 1, duplication: 2.5, depth: 1 }
+known_differences: docs/known_differences.yaml
+";
+
+    fn parse(text: &str) -> Result<LoadedConfig, CliError> {
+        LoadedConfig::parse("kumosql.yaml", PathBuf::new(), text)
+    }
+
+    #[test]
+    fn every_key_parses() {
+        let loaded = parse(FULL).unwrap();
+        let s = &loaded.settings;
+        assert_eq!(s.project_dir.as_deref(), Some("."));
+        assert_eq!(s.usage.len(), 2);
+        assert_eq!(s.tag_groups["reporting"], ["TAG_A", "TAG_B"]);
+        assert_eq!(s.protected.names, ["fct_*"]);
+        assert_eq!(s.score_weights["duplication"], 2.5);
+        assert_eq!(loaded.reference.sha256.len(), 64);
+    }
+
+    #[test]
+    fn the_key_list_matches_the_struct() {
+        let value = serde_json::to_value(ProjectConfig::default()).unwrap();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        let mut listed = KEYS.to_vec();
+        keys.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(keys, listed);
+    }
+
+    #[test]
+    fn empty_file_is_all_defaults() {
+        assert_eq!(parse("").unwrap().settings, ProjectConfig::default());
+        assert_eq!(
+            parse("# nothing\n").unwrap().settings,
+            ProjectConfig::default()
+        );
+    }
+
+    #[test]
+    fn unknown_keys_are_named() {
+        let top = parse("project_dir: .\nproject_dri: x\n").unwrap_err();
+        assert_eq!(top.kind, ErrorKind::BadInput);
+        assert!(top.message.contains("unknown key `project_dri`"), "{top}");
+        let nested = parse("protected: { schemas: [], tables: [] }\n").unwrap_err();
+        assert!(nested.message.contains("unknown key `tables`"), "{nested}");
+    }
+
+    #[test]
+    fn bad_weights_are_rejected() {
+        assert!(parse("score_weights: { depth: -1 }\n").is_err());
+        assert!(parse("score_weights: { depth: .nan }\n").is_err());
+    }
+
+    #[test]
+    fn line_endings_do_not_change_the_hash() {
+        let lf = parse("project_dir: a\nschema: b\n").unwrap();
+        let crlf = parse("project_dir: a\r\nschema: b\r\n").unwrap();
+        assert_eq!(lf.reference.sha256, crlf.reference.sha256);
+    }
+
+    #[test]
+    fn flags_beat_the_file_and_the_file_beats_the_default() {
+        let file = parse("project_dir: from_file\nusage: [a.json]\nschema: s.json\n").unwrap();
+        let overrides = ConfigOverrides {
+            project_dir: Some("from_flag".into()),
+            ..ConfigOverrides::default()
+        };
+        let r = resolve(Some(&file), &overrides);
+        assert_eq!(r.settings.project_dir.as_deref(), Some("from_flag"));
+        assert_eq!(r.origins["project_dir"], Origin::Flag);
+        assert_eq!(r.origins["schema"], Origin::File);
+        assert_eq!(r.origins["usage"], Origin::File);
+        assert_eq!(r.origins["compiled"], Origin::Default);
+        assert_eq!(r.origins["tag_groups"], Origin::Default);
+    }
+
+    #[test]
+    fn config_ref_is_spliced_after_the_version() {
+        let reference = ConfigRef {
+            path: "kumosql.yaml".into(),
+            sha256: "ab".into(),
+        };
+        let doc = Envelope::new(
+            Command::Config,
+            ConfigOutput {
+                settings: ProjectConfig::default(),
+                origins: None,
+            },
+        );
+        for pretty in [false, true] {
+            let out = Output {
+                stdout: crate::render(&doc, pretty),
+                stderr: None,
+                exit_code: 0,
+            };
+            let text = attach_config_ref(out, &reference, pretty).stdout;
+            let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(parsed["config"]["path"], "kumosql.yaml");
+            let schema_at = text.find("\"schema\"").unwrap();
+            let version_at = text.find("\"kumosql_version\"").unwrap();
+            let config_at = text.find("\"config\"").unwrap();
+            let settings_at = text.find("\"settings\"").unwrap();
+            assert!(schema_at < version_at && version_at < config_at && config_at < settings_at);
+        }
+    }
+}
