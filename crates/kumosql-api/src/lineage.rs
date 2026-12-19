@@ -1,9 +1,12 @@
 //! Column lineage from a compiled graph, optionally extended with local job SQL.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use kumosql_pipeline::schema_infer::{column_lists, ColumnList};
+use kumosql_pipeline::targeted::{
+    all_edges, count_edges, targeted_lineage, EdgeCounts, EdgeDirection, LineageEdge, LineageFocus,
+};
 use kumosql_pipeline::{
     decode_text, job_sql, load_compiled_graph_value, InputResolution, Pipeline, SchemaFile,
 };
@@ -35,6 +38,95 @@ pub struct CompiledLineageOutput {
     /// Where each source table's column list came from (declared, a warehouse snapshot, or
     /// inferred from usage, which is never complete and never expands a `*`).
     pub column_lists: Vec<ColumnList>,
+    /// With `--model`: what was asked about and how much of the project was analyzed to answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<LineageTargetInfo>,
+    /// With `--model`, or `--summary` or `--format ndjson`: one entry per hop of column lineage.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub edges: Option<Vec<Value>>,
+    /// With `--summary`: the counts of the edges (and no edges or rows).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<LineageSummary>,
+}
+
+/// What a targeted lineage query asked about, and what it cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LineageTargetInfo {
+    /// The resolved key of the model.
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub depth: Option<usize>,
+    /// Models within the depth above the model, nearest first.
+    pub upstream_models: Vec<String>,
+    /// Models within the depth below the model, nearest first.
+    pub downstream_models: Vec<String>,
+    /// Models in the project.
+    pub models_total: usize,
+    /// Models whose columns were traced to answer (the neighborhood and what it needs to resolve).
+    pub models_analyzed: usize,
+}
+
+/// Counts of column lineage edges.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LineageSummary {
+    /// Edges that feed the model (every edge of the graph without `--model`).
+    pub upstream: EdgeCounts,
+    /// Edges built from the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub downstream: Option<EdgeCounts>,
+}
+
+/// How a report with records is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum RecordFormat {
+    /// One JSON document.
+    #[default]
+    Json,
+    /// One JSON object per line, one line per edge.
+    Ndjson,
+}
+
+/// What `lineage` shows of a compiled graph: all of it, or the neighborhood of one model.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LineageView {
+    /// A model (or declared source) to limit the report to.
+    pub model: Option<String>,
+    /// One output column of the model.
+    pub column: Option<String>,
+    /// Hops above and below the model; unlimited when `None`.
+    pub depth: Option<usize>,
+    /// Counts only.
+    pub summary: bool,
+    pub format: RecordFormat,
+}
+
+impl LineageView {
+    fn check(&self) -> Result<(), CliError> {
+        if self.model.is_none() && (self.column.is_some() || self.depth.is_some()) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--column and --depth need --model",
+            ));
+        }
+        if self.model.as_deref().is_some_and(|m| m.trim().is_empty())
+            || self.column.as_deref().is_some_and(|c| c.trim().is_empty())
+        {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--model and --column must name something",
+            ));
+        }
+        if self.summary && self.format == RecordFormat::Ndjson {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--summary prints one document of counts; it cannot be combined with --format ndjson",
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn read_graph(path: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliError> {
@@ -74,8 +166,18 @@ pub fn compiled_lineage(
     jobs: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<CompiledLineageOutput>, CliError> {
+    compiled_lineage_view(compiled_graph, jobs, schema, &LineageView::default())
+}
+
+/// [`compiled_lineage`] limited to the neighborhood of one model, or as counts or edge records.
+pub fn compiled_lineage_view(
+    compiled_graph: &Path,
+    jobs: Option<&Path>,
+    schema: Option<&Path>,
+    view: &LineageView,
+) -> Result<Envelope<CompiledLineageOutput>, CliError> {
     let schema = load_schema(schema).map_err(redact_schema_error)?;
-    compiled_lineage_with_schema(compiled_graph, jobs, schema.as_ref())
+    compiled_lineage_with_schema(compiled_graph, jobs, schema.as_ref(), view)
 }
 
 /// Schema errors here never name the file or echo its content.
@@ -87,39 +189,36 @@ pub(crate) fn redact_schema_error(error: CliError) -> CliError {
     }
 }
 
-pub(crate) fn compiled_lineage_with_schema(
-    compiled_graph: &Path,
-    jobs: Option<&Path>,
-    schema: Option<&SchemaFile>,
-) -> Result<Envelope<CompiledLineageOutput>, CliError> {
-    let mut pipeline = read_graph(compiled_graph, schema)?;
-    let resolution = pipeline.input_resolution();
-    if let Some(path) = jobs {
-        if !path.is_dir() {
-            require_file(path, "--jobs input")?;
-        }
-        // The underlying error may quote manifest values, SQL or script paths.
-        let invalid = || {
-            CliError::new(
-                ErrorKind::BadInput,
-                format!(
-                    "--jobs {} must be a job history with query text, a manifest or a job folder",
-                    display_name(path)
-                ),
-            )
-        };
-        let jobs = job_sql::load_job_sql(path).map_err(|_| invalid())?;
-        // History rows are permissive. An unrelated JSON object also parses as a row,
-        // but cannot supply a writer. Empty exports and failed or dry runs are valid.
-        if jobs.scripts.is_empty() && jobs.summary.get("no_query_text").is_some_and(|n| *n > 0) {
-            return Err(invalid());
-        }
-        pipeline = job_sql::with_jobs(&pipeline, &[jobs]);
+/// Extend a pipeline with the SQL of a job history export, manifest or job folder.
+pub(crate) fn attach_jobs(pipeline: &Pipeline, path: &Path) -> Result<Pipeline, CliError> {
+    if !path.is_dir() {
+        require_file(path, "--jobs input")?;
     }
+    // The underlying error may quote manifest values, SQL or script paths.
+    let invalid = || {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!(
+                "--jobs {} must be a job history with query text, a manifest or a job folder",
+                display_name(path)
+            ),
+        )
+    };
+    let jobs = job_sql::load_job_sql(path).map_err(|_| invalid())?;
+    // History rows are permissive. An unrelated JSON object also parses as a row,
+    // but cannot supply a writer. Empty exports and failed or dry runs are valid.
+    if jobs.scripts.is_empty() && jobs.summary.get("no_query_text").is_some_and(|n| *n > 0) {
+        return Err(invalid());
+    }
+    Ok(job_sql::with_jobs(pipeline, &[jobs]))
+}
 
-    let node_identities = pipeline
+/// The jobs' writers of the nodes in `keep` (all of them when `None`).
+fn identities(pipeline: &Pipeline, keep: Option<&BTreeSet<&str>>) -> BTreeMap<String, JobWriter> {
+    pipeline
         .models
         .iter()
+        .filter(|(key, _)| keep.is_none_or(|k| k.contains(key.as_str())))
         .filter_map(|(key, model)| {
             let writer = JobWriter {
                 job_id: model.job_id.clone()?,
@@ -127,9 +226,31 @@ pub(crate) fn compiled_lineage_with_schema(
             };
             Some((key.clone(), writer))
         })
-        .collect();
-    // Compiler messages and asset names can contain input text. Publish only gap counts.
-    let mut coverage = pipeline.completeness();
+        .collect()
+}
+
+fn not_found() -> CliError {
+    CliError::new(
+        ErrorKind::BadArguments,
+        "--model or --column does not name a model or output column of the compiled graph",
+    )
+}
+
+pub(crate) fn compiled_lineage_with_schema(
+    compiled_graph: &Path,
+    jobs: Option<&Path>,
+    schema: Option<&SchemaFile>,
+    view: &LineageView,
+) -> Result<Envelope<CompiledLineageOutput>, CliError> {
+    view.check()?;
+    let mut pipeline = read_graph(compiled_graph, schema)?;
+    let resolution = pipeline.input_resolution();
+    if let Some(path) = jobs {
+        pipeline = attach_jobs(&pipeline, path)?;
+    }
+    let records = view.format == RecordFormat::Ndjson;
+    let json_edges = |edges: &[LineageEdge]| edges.iter().map(LineageEdge::to_json).collect();
+
     // The pipeline classifies compilation errors as informational. A failed compilation
     // can omit entire actions from the input, even when every supplied column traces.
     let errors = pipeline
@@ -137,18 +258,90 @@ pub(crate) fn compiled_lineage_with_schema(
         .iter()
         .filter(|d| d.code == "compilation_error")
         .count();
+    let column_lists = column_lists(&pipeline, schema);
+
+    let mut target = None;
+    let mut edges = None;
+    let mut summary = None;
+    let mut rows: Option<Vec<Value>> = None;
+    let mut node_identities = None;
+    let mut coverage = None;
+    if let Some(model) = &view.model {
+        let focus = LineageFocus {
+            model: model.clone(),
+            column: view.column.clone(),
+            depth: view.depth,
+        };
+        let answer = targeted_lineage(&pipeline, &focus).map_err(|_| not_found())?;
+        let near: BTreeSet<&str> = std::iter::once(answer.model.as_str())
+            .chain(answer.upstream_models.iter().map(String::as_str))
+            .chain(answer.downstream_models.iter().map(String::as_str))
+            .collect();
+        node_identities = Some(identities(&pipeline, Some(&near)));
+        if view.summary {
+            summary = Some(LineageSummary {
+                upstream: count_edges(&answer.edges, EdgeDirection::Upstream),
+                downstream: Some(count_edges(&answer.edges, EdgeDirection::Downstream)),
+            });
+        } else {
+            edges = Some(json_edges(&answer.edges));
+            if !records {
+                rows = Some(answer.rows.clone());
+            }
+        }
+        target = Some(LineageTargetInfo {
+            model: answer.model.clone(),
+            column: answer.column.clone(),
+            depth: answer.depth,
+            upstream_models: answer.upstream_models.clone(),
+            downstream_models: answer.downstream_models.clone(),
+            models_total: answer.models_total,
+            models_analyzed: answer.models_analyzed,
+        });
+        coverage = Some(answer.completeness);
+    } else if view.summary || records {
+        let all = all_edges(&pipeline);
+        if view.summary {
+            summary = Some(LineageSummary {
+                upstream: count_edges(&all, EdgeDirection::Upstream),
+                downstream: None,
+            });
+        } else {
+            edges = Some(json_edges(&all));
+        }
+    }
+    let untargeted = view.model.is_none();
+    if untargeted && !view.summary && !records {
+        rows = Some(pipeline.lineage_report());
+    }
+    let coverage = coverage.unwrap_or_else(|| pipeline.completeness());
+    let mut gaps = coverage.by_code.clone();
     if errors > 0 {
-        coverage.by_code.insert("compilation_error".into(), errors);
+        gaps.insert("compilation_error".into(), errors);
     }
     Ok(Envelope::new(
         Command::Lineage,
         CompiledLineageOutput {
-            column_lineage: pipeline.lineage_report(),
-            node_identities,
+            column_lineage: rows.unwrap_or_default(),
+            node_identities: node_identities.unwrap_or_else(|| identities(&pipeline, None)),
             complete: errors == 0 && coverage.view("lineage"),
-            gaps: coverage.by_code,
+            gaps,
             resolution,
-            column_lists: column_lists(&pipeline, schema),
+            column_lists,
+            target,
+            edges,
+            summary,
         },
     ))
+}
+
+/// The NDJSON of a report: one self-describing record per edge, each a complete JSON object on its
+/// own line (`kumosql schema lineage` describes it).
+pub(crate) fn lineage_records(report: &CompiledLineageOutput) -> String {
+    let edges = report.edges.as_deref().unwrap_or_default();
+    crate::records::render(
+        edges
+            .iter()
+            .map(|edge| crate::records::record("lineage", "edge", edge.clone())),
+    )
 }

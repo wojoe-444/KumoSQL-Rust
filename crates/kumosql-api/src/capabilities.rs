@@ -353,7 +353,12 @@ fn entry(command: Command) -> Option<Entry> {
             "impact",
             "impact",
             "kumosql_pipeline::impact",
-            &["dataform-project", "table-schema", "usage-export"],
+            &[
+                "dataform-project",
+                "table-schema",
+                "usage-export",
+                "job-history",
+            ],
         ),
         Command::SchemaChange => e(
             "schema-change",

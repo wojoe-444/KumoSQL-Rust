@@ -40,7 +40,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
-| `kumosql lineage --compiled-graph FILE [--jobs PATH]` | Trace output columns through compiled Dataform actions and optional scheduled jobs |
+| `kumosql lineage --compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through compiled Dataform actions and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
 | `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision |
@@ -79,7 +79,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
 | `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
-| `kumosql impact <project-dir> --table TABLE [--usage FILE]` | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names |
+| `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
 | `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch` |
 | `kumosql column-docs <project-dir>` | Column documentation and its coverage |
@@ -426,6 +426,8 @@ In the first report, `proj.core.totals.revenue` depends on `proj.stage.paid.amou
 `--jobs` accepts a saved job history (JSON, JSON lines or CSV), a manifest (YAML or JSON), or a folder containing `jobs.yaml`, `jobs.yml` or `jobs.json`. Use trusted manifests. The loader reads each script relative to its manifest. The example folder `jobs/` produces the same result as `history.json`. Failed jobs and dry runs are skipped. Multiple writers for a declaration leave it unresolved.
 
 The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column order. Each row gives its direct `sources`, `transform`, `status` (`traced`, `constant` or `unknown`) and whether its entire upstream trace is `complete`. An unknown row can include a `reason`. Expressions, filters and intermediate steps can contain SQL and literal values. Treat the report as sensitive.
+
+`--model MODEL [--column C] [--depth N]`, `--summary` and `--format ndjson` ask narrower questions of the same graph and write far less: see [targeted lineage and column impact](targeted-lineage.md). `kumosql schema lineage` also describes the NDJSON records.
 
 Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 

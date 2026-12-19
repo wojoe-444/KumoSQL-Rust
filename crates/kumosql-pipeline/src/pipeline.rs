@@ -104,6 +104,10 @@ pub struct Pipeline {
     /// serialized: it holds the files' text.
     #[serde(skip)]
     pub replaced_definitions: Vec<Model>,
+    /// Restricts column tracing to one model's neighborhood (see [`crate::targeted`]); `None`
+    /// traces every model.
+    #[serde(skip)]
+    pub(crate) trace_scope: Option<crate::targeted::TraceScope>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -137,6 +141,7 @@ impl Clone for Pipeline {
             compiled_keys: self.compiled_keys.clone(),
             generated_files: self.generated_files.clone(),
             replaced_definitions: self.replaced_definitions.clone(),
+            trace_scope: self.trace_scope.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }
@@ -1267,9 +1272,19 @@ impl Pipeline {
 
     /// The rows of [`Self::lineage_report`], each column traced by `trace`.
     pub(crate) fn lineage_rows(&self, trace: impl Fn(&ColumnRef) -> ColumnTrace) -> Vec<Value> {
+        self.lineage_rows_where(|_| true, trace)
+    }
+
+    /// The rows of [`Self::lineage_rows`] for the columns `keep` accepts; the rest are not traced.
+    pub(crate) fn lineage_rows_where(
+        &self,
+        keep: impl Fn(&ColumnRef) -> bool,
+        trace: impl Fn(&ColumnRef) -> ColumnTrace,
+    ) -> Vec<Value> {
         let a = self.analysis();
         a.records
             .iter()
+            .filter(|(r, _)| keep(r))
             .map(|(r, record)| {
                 let traced = trace(r);
                 let (kinds, reasons) =
