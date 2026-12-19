@@ -228,6 +228,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::sqlutil` | | Support module: SQL helpers. |
 | `kumosql_pipeline::sqlx_config` | | Support module: SQLX config block reader. |
 | `kumosql_pipeline::table_profile` | `table-profile` | |
+| `kumosql_pipeline::targeted` | `lineage`, `impact` | |
 | `kumosql_pipeline::templates` | | Support module: Dataform template expansion. |
 | `kumosql_pipeline::to_sqlx` | `to-sqlx` | |
 | `kumosql_pipeline::transforms` | `transforms` | |

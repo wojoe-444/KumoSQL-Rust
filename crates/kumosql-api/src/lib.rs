@@ -95,12 +95,18 @@ pub use project_scan::{
     ProjectLocation, RunOptions,
 };
 pub(crate) use project_scan::{load_project, load_project_with};
+mod column_impact;
 mod lineage;
+mod records;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
 };
 mod sql;
-pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
+pub use column_impact::{ColumnImpactReport, ColumnImpactSummary, ConsumerCounts, ImpactView};
+pub use lineage::{
+    compiled_lineage, compiled_lineage_view, CompiledLineageOutput, JobWriter, LineageSummary,
+    LineageTargetInfo, LineageView, RecordFormat,
+};
 pub use sql::*;
 mod format_files;
 pub use format_files::{
@@ -1477,6 +1483,8 @@ pub enum Request {
         compiled_graph: PathBuf,
         jobs: Option<PathBuf>,
         schema: Option<PathBuf>,
+        /// All of the graph, or the neighborhood of one model, as counts or edge records.
+        view: LineageView,
     },
     QueryContainment {
         narrow: String,
@@ -2277,11 +2285,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::CompiledLineage {
             compiled_graph,
             jobs,
+            view,
             ..
-        } => Output::document(
-            lineage::compiled_lineage_with_schema(compiled_graph, jobs.as_deref(), schema),
-            pretty,
-        ),
+        } => {
+            let result = lineage::compiled_lineage_with_schema(
+                compiled_graph,
+                jobs.as_deref(),
+                schema,
+                view,
+            );
+            match (result, view.format) {
+                (Ok(doc), RecordFormat::Ndjson) => Output {
+                    stdout: lineage::lineage_records(&doc.report),
+                    stderr: None,
+                    exit_code: EXIT_OK,
+                },
+                (result, _) => Output::document(result, pretty),
+            }
+        }
         Request::QueryContainment {
             narrow,
             broad,

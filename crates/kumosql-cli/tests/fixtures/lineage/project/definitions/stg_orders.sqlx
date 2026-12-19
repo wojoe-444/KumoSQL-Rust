@@ -1,0 +1,2 @@
+config { type: "table" }
+select 1 as id, 10 as amount

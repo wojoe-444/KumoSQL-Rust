@@ -222,6 +222,7 @@ fn impact_lists_readers_of_the_column_and_of_what_depends_on_it() {
         kind: Some(ImpactKind::DropColumn),
         schema: None,
         usage: vec![usage],
+        view: Default::default(),
     }));
     assert_eq!(code, 0, "{doc}");
     let who: Vec<String> = doc["external_consumers"]
