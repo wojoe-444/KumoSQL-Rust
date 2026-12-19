@@ -33,6 +33,7 @@
 //!    change the bag;
 //! 6. rename aliases to `__t0`, `__t1`, ... in canonical order and normalize again.
 
+mod group_keys;
 mod join_rules;
 mod reshape;
 mod union_rules;
@@ -51,7 +52,7 @@ use regex::Regex;
 use crate::schema::{KeyComparison, ProverSchema};
 use crate::util::{
     and_all, bool_lit, cannot_fail, column_parts, contains_aggregate, contains_window, is_constant,
-    is_false_lit, is_non_null_literal, is_null_lit, is_true_lit, split_conjuncts,
+    is_false_lit, is_non_null_literal, is_null_lit, is_true_lit, split_conjuncts, visit_shallow,
 };
 
 /// Disclosure that a step relies on a total order of FLOAT64 values. The canonicalizer itself
@@ -2085,6 +2086,9 @@ impl<'a> Canon<'a> {
                     break;
                 }
             }
+        }
+        if self.unresolved.is_empty() {
+            self.group_key_rules(&mut s, order_by)?;
         }
         self.group_by_and_distinct(&mut s);
         self.count_not_null(&mut s);
