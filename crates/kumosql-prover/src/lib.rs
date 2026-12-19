@@ -10,6 +10,8 @@
 //!   normalization, derived-table merging, `DISTINCT`/`GROUP BY`/set-operation algebra);
 //! * [`equivalence`]: [`prove_equivalent`], [`prove_statements`] (scripts, SQLX) and
 //!   [`build_bag_verifier_sql`];
+//! * [`reconcile`]: read-only reconciliation SQL ([`build_reconcile_sql`]): a shared snapshot pin, a
+//!   keyed per-column comparison and a numeric tolerance, on top of [`build_bag_verifier_sql`];
 //! * [`logic`]: a three-valued predicate decision procedure (difference constraints, NULLs,
 //!   `IN` lists, opaque atoms) for equivalence, implication and unsatisfiability;
 //! * [`row_conditions`]: scoped row conditions (ranges, enums, guarded nullability) read by
@@ -84,6 +86,7 @@ pub mod lift_subqueries;
 pub mod logic;
 #[allow(dead_code)] // Shadow lowering has no production consumers yet.
 mod plan;
+pub mod reconcile;
 pub mod row_conditions;
 pub mod schema;
 pub mod search;
@@ -124,6 +127,10 @@ pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
+pub use reconcile::{
+    build_reconcile_sql, AsOf, NumericTolerance, PinnedQuery, ReconcileOptions, ReconcileSql,
+    ReconcileSqlError, SnapshotPin, ToleranceMode,
+};
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{
     key_comparison, ForeignKey, KeyComparison, ProverSchema, RelationKind, ScopedUniqueKey,

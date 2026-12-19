@@ -477,3 +477,34 @@ The [regressions](../crates/kumosql-prover/tests/equality_domains.rs) isolate
 static reasoning with conditional proofs and counterexample search disabled.
 The existing canary requires the pinned 37 of 49 pairs in standard mode
 and 43 of 49 with extended syntax.
+
+## Reconciliation SQL
+
+`kumosql_prover::build_reconcile_sql` writes read-only BigQuery SQL that compares the results of two
+queries on real data. It is a library function: it returns text, runs nothing, and the caller
+decides whether to run it. It is evidence about one snapshot of the data, never a proof.
+`ReconcileOptions::default()` returns exactly what `build_bag_verifier_sql` returns, byte for byte.
+Every generated query passes `validate_readonly_query` (one `SELECT`, no DML, at most 20,000
+characters); one that would be longer is refused with a typed error.
+
+| Option | Effect |
+| --- | --- |
+| `snapshot` (`SnapshotPin`) | Adds `FOR SYSTEM_TIME AS OF <expr>` to every base-table read of both queries. `<expr>` is a validated `TIMESTAMP '...'` literal, `CURRENT_TIMESTAMP()` (`auto`: BigQuery returns one value for every call in a statement) or the query parameter `@as_of` that the caller binds. Scripts (`DECLARE`) are not allowed by `validate_readonly_query`, so a declared variable is not used. A read that already has its own `FOR SYSTEM_TIME` keeps it; CTE references, `INFORMATION_SCHEMA` views and wildcard tables are not pinned (counted in the header); table functions are not pinned. An implicit array path such as `FROM t, t.items` is refused (write `UNNEST`). BigQuery limits time travel to the retention window (7 days by default). The pin is a separate type so other generators can reuse it. |
+| `key` | One row per key on each side joined `FULL OUTER JOIN`; one summary row counts keys per class: `match` (counted as `matched`), `value_differs`, `missing_right` (left only), `missing_left` (right only), `duplicate_key`, `null_key_left`, `null_key_right`. Also `column_differences` (keys that differ in each column) and `sample_keys` (up to `sample_limit` differing keys with their differing columns; `0` selects no key value). |
+| `tolerance` | Absolute `ABS(a - b) <= t` or relative `ABS(a - b) <= t * GREATEST(ABS(a), ABS(b))`, for columns known to be `FLOAT64` or `NUMERIC`/`BIGNUMERIC` through `column_types` (for instance `with_schema_types(&schema, "shop.orders")`). Other columns, including `INT64`, are exact. A column of unknown type is compared exactly and named in the header. The header states the tolerance and the columns it applies to. |
+
+Keyed comparison rules:
+
+* A **NULL key never matches** (the join is on `=`): such rows are their own classes and are not
+  compared.
+* A key that **repeats on a side** is `duplicate_key`; its presence and values are not compared,
+  because a key comparison is only meaningful for unique keys. The summary also counts
+  `duplicate_keys_left` and `duplicate_keys_right`.
+* Columns compare with `IS DISTINCT FROM` (two NULLs agree, a NULL and a value differ). Known
+  `ARRAY`/`STRUCT`/`JSON`/`GEOGRAPHY` columns compare as `TO_JSON_STRING`.
+* `FLOAT64`: equal values agree (so equal infinities), `NaN` agrees only with `NaN`, and an
+  infinity or `NaN` never agrees through a tolerance.
+* Key columns must be output columns of both queries (a typed error names the side and column).
+  Columns present on one side only are listed in the header and not compared. A `SELECT *` side
+  needs `columns`.
+* A tolerance without a key is refused.
