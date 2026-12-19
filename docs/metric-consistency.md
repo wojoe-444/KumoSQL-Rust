@@ -133,6 +133,52 @@ A flag beats the file and the file beats the default. `--abbreviation` replaces 
 - The stemmer does not know irregular forms (`cancelled` and `canceled` are different words).
 - A metric that counts rows (`COUNT(*)`) has no source column; it is matched through its condition, grain and row scope, and through the table.
 - A metric with unresolved parts is still compared on what was read; read its `unresolved` list before trusting a match.
+## BI calculated fields
+
+A Tableau workbook's calculated field can disagree with the warehouse column it shadows ("Refund Rate" dividing by gross value where the model divides by net value), and two workbooks can define one caption two ways. `kumosql metric-candidates --assets <file or folder>` (repeatable) reads the calculated fields of `.twb` and `.twbx` workbooks, writes each as a metric definition, and compares them with the warehouse columns and with each other. In the library, `kumosql_assets::bi_metrics::bi_metrics` does the reading and `kumosql_analysis::metrics::{metric_candidate_inputs, cluster_metrics, diff_metrics}` the comparing. `kumosql_api::metric_candidates` takes `MetricCandidateParams::assets` and joins them.
+
+Everything is read from the files you name. No client is created and nothing is contacted: the workbook is parsed locally, and the temporary models the definitions are derived from exist only in memory (the SQL written for them is checked with `validate_readonly_query` and never run). Symbolic links in a folder are not followed. Notebooks are not read: a Jupyter notebook carries no named metric formulas, only code.
+
+### How a field becomes a definition
+
+The formula is read and written as the BigQuery expression with the same meaning, then derived exactly like a model's `SELECT` item, so the same normal forms apply and `COUNTIF(p)` and `SUM(IIF(p, 1, 0))` are one definition.
+
+| Tableau | Read as |
+| --- | --- |
+| `SUM`, `AVG`, `MIN`, `MAX`, `COUNT` | the same aggregate |
+| `COUNTD(x)` | `Count` with `distinct` |
+| `MEDIAN(x)` (the whole formula) | `Other("MEDIAN")` |
+| `ATTR(x)` | `ANY_VALUE`, with an `unresolved` note: `ATTR` yields `*` when values differ |
+| `IF c THEN x END`, `IIF(c, x, NULL)`, `CASE WHEN c THEN x END` inside an aggregate | `conditional`; no match gives `NULL` |
+| `SUM(IIF(c, 1, 0))`, `SUM(IF c THEN 1 ELSE 0 END)` | a count with `conditional`; no match gives `0` |
+| `a / b` | a ratio whose `zero_denominator` is `null`: Tableau's `/` returns `NULL` for a zero denominator, like `SAFE_DIVIDE`. A model's plain `a / b` is `error`, so the two differ in `zero_denominator`. |
+| `* 100`, `ROUND(x, n)` | `scale` (multiplier, rounding) |
+| `ZN(x)`, `IFNULL(x, 0)` | `COALESCE(x, 0)`: `measure_default` inside an aggregate, `result_default` around it |
+
+A calculated field a formula references is inlined. A field that is a row-level value (no aggregate, no ratio) is read but is not a metric: it is listed in `bi_fields` and not compared. A dimension that cannot be read and does not look like a metric (a `YEAR([date])`) is counted in the asset's `not_metrics` and nothing else.
+
+### Resolving fields to warehouse columns
+
+A field reference goes through the data source's own mapping (its `<cols>` and metadata) to a column of a relation, and the relation to a table. The column reads as `col:<project>.<dataset>.<table>.<column>`, the meaning text of warehouse definitions, so the two sides compare. Further:
+
+- A data source that reads a table which is a **model** of the project resolves the column through the model: a pass-through column reads as the column it copies; a row-level expression reads as its own meaning.
+- A column that is itself an **aggregate or a ratio** of the model stays a reference, `col:<model key>.<column>`, with an `unresolved` entry (`part: "column"`) that the re-aggregation was not composed. It is never guessed.
+- A column of a **custom SQL** relation is `col:bi_custom_sql.<workbook and data source>.<relation>.<column>`, with an `unresolved` entry: it is not resolved to a warehouse column.
+- A field that reads columns of **more than one relation** of a data source is read with an `unresolved` entry (`part: "fanout"`): row repetition by the data source's join is not evaluated.
+- **Data-source filters** (inclusive member lists on a column) become the `row_scope`, with origin `data_source_filter`. A filter of any other shape (a range, an exclusion, a relative date, a filter on a calculation) is an `unresolved` entry (`part: "row_scope"`). Filters of a sheet are not read: they differ per sheet.
+
+A field is computed at the level of detail of each view that uses it, which the workbook field does not state, so its grain is `unknown` (`viz_level_of_detail`). Against a warehouse column the diff therefore carries one `unresolved` difference for the grain, and `equal_definitions` is never true for a BI field. Every other difference is real: the negative case `SUM(IIF([status] = "refunded", 1, 0))` against `COUNTIF(status = 'refunded')` shows the grain and nothing else.
+
+### What stays unread
+
+A formula the reader does not know is never dropped. It is emitted with an `unresolved` entry (`part: "formula"`) and a reason, and is also listed in the document's `unparsed` member. Reasons are `level_of_detail_expression` (`{FIXED ...}`), `table_calculation: NAME` (`RUNNING_SUM`, `WINDOW_AVG`, `LOOKUP`, ...), `parameter_reference`, `cross_data_source_reference` (a blended field), `unknown_function: NAME`, `reference_to_unknown_field: [name]`, `calculated_field_cycle`, `field_without_data_source_column: [name]`, `syntax_error: ...` and a few more. The columns the formula reads are kept in `measure.sources`, so an unread field still shares source columns with the metrics it resembles.
+
+### Identity, signals and the diff
+
+A field is `{"kind": "external", "asset": <workbook path, project-relative when inside the project>, "container": <data source caption>, "field": <internal name>}`. The caption is its name and the field's description is its description, both signals of candidate discovery. The sheets and dashboards that use the field are its consumers, and a warehouse model column that a workbook's data source reads gains that workbook as a consumer. Two fields of one data source are not compared unless `--compare-within-model` is set.
+
+The document gains four members when `--assets` is given: `assets` (each file read, or why it could not be), `bi_fields` (every calculated field with its definition, caption, formula, line, sheets and dashboards), `unparsed`, and `differences`: the `metric-diff` comparison of every cluster pair that has a workbook field in it, with the asset path, data source, sheet and field on the workbook side. Without `--assets` none of them is present. `--select`, `--tag` and `--folder` narrow the models only.
+
 ## Logic diff
 
 ```

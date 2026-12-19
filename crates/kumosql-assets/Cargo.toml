@@ -12,6 +12,8 @@ kumosql-core.workspace = true
 kumosql-sql.workspace = true
 kumosql-pipeline.workspace = true
 kumosql-refactor.workspace = true
+# BI calculated fields are read as metric definitions (analysis does not depend on assets).
+kumosql-analysis.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
