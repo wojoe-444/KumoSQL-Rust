@@ -95,6 +95,7 @@ pub mod synthetic;
 pub mod tie_determinism;
 pub mod util;
 pub mod value;
+pub mod verdict_reason;
 pub mod volatile;
 pub mod z3;
 
@@ -115,7 +116,7 @@ pub use containment::{
 pub use difference_surface::{find_difference_surface, DifferenceKind, DifferenceSurface};
 pub use equivalence::{
     build_bag_verifier_sql, prove_equivalent, prove_statements, EquivalenceResult,
-    EquivalenceStatus, ProveOptions,
+    EquivalenceStatus, ProveOptions, IDENTICAL_SOURCE_PREMISE,
 };
 pub use eval::{evaluate_query, evaluate_sql, Database, EvalError, Relation, Table};
 pub use exact::{EXACT_ARITHMETIC_ASSUMPTION, OPERAND_ASSUMPTION, ORDER_ASSUMPTION};
@@ -144,3 +145,7 @@ pub use tie_determinism::{
     TieFacts, TieFinding, TieKind, TieReport,
 };
 pub use value::Value;
+pub use verdict_reason::{
+    blocked_shape, ReasonLocation, Resolution, ResolutionKind, UnknownReasonCode, VerdictReason,
+    UNCLASSIFIED_FAMILY,
+};

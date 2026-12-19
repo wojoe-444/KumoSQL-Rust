@@ -38,7 +38,7 @@ fn input_refusals_remain_terminal_with_dependencies() {
         ..Default::default()
     };
     let missing = "SELECT t.missing FROM t GROUP BY a, b, t.missing";
-    let result = prove_equivalent(missing, missing, &opts);
+    let result = prove_equivalent(missing, &format!("{missing} "), &opts);
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
     assert!(result.reason.contains("absent"), "{result:?}");
 

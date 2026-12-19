@@ -1,0 +1,361 @@
+//! `kumosql.yaml`: discovery, flag precedence, unknown keys, `kumosql config`, and the `config`
+//! member of every document.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
+
+struct Run {
+    stdout: String,
+    stderr: String,
+    code: i32,
+}
+
+fn kumosql_in(dir: &Path, args: &[&str]) -> Run {
+    let out = Command::new(BIN)
+        .args(args)
+        .current_dir(dir)
+        .env_remove("RUST_BACKTRACE")
+        .stdin(Stdio::null())
+        .output()
+        .expect("kumosql binary runs");
+    Run {
+        stdout: String::from_utf8(out.stdout).unwrap(),
+        stderr: String::from_utf8(out.stderr).unwrap(),
+        code: out.status.code().unwrap(),
+    }
+}
+
+struct Repo(PathBuf);
+
+impl Repo {
+    /// A folder that looks like a repository root (it has `.git`), with a small Dataform project
+    /// in `proj/`, a usage export and a schema snapshot.
+    fn new(name: &str) -> Repo {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join("kumosql-config-tests")
+            .join(format!("{name}-{}", std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        let repo = Repo(dir);
+        repo.write(
+            "proj/workflow_settings.yaml",
+            "defaultProject: p\ndefaultDataset: d\n",
+        );
+        repo.write(
+            "proj/definitions/orders.sqlx",
+            r#"config { type: "declaration", schema: "raw", name: "orders" }"#,
+        );
+        repo.write(
+            "proj/definitions/sales.sqlx",
+            "config { type: \"table\" }\nSELECT customer_id, SUM(amount) AS revenue\nFROM ${ref(\"orders\")}\nGROUP BY customer_id",
+        );
+        repo.write("exports/a.csv", "table,query_count\nsales,5\n");
+        repo.write("exports/b.csv", "table,query_count\norders,2\nsales,1\n");
+        repo.write("sub/deeper/keep", "");
+        repo
+    }
+
+    fn write(&self, rel: &str, text: &str) {
+        let path = self.0.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.0.join(rel)
+    }
+
+    fn run(&self, from: &str, args: &[&str]) -> Run {
+        kumosql_in(&self.path(from), args)
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn valid(run: &Run, command: &str) -> Value {
+    assert_eq!(
+        run.code, 0,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    let doc: Value = serde_json::from_str(&run.stdout).expect("JSON");
+    let schema = kumosql_api::Command::from_name(command)
+        .expect("a command")
+        .json_schema();
+    let schema: Value = serde_json::from_str(schema).unwrap();
+    let validator = jsonschema::validator_for(&schema).expect("schema compiles");
+    let errors: Vec<String> = validator.iter_errors(&doc).map(|e| e.to_string()).collect();
+    assert!(errors.is_empty(), "{command}: {errors:?}\n{}", run.stdout);
+    doc
+}
+
+const BASIC: &str = "project_dir: proj\nusage: [exports/a.csv, exports/b.csv]\n";
+
+#[test]
+fn a_command_runs_with_no_arguments_and_records_the_file() {
+    let repo = Repo::new("noargs");
+    repo.write("kumosql.yaml", BASIC);
+    for command in ["actions", "transforms", "facts", "untangle"] {
+        let doc = valid(&repo.run(".", &[command]), command);
+        assert_eq!(doc["config"]["path"], "kumosql.yaml", "{command}");
+        let hash = doc["config"]["sha256"].as_str().unwrap();
+        assert_eq!(hash.len(), 64);
+        assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+    // The member sits right after the version, in compact and indented output.
+    let compact = repo.run(".", &["actions"]).stdout;
+    assert!(compact.starts_with("{\"schema\":\"kumosql/actions/v1\",\"kumosql_version\":"));
+    assert!(compact.contains(",\"config\":{\"path\":\"kumosql.yaml\",\"sha256\":\""));
+    let pretty = repo.run(".", &["actions", "--pretty"]).stdout;
+    assert!(
+        pretty.contains("  \"config\": {\n    \"path\": \"kumosql.yaml\",\n"),
+        "{pretty}"
+    );
+    let _: Value = serde_json::from_str(&pretty).unwrap();
+}
+
+#[test]
+fn the_file_is_found_from_a_subfolder_up_to_the_git_root() {
+    let repo = Repo::new("discover");
+    repo.write("kumosql.yaml", BASIC);
+    let doc = valid(&repo.run("sub/deeper", &["untangle"]), "untangle");
+    assert_eq!(doc["config"]["path"], "kumosql.yaml");
+    // Both usage exports were read as one table: 3 rows.
+    assert_eq!(doc["usage_rollup"]["total_rows"], 3);
+}
+
+#[test]
+fn the_search_stops_at_the_git_root() {
+    let repo = Repo::new("stops");
+    // A config above the repository root is not used.
+    repo.write("inner/.git/keep", "");
+    repo.write("kumosql.yaml", BASIC);
+    let run = repo.run("inner", &["config"]);
+    let doc = valid(&run, "config");
+    assert!(doc.get("config").is_none());
+    assert!(doc["settings"]["project_dir"].is_null());
+}
+
+#[test]
+fn flags_override_the_file() {
+    let repo = Repo::new("override");
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: missing_folder\nusage: [exports/a.csv, exports/b.csv]\nschema: absent.json\n",
+    );
+    // The folder given on the command line wins; so does --usage; the schema key is still read.
+    let run = repo.run(".", &["untangle", "proj", "--usage", "exports/a.csv"]);
+    assert_eq!(run.code, 2, "{}", run.stdout);
+    assert!(run.stdout.contains("absent.json"), "{}", run.stdout);
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: missing_folder\nusage: [exports/a.csv, exports/b.csv]\n",
+    );
+    let doc = valid(
+        &repo.run(".", &["untangle", "proj", "--usage", "exports/a.csv"]),
+        "untangle",
+    );
+    assert_eq!(doc["usage_rollup"]["total_rows"], 1);
+    // Without the argument the file's folder is used, and it is missing.
+    let run = repo.run(".", &["untangle"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.contains("missing_folder"), "{}", run.stdout);
+}
+
+#[test]
+fn paths_are_relative_to_the_config_file() {
+    let repo = Repo::new("relative");
+    repo.write("ci/kumosql.yaml", "project_dir: ../proj\n");
+    let doc = valid(
+        &repo.run("sub", &["--config", "../ci/kumosql.yaml", "actions"]),
+        "actions",
+    );
+    assert_eq!(doc["config"]["path"], "../ci/kumosql.yaml");
+    let missing = repo.run("sub", &["--config", "../ci/nope.yaml", "actions"]);
+    assert_eq!(missing.code, 2);
+}
+
+#[test]
+fn unknown_keys_are_an_input_error_naming_the_key() {
+    let repo = Repo::new("unknown");
+    for (text, key) in [
+        ("project_dir: proj\nproject_dri: x\n", "project_dri"),
+        ("protected: { tables: [a] }\n", "tables"),
+    ] {
+        repo.write("kumosql.yaml", text);
+        for args in [vec!["actions"], vec!["config"], vec!["actions", "proj"]] {
+            let run = repo.run(".", &args);
+            assert_eq!(run.code, 2, "{args:?}: {}", run.stdout);
+            let doc: Value = serde_json::from_str(&run.stdout).unwrap();
+            assert_eq!(doc["schema"], "kumosql/error/v1");
+            assert_eq!(doc["error"]["kind"], "bad_input");
+            let message = doc["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains(&format!("unknown key `{key}`")),
+                "{message}"
+            );
+            assert!(run.stderr.starts_with("kumosql: error:"), "{}", run.stderr);
+        }
+    }
+    // --no-config ignores a broken file.
+    let run = repo.run(".", &["--no-config", "actions", "proj"]);
+    assert_eq!(run.code, 0, "{}", run.stdout);
+}
+
+#[test]
+fn config_prints_every_key_with_its_schema() {
+    let repo = Repo::new("print");
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\ncompiled: build/compiled.json\nschema: snap.json\nusage: [exports/a.csv]\n\
+generated_marker: \"-- Generated from\"\ntag_groups: { reporting: [TAG_A, TAG_B] }\n\
+protected: { schemas: [\"reporting_*\"], names: [\"fct_*\"] }\nscore_weights: { complexity: 1, depth: 2.5 }\n\
+known_differences: docs/known_differences.yaml\n",
+    );
+    let doc = valid(&repo.run("sub", &["config"]), "config");
+    let settings = &doc["settings"];
+    assert_eq!(settings["project_dir"], "proj");
+    assert_eq!(settings["usage"][0], "exports/a.csv");
+    assert_eq!(settings["generated_marker"], "-- Generated from");
+    assert_eq!(settings["tag_groups"]["reporting"][1], "TAG_B");
+    assert_eq!(settings["protected"]["schemas"][0], "reporting_*");
+    assert_eq!(settings["score_weights"]["depth"], 2.5);
+    assert_eq!(settings["known_differences"], "docs/known_differences.yaml");
+    assert!(doc.get("origins").is_none());
+}
+
+#[test]
+fn explain_shows_file_flag_and_default() {
+    let repo = Repo::new("explain");
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\nschema: snap.json\ntag_groups: { a: [B] }\n",
+    );
+    let run = repo.run(
+        ".",
+        &[
+            "config",
+            "--explain",
+            "--schema",
+            "other.json",
+            "--usage",
+            "u.csv",
+        ],
+    );
+    let doc = valid(&run, "config");
+    let origins = &doc["origins"];
+    assert_eq!(origins["project_dir"], "file");
+    assert_eq!(origins["schema"], "flag");
+    assert_eq!(origins["usage"], "flag");
+    assert_eq!(origins["tag_groups"], "file");
+    assert_eq!(origins["compiled"], "default");
+    assert_eq!(origins["known_differences"], "default");
+    assert_eq!(doc["settings"]["schema"], "other.json");
+    assert_eq!(doc["settings"]["project_dir"], "proj");
+    // A positional PROJECT_DIR is a flag too.
+    let run = repo.run(".", &["config", "--explain", "elsewhere"]);
+    assert_eq!(valid(&run, "config")["origins"]["project_dir"], "flag");
+}
+
+#[test]
+fn without_a_config_the_output_has_no_config_member_and_is_unchanged() {
+    let repo = Repo::new("absent");
+    let plain = repo.run(".", &["actions", "proj"]);
+    assert!(!plain.stdout.contains("\"config\""), "{}", plain.stdout);
+    let doc = valid(&plain, "actions");
+    assert!(doc.get("config").is_none());
+    // The same bytes when a file exists but is switched off, and the same as before the file.
+    repo.write("kumosql.yaml", "usage: [exports/a.csv]\n");
+    let off = repo.run(".", &["--no-config", "actions", "proj"]);
+    assert_eq!(off.stdout, plain.stdout);
+    let off_untangle = repo.run(".", &["untangle", "proj", "--no-config"]);
+    fs::remove_file(repo.path("kumosql.yaml")).unwrap();
+    assert_eq!(
+        off_untangle.stdout,
+        repo.run(".", &["untangle", "proj"]).stdout
+    );
+    // An empty file is used, and recorded.
+    repo.write("kumosql.yaml", "");
+    let doc = valid(&repo.run(".", &["actions", "proj"]), "actions");
+    assert_eq!(doc["config"]["path"], "kumosql.yaml");
+}
+
+#[test]
+fn the_hash_does_not_depend_on_line_endings() {
+    let repo = Repo::new("hash");
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\nusage: [exports/a.csv]\n",
+    );
+    let lf = valid(&repo.run(".", &["actions"]), "actions");
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\r\nusage: [exports/a.csv]\r\n",
+    );
+    let crlf = valid(&repo.run(".", &["actions"]), "actions");
+    assert_eq!(lf["config"]["sha256"], crlf["config"]["sha256"]);
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\nusage: [exports/b.csv]\n",
+    );
+    let other = valid(&repo.run(".", &["actions"]), "actions");
+    assert_ne!(lf["config"]["sha256"], other["config"]["sha256"]);
+}
+
+#[test]
+fn lineage_reads_the_compiled_graph_from_the_file() {
+    let repo = Repo::new("lineage");
+    let graph = include_str!("../fixtures/lineage/graph.json");
+    repo.write("build/compiled.json", graph);
+    repo.write("kumosql.yaml", "compiled: build/compiled.json\n");
+    let from_file = repo.run(".", &["lineage"]);
+    let doc = valid(&from_file, "lineage");
+    assert_eq!(doc["config"]["path"], "kumosql.yaml");
+    let direct = repo.run(
+        ".",
+        &[
+            "--no-config",
+            "lineage",
+            "--compiled-graph",
+            "build/compiled.json",
+        ],
+    );
+    let direct_doc = valid(&direct, "lineage");
+    let mut stripped = doc.clone();
+    stripped.as_object_mut().unwrap().remove("config");
+    assert_eq!(stripped, direct_doc);
+    // A query on the command line is still a query.
+    let query = repo.run(".", &["lineage", "SELECT a FROM t"]);
+    assert_eq!(valid(&query, "lineage")["tables"][0], "t");
+}
+
+#[test]
+fn a_project_folder_is_still_required_when_nothing_sets_it() {
+    let repo = Repo::new("required");
+    repo.write("kumosql.yaml", "usage: [exports/a.csv]\n");
+    let run = repo.run(".", &["actions"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.contains("PROJECT_DIR"), "{}", run.stdout);
+}
+
+#[test]
+fn help_and_schema_work_with_a_broken_file() {
+    let repo = Repo::new("help");
+    repo.write("kumosql.yaml", "nonsense: 1\n");
+    assert_eq!(repo.run(".", &["--help"]).code, 0);
+    assert_eq!(repo.run(".", &["actions", "--help"]).code, 0);
+    let schema = repo.run(".", &["schema", "actions"]);
+    assert_eq!(schema.code, 0);
+    assert!(!schema.stdout.contains("kumosql.yaml"));
+}

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### New
+
+- **Metric definitions.** `kumosql_analysis::metrics::metric_definition` and `kumosql metric-definition` (`kumosql/metric-definition/v1`) state each output column in one canonical form: aggregate, measure, conditional, ratio with its zero-denominator behavior, exact scale and rounding, row scope in conjunctive normal form, time window, grain, fan-out risks, null handling and source locations. Equivalent spellings agree, differences stay visible, and anything that cannot be resolved is listed with a reason. See [metric consistency](docs/metric-consistency.md).
+
 ## 0.4.1
 
 ### New

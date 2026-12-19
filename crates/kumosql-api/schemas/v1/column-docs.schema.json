@@ -16,6 +16,7 @@
   "properties": {
     "schema": {"const": "kumosql/column-docs/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "columns_total": {"type": "integer", "minimum": 0},
     "columns_documented": {"type": "integer", "minimum": 0},
     "coverage_ratio": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
