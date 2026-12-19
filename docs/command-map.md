@@ -157,6 +157,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::actions` | `actions` | |
 | `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
 | `kumosql_pipeline::column_docs` | `column-docs` | |
+| `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
 | `kumosql_pipeline::coverage` | `coverage` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
@@ -165,6 +166,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
 | `kumosql_pipeline::graph` | `pipeline-graph` | |
 | `kumosql_pipeline::impact` | `impact` | |
+| `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
 | `kumosql_pipeline::incremental_execution` | `incremental` | |
 | `kumosql_pipeline::job_sql` | `lineage` | |
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
