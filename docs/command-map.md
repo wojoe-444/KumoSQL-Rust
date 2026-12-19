@@ -84,6 +84,7 @@ schema` name is the first column.
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
+| `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
@@ -158,6 +159,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::source_grain` | `table-profile` | |
 | `kumosql_analysis::table_roles` | `table-profile` | |
 | `kumosql_analysis::untangle` | `untangle` | |
+| `kumosql_analysis::untangle_drift` | `untangle` | |
 | `kumosql_analysis::untangle_groups` | `untangle` | |
 | `kumosql_analysis::untangle_noise` | `untangle` | |
 | `kumosql_analysis::value_containment` | `containment` | |
@@ -172,6 +174,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::column_docs` | `column-docs` | |
 | `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
 | `kumosql_pipeline::coverage` | `coverage` | |
+| `kumosql_pipeline::cycles` | `pipeline-graph` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
 | `kumosql_pipeline::error` | | Support module: error types. |
@@ -184,6 +187,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
 | `kumosql_pipeline::incremental_execution` | `incremental` | |
 | `kumosql_pipeline::job_sql` | `lineage` | |
+| `kumosql_pipeline::join_types` | `project-checks` | |
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
 | `kumosql_pipeline::js_tokens` | | Support module: tokenizer for Dataform config blocks. |
 | `kumosql_pipeline::lineage` | `lineage` | |
@@ -226,6 +230,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
 | `kumosql_refactor::costs` | `advisor` | |
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |
+| `kumosql_refactor::duplicate_drift` | `duplicate-drift` | |
 | `kumosql_refactor::incremental_fit` | `advisor` | |
 | `kumosql_refactor::live_insights` | | Application view over a loaded project and its job history; the analyses under it have commands (`change-report`, `repeated-work`, `advisor`). |
 | `kumosql_refactor::materialization` | `advisor` | |

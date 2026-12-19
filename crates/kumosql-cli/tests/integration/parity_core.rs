@@ -569,3 +569,136 @@ fn pipeline_commands_and_warehouse_lineage_match_schemas() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn project_checks_reports_join_key_types_from_a_csv_snapshot() {
+    let tmp = make_temp_dir("join-types");
+    let defs = tmp.join("definitions");
+    std::fs::create_dir_all(&defs).unwrap();
+    std::fs::write(
+        tmp.join("workflow_settings.yaml"),
+        "defaultProject: p\ndefaultDataset: d\n",
+    )
+    .unwrap();
+    for name in ["orders", "locations"] {
+        std::fs::write(
+            defs.join(format!("decl_{name}.sqlx")),
+            format!("config {{ type: \"declaration\", schema: \"shop\", name: \"{name}\" }}"),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        defs.join("report.sqlx"),
+        "config { type: \"table\" }\nSELECT o.order_id\nFROM ${ref(\"shop\", \"orders\")} o\nJOIN ${ref(\"shop\", \"locations\")} l\n  ON o.location_key = l.location_key\n",
+    )
+    .unwrap();
+    let snapshot = tmp.join("columns.csv");
+    std::fs::write(
+        &snapshot,
+        "table_catalog,table_schema,table_name,column_name,ordinal_position,data_type\n\
+p,shop,orders,order_id,1,INT64\n\
+p,shop,orders,location_key,2,STRING\n\
+p,shop,locations,location_key,1,INT64\n",
+    )
+    .unwrap();
+    let (out, _, code) = cli(
+        &[
+            "project-checks",
+            tmp.to_str().unwrap(),
+            "--check",
+            "join_key_type_mismatch",
+            "--schema",
+            snapshot.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::ProjectChecks, &out);
+    let finding = &doc["findings"][0]["join_key"];
+    assert_eq!(finding["kind"], "type_mismatch");
+    assert_eq!(finding["file"], "definitions/report.sqlx");
+    assert_eq!(finding["line"], 5);
+    assert_eq!(finding["left"]["type"], "STRING");
+    assert_eq!(finding["left"]["type_source"], "schema_snapshot");
+    assert_eq!(finding["right"]["type"], "INT64");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pipeline_graph_explains_cycles_and_matches_schema() {
+    let dir = make_temp_dir("cycle-details");
+    let write = |relative: &str, text: &str| {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: shop\ndefaultDataset: core\ndefaultLocation: US\n",
+    );
+    write(
+        "definitions/raw_events.sqlx",
+        "config {type: \"declaration\"}",
+    );
+    write(
+        "definitions/orders.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"payments\")}\n",
+    );
+    write(
+        "definitions/payments.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"orders\")}\n",
+    );
+    write(
+        "definitions/events.sqlx",
+        "config {type: \"incremental\"}\nSELECT id FROM ${ref(\"raw_events\")}\n${when(incremental(), `WHERE id > (SELECT MAX(id) FROM ${self()})`)}\n",
+    );
+    let (out, _, code) = cli(&["pipeline-graph", dir.to_str().unwrap()], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::PipelineGraph, &out);
+    let details = &doc["cycle_details"];
+    let cycle = &details["cycles"][0];
+    assert_eq!(cycle["class"], "true_cycle");
+    assert_eq!(
+        cycle["models"],
+        json!(["shop.core.orders", "shop.core.payments"])
+    );
+    assert_eq!(cycle["edges"][0]["origins"][0]["kind"], "ref");
+    assert_eq!(cycle["edges"][0]["origins"][0]["line"], 2);
+    assert_eq!(
+        cycle["edges"][0]["origins"][0]["file"],
+        "definitions/orders.sqlx"
+    );
+    assert_eq!(details["benign"][0]["class"], "incremental_self_reference");
+    assert_eq!(details["benign"][0]["edges"][0]["origins"][0]["line"], 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn untangle_reports_cycles_and_matches_schema() {
+    let dir = make_temp_dir("untangle-cycles");
+    let write = |relative: &str, text: &str| {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: shop\ndefaultDataset: core\ndefaultLocation: US\n",
+    );
+    write(
+        "definitions/orders.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"payments\")}\n",
+    );
+    write(
+        "definitions/payments.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"orders\")}\n",
+    );
+    let (out, _, code) = cli(&["untangle", dir.to_str().unwrap()], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Untangle, &out);
+    let cycle = &doc["cycles"]["true_cycles"][0];
+    assert_eq!(cycle["class"], "true_cycle");
+    assert_eq!(cycle["edges"][0]["origins"][0]["line"], 2);
+    assert!(doc["cycles"]["benign"].as_array().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

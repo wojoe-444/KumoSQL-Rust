@@ -97,6 +97,7 @@ The project functions `actions`, `transforms`, `untangle`, `change_report` and `
 | `infer_schema(project_dir, schema=None)` | `kumosql infer-schema` |
 | `metric_definition(project_dir, ...)` | `kumosql metric-definition` |
 | `metric_diff(project_dir, left=..., right=...)` | `kumosql metric-diff` (JSON only) |
+| `duplicate_drift(project_dir, timeout_seconds=None)` | `kumosql duplicate-drift` |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` |
 | `facts(project_dir, schema=None)` | `kumosql facts <project-dir>` |
 | `checks(contracts, schema=None)` | `kumosql checks <contracts>` |

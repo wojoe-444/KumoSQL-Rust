@@ -536,6 +536,19 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Compare the definitions of each table that more than one file defines: the kept file and the
+    /// rule that picked it, a class (identical, equivalent or drifted) and, for drifted, a diff
+    /// (never writes files).
+    DuplicateDrift {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Optional per-proof timeout in seconds (default 30).
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 impl ParityAnalysis {
@@ -558,7 +571,8 @@ impl ParityAnalysis {
             | Self::Reduce { common, .. }
             | Self::Advisor { common, .. }
             | Self::MetricDefinition { common, .. }
-            | Self::MetricDiff { common, .. } => Some(common),
+            | Self::MetricDiff { common, .. }
+            | Self::DuplicateDrift { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
     }
@@ -585,7 +599,8 @@ impl ParityAnalysis {
             | Self::Reduce { .. }
             | Self::Advisor { .. }
             | Self::MetricDefinition { .. }
-            | Self::MetricDiff { .. } => false,
+            | Self::MetricDiff { .. }
+            | Self::DuplicateDrift { .. } => false,
         }
     }
 
@@ -1077,6 +1092,18 @@ impl ParityAnalysis {
                     right,
                     assume_grain,
                     markdown: format == MetricDiffFormat::Markdown,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::DuplicateDrift {
+                project_dir,
+                timeout_seconds,
+                common,
+            } => (
+                Request::DuplicateDrift {
+                    project_dir,
+                    timeout_seconds: parse_float(timeout_seconds)?,
                     schema: common.schema,
                 },
                 common.pretty,
