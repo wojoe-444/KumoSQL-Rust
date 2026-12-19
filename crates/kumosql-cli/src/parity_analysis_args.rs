@@ -390,6 +390,10 @@ pub enum ParityAnalysis {
         /// Minimum AST node count for repeated CTE detection.
         #[arg(long, default_value_t = 12)]
         min_nodes: usize,
+        /// A YAML convention file the new model must follow: name prefix and pattern, required
+        /// tags, description and schema rules (default: `conventions` of `kumosql.yaml`).
+        #[arg(long, value_name = "FILE")]
+        conventions: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -1061,6 +1065,7 @@ impl ParityAnalysis {
                 name,
                 kind,
                 min_nodes,
+                conventions,
                 common,
             } => (
                 Request::SharedModels {
@@ -1069,6 +1074,7 @@ impl ParityAnalysis {
                     name,
                     kind,
                     min_nodes,
+                    conventions,
                     schema: common.schema,
                 },
                 common.pretty,

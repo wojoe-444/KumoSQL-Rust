@@ -429,6 +429,7 @@ def shared_models(
     name: str | None = None,
     kind: str | None = None,
     min_nodes: int = 12,
+    conventions: _Path | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

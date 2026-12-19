@@ -18,3 +18,4 @@ mod metric_proof;
 mod project_admission;
 mod refactors;
 mod scopes_and_catalogs;
+mod shared_model_advice;
