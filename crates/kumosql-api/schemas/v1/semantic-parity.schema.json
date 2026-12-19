@@ -34,12 +34,78 @@
     "proof_status": {"type": ["string", "null"]},
     "proof_reason": {"type": ["string", "null"]},
     "admission_permitted": {"type": ["boolean", "null"]},
+    "admission_rules": {"type": "array", "items": {"type": "string"}},
     "assumptions": {"type": "array", "items": {"type": "string"}},
+    "assumption_details": {"type": "array", "items": {"$ref": "#/$defs/assumption"}},
+    "error_preservation": {"oneOf": [{"$ref": "#/$defs/error_preservation"}, {"type": "null"}]},
     "reconciliation_sql": {"type": ["string", "null"]},
     "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
-    "unknown": {"type": "array", "items": {"type": "string"}}
+    "unknown": {"type": "array", "items": {"type": "string"}},
+    "congruence": {"$ref": "#/$defs/congruence"},
+    "unknown_reason": {"$ref": "#/$defs/unknown_reason"}
   },
   "$defs": {
+    "congruence": {
+      "type": "object",
+      "description": "Present when the congruence mode was requested: the changed subtrees, each proven by the existing prover, and an identical context. When the mode does not apply, the whole-query proof is used and fallback_reason says why.",
+      "required": ["applied", "fallback_reason", "subtrees", "shared_nondeterminism"],
+      "additionalProperties": false,
+      "properties": {
+        "applied": {"type": "boolean"},
+        "fallback_reason": {"type": ["string", "null"]},
+        "subtrees": {"type": "array", "items": {"$ref": "#/$defs/congruence_subtree"}},
+        "shared_nondeterminism": {"type": "array", "items": {"$ref": "#/$defs/unstable_clause"}}
+      }
+    },
+    "congruence_subtree": {
+      "type": "object",
+      "required": ["path", "kind", "changed", "status", "proof_method", "assumptions", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "description": "Segments from the query: with:name, from:alias, branch:N, body."},
+        "kind": {"enum": ["cte_body", "derived_table", "set_operation_branch", "body"]},
+        "changed": {"type": "array", "items": {"type": "string"}},
+        "status": {"enum": ["proven", "not_proven", "not_attempted"]},
+        "proof_method": {"type": ["string", "null"]},
+        "assumptions": {"type": "array", "items": {"type": "string"}},
+        "reason": {"type": "string"}
+      }
+    },
+    "unstable_clause": {
+      "type": "object",
+      "description": "A tie-dependent clause both queries share unchanged, a data-quality finding.",
+      "required": ["location", "function", "clause", "columns", "suggestion"],
+      "additionalProperties": false,
+      "properties": {
+        "location": {"type": "string"},
+        "function": {"type": "string"},
+        "clause": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}},
+        "suggestion": {"type": "string"}
+      }
+    },
+    "assumption": {
+      "type": "object",
+      "required": ["category", "code", "subject", "text", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "category": {"enum": ["universal", "execution", "data", "user"]},
+        "code": {"type": "string"},
+        "subject": {"type": ["string", "null"]},
+        "text": {"type": "string"},
+        "status": {"enum": ["input", "proved", "scope", "external"]},
+        "by": {"type": "string"}
+      }
+    },
+    "error_preservation": {
+      "type": "object",
+      "required": ["preserved", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "preserved": {"type": "boolean"},
+        "reason": {"type": "string"}
+      }
+    },
     "derivation_step": {
       "type": "object",
       "required": ["kind", "column", "source_columns", "expression", "detail"],
@@ -88,6 +154,51 @@
         "assumption": {"type": "string"},
         "sql": {"type": "string"},
         "validated_readonly": {"type": "boolean"}
+      }
+    },
+    "unknown_reason": {
+      "type": "object",
+      "description": "Why a pair is neither proven nor refuted: a typed code, where the prover stopped (literals redacted) and the smallest input that would settle it.",
+      "required": ["code", "location", "resolution"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_rule",
+            "masked_template",
+            "missing_schema",
+            "missing_declaration",
+            "nondeterministic",
+            "unsupported_syntax",
+            "parse_error",
+            "statement_mismatch",
+            "timeout",
+            "size_limit",
+            "budget",
+            "invalid_request",
+            "backend_unavailable"
+          ]
+        },
+        "location": {
+          "type": "object",
+          "required": ["scope"],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {"type": "string", "minLength": 1},
+            "left_fragment": {"type": "string"},
+            "right_fragment": {"type": "string"}
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": ["kind", "detail"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"enum": ["declaration", "schema_column", "compiled_graph", "prover_rule", "raise_limit", "revise_input"]},
+            "detail": {"type": "string", "minLength": 1},
+            "rule_family": {"type": "string"}
+          }
+        }
       }
     }
   }

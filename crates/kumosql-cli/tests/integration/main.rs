@@ -1,15 +1,18 @@
 #[path = "../business/common.rs"]
 mod business_common;
 
+mod assumption_policy;
 mod business_checks;
 mod business_checks_schema;
 mod command_map;
+mod compiled_input;
 mod config;
 mod cube_plan;
 mod dependency_sql;
 mod malloy_text;
 mod parity_core;
 mod proof_decisions;
+mod repo_root;
 mod semantic_parity;
 mod shared_api;
 mod untangle;

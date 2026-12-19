@@ -121,6 +121,36 @@ arbitrary representatives or unresolved peers. A shared clock or common tie
 choice needs an explicit premise unless guaranteed by the context.
 One differing sample under uncontrolled choices cannot diagnose a rewrite.
 
+## Why a pair is unknown
+
+Every `Unknown` result carries, next to the free-text `reason` (kept for compatibility), a typed `unknown_reason` (`EquivalenceResult::unknown_reason`, `ContainmentResult::unknown_reason`, `Verification::unknown_reason` for rewrites, `unknown_reason` in the `prove`, `query-containment`, `rewrite` and `semantic-parity` reports, and in a `change-report` verification whose label is `unproven` or `planner_checked`):
+
+```json
+{
+  "code": "missing_rule",
+  "location": {
+    "scope": "query: derived table `g` > WHERE",
+    "left_fragment": "k > ?",
+    "right_fragment": null
+  },
+  "resolution": {
+    "kind": "prover_rule",
+    "detail": "a rule that moves a filter on a grouping key between the outer query and the aggregating subquery (above and below the GROUP BY) does not exist yet",
+    "rule_family": "filter on a grouping key above an aggregate"
+  }
+}
+```
+
+* `code` is one of a closed list: `missing_rule` (no algebraic rule relates the two queries), `masked_template` (a `${...}` expression can expand to any SQL: compare compiled SQL), `missing_schema` (a declared column, table or type is absent, or a float aggregate needs a declared exact type), `missing_declaration` (the pair holds under facts nothing declares: the conditions are listed), `nondeterministic` (a random or clock value, `LIMIT` without a total order, or a tie-dependent window or aggregate), `unsupported_syntax` (a construct the prover does not model), `parse_error`, `statement_mismatch` (the compared units differ outside the query: statement count, written object, config block, a changed execution setting), `timeout`, `size_limit`, `budget`, `invalid_request` (the question as posed cannot be answered, for example an exact sequence comparison without `ORDER BY`, or a model that exists in one snapshot only) and `backend_unavailable`.
+* `location.scope` is a path through the compared unit (`query`, `statement 2`, `CTE `daily``, `derived table `d``, `WHERE`, `output column 3`, ...) and is never empty. The fragments are the SQL at that place on each side with every literal replaced by `?` and long text cut short. A report never carries the values of a query.
+* `resolution.kind` says what would settle the pair: `declaration` (declare a key, NOT NULL, a type), `schema_column`, `compiled_graph` (supply the compiled SQLX), `prover_rule` (a rule that does not exist yet), `raise_limit` or `revise_input`. A `prover_rule` resolution always names a `rule_family`. The classifier compares the two queries and names the first difference among: `filter on a grouping key above an aggregate`, `set operation rewrite`, `window function rewrite`, `DISTINCT and GROUP BY interchange`, `semi-join and subquery decorrelation`, `outer join reordering or elimination`, `inner join reordering or elimination`, `CTE inlining or derived table flattening`, `relation substitution`, `aggregate function rewrite`, `ORDER BY and LIMIT rewrite`, `scalar function rewrite` and `expression equivalence beyond the predicate solver`. `unclassified` is reported only when nothing matches (for example a pair whose structure could not be read).
+
+A reason explains an unknown. It is never evidence, and a family name is a statement about the prover's rules, not a claim that the queries are equivalent or different. In a script the scope starts with the statement (`statement 2: ...`). The change report's `cost` field, when it is `unavailable`, now says which input is missing (`missing_input`).
+
+### Identical sources
+
+Two byte-identical sources are always `Proven`, with method `identical`, never `Unknown`: equal text is the same query, equal to itself by reflexivity. This holds for text the prover cannot otherwise decide: nondeterministic values, `LIMIT` without `ORDER BY`, ties, routines, masked SQLX templates, text that does not parse. A deadline that has already expired still refuses: that is a refusal to do any work, so the result stays `Unknown` with code `timeout`. The proof records `IDENTICAL_SOURCE_PREMISE`: it says the text is one query, **not** that two executions return the same rows. Random and clock values, tie-breaking and the expansion of a masked template can differ between runs, and the proof is silent about that. For that reason, automatic use ([`admission`](#admission-in-rust)) treats the premise as discharged only when the query is deterministic on its own merits; for a volatile or tie-dependent query, a masked template or text that does not parse, the premise stays external and the result is conditional, so it never authorizes a change. Two sources that differ in any byte, including whitespace, take the ordinary path, and a respelling of a nondeterministic query stays `Unknown` with code `nondeterministic`.
+
 ## Reading the existing Rust results
 
 This mapping was written against `61069cd` and rechecked against `e9cc5cc`.
@@ -134,7 +164,7 @@ evidence to classify, never a verdict by itself.
 | `EquivalenceResult.status = Proven` or `SmtStatus::Proven` | Candidate proof under the selected options and `assumptions`. The `proven()` helpers check status only. Classify it with the next subsection. The status never reaches unconditional on its own, even if no user facts were used |
 | `SmtStatus::ProvenConditionally` | `conditionally_proven()` identifies the implication. Read all `conditions` together and retain `assumptions`. The public adapter maps it to `EquivalenceStatus::Unknown`, copies conditions and moves the assumptions to `conditional_assumptions` (see [Admission in Rust](#admission-in-rust)) |
 | Either `NotEquivalent` | Inspect the checked `counterexample` or a statically established schema discrepancy (arity or known names can differ without a database). Check witness validity, types, premises and observable difference. Conditions can coexist with a witness |
-| Either `Unknown` | Check `timed_out` first (false can be omitted in JSON), then conditional evidence, unsupported cases and remaining causes. `unsupported` marks unsupported or unreadable input. Preserve `reason` and `diagnostics`. Do not infer a proof from free text |
+| Either `Unknown` | Read `unknown_reason` first (typed code, location, resolution; see [Why a pair is unknown](#why-a-pair-is-unknown)). Then check `timed_out` (false can be omitted in JSON), then conditional evidence, unsupported cases and remaining causes. `unsupported` marks unsupported or unreadable input. Preserve `reason` and `diagnostics`. Do not infer a proof from free text |
 | `ContainmentResult.status` | `Contained`, `NotContained` with witness, or `Unknown`, for the specified direction and `semantics` (`Bag` by default or `Set`). Comparison ignores names and row order. Retain `method` and `assumptions`. There is no timeout flag or conditions field here |
 
 The public `proof_method` corresponds to SMT `method`.
@@ -224,6 +254,7 @@ Evidence mode and scope are two separate labels. Record both.
 | `<column> compares by exact value: binary collation, no FLOAT64 (assumed; its type does not say)` (`EXACT_VALUE_PREMISE`), `<column> holds STRING values compared by binary collation (declared type; no other collation declared)` (`BINARY_COLLATION_PREMISE`) | A unique key or grouping column whose type does not exclude a coarser grouping groups by value identity: `DISTINCT` and `GROUP BY` do not merge `'A'` and `'a'` or `0.0` and `-0.0` (F-01). Recorded when `DISTINCT` is dropped over a key, or a functional-dependency rewrite groups by the column. Not recognized by admission, so it fails closed even under an authorizing policy. | Declare the column's exact type. `FLOAT64`, `INTERVAL` or a non-binary `COLLATE` in the declared type refuses the rule instead. |
 | `columns joined with USING have the same type on both sides` (`USING_ASSUMPTION`), `a qualified name x.c reads the table aliased x ...` (`QUALIFIED_ASSUMPTION`) | Name and type resolution the schema did not settle. | Supply the missing column lists and types. |
 | `a masked Dataform expression compiles to the same SQL on both sides` | Template stability. | Compiled SQL for both sides. |
+| `the two sources are byte-identical, so they are the same query ...` (`IDENTICAL_SOURCE_PREMISE`) | The proof is reflexivity of one text, not agreement of two executions. | Discharged for a rewrite only when the query is deterministic on its own merits; otherwise external. |
 | Backend texts such as `SQLSOLVER_ASSUMPTIONS` and `Z3_ASSUMPTION_*` | Encoding choices, see below. | Per backend. |
 
 **No error note does not mean total evaluation.** Every native proof appends
@@ -358,6 +389,85 @@ successful-results scope. Neither admits an unrecognized premise, a missing
 condition, a positional (`compare_names = false`) proof or a witness. A
 planner check, a passing sample or a solver suggestion never discharges a
 premise.
+
+### Assumption categories and the admission policy
+
+`kumosql_prover::assumptions` reads an assessment without changing `assess` or
+`decide`. `assess_assumptions(left, right, &result, &options)` returns an
+`AssumptionReport`: the unchanged `ProofAssessment`, the error-preservation
+verdict (below) and the typed assumptions. Every premise belongs to one
+`AssumptionCategory`, and `Assumption` (`AssumptionReport::assumptions()`,
+JSON `assumption_details`) gives it a `category`, a stable `code`, a
+`subject` (table, column or function, or null), the verbatim `text`, and a
+`status` (`input`, `proved`, `scope` or `external`; a proved assumption also
+has `by`). The free-text `assumptions` lists stay as they were.
+
+| Category | What it covers | Codes |
+| --- | --- | --- |
+| `universal` | Only inputs on which both queries succeed are compared; runtime errors are not modeled | `runtime_errors`, `closed_evaluation` |
+| `execution` | How BigQuery runs the queries | `deterministic_routines`, `same_tie_breaking`, `float_aggregation_order`, `exact_arithmetic`, `sqlx_literal_refs` |
+| `data` | What the data and declarations say | `declared_columns`, `declared_type`, `exact_numeric_type`, `not_null`, `not_nan`, `unique_key`, `foreign_key`, `declared_fact`, `declared_facts`, `no_nan`, `using_column_types`, `qualified_name_resolution`, `contract_declaration`, `join_one_unique`, `one_hot_exclusive`, `pivot_non_null` |
+| `user` | A text the prover does not recognize (`unclassified`), or a replacement synthesized but not proved (`unverified_derivation`) | `unclassified`, `unverified_derivation` |
+
+`AssumptionPolicy` admits by category and is a plain typed value, so a
+configuration file can supply it later:
+
+```rust
+// admit: [universal, execution]; data: require_check_sql
+let policy = AssumptionPolicy::parse("universal,execution", Some("require_check_sql"))?;
+let report = assess_assumptions(left, right, &result, &options);
+let decision = report.decide(&policy); // decision.admission, decision.rules
+```
+
+* `admit` (`CategorySet`) lists categories accepted wholesale. The default is
+  none, which is the strict behavior of `AdmissionPolicy::default()`. `user`
+  admits premises the prover cannot classify and is rarely right.
+* `data` (`DataRule`) decides data assumptions when `admit.data` is off:
+  `refuse` (default), `authorize`, or `require_check_sql`. KumoSQL never runs a
+  check, so `require_check_sql` refuses (code `refused`, rule
+  `data.require_check_sql`) and the caller runs the generated check SQL (the
+  `conditions` of a conditional proof carry it) and decides again with
+  `authorize` once it passes. `admit data` equals `data: authorize`.
+* `AssumptionReport::decide` marks the premises the policy admits as discharged in
+  a copy of the assessment and runs the unchanged `decide` on it, so nothing
+  that `decide` refuses for another reason (a witness, a missing condition,
+  positions without names) is ever admitted.
+* `PolicyDecision::rules` names what admitted or refused: `proof.unconditional`,
+  `policy.premises_admitted`, `admit.universal`, `admit.execution`,
+  `admit.user`, `data.authorize`, `data.refuse`, `data.require_check_sql`,
+  `proof.witness`, `proof.conditional`, `proof.unsupported`,
+  `proof.timed_out`, `proof.inconclusive`, `scope.limited`,
+  `premise.external`, `check.refused`. JSON output carries them as
+  `admission_rules`.
+
+### Error preservation
+
+The runtime-error caveat is dropped, with no policy needed, when both queries
+fail on exactly the same inputs: they evaluate the same potentially failing
+expressions over the same rows (`AssumptionReport::error_preservation`, JSON
+`error_preservation`). The analysis (`kumosql_prover::error_preservation`) is
+structural and conservative:
+
+* CTEs are inlined, plain pass-through derived tables are merged, and table
+  qualifiers become positions, so renaming a CTE or an alias changes nothing,
+  and moving an expression into a CTE keeps it in the same scope.
+* A *failing site* is any expression node outside the list that cannot raise
+  an error (arithmetic, `CAST`, `LIKE`, a scalar subquery, any function but
+  `COUNT`/`MIN`/`MAX`/`COALESCE`/`IFNULL`/`IF`/...). Its identity is its
+  normalized operands plus its scope: the `FROM` (join conditions and derived
+  tables included), `WHERE`, `GROUP BY`, `HAVING`, `QUALIFY`, windows,
+  `DISTINCT`, `ORDER BY` and `LIMIT` of the `SELECT` that evaluates it.
+* The caveat is dropped only when both queries have the same multiset of
+  sites. A filter moved past a division or a cast moved from `WHERE` into a
+  join condition changes a scope; an expression computed on one side only
+  changes the count. In those cases the caveat stays and `error_preservation.reason`
+  says why (for example "a division is evaluated over different rows on the two
+  sides").
+* Anything not understood (recursive CTEs, pipe syntax, pivots, table functions,
+  a scalar subquery that can itself fail, `ORDER BY` or `LIMIT` expressions that
+  can fail) keeps the caveat. Operands compare as normalized syntax, so `a + b`
+  and `b + a` are different sites. When the caveat is dropped it no longer
+  appears in the JSON `assumptions` and `assumption_details`.
 
 The native filter alignment no longer lists `NAN_ASSUMPTION` for filters the
 three-valued predicate solver decides: it models NaN as unordered. Only pairs

@@ -35,7 +35,8 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql fix [SQL] [--rule CODE] [--schema FILE] [--unique-keys JSON]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied` |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
-| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
+| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE] [--record FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`, with a `record` of what produced it; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
+| `kumosql replay RECORD [--contracts FILE] [--schema FILE]` | Whether a [proof record](proof-records.md) still holds: `still_holds` or `invalidated` |
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
@@ -78,11 +79,13 @@ These commands need no files, project, or schema. SQLX checks, lineage, and comp
 
 For `prove` and `query-containment`, inspect `status`, `reason`, `method`, and `assumptions`. A successful invocation can return `unknown`. Add `--same-tie-breaking` only when both queries break ordering ties identically. This is off by default and appears in `assumptions` whenever requested. The saved-profile `containment` command remains separate.
 
+Every assumption of a `prove`, `query-containment` or `semantic-parity` response is also typed in `assumption_details`: `category` (`universal`, `execution`, `data` or `user`), a stable `code`, a `subject` (table, column or function, or null), its `text` and its `status`. `prove` and `semantic-parity` accept `--admit <CATEGORIES>` (comma-separated, default none) and `--data <refuse|authorize|require_check_sql>` (default `refuse`) to set which assumptions `admission.permitted` (`admission_permitted` in `semantic-parity`) may rest on, for example `--admit universal,execution --data require_check_sql`. The output names the rules that admitted or refused in `admission_rules`. `require_check_sql` refuses data assumptions until you have run their check SQL; rerun with `--admit data` after it passes. When both queries evaluate the same potentially failing expressions over the same rows, the runtime-error assumption is dropped and `error_preservation` says so; when a division or cast moved, it stays and says why. See [assumption categories](equivalence-contract.md#assumption-categories-and-the-admission-policy).
+
 The `prove` and `query-containment` responses include `proof_outcome` and `admission`. Check `admission.permitted` before acting on evidence and inspect `admission.reasons` for the decision codes. A proof can succeed under premises the default policy refuses. Containment compares columns by position and never permits substituting one query for the other. The `rewrite` response also includes `admission`. An unchanged input needs no proof. See [proof admission](equivalence-contract.md#admission-in-rust).
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md) and `reduce --proof-cache DIR` keeps a cache folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -91,6 +94,25 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). |
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
+
+## Compiled Dataform input
+
+Most teams already run `dataform compile --json` (or an equivalent compile script) in CI. Pass its file to a project command with `--compiled FILE` (`--compiled-graph` is an alias), and the command reads the exact SQL Dataform will run instead of masking `${...}` expressions and `includes/` helpers:
+
+| Command | Flag |
+| --- | --- |
+| `actions`, `transforms`, `reduce` | `--compiled FILE` for `PROJECT_DIR` |
+| `untangle` | `--compiled FILE` for `PROJECT_DIR`, `--compare-compiled FILE` for `--compare` |
+| `change-report` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
+| `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
+
+`cube-plan` and `semantic-parity` take a request file or SQL rather than a project, so they have no project to compile.
+
+With a graph, its SQL, targets, dependencies and declarations are the source of truth for every action it lists. `PROJECT_DIR` still supplies the project-relative `.sqlx` paths (reports point at them and patches are written to them) and any action the graph does not list, which stays read from raw files. The graph never replaces file text: a patch from a compiled run edits the original `.sqlx`, and `${...}` expressions and `js` blocks stay byte for byte where it does not edit them.
+
+Every report says how many actions came from each side in a `resolution` object (`from_compiled_graph` and `from_sqlx`; `change-report` has one for `base` and one for `head`, `untangle` adds `compare_resolution`). A declaration counts as an action. Without a graph every action counts under `from_sqlx`. The graph is read from the local file only: KumoSQL does not run Dataform.
+
+Without a graph, the loader evaluates a safe subset of `includes/*.js` itself. See [pipeline analysis](pipeline-analysis.md#includes-helpers-without-a-compiled-graph).
 
 `--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
@@ -112,6 +134,25 @@ When a config file was used, a `config` member (`path` and `sha256` of the file)
 
 Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
 
+## Repository roots and project discovery
+
+A command that loads a Dataform project accepts a repository root as its project folder. kumosql finds the project below it, so `kumosql untangle .` works from the root of a repository that also holds `node_modules`, generated sites and notebooks.
+
+- A folder is a project when it holds `workflow_settings.yaml`, `workflow_settings.yml` or `dataform.json`, or else a `definitions/` folder.
+- If the folder you give is itself a project, it is used and nothing is searched. This is the case for every project folder that worked before.
+- Otherwise the folders below it are searched (links are not followed; a found project is not searched further). One candidate is used. **Several candidates are an error** (`bad_input`) that lists them, for example `found 2 Dataform projects (analytics, reporting); give the project folder`: pass the folder you want, or add an `ignore` glob for the other. No candidate is not an error: the folder you gave is read as it is, as a plain folder of `.sql` files.
+- `node_modules`, every hidden folder (a name starting with `.`) and every folder matching an `ignore` glob of `kumosql.yaml` are never entered. A glob without `/` matches a folder name at any depth (`legacy_*`); a glob with `/` matches the path relative to the folder you gave (`docs/site`, `**/generated`).
+
+The document of every such command gets a `project` member after `kumosql_version` (`projects`, one entry per folder, for a command that compares two folders):
+
+```json
+"project":{"folder":"analytics","ignored":{"count":2,"folders":[{"path":".github","reason":"hidden folder"},{"path":"node_modules","reason":"node_modules"}]}}
+```
+
+`folder` is the project folder relative to the folder you gave (`.` when it is that folder). `ignored` lists the skipped folders, sorted by path, with their count; `reason` is `node_modules`, `hidden folder`, `ignore pattern "<glob>"` or `unreadable: <kind>` (a folder that could not be listed). Paths inside the project in other fields (such as an action's `file`) stay relative to the project folder.
+
+A project folder that cannot be read is an error document that names the path, relative to the folder you gave and with forward slashes, and the OS error kind in words, never the raw OS message (which can hold an absolute path), for example `cannot read analytics/workflow_settings.yaml: permission denied`. This covers the given folder itself and a settings file that is there but cannot be read. A folder below it that cannot be looked into during the search is skipped and listed in `ignored` with the reason `unreadable: permission denied`. A source file inside the project that cannot be read does not stop the run: it is listed in `unknown` or `unread` with its path and reason, as before.
+
 ## Exit status
 
 | Status | Meaning | stdout | stderr |
@@ -130,11 +171,11 @@ Anything kumosql could not read is listed in an `unknown` (or `unread`) array. I
 
 The same inputs always produce the same output, byte for byte, on every run and every OS:
 
-- Output has no timestamps and no absolute paths. File paths are relative to the folder you pass and use forward slashes.
+- Output has no timestamps and no absolute paths. File paths are relative to the folder you pass (or to the project folder found under it; see `project.folder`) and use forward slashes.
 - Object keys follow a fixed order, and lists are sorted as each report specifies (actions by schema, name, and file; Malloy sources by name, then file; transform tables by key). Results do not depend on the order in which files were created.
 - Lines end in `\n` on every OS.
 
-Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
+`reduce --work-budget UNITS` stops the rewrite search after a fixed amount of prover work instead of a time, so equal inputs and an equal budget give equal output except `seconds` ([work budgets](proof-records.md#deterministic-work-budgets)). Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
 
 ## Commands
 
@@ -288,7 +329,7 @@ Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau
 kumosql change-report base head --pretty
 ```
 
-Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data. Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
+Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
 
 ### Discover and call local MCP tools
 
@@ -307,6 +348,10 @@ Each call uses the given Dataform project in memory. It starts no server or exte
 ### Facts, proofs and checks
 
 The [offline walkthrough](prove-and-checks.md) shows how to extract assertions, prove a grouping rewrite under a functional dependency, and generate SQL and Dataform checks. Both `prove --contracts` and `checks` accept a contract manifest or a saved `facts` report. Read the proof status and assumptions even when the exit code is zero.
+
+### Proof records and replay
+
+Every `prove` report carries a `record`: the version and commit, the rules that fired, the facts used with their source, the assumptions and the fingerprints of the two normalized queries. `prove --record FILE` also writes it, with both queries and the declarations, to a file that `kumosql replay FILE` re-checks offline. A record file contains SQL, so it is written only when asked. See [proof records](proof-records.md).
 
 ### `kumosql business-checks [REQUEST]`
 

@@ -73,6 +73,7 @@ for result in paths["results"]:
 | `format_sql(sql)` | `kumosql format SQL` |
 | `rewrite(sql, rules=())` | `kumosql rewrite SQL [--rule NAME]...` |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove LEFT RIGHT [--same-tie-breaking] [--contracts FILE] [--schema FILE]` |
+| `replay(record, *, contracts=None, schema=None)` | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` |
 | `check(sql)` | `kumosql check SQL` |
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |
@@ -87,6 +88,9 @@ for result in paths["results"]:
 | `scan_tableau(path)` | `kumosql assets tableau <path>` |
 | `scan_notebook(path)` | `kumosql assets notebook <path>` |
 | `change_report(base, head, schema=None)` | `kumosql change-report <base> <head>` |
+
+The project functions `actions`, `transforms`, `untangle`, `change_report` and `reduce` take optional `compiled=` (or `base_compiled=`, `head_compiled=`, `compare_compiled=`) paths to a `dataform compile --json` file, like the CLI `--compiled` flag. Their results carry a `resolution` count of actions read from the graph versus raw SQLX.
+
 | `mcp_tools()` | `kumosql mcp tools` |
 | `capabilities()` | `kumosql capabilities` |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` |

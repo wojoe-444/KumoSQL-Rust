@@ -1650,3 +1650,18 @@ mod tests {
         assert_eq!(decode_text(b"caf\xE9"), "café");
     }
 }
+
+// ------------------------------------------------------------------------ input resolution
+
+/// How many actions of a loaded project were resolved from a compiled Dataform graph and how
+/// many from raw SQLX, SQL or JavaScript files (see [`crate::Pipeline::input_resolution`]).
+///
+/// An action counts once: a model or declaration the compiled graph lists counts under
+/// `from_compiled_graph`, every other one under `from_sqlx`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputResolution {
+    /// Actions whose SQL, target, dependencies or declaration the compiled graph supplied.
+    pub from_compiled_graph: usize,
+    /// Actions read from the raw project files.
+    pub from_sqlx: usize,
+}

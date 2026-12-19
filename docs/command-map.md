@@ -84,6 +84,7 @@ schema` name is the first column.
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
+| `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
 The request documents of `business-checks` and `cube-plan` have their own schemas in
@@ -102,6 +103,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `malloy-text` | Malloy source text passed inline or on stdin |
 | `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines) |
 | `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
+| `proof-record` | A kumosql/proof-record/v1 file written by prove --record |
 | `request-json` | One versioned kumosql/<command>-request/v1 JSON document |
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
 | `compiled-graph-json` | The JSON printed by dataform compile --json |
@@ -159,6 +161,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::actions` | `actions` | |
 | `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
 | `kumosql_pipeline::column_docs` | `column-docs` | |
+| `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
 | `kumosql_pipeline::coverage` | `coverage` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
@@ -167,6 +170,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
 | `kumosql_pipeline::graph` | `pipeline-graph` | |
 | `kumosql_pipeline::impact` | `impact` | |
+| `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
 | `kumosql_pipeline::incremental_execution` | `incremental` | |
 | `kumosql_pipeline::job_sql` | `lineage` | |
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
@@ -184,6 +188,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::policy_tags` | | Library-only: reads the policy tags a project declares. No command yet. |
 | `kumosql_pipeline::procedures` | | Support module: stored procedure bodies for lineage. |
 | `kumosql_pipeline::project_checks` | `project-checks` | |
+| `kumosql_pipeline::project_discovery` | | Support module: finds the Dataform project under a repository root and the folders skipped. |
 | `kumosql_pipeline::ratios` | | Support module: context for the ratio check in `kumosql_types`. |
 | `kumosql_pipeline::schema_change` | `schema-change` | |
 | `kumosql_pipeline::schema_file` | | Support module: the parser behind `--schema`. |

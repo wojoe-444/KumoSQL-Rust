@@ -19,6 +19,12 @@ pub enum Local {
     ChangeReport {
         base: PathBuf,
         head: PathBuf,
+        /// Compiled Dataform graph (dataform compile --json) of BASE.
+        #[arg(long, value_name = "FILE")]
+        base_compiled: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of HEAD (also --compiled).
+        #[arg(long, visible_alias = "compiled", value_name = "FILE")]
+        head_compiled: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -80,10 +86,18 @@ impl Local {
                 };
                 (Request::Assets { kind, path }, output.pretty)
             }
-            Self::ChangeReport { base, head, common } => (
+            Self::ChangeReport {
+                base,
+                head,
+                base_compiled,
+                head_compiled,
+                common,
+            } => (
                 Request::ChangeReport {
                     base,
                     head,
+                    base_compiled,
+                    head_compiled,
                     schema: common.schema,
                 },
                 common.pretty,

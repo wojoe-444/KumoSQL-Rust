@@ -469,7 +469,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -484,6 +484,7 @@ fn reduce(
     timeout_seconds: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -497,6 +498,7 @@ fn reduce(
         py,
         Request::Reduce {
             project_dir,
+            compiled,
             keep,
             keep_assertions,
             strict,
@@ -505,6 +507,8 @@ fn reduce(
             new_table_type,
             max_seconds,
             timeout_seconds,
+            work_budget: None,
+            proof_cache: None,
             schema,
         },
         schema_text,

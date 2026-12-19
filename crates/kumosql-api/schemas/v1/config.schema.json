@@ -21,10 +21,11 @@
     },
     "settings": {
       "type": "object",
-      "required": ["project_dir", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "known_differences"],
+      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "known_differences"],
       "additionalProperties": false,
       "properties": {
         "project_dir": { "type": ["string", "null"] },
+        "ignore": { "type": "array", "items": { "type": "string" } },
         "compiled": { "type": ["string", "null"] },
         "schema": { "type": ["string", "null"] },
         "usage": { "type": "array", "items": { "type": "string" } },
@@ -52,10 +53,11 @@
     "origins": {
       "description": "With --explain: where each setting came from.",
       "type": "object",
-      "required": ["project_dir", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "known_differences"],
+      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "known_differences"],
       "additionalProperties": false,
       "properties": {
         "project_dir": { "$ref": "#/$defs/origin" },
+        "ignore": { "$ref": "#/$defs/origin" },
         "compiled": { "$ref": "#/$defs/origin" },
         "schema": { "$ref": "#/$defs/origin" },
         "usage": { "$ref": "#/$defs/origin" },

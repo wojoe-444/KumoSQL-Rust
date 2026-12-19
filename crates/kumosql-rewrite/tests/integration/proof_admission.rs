@@ -725,20 +725,23 @@ const AUDITED: &[(&str, &str, usize)] = &[
         ".proven()",
         1,
     ),
+    // The fifth is the congruence route: its result is classified and decided like the others.
     (
         "kumosql-refactor/src/pipeline_equivalence.rs",
         "EquivalenceStatus::Proven",
-        4,
+        5,
     ),
     (
         "kumosql-refactor/src/shared_models.rs",
         "EquivalenceStatus::Proven",
         1,
     ),
+    // The second and third are the congruence route (try it when the pair is unproven, keep its
+    // result when proven), decided by the same `decide_proof` call.
     (
         "kumosql-refactor/src/table_minimizer.rs",
         "EquivalenceStatus::Proven",
-        1,
+        3,
     ),
     (
         "kumosql-analysis/src/model_reuse.rs",
