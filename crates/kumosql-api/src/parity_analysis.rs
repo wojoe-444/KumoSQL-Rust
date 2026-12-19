@@ -30,8 +30,7 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    ColumnRef,
-    diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
+    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
     MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
 };
 use kumosql_analysis::metrics::{
