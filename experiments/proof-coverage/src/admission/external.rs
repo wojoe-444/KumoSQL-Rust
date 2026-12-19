@@ -149,6 +149,78 @@ fn sqlsolver_guard(e: &Expr) -> Result<String> {
     }
 }
 
+/// A Boolean over what `side`, `add_source` and the head of `encode` read of
+/// a query: its shape, a join, a base table's clauses and the table lists.
+fn from_guard(e: &Expr) -> Result<String> {
+    match e {
+        Expr::Paren(p) if p.attrs.is_empty() => from_guard(&p.expr),
+        Expr::Unary(u) if u.attrs.is_empty() && matches!(u.op, syn::UnOp::Not(_)) => {
+            Ok(format!("(!{})", from_guard(&u.expr)?))
+        }
+        Expr::Binary(b)
+            if b.attrs.is_empty() && matches!(b.op, syn::BinOp::And(_) | syn::BinOp::Or(_)) =>
+        {
+            Ok(format!(
+                "({} {} {})",
+                from_guard(&b.left)?,
+                text(b.op),
+                from_guard(&b.right)?
+            ))
+        }
+        Expr::Macro(m) if m.attrs.is_empty() && m.mac.path.is_ident("matches") => {
+            let (value, pattern) = m.mac.parse_body_with(|s: syn::parse::ParseStream| {
+                let value: Expr = s.parse()?;
+                s.parse::<syn::Token![,]>()?;
+                Ok((value, Pat::parse_multi(s)?))
+            })?;
+            check(text(value) == "join . kind", "z3 join guard")?;
+            let cases: Vec<&Pat> = match &pattern {
+                Pat::Or(o) if o.attrs.is_empty() && o.leading_vert.is_none() => {
+                    o.cases.iter().collect()
+                }
+                p => vec![p],
+            };
+            let mut kinds = Vec::new();
+            for case in cases {
+                let Pat::Path(p) = case else {
+                    return Err("unsupported Rust in z3 join guard".into());
+                };
+                check(p.attrs.is_empty() && p.qself.is_none(), "z3 join guard")?;
+                kinds.push(format!(
+                    ".{}",
+                    variant(&p.path, "JoinKind").ok_or("unsupported Rust in z3 join guard")?
+                ));
+            }
+            Ok(format!(
+                "(match j.kind with | {} => true | _ => false)",
+                kinds.join(" | ")
+            ))
+        }
+        _ => Ok(match text(e).as_str() {
+            "query . with . is_some ()" => "s.withSome",
+            "query . order_by . is_empty ()" => "s.orderByEmpty",
+            "query . limit . is_some ()" => "s.limitSome",
+            "query . is_pipe ()" => "s.pipe",
+            "select . distinct" => "s.distinct",
+            "select . select_as . is_some ()" => "s.selectAsSome",
+            "select . group_by . is_some ()" => "s.groupBySome",
+            "select . having . is_some ()" => "s.havingSome",
+            "select . qualify . is_some ()" => "s.qualifySome",
+            "select . window . is_empty ()" => "s.windowEmpty",
+            "select . from . is_empty ()" => "from_.isEmpty",
+            "join . natural" => "j.natural",
+            "system_time . is_some ()" => "systemTime",
+            "sample . is_some ()" => "sample",
+            "l . tables != r . tables" => "(lt != rt)",
+            "l . tables == r . tables" => "(lt == rt)",
+            "true" => "true",
+            "false" => "false",
+            _ => return Err(format!("unsupported Rust in z3 FROM guard {}", text(e)).into()),
+        }
+        .into()),
+    }
+}
+
 fn condition(stmt: &Stmt) -> Result<&Expr> {
     match stmt {
         Stmt::Expr(Expr::If(i), None) if i.attrs.is_empty() => Ok(&i.cond),
@@ -445,6 +517,231 @@ fn checks_template() -> syn::Block {
 }
 
 #[rustfmt::skip]
+fn add_source_template(g: &Expr) -> syn::Block {
+    syn::parse_quote!({
+        let TableFactor::Table {
+            name,
+            alias,
+            system_time,
+            sample,
+        } = factor
+        else {
+            return Err(
+                "only base tables are encoded in FROM (no subquery, UNNEST, function or PIVOT)"
+                    .into(),
+            );
+        };
+        if #g {
+            return Err("FOR SYSTEM_TIME and TABLESAMPLE are not encoded".into());
+        }
+        let identity = name.table_name();
+        let key = identity.dotted();
+        let columns = match self.schema {
+            None => None,
+            Some(schema) => {
+                let found = schema
+                    .tables
+                    .iter()
+                    .find(|(table, _)| TableName::parse(table) == identity);
+                let Some((_, columns)) = found else {
+                    return Err(format!("table {key} is not in the schema"));
+                };
+                let mut typed: Vec<(String, Ty)> = Vec::new();
+                for (column, type_name) in columns {
+                    let lower = column.to_lowercase();
+                    if typed.iter().any(|(n, _)| *n == lower) {
+                        return Err(format!("column {column} is listed twice in table {key}"));
+                    }
+                    let ty = column_type(type_name.as_deref(), &key, &lower);
+                    typed.push((lower, ty));
+                }
+                Some(typed)
+            }
+        };
+        let alias = match alias {
+            Some(a) => a.value.to_lowercase(),
+            None => name.base_name().to_lowercase(),
+        };
+        if self.sources.iter().any(|s| s.alias == alias) {
+            return Err(format!(
+                "the table name or alias {alias} is used twice in FROM"
+            ));
+        }
+        self.sources.push(Source {
+            alias,
+            table: key,
+            columns,
+        });
+        Ok(())
+    })
+}
+
+/// `side`, with the shape guards (`g`) and the join guard (`join`) as slots.
+/// After the FROM loop it encodes the conditions and the select list
+/// (VP-09.O1); that part is matched but not translated. It returns the
+/// tables of `self.sources`, which only `add_source` extends.
+#[rustfmt::skip]
+fn side_template(g: &[&Expr; 8], join: &Expr) -> syn::Block {
+    let [g1, g2, g3, g4, g5, g6, g7, g8] = g;
+    let result = side_result();
+    syn::parse_quote!({
+        self.sources.clear();
+        self.strict.clear();
+        self.lazy.clear();
+        self.lazy_depth = 0;
+        self.base_lazy = 0;
+        if #g1 {
+            return Err("WITH is not encoded".into());
+        }
+        if #g2 {
+            return Err("ORDER BY and LIMIT are not encoded".into());
+        }
+        if #g3 {
+            return Err("pipe syntax is not encoded".into());
+        }
+        let SetExpr::Select(select) = &query.body else {
+            return Err(
+                "only a single SELECT is encoded (no set operation or parenthesized query)".into(),
+            );
+        };
+        if #g4 {
+            return Err(
+                "DISTINCT is not encoded (set semantics need containment, not a row check)".into(),
+            );
+        }
+        if #g5 {
+            return Err("SELECT AS STRUCT/VALUE is not encoded".into());
+        }
+        if #g6 {
+            return Err("GROUP BY and HAVING are not encoded".into());
+        }
+        if #g7 {
+            return Err("QUALIFY and windows are not encoded".into());
+        }
+        if #g8 {
+            return Err("a query with no FROM clause is not encoded".into());
+        }
+        let total: usize = select.from.iter().map(|t| 1 + t.joins.len()).sum();
+        // with several tables the engine chooses where a filter runs, so no arithmetic may overflow
+        self.base_lazy = usize::from(total > 1);
+
+        let mut conditions: Vec<Val> = Vec::new();
+        for twj in &select.from {
+            self.add_source(&twj.relation)?;
+            for join in &twj.joins {
+                if #join {
+                    return Err(
+                        "only INNER and CROSS joins are encoded (outer and NATURAL joins are not)"
+                            .into(),
+                    );
+                }
+                self.add_source(&join.relation)?;
+                match &join.constraint {
+                    JoinConstraint::On(on) => {
+                        let v = self.bool_operand(on, "JOIN ... ON")?;
+                        conditions.push(v);
+                    }
+                    JoinConstraint::None => {}
+                    JoinConstraint::Using(_) => return Err("JOIN ... USING is not encoded".into()),
+                }
+            }
+        }
+        if let Some(w) = &select.where_clause {
+            let v = self.bool_operand(w, "WHERE")?;
+            conditions.push(v);
+        }
+        let keep_terms: Vec<String> = conditions.iter().map(Self::is_true).collect();
+        let keep = match keep_terms.len() {
+            0 => "true".to_string(),
+            1 => keep_terms[0].clone(),
+            _ => format!("(and {})", keep_terms.join(" ")),
+        };
+        let keep = self.define("Bool", keep);
+        let filter_errors = self.strict.len();
+
+        let mut outs = Vec::new();
+        let mut names = Vec::new();
+        for item in &select.projection {
+            match item {
+                SelectItem::Expr { expr, .. } => {
+                    names.push(item.output_name().unwrap_or_default().to_lowercase());
+                    let v = self.expr(expr)?;
+                    if v.ty == Ty::Null {
+                        return Err("a bare NULL select item has no type".into());
+                    }
+                    outs.push(v);
+                }
+                SelectItem::Wildcard(options) => {
+                    if !options.except.is_empty() || !options.replace.is_empty() {
+                        return Err("SELECT * EXCEPT/REPLACE is not encoded".into());
+                    }
+                    let mut expanded = Vec::new();
+                    for (index, source) in self.sources.iter().enumerate() {
+                        let Some(columns) = &source.columns else {
+                            return Err(
+                                "SELECT * needs a schema listing the table's columns".into()
+                            );
+                        };
+                        for (column, _) in columns {
+                            expanded.push((index, source.alias.clone(), column.clone()));
+                        }
+                    }
+                    for (_, alias, column) in expanded {
+                        names.push(column.clone());
+                        outs.push(self.column(Some(&alias), &column)?);
+                    }
+                }
+                SelectItem::QualifiedWildcard { .. } => {
+                    return Err("table.* is not encoded".into());
+                }
+            }
+        }
+        if outs.is_empty() {
+            return Err("the query selects no column".into());
+        }
+        let projection_errors = self.strict.split_off(filter_errors);
+        if !projection_errors.is_empty() {
+            let on_kept_rows = format!("(and {keep} {})", disjunction(&projection_errors));
+            let flag = self.define("Bool", on_kept_rows);
+            self.strict.push(flag);
+        }
+        #result
+    })
+}
+
+/// The end of `side`: the source tables of the side it returns.
+#[rustfmt::skip]
+fn side_result() -> Expr {
+    syn::parse_quote!(
+        Ok(Side {
+            keep,
+            outs,
+            names,
+            tables: self.sources.iter().map(|s| s.table.clone()).collect(),
+            strict: std::mem::take(&mut self.strict),
+            lazy: std::mem::take(&mut self.lazy),
+        })
+    )
+}
+
+/// The head of `encode`: both sides from one encoder, then the table check.
+#[rustfmt::skip]
+fn encode_head(g: &Expr) -> syn::Block {
+    syn::parse_quote!({
+        let mut enc = Encoder::new(schema);
+        let l = enc.side(left)?;
+        let r = enc.side(right)?;
+        if #g {
+            return Err(format!(
+                "the queries read different tables or in a different order ({} vs {}): only a pairing of the FROM tables by position is encoded",
+                l.tables.join(", "),
+                r.tables.join(", ")
+            ));
+        }
+    })
+}
+
+#[rustfmt::skip]
 fn sqlsolver_template(g1: &Expr, g2: &Expr) -> syn::Block {
     syn::parse_quote!({
         let located;
@@ -564,6 +861,37 @@ fn encode_tail(encode: &syn::Block) -> Result<&[Stmt]> {
     Ok(&encode.stmts[start..])
 }
 
+/// `self.sources` changes only where the matched `side` clears it and the
+/// matched `add_source` pushes to it, and only `side` calls `add_source`:
+/// elsewhere z3.rs may read it (`iter`, `len`, indexing) but not change it.
+fn sources_fixed(z3: &File) -> Result<()> {
+    let all = text(z3);
+    let mut pushes = 0;
+    let mut clears = 0;
+    for (i, _) in all.match_indices(". sources ") {
+        let next = &all[i + ". sources ".len()..];
+        if next.starts_with(". push (") {
+            pushes += 1;
+        } else if next.starts_with(". clear ()") {
+            clears += 1;
+        } else {
+            check(
+                next.starts_with(". iter () ")
+                    || next.starts_with(". len () ")
+                    || next.starts_with("["),
+                "z3 sources",
+            )?;
+        }
+    }
+    check(
+        pushes == 1
+            && clears == 1
+            && all.matches("sources").count() == all.matches(". sources ").count() + 2
+            && all.matches("add_source").count() == 3,
+        "z3 sources",
+    )
+}
+
 pub fn run() -> Result<()> {
     let z3 = source("crates/kumosql-prover/src/z3.rs")?;
     super::domain(&z3, "Check", "Domain,Control,Lazy,Errors,Rows")?;
@@ -639,6 +967,62 @@ pub fn run() -> Result<()> {
         z3_guard(g3)?,
         answer_pat(arm)?,
     );
+
+    let ast = source("crates/kumosql-sql/src/ast.rs")?;
+    super::domain(&ast, "JoinKind", "Inner,Left,Right,Full,Cross")?;
+    sources_fixed(&z3)?;
+    let encoder = "Encoder < 'a >";
+    let add = function(
+        &z3,
+        encoder,
+        "add_source",
+        &text(quote!(fn add_source(&mut self, factor: &TableFactor) -> R<()>)),
+    )?;
+    let clauses = condition(add.stmts.get(1).ok_or("unsupported Rust in add_source")?)?;
+    check(
+        text(&add) == text(add_source_template(clauses)),
+        "add_source",
+    )?;
+    let side = function(
+        &z3,
+        encoder,
+        "side",
+        &text(quote!(fn side(&mut self, query: &Query) -> R<Side>)),
+    )?;
+    let at = |i: usize| -> Result<&Expr> {
+        condition(side.stmts.get(i).ok_or("unsupported Rust in side")?)
+    };
+    let shape = [
+        at(5)?,
+        at(6)?,
+        at(7)?,
+        at(9)?,
+        at(10)?,
+        at(11)?,
+        at(12)?,
+        at(13)?,
+    ];
+    let join = match side.stmts.get(17) {
+        Some(Stmt::Expr(Expr::ForLoop(outer), None)) => match outer.body.stmts.get(1) {
+            Some(Stmt::Expr(Expr::ForLoop(inner), None)) => {
+                condition(inner.body.stmts.first().ok_or("unsupported Rust in side")?)?
+            }
+            _ => return Err("unsupported Rust in side".into()),
+        },
+        _ => return Err("unsupported Rust in side".into()),
+    };
+    check(text(&side) == text(side_template(&shape, join)), "side")?;
+    let head = encode.stmts.get(..4).ok_or("unsupported Rust in encode")?;
+    let tables = condition(&head[3])?;
+    let expected = encode_head(tables);
+    let expected = &expected.stmts;
+    check(
+        text(quote!(#(#head)*)) == text(quote!(#(#expected)*)),
+        "encode",
+    )?;
+    let [sw, so, sp, sd, sa, sg, sq, sf] = shape.map(from_guard);
+    let (sw, so, sp, sd, sa, sg, sq, sf) = (sw?, so?, sp?, sd?, sa?, sg?, sq?, sf?);
+    let (clauses, join, tables) = (from_guard(clauses)?, from_guard(join)?, from_guard(tables)?);
 
     let sqlsolver = source("crates/kumosql-prover/src/sqlsolver.rs")?;
     // the control closure's text, which the wrapper premise names
@@ -762,6 +1146,101 @@ def sqlsolver (assumptions verdicts : List String) : Option (List String) :=
     if {refused} then none else
     if {proven} then some assumptions else none
   | _ => none
+
+/-! The FROM clauses `encode` accepts (`side`, `add_source`). -/
+
+/-- What `side` reads of a query besides its FROM clause: `query.with`,
+    `query.order_by`, `query.limit`, `query.is_pipe()`, whether `query.body`
+    is one SELECT, and that SELECT's `distinct`, `select_as`, `group_by`,
+    `having`, `qualify` and `window`. -/
+structure Shape where
+  withSome : Bool
+  orderByEmpty : Bool
+  limitSome : Bool
+  pipe : Bool
+  single : Bool
+  distinct : Bool
+  selectAsSome : Bool
+  groupBySome : Bool
+  havingSome : Bool
+  qualifySome : Bool
+  windowEmpty : Bool
+
+/-- `JoinKind`. -/
+inductive Kind where
+  | inner | left | right | full | cross
+  deriving DecidableEq
+
+/-- A `TableFactor`: a base table with its key (`name.table_name().dotted()`)
+    and whether it has `FOR SYSTEM_TIME AS OF` and `TABLESAMPLE`, or any other
+    item. -/
+inductive Factor where
+  | table (key : String) (systemTime sample : Bool)
+  | other
+
+/-- A `JoinConstraint`; the ON condition itself is encoded (VP-09.O1). -/
+inductive Constraint where
+  | on | using | none
+  deriving DecidableEq
+
+/-- A `Join`: its kind, `natural`, relation and constraint. -/
+structure Join where
+  kind : Kind
+  natural : Bool
+  relation : Factor
+  constraint : Constraint
+
+/-- A `TableWithJoins` of the FROM clause. -/
+structure Twj where
+  relation : Factor
+  joins : List Join
+
+set_option linter.unusedVariables false in
+/-- `add_source`: the key it pushes to `self.sources`, or none when it
+    refuses. It also refuses a table missing from the schema and an alias used
+    twice, which only removes successes and is not modeled. -/
+def source : Factor → Option String
+  | .table key systemTime sample => if {clauses} then none else some key
+  | .other => none
+
+/-- One join of the FROM loop of `side`: the key `add_source` pushes for its
+    relation, or none when the loop refuses. -/
+def joined (j : Join) : Option String :=
+  if {join} then none else
+  match source j.relation with
+  | none => none
+  | some key =>
+    match j.constraint with
+    | .using => none
+    | _ => some key
+
+/-- The FROM loop of `side`: the tables of the side, in `self.sources` order. -/
+def fromTables : List Twj → Option (List String)
+  | [] => some []
+  | t :: ts =>
+    match source t.relation, t.joins.mapM joined, fromTables ts with
+    | some key, some keys, some rest => some (key :: keys ++ rest)
+    | _, _, _ => none
+
+/-- `side`: the `tables` of the side it returns, or none when it refuses.
+    Encoding the conditions and the select list may also refuse, which only
+    removes successes and is not modeled. -/
+def side (s : Shape) (from_ : List Twj) : Option (List String) :=
+  if {sw} then none else
+  if {so} then none else
+  if {sp} then none else
+  if !s.single then none else
+  if {sd} then none else
+  if {sa} then none else
+  if {sg} then none else
+  if {sq} then none else
+  if {sf} then none else
+  fromTables from_
+
+/-- The table check of `encode` on the two sides' tables: true when it lets
+    the pair through. -/
+def sameTables (lt rt : List String) : Bool :=
+  if {tables} then false else true
 
 end RustExternal"#
     );

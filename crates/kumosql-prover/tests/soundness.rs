@@ -504,6 +504,18 @@ fn outer_join_traps() {
         "SELECT a.x FROM a LEFT JOIN b ON a.k = b.k WHERE COALESCE(b.y, 0) = 0",
         "SELECT a.x FROM a JOIN b ON a.k = b.k WHERE COALESCE(b.y, 0) = 0",
     );
+    // An INTERVAL literal wraps an expression and is NULL when that is NULL,
+    // so it does not make the predicate reject the null-extended row.
+    for filter in [
+        "(INTERVAL b.d DAY) IS NULL",
+        "INTERVAL b.d DAY IS NULL",
+        "NOT (INTERVAL b.d DAY) IS NOT NULL",
+    ] {
+        assert_never_proven(
+            &format!("SELECT a.x FROM a LEFT JOIN b ON a.k = b.k WHERE {filter}"),
+            &format!("SELECT a.x FROM a JOIN b ON a.k = b.k WHERE {filter}"),
+        );
+    }
 }
 
 #[test]
