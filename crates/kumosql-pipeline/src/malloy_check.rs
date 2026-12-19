@@ -2706,8 +2706,12 @@ fn aggregates(tokens: &[Token]) -> Vec<(String, Vec<String>)> {
 // ------------------------------------------------------------------------------ files
 
 fn read_one(path: &Path) -> Result<String, MalloyInputError> {
-    let meta = std::fs::metadata(path)
-        .map_err(|e| MalloyInputError(format!("cannot read {}: {e}", path.display())))?;
+    let meta = kumosql_core::fs_paths::metadata(path).map_err(|e| {
+        MalloyInputError(format!(
+            "cannot read {}: {e}",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
     if meta.len() > MAX_FILE {
         return Err(MalloyInputError(format!(
             "{} is over {} MB",
@@ -2717,8 +2721,12 @@ fn read_one(path: &Path) -> Result<String, MalloyInputError> {
             MAX_FILE / 1_000_000
         )));
     }
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| MalloyInputError(format!("cannot read {}: {e}", path.display())))?;
+    let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
+        MalloyInputError(format!(
+            "cannot read {}: {e}",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
     Ok(text.trim_start_matches('\u{feff}').to_string())
 }
 
@@ -2731,7 +2739,7 @@ pub fn read_files(path: &Path) -> Result<Vec<(String, String)>, MalloyInputError
         {
             return Err(MalloyInputError(format!(
                 "{} is not a .malloy file",
-                path.display()
+                kumosql_core::fs_paths::display_path(path)
             )));
         }
         let name = path
@@ -2743,7 +2751,7 @@ pub fn read_files(path: &Path) -> Result<Vec<(String, String)>, MalloyInputError
     if !path.is_dir() {
         return Err(MalloyInputError(format!(
             "no such file or folder: {}",
-            path.display()
+            kumosql_core::fs_paths::display_path(path)
         )));
     }
     let mut files: Vec<PathBuf> = walkdir::WalkDir::new(path)
@@ -2762,14 +2770,14 @@ pub fn read_files(path: &Path) -> Result<Vec<(String, String)>, MalloyInputError
     if files.is_empty() {
         return Err(MalloyInputError(format!(
             "no .malloy files under {}",
-            path.display()
+            kumosql_core::fs_paths::display_path(path)
         )));
     }
     if files.len() > MAX_FILES {
         return Err(MalloyInputError(format!(
             "{} .malloy files under {}; at most {MAX_FILES} are checked at once (pass a narrower folder)",
             files.len(),
-            path.display()
+            kumosql_core::fs_paths::display_path(path)
         )));
     }
     files

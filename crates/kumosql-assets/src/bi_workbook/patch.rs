@@ -2060,19 +2060,30 @@ pub fn write_result(result: &PatchResult, target: &Path) -> Result<(), PatchRefu
         .is_some_and(|source| crate::fsutil::path_key(source) == crate::fsutil::path_key(target));
     if same {
         let source = result.source.as_deref().expect("checked");
-        let now = std::fs::read(source)
-            .map_err(|e| PatchRefused(format!("{} cannot be read: {e}", source.display())))?;
+        let now = kumosql_core::fs_paths::read(source).map_err(|e| {
+            PatchRefused(format!(
+                "{} cannot be read: {e}",
+                kumosql_core::fs_paths::display_path(source)
+            ))
+        })?;
         if now != result.original {
             return refuse(format!(
                 "{} changed on disk since it was read; nothing was written",
-                source.display()
+                kumosql_core::fs_paths::display_path(source)
             ));
         }
     } else if target.is_dir() {
-        return refuse(format!("{} is a folder", target.display()));
+        return refuse(format!(
+            "{} is a folder",
+            kumosql_core::fs_paths::display_path(target)
+        ));
     }
-    crate::fsutil::write_atomic(target, &result.patched)
-        .map_err(|e| PatchRefused(format!("{} could not be written: {e}", target.display())))
+    crate::fsutil::write_atomic(target, &result.patched).map_err(|e| {
+        PatchRefused(format!(
+            "{} could not be written: {e}",
+            kumosql_core::fs_paths::display_path(target)
+        ))
+    })
 }
 
 #[cfg(test)]

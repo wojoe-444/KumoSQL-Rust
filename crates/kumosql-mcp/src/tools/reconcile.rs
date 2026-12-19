@@ -56,7 +56,7 @@ pub fn expand(paths: &[PathBuf], suffixes: &[&str]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = Vec::new();
     for path in paths {
         if path.is_dir() {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(path)
+            let mut files: Vec<PathBuf> = kumosql_core::fs_paths::read_dir(path)
                 .into_iter()
                 .flatten()
                 .flatten()
@@ -190,7 +190,10 @@ fn chosen(
 /// When the file was last written, as an ISO 8601 UTC time to the minute (results carry no time
 /// of their own).
 fn saved_at(path: &Path) -> Option<String> {
-    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let modified = kumosql_core::fs_paths::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?;
     let time: chrono::DateTime<chrono::Utc> = modified.into();
     Some(time.format("%Y-%m-%dT%H:%MZ").to_string())
 }
@@ -838,14 +841,15 @@ fn kind_of(data: &Value) -> Option<&'static str> {
 
 /// A saved result and its kind, or the problem with the file.
 fn read_result(path: &Path) -> Result<(Value, &'static str), String> {
-    let meta = std::fs::metadata(path).map_err(|_| "it cannot be read".to_string())?;
+    let meta =
+        kumosql_core::fs_paths::metadata(path).map_err(|_| "it cannot be read".to_string())?;
     if meta.len() > MAX_RESULT_BYTES {
         return Err(format!(
             "it is larger than {} MB",
             MAX_RESULT_BYTES / 1_000_000
         ));
     }
-    let bytes = std::fs::read(path).map_err(|_| "it cannot be read".to_string())?;
+    let bytes = kumosql_core::fs_paths::read(path).map_err(|_| "it cannot be read".to_string())?;
     let text = String::from_utf8_lossy(&bytes);
     let data: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|_| "it is not JSON".to_string())?;

@@ -724,8 +724,12 @@ fn load_parts(
     };
     let schema: Option<SourceSchema> = match &options.source_schema {
         Some(path) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| format!("source schema file {}: {e}", path.display()))?;
+            let text = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
+                format!(
+                    "source schema file {}: {e}",
+                    kumosql_core::fs_paths::display_path(path)
+                )
+            })?;
             Some(serde_json::from_str(&text).map_err(|e| {
                 format!("source schema file must be a JSON object of table -> column -> type ({e})")
             })?)

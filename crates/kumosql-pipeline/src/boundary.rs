@@ -292,7 +292,7 @@ fn read_sql(
         return None;
     }
     let path = base.join(&rel);
-    let meta = match std::fs::metadata(&path) {
+    let meta = match kumosql_core::fs_paths::metadata(&path) {
         Ok(m) if m.is_file() => m,
         _ => {
             problems.add(format!("{what} sql {rel} is not a file"));
@@ -306,7 +306,7 @@ fn read_sql(
         ));
         return None;
     }
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = kumosql_core::fs_paths::read(&path) else {
         problems.add(format!("{what} sql {rel} cannot be read"));
         return None;
     };
@@ -680,12 +680,12 @@ pub fn read_boundary_file(path: &Path) -> Result<BoundarySpec> {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default()
     );
-    let meta = std::fs::metadata(path)
+    let meta = kumosql_core::fs_paths::metadata(path)
         .map_err(|_| PipelineError::Boundary(format!("{place} not found")))?;
     if !meta.is_file() {
         return Err(PipelineError::Boundary(format!("{place} not found")));
     }
-    let bytes = std::fs::read(path)
+    let bytes = kumosql_core::fs_paths::read(path)
         .map_err(|_| PipelineError::Boundary(format!("{place} cannot be read")))?;
     let source = String::from_utf8(
         bytes
@@ -700,6 +700,7 @@ pub fn read_boundary_file(path: &Path) -> Result<BoundarySpec> {
         .is_some_and(|e| e.eq_ignore_ascii_case("json"));
     let base = std::fs::canonicalize(path)
         .ok()
+        .map(|p| kumosql_core::fs_paths::user_path(&p))
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default());
     parse_boundary(&source, json, &base, &place)
@@ -833,7 +834,7 @@ impl Boundary {
                 if files.len() >= MAX_FILES {
                     break;
                 }
-                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                let Ok(meta) = kumosql_core::fs_paths::symlink_metadata(&path) else {
                     continue;
                 };
                 if !meta.is_file() || meta.file_type().is_symlink() {
@@ -842,14 +843,21 @@ impl Boundary {
                 if meta.len() > MAX_FILE_BYTES {
                     return Err(format!(
                         "{} is larger than {} MB",
-                        path.display(),
+                        kumosql_core::fs_paths::display_path(&path),
                         MAX_FILE_BYTES / 1_000_000
                     ));
                 }
-                let bytes = std::fs::read(&path)
-                    .map_err(|_| format!("{} cannot be read", path.display()))?;
+                let bytes = kumosql_core::fs_paths::read(&path).map_err(|_| {
+                    format!(
+                        "{} cannot be read",
+                        kumosql_core::fs_paths::display_path(&path)
+                    )
+                })?;
                 let Ok(text) = String::from_utf8(bytes) else {
-                    return Err(format!("{} is not text", path.display()));
+                    return Err(format!(
+                        "{} is not text",
+                        kumosql_core::fs_paths::display_path(&path)
+                    ));
                 };
                 let rel = path
                     .strip_prefix(&self.spec.base)

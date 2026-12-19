@@ -292,7 +292,7 @@ pub fn check_attributes(raw: &Value) -> Result<BTreeMap<String, IndexMap<String,
 
 /// Read a sidecar file (`.json`, `.yaml` or `.yml`).
 pub fn read_attributes_file(path: &Path) -> Result<BTreeMap<String, IndexMap<String, String>>> {
-    let bytes = std::fs::read(path).map_err(|_| {
+    let bytes = kumosql_core::fs_paths::read(path).map_err(|_| {
         PipelineError::Invalid("the column attributes file could not be read".into())
     })?;
     let text = crate::types::decode_text(&bytes);
@@ -600,7 +600,7 @@ pub fn markdown_files(folder: &Path, suffix: &str) -> Vec<(String, String)> {
         {
             continue;
         }
-        let Ok(bytes) = std::fs::read(entry.path()) else {
+        let Ok(bytes) = kumosql_core::fs_paths::read(entry.path()) else {
             continue;
         };
         let relative = entry
