@@ -51,6 +51,7 @@ __all__ = [
     "resolve_fields_text",
     "request_json",
     "rewrite",
+    "semantic_parity",
     "serve",
     "to_sqlx",
     "serve_text",
@@ -600,3 +601,39 @@ def request_json(request: str) -> dict[str, Any]:
         code = "too_large" if size > _native.MAX_REQUEST_BYTES else "invalid_request"
         return {"version": 1, "status": "error", "code": code}
     return json.loads(response)
+
+
+def semantic_parity(
+    legacy_sql: str,
+    replacement_sql: str | None = None,
+    *,
+    columns: Sequence[str] | None = None,
+    star: StrPath | None = None,
+    workbook: StrPath | None = None,
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    same_tie_breaking: bool = False,
+) -> dict[str, Any]:
+    """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
+    or ``star`` specification file (``kumosql semantic-parity``).
+
+    Returns a ``kumosql/semantic-parity/v1`` document.
+    """
+    if isinstance(columns, str):
+        raise TypeError("columns must be a list of strings, not a single string")
+    col_list = list(columns) if columns is not None else None
+    schema_path, schema_body = _schema_args(schema, schema_text)
+    return _document(
+        _native.semantic_parity(
+            legacy_sql,
+            replacement_sql,
+            col_list,
+            star,
+            workbook,
+            contracts,
+            schema_path,
+            schema_body,
+            same_tie_breaking,
+        )
+    )
