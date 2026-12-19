@@ -49,10 +49,38 @@
         "additionalProperties": false,
         "properties": {"target": {"type": "string"}, "source": {"type": "string"}, "reason": {"type": "string"}}
       }
-    }
+    },
+    "shortcut_savings": {"type": "number", "minimum": 0},
+    "shortcuts_applied": {"type": "array", "items": {"$ref": "#/$defs/shortcut_applied"}},
+    "shortcuts_skipped": {"type": "array", "items": {"$ref": "#/$defs/shortcut_skipped"}}
   },
   "$defs": {
     "ids": {"type": "array", "items": {"type": "string"}},
+    "shortcut_applied": {
+      "type": "object",
+      "required": ["cube", "dim", "contract_id", "fact_id", "columns", "assumptions"],
+      "additionalProperties": false,
+      "properties": {
+        "cube": {"type": "string"},
+        "dim": {"type": "string"},
+        "contract_id": {"type": ["string", "null"]},
+        "fact_id": {"type": "string"},
+        "columns": {"type": "object", "additionalProperties": {"type": "string"}},
+        "assumptions": {"$ref": "#/$defs/ids"}
+      }
+    },
+    "shortcut_skipped": {
+      "type": "object",
+      "required": ["cube", "dim", "contract_id", "fact_id", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "cube": {"type": ["string", "null"]},
+        "dim": {"type": "string"},
+        "contract_id": {"type": ["string", "null"]},
+        "fact_id": {"type": ["string", "null"]},
+        "reason": {"type": "string"}
+      }
+    },
     "intermediate": {
       "type": "object",
       "required": ["kind", "id", "fact", "joins", "group_by", "filters", "measures", "rows", "estimated_rows", "source", "late_joins", "cost", "sql", "serves"],

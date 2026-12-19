@@ -412,20 +412,30 @@ CUBE_PLAN_REQUEST: str = _native.CUBE_PLAN_REQUEST
 """The ``request`` value of a :func:`cube_plan` request."""
 
 
-def cube_plan(request: StrPath | Mapping[str, Any]) -> dict[str, Any]:
+def cube_plan(
+    request: StrPath | Mapping[str, Any],
+    *,
+    contracts: StrPath | None = None,
+    policy: str | None = None,
+) -> dict[str, Any]:
     """Plan shared intermediate cubes for aggregate outputs over fact and dimension tables.
 
     ``request`` is a ``kumosql/cube-plan-request/v1`` mapping, or the path of a JSON file holding
-    one. Returns a ``kumosql/cube-plan/v1`` document: the intermediates to materialize, the source
-    and SQL sketch of every output, planned and naive costs, and refused roll-ups with reasons.
-    Nothing is run: ``executed`` is always ``False``.
+    one. Optional ``contracts`` is the path of a JSON or YAML ``kumosql/contracts/v1`` manifest
+    (or saved facts report) supplying ``column_agreement`` join shortcuts. Optional ``policy``
+    selects ``strict``, ``analysis``, ``contractual`` (default), or ``exploratory`` (which never
+    applies shortcuts). Returns a ``kumosql/cube-plan/v1`` document: the intermediates to
+    materialize, the source and SQL sketch of every output, planned and naive costs, and refused
+    roll-ups with reasons. Nothing is run: ``executed`` is always ``False``.
     """
+    if policy is not None and not isinstance(policy, str):
+        raise TypeError("policy must be a string or None")
     if isinstance(request, Mapping):
         text = _json_text(request, _native.MAX_CUBE_PLAN_BYTES, "bad_input")
-        return _document(_native.cube_plan_json(text))
+        return _document(_native.cube_plan_json(text, contracts, policy))
     if not isinstance(request, (str, os.PathLike)):
         raise TypeError("pass a request mapping or the path of a request file")
-    return _document(_native.cube_plan(request))
+    return _document(_native.cube_plan(request, contracts, policy))
 
 
 def prove(
