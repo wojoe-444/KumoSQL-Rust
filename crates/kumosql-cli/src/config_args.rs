@@ -59,7 +59,14 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 5] = ["actions", "transforms", "untangle", "facts", "serve"];
+const SCHEMA_COMMANDS: [&str; 6] = [
+    "actions",
+    "transforms",
+    "untangle",
+    "facts",
+    "assertions",
+    "serve",
+];
 
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
 const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql"];
@@ -128,7 +135,34 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.default_value(leak(value));
             }
         }
-        if top && name == "untangle" && id == "usage" && !settings.usage.is_empty() {
+        if top && name == "reduce" {
+            let globs = match id.as_str() {
+                "protect_schemas" => &settings.protected.schemas,
+                "protect_names" => &settings.protected.names,
+                _ => &Vec::new(),
+            };
+            if !globs.is_empty() {
+                return arg
+                    .default_values(globs.iter().map(|g| leak(g.clone())).collect::<Vec<_>>());
+            }
+        }
+        if top
+            && name == "assertions"
+            && id == "documented_keys"
+            && !settings.documented_keys.is_empty()
+        {
+            let values: Vec<&'static str> = settings
+                .documented_keys
+                .iter()
+                .map(|p| leak(config.resolve_path(p).to_string_lossy().into_owned()))
+                .collect();
+            return arg.default_values(values);
+        }
+        if top
+            && (name == "untangle" || name == "reduce")
+            && id == "usage"
+            && !settings.usage.is_empty()
+        {
             let values: Vec<&'static str> = settings
                 .usage
                 .iter()

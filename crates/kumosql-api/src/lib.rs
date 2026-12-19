@@ -105,6 +105,8 @@ pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
+mod assertions;
+pub use assertions::{assertions, AssertionsOutput};
 mod infer_schema;
 mod repeated_work;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
@@ -117,7 +119,9 @@ pub use semantic_parity::{
 mod parity_core;
 pub use parity_core::*;
 mod parity_analysis;
+mod reduce_keep;
 pub use parity_analysis::*;
+pub use reduce_keep::ReduceKeepArgs;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -196,8 +200,10 @@ pub enum Command {
     Advisor,
     MetricDefinition,
     MetricDiff,
+    MetricCandidates,
     DuplicateDrift,
     Config,
+    Assertions,
     RepeatedWork,
     Replay,
     Capabilities,
@@ -206,7 +212,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 66] = [
+    pub const ALL: [Command; 68] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -267,8 +273,10 @@ impl Command {
         Command::Advisor,
         Command::MetricDefinition,
         Command::MetricDiff,
+        Command::MetricCandidates,
         Command::DuplicateDrift,
         Command::Config,
+        Command::Assertions,
         Command::RepeatedWork,
         Command::Replay,
         Command::Capabilities,
@@ -338,8 +346,10 @@ impl Command {
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
+            Command::MetricCandidates => "metric-candidates",
             Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
+            Command::Assertions => "assertions",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
             Command::Capabilities => "capabilities",
@@ -415,8 +425,10 @@ impl Command {
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
+            Command::MetricCandidates => "kumosql/metric-candidates/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
+            Command::Assertions => "kumosql/assertions/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
@@ -493,10 +505,14 @@ impl Command {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
             Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
+            Command::MetricCandidates => {
+                include_str!("../schemas/v1/metric-candidates.schema.json")
+            }
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
             }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
+            Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
@@ -583,6 +599,16 @@ pub struct TransformsOutput {
     pub column_lists: Vec<kumosql_pipeline::schema_infer::ColumnList>,
 }
 
+/// The cycle report of an untangle run: true cycles apart from benign patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UntangleCycles {
+    pub true_cycles: Vec<kumosql_pipeline::cycles::Cycle>,
+    pub benign: Vec<kumosql_pipeline::cycles::Cycle>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub capped: Vec<kumosql_pipeline::cycles::CappedComponent>,
+    pub limits: kumosql_pipeline::cycles::CycleLimits,
+}
+
 /// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
 /// any unreadable files in each project folder.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -597,6 +623,10 @@ pub struct UntangleOutput {
     pub compare_unread: Vec<ActionUnknown>,
     /// How many actions of `project_dir` were resolved from a compiled graph and how many from
     /// raw files.
+    /// Dependency cycles of `project_dir` with edges, origins and classes; absent when there are
+    /// none. It adds to the report and changes no score or finding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycles: Option<UntangleCycles>,
     pub resolution: InputResolution,
     /// The same for `--compare`; absent without it.
     pub compare_resolution: Option<InputResolution>,
@@ -1031,6 +1061,15 @@ fn untangle_with_schema(
     let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
+    let cycles = {
+        let found = pipeline.cycle_report();
+        (!found.is_empty()).then_some(UntangleCycles {
+            true_cycles: found.cycles,
+            benign: found.benign,
+            capped: found.capped,
+            limits: found.limits,
+        })
+    };
 
     let (compare_report, diff, compare_unread, compare_resolution, compare_snapshot) =
         match compare_dir {
@@ -1064,6 +1103,7 @@ fn untangle_with_schema(
             diff,
             unread,
             compare_unread,
+            cycles,
             resolution,
             compare_resolution,
             snapshot: base_side.source,
@@ -1404,6 +1444,12 @@ pub enum Request {
         /// Optional Cargo features the host was built with (for example `lsp`).
         features: Vec<String>,
     },
+    Assertions {
+        project_dir: PathBuf,
+        documented_keys: Vec<PathBuf>,
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
     /// Derive the columns of undeclared source tables from how the project reads them.
     InferSchema {
         project_dir: PathBuf,
@@ -1437,6 +1483,9 @@ pub enum Request {
         /// Write a replayable proof record here (it holds both queries). Nothing is written when
         /// `None`.
         record: Option<PathBuf>,
+        /// `--as-of`: pin every table read of the assumption checks `FOR SYSTEM_TIME AS OF` one
+        /// timestamp (`auto`, `@as_of` or a timestamp), as `reconcile-sql` does.
+        as_of: Option<String>,
     },
     /// Re-check a proof record offline.
     Replay {
@@ -1653,6 +1702,8 @@ pub enum Request {
         /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default
         /// they are left as written and findings name their spec.
         include_generated: bool,
+        /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
+        keep_args: ReduceKeepArgs,
         schema: Option<PathBuf>,
     },
     Advisor {
@@ -1680,6 +1731,24 @@ pub enum Request {
         right: String,
         assume_grain: Vec<String>,
         markdown: bool,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql metric-candidates`: clusters of metrics that are probably the same metric.
+    MetricCandidates {
+        project_dir: PathBuf,
+        /// Model globs, tags and project folders that narrow the models compared.
+        select: Vec<String>,
+        tags: Vec<String>,
+        folders: Vec<String>,
+        /// Flags beat the config file's `metrics` section, which beats the defaults.
+        candidate_threshold: Option<FloatArg>,
+        split_threshold: Option<FloatArg>,
+        /// `word=expansion`; a non-empty list replaces the config file's whole list.
+        abbreviations: Vec<String>,
+        compare_within_model: bool,
+        assume_grain: Vec<String>,
+        /// The loaded config file, for its `metrics` section.
+        config: Option<LoadedConfig>,
         schema: Option<PathBuf>,
     },
     /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
@@ -1809,6 +1878,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ContainmentValues { schema, .. }
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
+        | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
         | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
@@ -1835,6 +1905,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Advisor { schema, .. }
         | Request::MetricDefinition { schema, .. }
         | Request::MetricDiff { schema, .. }
+        | Request::MetricCandidates { schema, .. }
         | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
@@ -2083,6 +2154,20 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::Facts { project_dir, .. } => {
             Output::document(proofs::facts_with_schema(project_dir, schema), pretty)
         }
+        Request::Assertions {
+            project_dir,
+            documented_keys,
+            contracts,
+            ..
+        } => Output::document(
+            assertions::assertions_with_schema(
+                project_dir,
+                documented_keys,
+                contracts.as_deref(),
+                schema,
+            ),
+            pretty,
+        ),
         Request::ProveWithContracts {
             left,
             right,
@@ -2090,6 +2175,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             record,
             admission,
+            as_of,
             ..
         } => Output::document(
             proofs::prove_recording_with_schema(
@@ -2100,6 +2186,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 schema,
                 record.as_deref(),
                 admission,
+                as_of.as_deref(),
             ),
             pretty,
         ),
@@ -2496,6 +2583,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             work_budget,
             proof_cache,
             include_generated,
+            keep_args,
             ..
         } => Output::document(
             parity_analysis::reduce_with_schema(
@@ -2513,6 +2601,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     include_generated: *include_generated,
+                    keep_args: keep_args.clone(),
                 },
                 schema,
             ),
@@ -2580,6 +2669,36 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 other => Output::document(other, pretty),
             }
         }
+        Request::MetricCandidates {
+            project_dir,
+            select,
+            tags,
+            folders,
+            candidate_threshold,
+            split_threshold,
+            abbreviations,
+            compare_within_model,
+            assume_grain,
+            config,
+            ..
+        } => Output::document(
+            parity_analysis::metric_candidates_with_schema(
+                project_dir,
+                &parity_analysis::MetricCandidateParams {
+                    select: select.clone(),
+                    tags: tags.clone(),
+                    folders: folders.clone(),
+                    candidate_threshold: candidate_threshold.map(FloatArg::get),
+                    split_threshold: split_threshold.map(FloatArg::get),
+                    abbreviations: abbreviations.clone(),
+                    compare_within_model: *compare_within_model,
+                    assume_grain: assume_grain.clone(),
+                    config: config.as_ref().map(|c| c.settings.metrics.clone()),
+                },
+                schema,
+            ),
+            pretty,
+        ),
         Request::DuplicateDrift {
             project_dir,
             timeout_seconds,

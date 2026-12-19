@@ -429,9 +429,32 @@ pub enum ParityAnalysis {
         /// the original `.sqlx` text.
         #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
         compiled: Option<PathBuf>,
-        /// Output model to keep (repeatable).
-        #[arg(long = "keep", required = true)]
+        /// Output model to keep (repeatable). `auto` also keeps every action that no action
+        /// reads (an assertion does not count as a reader). Give this or `--keep-file`.
+        #[arg(long = "keep", required_unless_present = "keep_file")]
         keep: Vec<String>,
+        /// A keep-set saved from an earlier run (its `keep_set` member, or the whole reduce
+        /// document), used as given.
+        #[arg(long, value_name = "FILE")]
+        keep_file: Option<PathBuf>,
+        /// A usage export (CSV or JSON as `untangle --usage` reads it, or a `kumosql assets`
+        /// report; repeatable, also the `usage` config key). Every table it names stays: it is
+        /// never deleted or folded away unless `--allow-delete` says so.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// Delete this action although a usage export or protected pattern names it (repeatable).
+        #[arg(long, value_name = "ACTION")]
+        allow_delete: Vec<String>,
+        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
+        #[arg(long = "protect-schema", value_name = "GLOB")]
+        protect_schemas: Vec<String>,
+        /// Table or action name glob that stays (repeatable, also config `protected.names`).
+        #[arg(long = "protect-name", value_name = "GLOB")]
+        protect_names: Vec<String>,
+        /// Plan only: list every deletion and fold with its reason and evidence; prove and patch
+        /// nothing. Add --no-rewrite to skip the rewrite search and plan deletions only.
+        #[arg(long)]
+        preview: bool,
         /// Keep assertions over surviving tables.
         #[arg(long)]
         keep_assertions: bool,
@@ -536,6 +559,43 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Find output columns that are probably trying to be the same metric, from their names,
+    /// descriptions, metric definitions and readers. A candidate is not a claim that the values
+    /// or the definitions are equal.
+    MetricCandidates {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Only models whose key or name matches this glob (repeatable; `*` and `?`).
+        #[arg(long = "select", value_name = "GLOB")]
+        select: Vec<String>,
+        /// Only models with this tag (repeatable).
+        #[arg(long = "tag", value_name = "TAG")]
+        tags: Vec<String>,
+        /// Only models whose file is in this project folder (repeatable).
+        #[arg(long = "folder", value_name = "DIR")]
+        folders: Vec<String>,
+        /// Score from which two metrics are a candidate pair (0 to 1; default 0.4). Beats the
+        /// config file's metrics.candidate_threshold.
+        #[arg(long = "candidate-threshold", value_name = "SCORE")]
+        candidate_threshold: Option<f64>,
+        /// Score below which a pair is a weak link when a group is split (0 to 1; default 0.5).
+        /// Beats the config file's metrics.split_threshold.
+        #[arg(long = "split-threshold", value_name = "SCORE")]
+        split_threshold: Option<f64>,
+        /// An abbreviation as WORD=EXPANSION, added to the built-in list (repeatable). Replaces
+        /// the config file's metrics.abbreviations.
+        #[arg(long = "abbreviation", value_name = "WORD=EXPANSION")]
+        abbreviations: Vec<String>,
+        /// Also compare metrics that are columns of the same model.
+        #[arg(long = "compare-within-model")]
+        compare_within_model: bool,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Compare the definitions of each table that more than one file defines: the kept file and the
     /// rule that picked it, a class (identical, equivalent or drifted) and, for drifted, a diff
     /// (never writes files).
@@ -572,6 +632,7 @@ impl ParityAnalysis {
             | Self::Advisor { common, .. }
             | Self::MetricDefinition { common, .. }
             | Self::MetricDiff { common, .. }
+            | Self::MetricCandidates { common, .. }
             | Self::DuplicateDrift { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -600,6 +661,7 @@ impl ParityAnalysis {
             | Self::Advisor { .. }
             | Self::MetricDefinition { .. }
             | Self::MetricDiff { .. }
+            | Self::MetricCandidates { .. }
             | Self::DuplicateDrift { .. } => false,
         }
     }
@@ -1020,6 +1082,12 @@ impl ParityAnalysis {
                 work_budget,
                 proof_cache,
                 include_generated,
+                keep_file,
+                usage,
+                allow_delete,
+                protect_schemas,
+                protect_names,
+                preview,
                 common,
             } => (
                 Request::Reduce {
@@ -1036,6 +1104,14 @@ impl ParityAnalysis {
                     work_budget,
                     proof_cache,
                     include_generated,
+                    keep_args: kumosql_api::ReduceKeepArgs {
+                        usage,
+                        keep_file,
+                        allow_delete,
+                        protect_schemas,
+                        protect_names,
+                        preview,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1092,6 +1168,34 @@ impl ParityAnalysis {
                     right,
                     assume_grain,
                     markdown: format == MetricDiffFormat::Markdown,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::MetricCandidates {
+                project_dir,
+                select,
+                tags,
+                folders,
+                candidate_threshold,
+                split_threshold,
+                abbreviations,
+                compare_within_model,
+                assume_grain,
+                common,
+            } => (
+                Request::MetricCandidates {
+                    project_dir,
+                    select,
+                    tags,
+                    folders,
+                    candidate_threshold: parse_float(candidate_threshold)?,
+                    split_threshold: parse_float(split_threshold)?,
+                    abbreviations,
+                    compare_within_model,
+                    assume_grain,
+                    // The loaded config file is added by the caller.
+                    config: None,
                     schema: common.schema,
                 },
                 common.pretty,

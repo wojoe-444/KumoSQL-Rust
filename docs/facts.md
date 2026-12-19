@@ -247,7 +247,7 @@ The join rule then decides what flows. A semi join keeps each left row once, how
 
 ## Unsupported cases
 
-- Expressions: predicates compare columns and literals only. No arithmetic, functions, `LIKE`, regular expressions, subqueries or cross-column expressions inside facts; use a custom fact.
+- Expressions: predicates compare columns and literals, and `+`/`-` of columns and `INT64` literals (`Term::Arith`: `NULL` when an operand is, an overflow is an evaluation error as in BigQuery). The consistency check, nullability propagation and admission treat a sum as opaque: they never prove anything from it. No `*`, `/`, functions, `LIKE`, regular expressions, subqueries or other expressions inside facts; use a custom fact.
 - Value types beyond `NULL`, `BOOL`, `INT64` and `STRING`.
 - Uniqueness with an empty key (at most one row) and inclusion with `MATCH FULL` semantics.
 - Cross-relation predicates and aggregate facts such as conservation or cardinality bounds.

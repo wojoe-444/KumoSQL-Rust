@@ -26,9 +26,7 @@ use kumosql_pipeline::lineage_table::{
     build_lineage_table, HistoryWindow, LineageTable, LineageTableInputs, LineageTableOptions,
     RowView, TableFilter,
 };
-use kumosql_pipeline::project_checks::{
-    findings as project_findings, summarize_findings, CheckSummary, Finding,
-};
+use kumosql_pipeline::project_checks::{summarize_findings, CheckSummary, Finding};
 use kumosql_pipeline::schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
@@ -1492,6 +1490,9 @@ pub struct PipelineGraphOutput {
     pub roots: Vec<String>,
     pub leaves: Vec<String>,
     pub cycles: Vec<Vec<String>>,
+    /// Each cycle with its edges, their origins and a class; absent when there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle_details: Option<kumosql_pipeline::cycles::CycleReport>,
     pub datasets: BTreeMap<String, Vec<String>>,
     pub unread: Vec<ActionUnknown>,
 }
@@ -1545,6 +1546,7 @@ pub(crate) fn pipeline_graph_with_schema(
             roots: roots.into_iter().collect(),
             leaves: leaves.into_iter().collect(),
             cycles: graph.cycles,
+            cycle_details: Some(pipeline.cycle_report()).filter(|r| !r.is_empty()),
             datasets: graph.datasets,
             unread: read_gaps(&pipeline),
         },
@@ -1746,7 +1748,11 @@ pub(crate) fn project_checks_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
     let pipeline = load_project(project_dir, schema)?;
-    let all = project_findings(&pipeline);
+    let facts = kumosql_pipeline::project_checks::ProjectFacts {
+        schema,
+        ..Default::default()
+    };
+    let all = kumosql_pipeline::project_checks::findings_with(&pipeline, &facts);
     let summary = summarize_findings(&all, check);
     let findings = match check {
         Some(wanted) => all.into_iter().filter(|f| f.check == wanted).collect(),

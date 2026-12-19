@@ -127,6 +127,13 @@ def rewrite(sql: str, rules: list[str]) -> tuple[int, str]: ...
 def facts(
     project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
+def assertions(
+    project_dir: _Path,
+    documented_keys: list[str] | None = None,
+    contracts: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def checks(
     contracts: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
@@ -153,6 +160,7 @@ def prove(
     schema_text: str | None = None,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
 ) -> tuple[int, str]: ...
 def semantic_parity(
     legacy_sql: str,
@@ -441,6 +449,12 @@ def reduce(
     schema_text: str | None = None,
     compiled: _Path | None = None,
     include_generated: bool = False,
+    keep_file: _Path | None = None,
+    usage: list[_Path] | None = None,
+    allow_delete: list[str] | None = None,
+    protect_schemas: list[str] | None = None,
+    protect_names: list[str] | None = None,
+    preview: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -471,6 +485,19 @@ def metric_definition(
     project_dir: _Path,
     model: str | None = None,
     column: str | None = None,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def metric_candidates(
+    project_dir: _Path,
+    select: list[str] = ...,
+    tags: list[str] = ...,
+    folders: list[str] = ...,
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: list[str] = ...,
+    compare_within_model: bool = False,
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,

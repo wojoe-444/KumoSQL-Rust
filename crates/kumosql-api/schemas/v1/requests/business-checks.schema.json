@@ -247,6 +247,17 @@
           "required": ["term", "value"],
           "additionalProperties": false,
           "properties": {"term": {"const": "value"}, "value": {"$ref": "#/$defs/value"}}
+        },
+        {
+          "type": "object",
+          "required": ["term", "op", "left", "right"],
+          "additionalProperties": false,
+          "properties": {
+            "term": {"const": "arith"},
+            "op": {"enum": ["add", "sub"]},
+            "left": {"$ref": "#/$defs/term"},
+            "right": {"$ref": "#/$defs/term"}
+          }
         }
       ]
     },

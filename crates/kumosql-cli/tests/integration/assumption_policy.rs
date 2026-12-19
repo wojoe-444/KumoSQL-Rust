@@ -137,3 +137,50 @@ fn data_assumptions_are_typed_and_follow_the_data_rule() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ------------------------------------------------------------ check SQL of data assumptions (#566)
+
+fn star_schema_file() -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "kumosql_assumption_sql_{}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        r#"{"shop.orders": {"fields": [{"name":"order_id","type":"INT64"},{"name":"status","type":"STRING"}]}}"#,
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn data_assumptions_come_with_read_only_checks_and_the_pin_flag_is_accepted() {
+    let schema = star_schema_file();
+    let schema = schema.to_str().unwrap();
+    let left = "SELECT * FROM shop.orders WHERE status = 'ok' AND order_id > 0";
+    let right = "SELECT * FROM shop.orders WHERE order_id > 0 AND status = 'ok'";
+    for as_of in [None, Some("2026-01-05"), Some("auto"), Some("@as_of")] {
+        let mut args = vec!["prove", left, right, "--schema", schema];
+        if let Some(as_of) = as_of {
+            args.extend(["--as-of", as_of]);
+        }
+        let (code, doc, err) = cli(&args);
+        assert_eq!(code, Some(0), "{err}");
+        valid(Command::Prove, &doc);
+        let checks = doc["assumption_sql"].as_array().unwrap();
+        let columns = checks
+            .iter()
+            .find(|c| c["code"] == "declared_columns")
+            .unwrap();
+        assert_eq!(columns["subject"], "shop.orders");
+        // INFORMATION_SCHEMA is not covered by time travel
+        assert_eq!(columns["pinned"], false);
+        assert!(columns["sql"]
+            .as_str()
+            .unwrap()
+            .contains("INFORMATION_SCHEMA.COLUMNS"));
+    }
+    let (code, _, _) = cli(&["prove", left, right, "--as-of", "yesterday-ish"]);
+    assert_eq!(code, Some(2));
+    let _ = std::fs::remove_file(schema);
+}

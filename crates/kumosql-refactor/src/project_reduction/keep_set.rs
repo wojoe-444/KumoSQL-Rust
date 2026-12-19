@@ -1,0 +1,492 @@
+//! The keep-set of a reduction: which actions the caller names, and which ones `--keep auto`,
+//! usage exports and protected patterns add as roots. Roots are never deleted or folded away
+//! unless the caller overrides them per action. The set is written to the output (see
+//! [`KeepSet::to_json`]) and read back with [`KeepSet::from_json`], so it can be reviewed and
+//! reused. Nothing here reads a file: callers hand over parsed usage references.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use kumosql_analysis::untangle_noise::glob_matches;
+use kumosql_pipeline::{ModelKind, Pipeline};
+use serde_json::{json, Value};
+
+use super::ReductionError;
+
+/// The word that asks for the keep-set to be inferred.
+pub const AUTO: &str = "auto";
+
+/// One table named by a usage export, and the export it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageRef {
+    pub table: String,
+    /// A label for the export (a file name, never a full path).
+    pub source: String,
+}
+
+/// The keep-set, by where each member came from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeepSet {
+    /// Named by the caller.
+    pub explicit: Vec<String>,
+    /// Added by `--keep auto`: no reader other than assertions.
+    pub no_readers: Vec<String>,
+    /// Referenced by a usage export.
+    pub usage_exports: Vec<String>,
+    /// Matching a protected schema or name pattern.
+    pub protected: Vec<String>,
+}
+
+impl KeepSet {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "explicit": self.explicit,
+            "auto_roots": {
+                "no_readers": self.no_readers,
+                "usage_exports": self.usage_exports,
+                "protected": self.protected,
+            },
+        })
+    }
+
+    /// Read the shape [`KeepSet::to_json`] writes, or a whole reduce report holding it under
+    /// `keep_set`.
+    pub fn from_json(value: &Value) -> Result<KeepSet, String> {
+        let value = value.get("keep_set").unwrap_or(value);
+        let Some(object) = value.as_object() else {
+            return Err(
+                "a keep file must be a JSON object with `explicit` and `auto_roots`".into(),
+            );
+        };
+        let list = |v: Option<&Value>, what: &str| -> Result<Vec<String>, String> {
+            match v {
+                None | Some(Value::Null) => Ok(Vec::new()),
+                Some(Value::Array(items)) => items
+                    .iter()
+                    .map(|i| {
+                        i.as_str()
+                            .map(str::to_string)
+                            .ok_or_else(|| format!("{what} must list action names"))
+                    })
+                    .collect(),
+                Some(_) => Err(format!("{what} must be a list of action names")),
+            }
+        };
+        let roots = object.get("auto_roots");
+        let root = |name: &str| {
+            list(
+                roots.and_then(|r| r.get(name)),
+                &format!("auto_roots.{name}"),
+            )
+        };
+        Ok(KeepSet {
+            explicit: list(object.get("explicit"), "explicit")?,
+            no_readers: root("no_readers")?,
+            usage_exports: root("usage_exports")?,
+            protected: root("protected")?,
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.explicit.is_empty()
+            && self.no_readers.is_empty()
+            && self.usage_exports.is_empty()
+            && self.protected.is_empty()
+    }
+}
+
+/// What the caller adds to the plain `keep` list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeepPolicy {
+    /// Tables the usage exports reference.
+    pub usage: Vec<UsageRef>,
+    /// Schema name globs that must stay (config `protected.schemas`).
+    pub protect_schemas: Vec<String>,
+    /// Table or action name globs that must stay (config `protected.names`).
+    pub protect_names: Vec<String>,
+    /// Actions that may be deleted although a usage export or a protected pattern names them.
+    pub allow_delete: Vec<String>,
+    /// A keep-set saved from an earlier run, used as given.
+    pub keep_file: Option<KeepSet>,
+    /// Plan only: list deletions and folds with their evidence, prove nothing.
+    pub preview: bool,
+}
+
+impl KeepPolicy {
+    pub fn is_default(&self) -> bool {
+        *self == KeepPolicy::default()
+    }
+}
+
+/// What a project offers the derivation.
+pub(crate) struct Inputs<'a> {
+    pub pipeline: &'a Pipeline,
+    /// Action -> the actions it reads.
+    pub reads: &'a BTreeMap<String, BTreeSet<String>>,
+    /// Lower-case words JavaScript files mention.
+    pub js_words: &'a BTreeSet<String>,
+}
+
+pub(crate) struct Derived {
+    pub set: KeepSet,
+    /// Every output to keep, explicit ones first.
+    pub kept: Vec<String>,
+    /// Action -> why a usage export or protected pattern names it (including allowed ones).
+    pub evidence: BTreeMap<String, Vec<String>>,
+    pub refused: Vec<Value>,
+    pub allowed: Vec<Value>,
+    pub unmatched: Vec<String>,
+}
+
+fn normalize(name: &str) -> String {
+    name.trim()
+        .trim_matches(|c| c == '`' || c == '"')
+        .replace(['`', '"'], "")
+        .to_lowercase()
+}
+
+/// Every action a usage table name may mean. A name that fits several actions protects all of
+/// them: wrongly keeping an action costs less than wrongly deleting one.
+fn usage_matches(pipeline: &Pipeline, table: &str) -> Vec<String> {
+    let name = normalize(table);
+    let parts: Vec<&str> = name.split('.').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return Vec::new();
+    }
+    pipeline
+        .models
+        .iter()
+        .filter(|(key, m)| {
+            let target = m.target.name.to_lowercase();
+            let schema = m.target.schema.to_lowercase();
+            key.to_lowercase() == name
+                || match parts.len() {
+                    1 => !target.is_empty() && parts[0] == target,
+                    n => {
+                        let (s, t) = (parts[n - 2], parts[n - 1]);
+                        !target.is_empty()
+                            && t == target
+                            && (s == schema || key.to_lowercase() == format!("{s}.{t}"))
+                    }
+                }
+        })
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+fn push_all(into: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
+    for item in items {
+        crate::util::push_unique(into, item);
+    }
+}
+
+fn reader_split(
+    pipeline: &Pipeline,
+    reads: &BTreeMap<String, BTreeSet<String>>,
+    key: &str,
+) -> (Vec<String>, Vec<String>) {
+    let (mut plain, mut assertions) = (Vec::new(), Vec::new());
+    for (reader, set) in reads {
+        if reader != key && set.contains(key) {
+            match pipeline.models.get(reader).map(|m| m.kind) {
+                Some(ModelKind::Assertion) => assertions.push(reader.clone()),
+                _ => plain.push(reader.clone()),
+            }
+        }
+    }
+    (plain, assertions)
+}
+
+/// Actions nothing but assertions read (so no other action, no JavaScript file).
+fn without_readers(inputs: &Inputs) -> Vec<String> {
+    inputs
+        .pipeline
+        .models
+        .iter()
+        .filter(|(_, m)| m.kind != ModelKind::Assertion)
+        .filter(|(k, m)| {
+            !inputs.js_words.contains(&m.target.name.to_lowercase())
+                && reader_split(inputs.pipeline, inputs.reads, k).0.is_empty()
+        })
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+pub(crate) fn derive(
+    inputs: &Inputs,
+    keep: &[String],
+    policy: &KeepPolicy,
+    resolve: &dyn Fn(&[String]) -> Result<Vec<String>, ReductionError>,
+    needed_from: &dyn Fn(&[String]) -> BTreeSet<String>,
+) -> Result<Derived, ReductionError> {
+    let auto = keep.iter().any(|k| k.trim().eq_ignore_ascii_case(AUTO));
+    let names: Vec<String> = keep
+        .iter()
+        .filter(|k| !k.trim().eq_ignore_ascii_case(AUTO))
+        .cloned()
+        .collect();
+    let resolve_all = |names: &[String]| -> Result<Vec<String>, ReductionError> {
+        if names.is_empty() {
+            Ok(Vec::new())
+        } else {
+            resolve(names)
+        }
+    };
+    let mut set = KeepSet {
+        explicit: resolve_all(&names)?,
+        ..KeepSet::default()
+    };
+    if let Some(file) = &policy.keep_file {
+        push_all(&mut set.explicit, resolve_all(&file.explicit)?);
+        set.no_readers = resolve_all(&file.no_readers)?;
+        set.usage_exports = resolve_all(&file.usage_exports)?;
+        set.protected = resolve_all(&file.protected)?;
+    }
+    if auto {
+        push_all(&mut set.no_readers, without_readers(inputs));
+    }
+    // usage exports and protected patterns
+    let mut evidence: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut fresh_usage: Vec<String> = Vec::new();
+    let mut fresh_protected: Vec<String> = Vec::new();
+    let mut unmatched: BTreeSet<String> = BTreeSet::new();
+    for reference in &policy.usage {
+        let found = usage_matches(inputs.pipeline, &reference.table);
+        if found.is_empty() {
+            if !normalize(&reference.table).is_empty() {
+                unmatched.insert(normalize(&reference.table));
+            }
+            continue;
+        }
+        for key in found {
+            let line = format!(
+                "usage export {}: {}",
+                reference.source,
+                reference.table.trim()
+            );
+            let lines = evidence.entry(key.clone()).or_default();
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+            crate::util::push_unique(&mut fresh_usage, key);
+        }
+    }
+    let lower =
+        |globs: &[String]| -> Vec<String> { globs.iter().map(|g| g.to_lowercase()).collect() };
+    let (schemas, name_globs) = (lower(&policy.protect_schemas), lower(&policy.protect_names));
+    for (key, model) in &inputs.pipeline.models {
+        let schema = model.target.schema.to_lowercase();
+        let name = model.target.name.to_lowercase();
+        let qualified = format!("{schema}.{name}");
+        let mut lines = Vec::new();
+        for (original, glob) in policy.protect_schemas.iter().zip(&schemas) {
+            if !schema.is_empty() && glob_matches(glob, &schema) {
+                lines.push(format!("matches protected schema pattern {original}"));
+            }
+        }
+        for (original, glob) in policy.protect_names.iter().zip(&name_globs) {
+            if (!name.is_empty() && glob_matches(glob, &name))
+                || glob_matches(glob, &qualified)
+                || glob_matches(glob, &key.to_lowercase())
+            {
+                lines.push(format!("matches protected name pattern {original}"));
+            }
+        }
+        if !lines.is_empty() {
+            evidence.entry(key.clone()).or_default().extend(lines);
+            fresh_protected.push(key.clone());
+        }
+    }
+    push_all(&mut set.usage_exports, fresh_usage);
+    push_all(&mut set.protected, fresh_protected);
+    // per-action override
+    let allow: Vec<String> = resolve_all(&policy.allow_delete)?;
+    let mut allowed = Vec::new();
+    for key in &allow {
+        let named_by_caller = set.explicit.contains(key);
+        if let Some(lines) = evidence.get(key) {
+            set.usage_exports.retain(|k| k != key);
+            set.protected.retain(|k| k != key);
+            allowed
+                .push(json!({"model": key, "evidence": lines, "explicit_keep": named_by_caller}));
+        }
+    }
+    for list in [
+        &mut set.explicit,
+        &mut set.no_readers,
+        &mut set.usage_exports,
+        &mut set.protected,
+    ] {
+        list.sort();
+        list.dedup();
+    }
+    // explicit keeps keep the order the caller gave them
+    let mut kept: Vec<String> = Vec::new();
+    let given = if let Some(file) = &policy.keep_file {
+        let mut order = resolve_all(&names)?;
+        push_all(&mut order, resolve_all(&file.explicit)?);
+        order
+    } else {
+        resolve_all(&names)?
+    };
+    push_all(&mut kept, given);
+    for list in [
+        &set.explicit,
+        &set.no_readers,
+        &set.usage_exports,
+        &set.protected,
+    ] {
+        push_all(&mut kept, list.iter().cloned());
+    }
+    if kept.is_empty() {
+        return Err(ReductionError(if set.is_empty() && !auto {
+            "name at least one output to keep".into()
+        } else {
+            "the keep-set is empty: name an output, or configure usage exports or protected patterns".into()
+        }));
+    }
+    // roots the caller did not choose, that only the usage exports or protected patterns retain
+    let chosen: Vec<String> = set
+        .explicit
+        .iter()
+        .chain(&set.no_readers)
+        .cloned()
+        .collect();
+    let baseline = if chosen.is_empty() {
+        BTreeSet::new()
+    } else {
+        needed_from(&chosen)
+    };
+    let refused = set
+        .usage_exports
+        .iter()
+        .chain(&set.protected)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|k| !baseline.contains(*k))
+        .map(|k| {
+            json!({
+                "model": k,
+                "evidence": evidence.get(k).cloned().unwrap_or_default(),
+                "reason": "kept: a usage export or a protected pattern names it",
+                "allow_with": format!("--allow-delete {k}"),
+            })
+        })
+        .collect();
+    Ok(Derived {
+        set,
+        kept,
+        evidence,
+        refused,
+        allowed,
+        unmatched: unmatched.into_iter().collect(),
+    })
+}
+
+const GROUPS: [(&str, &str); 6] = [
+    ("no_readers", "Nothing reads it"),
+    ("only_assertion_readers", "Only assertions read it"),
+    (
+        "unneeded_by_kept_outputs",
+        "Read only by actions that are also removed",
+    ),
+    ("folded", "Folded into another action"),
+    (
+        "assertion_dropped",
+        "Assertion over actions that go or change",
+    ),
+    (
+        "declaration_unused",
+        "Declaration no remaining action reads",
+    ),
+];
+
+/// The deletions and folds of a reduction, grouped by reason, each with the evidence used.
+pub(crate) fn deletion_groups(
+    inputs: &Inputs,
+    derived: &Derived,
+    usage_configured: bool,
+    removed: &[Value],
+    dropped_assertions: &[Value],
+) -> Vec<Value> {
+    let mut groups: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
+    let entries = removed
+        .iter()
+        .map(|e| (e, false))
+        .chain(dropped_assertions.iter().map(|e| (e, true)));
+    for (entry, assertion) in entries {
+        let model = entry["model"].as_str().unwrap_or_default();
+        let why = entry["why"].as_str().unwrap_or_default();
+        let (plain, assertions) = reader_split(inputs.pipeline, inputs.reads, model);
+        let folded = why.starts_with("folded into") || why.starts_with("merged into");
+        let reason = if assertion || entry["kind"] == "assertion" {
+            "assertion_dropped"
+        } else if entry["kind"] == "declaration" {
+            "declaration_unused"
+        } else if folded {
+            "folded"
+        } else if plain.is_empty() && assertions.is_empty() {
+            "no_readers"
+        } else if plain.is_empty() {
+            "only_assertion_readers"
+        } else {
+            "unneeded_by_kept_outputs"
+        };
+        let usage_lines = derived.evidence.get(model).cloned().unwrap_or_default();
+        let in_usage = usage_lines.iter().any(|l| l.starts_with("usage export"));
+        let mut evidence = vec![why.to_string()];
+        match reason {
+            "no_readers" => evidence.push("no action reads it".into()),
+            "only_assertion_readers" => evidence.push(format!(
+                "read only by assertions: {}",
+                assertions.join(", ")
+            )),
+            "unneeded_by_kept_outputs" => evidence.push(format!(
+                "read only by removed actions: {}",
+                plain.join(", ")
+            )),
+            _ => {}
+        }
+        evidence.push(if in_usage {
+            "appears in a usage export: removed only because --allow-delete said so".to_string()
+        } else if usage_configured {
+            "not referenced by any usage export".to_string()
+        } else {
+            "no usage export was given".to_string()
+        });
+        groups.entry(reason).or_default().push(json!({
+            "model": model, "path": entry["path"], "kind": entry["kind"],
+            "evidence": evidence, "readers": plain, "assertion_readers": assertions,
+            "in_usage_export": in_usage, "usage_evidence": usage_lines,
+        }));
+    }
+    GROUPS
+        .iter()
+        .filter_map(|(reason, label)| {
+            let items = groups.remove(reason)?;
+            Some(json!({"reason": reason, "description": label, "count": items.len(), "items": items}))
+        })
+        .collect()
+}
+
+/// The keep-set part of a reduction report.
+pub(crate) fn report(
+    inputs: &Inputs,
+    derived: &Derived,
+    policy: &KeepPolicy,
+    removed: &[Value],
+    dropped_assertions: &[Value],
+) -> Value {
+    let mut out = json!({
+        "keep_set": derived.set.to_json(),
+        "keep_refusals": {"refused": derived.refused, "allowed": derived.allowed},
+        "deletion_groups": deletion_groups(inputs, derived, !policy.usage.is_empty(), removed, dropped_assertions),
+        "preview": policy.preview,
+    });
+    if !policy.usage.is_empty() {
+        out["usage_exports"] = json!({
+            "references": policy.usage.len(),
+            "unmatched": derived.unmatched,
+        });
+    }
+    out
+}
