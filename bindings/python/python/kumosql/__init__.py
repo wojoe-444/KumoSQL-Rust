@@ -88,6 +88,7 @@ __all__ = [
     "minimize",
     "reduce",
     "advisor",
+    "metric_definition",
     "transforms",
     "untangle",
 ]
@@ -1342,3 +1343,52 @@ def advisor(
             *_schema_args(schema, schema_text),
         )
     )
+
+
+def metric_definition(
+    project_dir: StrPath,
+    *,
+    model: str | None = None,
+    column: str | None = None,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """The canonical definition of every output column of a Dataform project, or of one model or column."""
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_definition(
+            project_dir,
+            model,
+            column,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def repeated_work(
+    project_dir: StrPath,
+    *,
+    min_nodes: int = 12,
+    similarity: float = 0.7,
+    min_readers: int = 3,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Find repeated logic and repeated table scans across a Dataform project."""
+    return _document(
+        _native.repeated_work(
+            project_dir,
+            min_nodes,
+            similarity,
+            min_readers,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def capabilities() -> dict[str, Any]:
+    """List the commands, output schemas, input formats and optional features of this build."""
+    return _document(_native.capabilities())

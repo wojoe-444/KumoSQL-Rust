@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use kumosql_api::{CliError, Command, ErrorKind, Output, Request, SqlInput};
 use pyo3::prelude::*;
 
+mod discovery;
 mod local;
 mod parity_analysis;
 mod parity_core;
@@ -160,7 +161,7 @@ fn untangle(
         Request::Untangle {
             project_dir,
             compare_dir: compare,
-            usage,
+            usage: usage.into_iter().collect(),
             generated_tags: generated_tags.unwrap_or_default(),
             generated_paths: generated_paths.unwrap_or_default(),
             schema,
@@ -579,6 +580,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     std::panic::set_hook(Box::new(|_| {}));
     m.add("VERSION", kumosql_api::VERSION)?;
     m.add("MAX_SCHEMA_BYTES", kumosql_api::MAX_SCHEMA_BYTES)?;
+    discovery::register(m)?;
     local::register(m)?;
     malloy_text::register(m)?;
     parity_core::register(m)?;

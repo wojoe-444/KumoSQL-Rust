@@ -315,7 +315,8 @@ pub(crate) fn prove_with_contracts_and_schema(
         }
     }
     let excluded_contracts = exclusions(&set, &bridge, &bridged.applied, &consumed_carried);
-    let mut result = bridged.result;
+    // a report compares two sources: identical text is the same query (by reflexivity)
+    let mut result = kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r);
     let report = kumosql_prover::assess_assumptions(&l, &r, &result, &options);
     let assessment = &report.assessment;
     let decision = report.decide(policy);
@@ -350,6 +351,7 @@ pub(crate) fn prove_with_contracts_and_schema(
             admission: admission.summary(),
             admission_rules: decision.rules,
             semantics: None,
+            unknown_reason: result.unknown_reason.clone(),
             reason: reason(&result).into(),
             details: Some(ProofDetails {
                 limitations: limitations(&result),

@@ -35,7 +35,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql fix [SQL] [--rule CODE] [--schema FILE] [--unique-keys JSON]` | [SQLFluff fixes](sqlfluff-fixes.md) with `sql`, `changed` and `applied` |
 | `kumosql format [SQL]` | Formatted `sql` and whether it `changed` |
 | `kumosql rewrite [SQL] [--rule NAME]...` | Verified `sql`, `changed`, verification `status`, and the ordered `rules` |
-| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown` |
+| `kumosql prove LEFT RIGHT [--contracts FILE] [--schema FILE]` | Query equivalence as `proven`, `not_equivalent`, or `unknown`; an `unknown` carries an `unknown_reason` (typed code, location, resolution), see [Why a pair is unknown](equivalence-contract.md#why-a-pair-is-unknown), and identical text is always `proven` |
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
@@ -49,6 +49,11 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
+| `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
+| `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
+| `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
+
+Every command with its library function and schema is in the [command map](command-map.md). Scripts can ask a binary what it has with `kumosql capabilities`.
 
 For the same tasks in the **Rust library**, see [mining assertions](assertion-facts.md)
 for `facts`, [generating checks](violation-sql.md) for `checks` and
@@ -91,6 +96,10 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 
 `--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
+## Project config
+
+An optional `kumosql.yaml` at the repository root supplies the project folder, schema, usage exports and other settings, so commands can run with no arguments. Flags override it; `--config FILE` and `--no-config` choose or skip the file; `kumosql config [--explain]` prints the resolved settings and where each came from. See [config.md](config.md).
+
 ## The envelope
 
 Analysis reports and errors start with the same two keys:
@@ -100,6 +109,8 @@ Analysis reports and errors start with the same two keys:
 ```
 
 `schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-api/schemas/v1`](../crates/kumosql-api/schemas/v1).
+
+When a config file was used, a `config` member (`path` and `sha256` of the file) follows `kumosql_version`; without one the output has no such member.
 
 Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
 
@@ -279,7 +290,7 @@ Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau
 kumosql change-report base head --pretty
 ```
 
-Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data. Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
+Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
 
 ### Discover and call local MCP tools
 
@@ -306,6 +317,24 @@ Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, f
 ### `kumosql cube-plan [REQUEST]`
 
 Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. Errors name the field by position, never the request's values.
+
+### `kumosql config [--explain]`
+
+The resolved settings of `kumosql.yaml` after flags are applied, as `kumosql/config/v1`; `--explain` adds each setting's origin (`file`, `flag` or `default`). See [config.md](config.md).
+
+### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N]`
+
+Finds work that repeats across the models of a Dataform project: identical logic, similar logic (Jaccard similarity of at least `--similarity`, default 0.7, for SELECTs of at least `--min-nodes` nodes, default 12) and tables read by at least `--min-readers` models (default 3). Each finding carries `certainty` (`identical_text`, `similar` or `same_source`) so similarity is never mistaken for identity. Detection only: it never says how often something runs or what it costs.
+
+### `kumosql capabilities`
+
+Prints one `kumosql/capabilities/v1` document that lists what this binary has, so scripts need not parse `--help`:
+
+- `features`: the optional Cargo features compiled in (`lsp`).
+- `commands`: every command that prints a report, with its `invocation`, `schema` id and `schema_version`, the `kumosql_api` function (`api_function`) and library module that run it, and the `inputs` it accepts (ids described in `input_formats`).
+- `other_commands`: `schema`, and `lsp` with `available` set from the build.
+
+The list is generated from the registry the commands are built from, and `docs/command-map.md` repeats it in a table that a test keeps equal, so neither can drift. The document is stable across patch releases: a patch release never removes or renames a command, an input format id or a field, and for one feature set only `kumosql_version` differs between releases. `kumosql schema capabilities` prints its schema.
 
 ### `kumosql schema <command>`
 

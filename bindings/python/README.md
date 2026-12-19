@@ -90,6 +90,8 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `scan_notebook(path)` | `kumosql assets notebook` | Reads and writes in notebook SQL magic cells |
 | `change_report(base, head, schema=None)` | `kumosql change-report` | Model changes between two Dataform folders |
 | `mcp_tools()` | `kumosql mcp tools` | Supported offline tools and their input schemas |
+| `capabilities()` | `kumosql capabilities` | Commands, schemas, input formats and optional features of this build |
+| `repeated_work(project_dir, ...)` | `kumosql repeated-work` | Repeated logic and repeated table scans across a Dataform project |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call` | A bounded answer from one local tool. Pass arguments as a dictionary |
 | `facts(project_dir, schema=None)` | `kumosql facts` | `kumosql/facts/v1` with Dataform assertion facts and a manifest |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None, admit=None, data=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |

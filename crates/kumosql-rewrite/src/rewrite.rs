@@ -34,7 +34,7 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use kumosql_bq::{BqTransport, TokenProvider};
 use kumosql_prover::admission::{Admission, AdmissionCode, AdmissionPolicy, AdmissionReason};
-use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions};
+use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions, VerdictReason};
 use kumosql_sql::ast::*;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -165,6 +165,9 @@ pub struct Verification {
     pub checks: Vec<VerificationCheck>,
     /// The one decision whether the output may replace the input automatically.
     pub admission: Admission,
+    /// For `unproven` and `planner_checked`: a typed reason, where, and what would settle it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<VerdictReason>,
 }
 
 /// What a label alone permits: an unchanged output, nothing else.
@@ -185,6 +188,7 @@ impl Verification {
         let reason = reason.into();
         Verification {
             admission: label_admission(status, &reason),
+            unknown_reason: None,
             status,
             reason,
             details: Vec::new(),
@@ -201,11 +205,18 @@ impl Verification {
         let reason = reason.into();
         Verification {
             admission: label_admission(status, &reason),
+            unknown_reason: None,
             status,
             reason,
             details,
             checks,
         }
+    }
+
+    /// Attach the typed reason a result is not proven.
+    pub fn with_unknown_reason(mut self, reason: Option<VerdictReason>) -> Self {
+        self.unknown_reason = reason;
+        self
     }
 
     /// Attach an admission decided elsewhere, for example by a caller's own verifier. The caller
@@ -227,13 +238,17 @@ impl Verification {
 
     /// The same JSON shape for pipeline and per-rule results.
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "status": self.status.as_str(),
             "reason": self.reason,
             "details": self.details,
             "checks": self.checks.iter().map(VerificationCheck::to_json).collect::<Vec<_>>(),
             "admission": self.admission,
-        })
+        });
+        if let Some(reason) = &self.unknown_reason {
+            out["unknown_reason"] = json!(reason);
+        }
+        out
     }
 }
 
@@ -410,6 +425,8 @@ struct ProofNotes {
     proofs: Vec<Value>,
     /// The conjunction of every changed statement's admission.
     admission: Option<Admission>,
+    /// Why the first statement that was not proven stayed open.
+    reason: Option<VerdictReason>,
 }
 
 impl ProofNotes {
@@ -524,6 +541,12 @@ fn verify_sql(
             }
         };
         let proof = prove_equivalent(old_sql, new_sql, options);
+        if proof.status == EquivalenceStatus::Unknown && notes.reason.is_none() {
+            notes.reason = proof
+                .unknown_reason
+                .clone()
+                .map(|r| r.within(&format!("statement {index}")));
+        }
         let assessment = kumosql_prover::admission::assess(old_sql, new_sql, &proof, options);
         let mut admission = kumosql_prover::admission::decide(&assessment, policy);
         for reason in &mut admission.reasons {
@@ -869,13 +892,20 @@ fn verify_inner(
         )
         .with_admission(admission);
     }
+    let unknown = notes.reason.take().or_else(|| {
+        problems
+            .iter()
+            .find(|p| !p.contains(": refuted:"))
+            .map(|p| VerdictReason::from_text(p, "rewrite"))
+    });
     if planner_outcome == Some("passed") {
         return Verification::with(
             VerificationStatus::PlannerChecked,
             "the planner check passed, but equivalence could not be proven",
             problems,
             checks,
-        );
+        )
+        .with_unknown_reason(unknown);
     }
     if planner_outcome == Some("failed") {
         let detail = planner_check.map(|p| p.detail).unwrap_or_default();
@@ -891,7 +921,8 @@ fn verify_inner(
         "equivalence could not be proven for every changed statement",
         problems,
         checks,
-    );
+    )
+    .with_unknown_reason(unknown);
     if admission.permitted {
         refused
     } else {
@@ -1175,6 +1206,29 @@ pub fn combine_steps(sql: &str, steps: Vec<RewriteResult>) -> PipelineResult {
             }
             None => joined(base, &step_checks),
         }
+    };
+    let verification = if matches!(
+        verification.status,
+        VerificationStatus::Unproven | VerificationStatus::PlannerChecked
+    ) && verification.unknown_reason.is_none()
+    {
+        let reason = steps
+            .iter()
+            .find_map(|s| {
+                s.verification
+                    .unknown_reason
+                    .clone()
+                    .map(|r| r.within(&format!("rule {}", s.rule)))
+            })
+            .unwrap_or_else(|| {
+                VerdictReason::from_text(
+                    verification.details.first().unwrap_or(&verification.reason),
+                    "rewrite",
+                )
+            });
+        verification.with_unknown_reason(Some(reason))
+    } else {
+        verification
     };
     PipelineResult {
         input_sql: sql.to_string(),

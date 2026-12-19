@@ -158,6 +158,9 @@ pub struct RewriteOutput {
     pub status: VerificationStatus,
     pub admission: kumosql_prover::admission::AdmissionSummary,
     pub rules: Vec<String>,
+    /// For an `unproven` result: why, where, and what would settle it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<kumosql_prover::VerdictReason>,
 }
 
 /// Apply a sequence of registered rules. Only return a changed query when verification passed.
@@ -182,6 +185,7 @@ pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, C
             sql: output,
             status: result.verification.status,
             admission: result.verification.admission.summary(),
+            unknown_reason: result.verification.unknown_reason,
             rules,
         },
     ))
@@ -264,6 +268,9 @@ pub struct ProofOutput<S> {
     pub reason: String,
     pub method: Option<String>,
     pub assumptions: Vec<String>,
+    /// Why an unknown result stayed open: a typed code, where, and what would settle it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<kumosql_prover::VerdictReason>,
     /// Each assumption of `assumptions` (and of `contract_assumptions`) typed: category, code,
     /// subject and text, with how it stands for the proof.
     pub assumption_details: Vec<kumosql_prover::Assumption>,
@@ -383,6 +390,7 @@ pub fn query_containment(
             admission: decision.admission.summary(),
             semantics: Some(result.semantics),
             details: None,
+            unknown_reason: result.unknown_reason,
             reason: result.reason,
             method: result.method,
             assumption_details: assumption_details(

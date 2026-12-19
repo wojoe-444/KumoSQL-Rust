@@ -107,7 +107,26 @@ fn reports_label_each_changed_model() {
         json!("proven"),
         "dropping a filter is not proven"
     );
-    assert_eq!(wider["cost"], json!({"basis": "unavailable"}));
+    assert_eq!(wider["cost"]["basis"], json!("unavailable"));
+    assert!(
+        wider["cost"]["missing_input"]
+            .as_str()
+            .is_some_and(|m| m.contains("before and an after figure")),
+        "{wider}"
+    );
+    // every unproven label says why, where and what would settle it
+    for model in ["d.wider", "d.new", "d.gone"] {
+        let verification = &change(&report, model)["verification"];
+        let label = verification["label"].as_str().unwrap();
+        // a refuted pair is a decided difference, not an unknown
+        let refuted = verification.to_string().contains("witnessed_difference");
+        if matches!(label, "unproven" | "planner_checked") && !refuted {
+            let reason = &verification["unknown_reason"];
+            assert!(reason["code"].is_string(), "{model}: {verification}");
+            assert!(!reason["location"]["scope"].as_str().unwrap().is_empty());
+            assert!(!reason["resolution"]["detail"].as_str().unwrap().is_empty());
+        }
+    }
     assert_eq!(change(&report, "d.new")["kind"], json!("added"));
     assert_eq!(change(&report, "d.gone")["kind"], json!("removed"));
     assert_eq!(
@@ -194,14 +213,19 @@ fn definition_changes_block_a_proof() {
 
 #[test]
 fn costs_are_validated() {
-    assert_eq!(
-        normalize_cost(None).unwrap(),
-        json!({"basis": "unavailable"})
-    );
-    assert_eq!(
-        normalize_cost(Some(&json!({"basis": "measured"}))).unwrap(),
-        json!({"basis": "unavailable"})
-    );
+    // an unavailable cost names the missing input
+    let none = normalize_cost(None).unwrap();
+    assert_eq!(none["basis"], json!("unavailable"));
+    assert!(none["missing_input"]
+        .as_str()
+        .unwrap()
+        .contains("no cost figures"));
+    let figureless = normalize_cost(Some(&json!({"basis": "measured"}))).unwrap();
+    assert_eq!(figureless["basis"], json!("unavailable"));
+    assert!(figureless["missing_input"]
+        .as_str()
+        .unwrap()
+        .contains("neither a before nor an after"));
     assert!(normalize_cost(Some(&json!({"basis": "guess", "before": 1}))).is_err());
     assert!(normalize_cost(Some(&json!({"basis": "measured", "before": "1"}))).is_err());
 }
