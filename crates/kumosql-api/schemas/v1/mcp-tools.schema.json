@@ -30,6 +30,20 @@
             "additionalProperties": { "const": false }
           }
         },
+        "_meta": {
+          "description": "The size bound of the tool's answers in bytes: the default, the smallest and the largest `max_bytes`.",
+          "type": "object",
+          "required": ["kumosql/response_bytes"],
+          "additionalProperties": false,
+          "properties": {
+            "kumosql/response_bytes": {
+              "type": "object",
+              "required": ["default", "min", "max"],
+              "additionalProperties": false,
+              "properties": { "default": { "type": "integer", "minimum": 1 }, "min": { "type": "integer", "minimum": 1 }, "max": { "type": "integer", "minimum": 1 } }
+            }
+          }
+        },
         "annotations": {
           "const": { "readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false }
         }
