@@ -34,7 +34,8 @@ use crate::table_profile::{
 };
 use crate::table_roles::{infer_roles, RoleOptions, TableRole};
 
-const DECOMPOSABLE: [&str; 6] = ["SUM", "COUNT", "MIN", "MAX", "LOGICAL_AND", "LOGICAL_OR"];
+pub(crate) const DECOMPOSABLE: [&str; 6] =
+    ["SUM", "COUNT", "MIN", "MAX", "LOGICAL_AND", "LOGICAL_OR"];
 const JOIN: &str = "join:";
 
 fn derivability_order(d: &str) -> u8 {
