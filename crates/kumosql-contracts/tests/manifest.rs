@@ -496,7 +496,7 @@ fn strings_that_look_like_other_yaml_round_trip_as_strings() {
             .unwrap();
         let mut contract = Contract::declared(fact);
         if !word.is_empty() && !word.starts_with(' ') {
-            contract = contract.label(format!("{word}"));
+            contract = contract.label(word.to_string());
         }
         set.add(contract).unwrap();
     }

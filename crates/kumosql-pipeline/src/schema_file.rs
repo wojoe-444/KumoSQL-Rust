@@ -569,9 +569,11 @@ fn container(
     let key = match wrappers.as_slice() {
         [] => return table_map(map, source, out),
         [key] => *key,
-        _ => return Err(invalid(format!(
+        _ => {
+            return Err(invalid(format!(
             "{source}: more than one of \"tables\", \"schemas\" and \"connections\" holds tables"
-        ))),
+        )))
+        }
     };
     if let Some((other, _)) = map
         .iter()

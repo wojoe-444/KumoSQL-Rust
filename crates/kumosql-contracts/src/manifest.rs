@@ -627,7 +627,7 @@ impl ContractSet {
 
     /// The set of a parsed manifest document.
     fn from_document(source: &str, root: &Value) -> Result<Self, ManifestError> {
-        let map = object(&root, "$")?;
+        let map = object(root, "$")?;
         only(map, "$", &["schema", "contracts"])?;
         if let Some(schema) = map.get("schema") {
             match schema.as_str() {
