@@ -87,6 +87,7 @@ fn compiled_lineage(
             compiled_graph,
             jobs,
             schema,
+            view: Default::default(),
         },
         schema_text,
     )

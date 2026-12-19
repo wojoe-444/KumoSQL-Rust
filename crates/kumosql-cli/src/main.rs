@@ -14,7 +14,8 @@ use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{
     attach_config_ref, run_with_options, CliError, Command, ConfigOverrides, ErrorKind, GroupBy,
-    LoadedConfig, Output, Request, RunOptions, SqlInput, UntangleOptions,
+    LineageView, LoadedConfig, Output, RecordFormat, Request, RunOptions, SqlInput,
+    UntangleOptions,
 };
 use malloy_args::{bad_args, TextArgs};
 
@@ -318,6 +319,22 @@ enum Cmd {
         /// Source table schema for expanding stars in the compiled graph.
         #[arg(long, requires = "compiled_graph", value_name = "FILE")]
         schema: Option<PathBuf>,
+        /// Report only this model (or declared source) and the columns above and below it; models
+        /// that are neither its ancestors nor its descendants are not column-traced.
+        #[arg(long, requires = "compiled_graph", value_name = "MODEL")]
+        model: Option<String>,
+        /// Limit --model to one output column (a.b is field b of struct column a).
+        #[arg(long, requires = "model", value_name = "COLUMN")]
+        column: Option<String>,
+        /// Limit --model to this many hops above and below (default: all).
+        #[arg(long, requires = "model", value_name = "N")]
+        depth: Option<usize>,
+        /// Counts of edges only, no rows or edges.
+        #[arg(long, requires = "compiled_graph", conflicts_with = "format")]
+        summary: bool,
+        /// json (one document) or ndjson (one record per edge, one JSON object per line).
+        #[arg(long, value_enum, requires = "compiled_graph", value_name = "FORMAT")]
+        format: Option<RecordFormat>,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -1255,6 +1272,11 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             compiled_graph,
             jobs,
             schema,
+            model,
+            column,
+            depth,
+            summary,
+            format,
             output,
         } => {
             let request = match compiled_graph {
@@ -1262,7 +1284,20 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     compiled_graph,
                     jobs,
                     schema,
+                    view: LineageView {
+                        model,
+                        column,
+                        depth,
+                        summary,
+                        format: format.unwrap_or_default(),
+                    },
                 },
+                None if model.is_some() || summary || format.is_some() => {
+                    return Err(CliError::new(
+                        ErrorKind::BadArguments,
+                        "--model, --summary and --format need --compiled-graph",
+                    ));
+                }
                 None => Request::Lineage {
                     sql: input(sql.unwrap_or_else(|| "-".into()))?,
                 },

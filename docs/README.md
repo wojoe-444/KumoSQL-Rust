@@ -41,6 +41,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [The `kumosql` command](cli.md) | Print JSON reports on actions, Malloy models, transforms, serving and containment |
 | [Python bindings](python.md) | Get the same reports as Python dicts from the `kumosql` package |
 | [Workbooks, notebooks, and the asset index](asset-index.md) | Inspect BI assets, find references, and plan renames |
+| [Targeted lineage and column impact](targeted-lineage.md) | Ask where one column comes from and what is built on it, count edges, and stream one record per edge |
 | [Readers outside the project](external-consumers.md) | Read BI workbook, scheduled job and warehouse reader exports in one format, and list the consumers a change reaches |
 | [Importing report dependencies](report-dependencies.md) | Assess report impact from local declarations and OpenMetadata records |
 | [Walkthrough: removing an unused join](join-removal-walkthrough.md) | Follow one join removal from proofs and contracts to dashboard fields, with the evidence still missing |

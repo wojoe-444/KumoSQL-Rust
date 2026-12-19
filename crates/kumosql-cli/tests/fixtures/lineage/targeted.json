@@ -1,0 +1,34 @@
+{
+  "projectConfig": {"defaultDatabase": "acme", "defaultSchema": "shop"},
+  "declarations": [
+    {"target": {"database": "acme", "schema": "raw", "name": "orders"}},
+    {"target": {"database": "acme", "schema": "raw", "name": "clicks"}}
+  ],
+  "tables": [
+    {
+      "target": {"database": "acme", "schema": "shop", "name": "stg_orders"},
+      "query": "SELECT id, amount, region FROM `acme.raw.orders`",
+      "dependencyTargets": []
+    },
+    {
+      "target": {"database": "acme", "schema": "shop", "name": "fct_sales"},
+      "query": "SELECT id, amount * 2 AS doubled, region FROM `acme.shop.stg_orders`",
+      "dependencyTargets": [{"database": "acme", "schema": "shop", "name": "stg_orders"}]
+    },
+    {
+      "target": {"database": "acme", "schema": "shop", "name": "rpt_daily"},
+      "query": "SELECT region, SUM(doubled) AS total FROM `acme.shop.fct_sales` GROUP BY region",
+      "dependencyTargets": [{"database": "acme", "schema": "shop", "name": "fct_sales"}]
+    },
+    {
+      "target": {"database": "acme", "schema": "shop", "name": "stg_clicks"},
+      "query": "SELECT user_id FROM `acme.raw.clicks`",
+      "dependencyTargets": []
+    },
+    {
+      "target": {"database": "acme", "schema": "shop", "name": "rpt_clicks"},
+      "query": "SELECT ((( FROM `acme.shop.stg_clicks`",
+      "dependencyTargets": [{"database": "acme", "schema": "shop", "name": "stg_clicks"}]
+    }
+  ]
+}

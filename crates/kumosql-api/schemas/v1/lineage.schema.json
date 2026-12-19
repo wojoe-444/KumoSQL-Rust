@@ -71,11 +71,118 @@
           "description": "Counts by pipeline gap code, including informational gaps.",
           "type": "object",
           "additionalProperties": { "type": "integer", "minimum": 1 }
+        },
+        "target": {
+          "description": "With --model: the node asked about and how much of the project was analyzed to answer. Only the node, the models within --depth of it and what they need to resolve their columns are traced.",
+          "type": "object",
+          "required": ["model", "upstream_models", "downstream_models", "models_total", "models_analyzed"],
+          "additionalProperties": false,
+          "properties": {
+            "model": { "type": "string", "description": "The resolved key of the model or declared source." },
+            "column": { "type": "string" },
+            "depth": { "type": "integer", "minimum": 0 },
+            "upstream_models": { "$ref": "#/$defs/strings", "description": "Tables within --depth hops above the node, nearest first." },
+            "downstream_models": { "$ref": "#/$defs/strings", "description": "Tables within --depth hops below the node, nearest first." },
+            "models_total": { "type": "integer", "minimum": 0, "description": "Models in the project." },
+            "models_analyzed": { "type": "integer", "minimum": 0, "description": "Models whose columns were traced to answer." }
+          }
+        },
+        "edges": {
+          "description": "With --model (without --summary), or with --format ndjson: one entry per hop of column lineage, sorted. Without --model, every column to the columns it is built from.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/edge" }
+        },
+        "summary": {
+          "description": "With --summary: counts of the edges, without the rows or the edges.",
+          "type": "object",
+          "required": ["upstream"],
+          "additionalProperties": false,
+          "properties": {
+            "upstream": { "$ref": "#/$defs/edgeCounts" },
+            "downstream": { "$ref": "#/$defs/edgeCounts" }
+          }
         }
       }
+    },
+    {
+      "description": "One record of --format ndjson (lineage and impact): one JSON object per line, each valid on its own. An edge record is one hop of column lineage; a consumer record (impact only) is a reader outside the project of a column.",
+      "required": ["record", "command"],
+      "properties": {
+        "record": { "enum": ["edge", "consumer"] },
+        "command": { "enum": ["lineage", "impact"] }
+      },
+      "oneOf": [
+        {
+          "required": ["record", "from", "to", "transform", "status", "source", "direction", "distance"],
+          "properties": {
+            "record": { "const": "edge" },
+            "from": { "$ref": "#/$defs/columnNode" },
+            "to": { "$ref": "#/$defs/columnNode" },
+            "transform": { "$ref": "#/$defs/transform" },
+            "status": { "enum": ["traced", "constant", "unknown"] },
+            "source": { "enum": ["project", "jobs"] },
+            "direction": { "enum": ["upstream", "downstream"] },
+            "distance": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "required": ["record", "consumer", "type", "source", "table", "via", "distance", "columns_known"],
+          "properties": {
+            "record": { "const": "consumer" },
+            "consumer": { "type": "string", "minLength": 1 },
+            "type": { "type": "string", "minLength": 1, "description": "The type the usage export gives the consumer." },
+            "source": { "enum": ["bi", "jobs", "warehouse", "other"], "description": "Where the consumer comes from: BI workbooks, dashboards and notebooks are bi; scheduled jobs and queries are jobs; warehouse readers and service accounts are warehouse." },
+            "table": { "type": "string", "minLength": 1, "description": "The table as the export writes it." },
+            "via": { "$ref": "#/$defs/columnNode", "description": "The column of the project the consumer reads." },
+            "distance": { "type": "integer", "minimum": 0, "description": "Hops from the target column; 0 is a reader of the target itself." },
+            "columns": { "type": "array", "items": { "type": "string" } },
+            "columns_known": { "type": "boolean" },
+            "last_seen": { "type": "string" },
+            "frequency": { "type": "integer", "minimum": 0 }
+          }
+        }
+      ]
     }
   ],
   "$defs": {
+    "transform": { "enum": ["passthrough", "rename", "computed", "aggregated", "windowed", "literal", "union", "unknown"] },
+    "columnNode": {
+      "type": "object",
+      "required": ["node", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "type": "string" },
+        "column": { "type": "string" },
+        "field": { "type": "string" }
+      }
+    },
+    "edge": {
+      "description": "One hop of column lineage: the column in to is built from the column in from.",
+      "type": "object",
+      "required": ["from", "to", "transform", "status", "source", "direction", "distance"],
+      "additionalProperties": false,
+      "properties": {
+        "from": { "$ref": "#/$defs/columnNode" },
+        "to": { "$ref": "#/$defs/columnNode" },
+        "transform": { "$ref": "#/$defs/transform", "description": "What the column in to does to its sources." },
+        "status": { "enum": ["traced", "constant", "unknown"] },
+        "source": { "enum": ["project", "jobs"], "description": "project: the SQL of a model. jobs: the SQL of a scheduled job loaded with --jobs." },
+        "direction": { "enum": ["upstream", "downstream"], "description": "Which side of the target the edge is on." },
+        "distance": { "type": "integer", "minimum": 1, "description": "Hops from the target." }
+      }
+    },
+    "edgeCounts": {
+      "type": "object",
+      "required": ["edges", "columns", "models", "by_transform", "by_source"],
+      "additionalProperties": false,
+      "properties": {
+        "edges": { "type": "integer", "minimum": 0 },
+        "columns": { "type": "integer", "minimum": 0, "description": "Distinct columns at the far end of the edges." },
+        "models": { "type": "integer", "minimum": 0, "description": "Distinct tables of those columns." },
+        "by_transform": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } },
+        "by_source": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 1 } }
+      }
+    },
     "columnList": {
       "type": "object",
       "required": ["table", "column_source", "complete", "columns"],
