@@ -85,6 +85,7 @@ pub mod pipeline;
 pub mod policy_tags;
 pub mod procedures;
 pub mod project_checks;
+pub mod project_discovery;
 pub mod ratios;
 pub mod schema_change;
 pub mod schema_file;

@@ -39,13 +39,12 @@ use kumosql_analysis::untangle::{
 };
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
-use kumosql_pipeline::loader::{load_sqlx_project_with, LoadOptions};
 use kumosql_pipeline::malloy_model::{
     read_malloy_dir, resolve_fields, FieldResolution, MalloyModel, MalloyUnknown,
 };
 use kumosql_pipeline::to_sqlx::Conversion;
 use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTable};
-use kumosql_pipeline::{InputResolution, Pipeline, SchemaFile};
+use kumosql_pipeline::{InputResolution, SchemaFile};
 use serde::Serialize;
 
 mod business;
@@ -65,6 +64,12 @@ pub use cube_plan::{
 };
 mod config;
 pub use config::*;
+mod project_scan;
+pub use project_scan::{
+    discover_project, discovery_error, find_project, Discovery, IgnoredEntry, IgnoredFolders,
+    ProjectLocation, RunOptions,
+};
+pub(crate) use project_scan::{load_project, load_project_with};
 mod lineage;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
@@ -791,34 +796,6 @@ pub(crate) fn read_compiled_input(path: &Path) -> Result<serde_json::Value, CliE
         return Err(invalid());
     }
     Ok(graph)
-}
-
-fn load_project(project_dir: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliError> {
-    load_project_with(project_dir, schema, None)
-}
-
-/// [`load_project`] with an optional compiled Dataform graph (`--compiled`): its SQL, targets,
-/// dependencies and declarations are the truth, and the project folder keeps supplying the
-/// `.sqlx` paths and whatever the graph does not list.
-pub(crate) fn load_project_with(
-    project_dir: &Path,
-    schema: Option<&SchemaFile>,
-    compiled: Option<&Path>,
-) -> Result<Pipeline, CliError> {
-    require_dir(project_dir, "project folder")?;
-    let mut options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
-    if let Some(graph) = compiled {
-        options.compiled_graph = Some(read_compiled_input(graph)?);
-    }
-    load_sqlx_project_with(project_dir, &options).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!(
-                "the project folder {} could not be read",
-                display_name(project_dir)
-            ),
-        )
-    })
 }
 
 // ================================================================================ the commands
@@ -1629,7 +1606,28 @@ pub fn run(request: &Request, pretty: bool) -> Output {
 /// Like [`run`], with optional schema text in place of the request's schema path.
 /// Supplying both sources is an argument error. Parsing runs inside the analysis guard.
 pub fn run_with_schema_text(request: &Request, pretty: bool, text: Option<&str>) -> Output {
-    let guarded = || catch_unwind(AssertUnwindSafe(|| run_inner(request, pretty, text)));
+    run_with_options(request, pretty, text, &RunOptions::default())
+}
+
+/// Like [`run_with_schema_text`], with the settings of `kumosql.yaml` that reach the project
+/// scan ([`RunOptions`]).
+///
+/// A command that loads a project adds a `project` member to its document: the folder the project
+/// was found in, relative to the folder given, and the folders skipped with a count. A command that
+/// reads several project folders adds `projects`, one entry per folder, instead.
+pub fn run_with_options(
+    request: &Request,
+    pretty: bool,
+    text: Option<&str>,
+    options: &RunOptions,
+) -> Output {
+    let guarded = || {
+        catch_unwind(AssertUnwindSafe(|| {
+            project_scan::begin(options);
+            let output = run_inner(request, pretty, text);
+            project_scan::attach(output, &project_scan::finish(), pretty)
+        }))
+    };
     let result = std::thread::scope(|scope| {
         match std::thread::Builder::new()
             .stack_size(RUN_STACK_BYTES)
