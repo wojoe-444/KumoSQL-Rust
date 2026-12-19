@@ -1,0 +1,265 @@
+# Command map
+
+Every analysis `kumosql` can run, the library code behind it, and the schema of its document.
+Embedders call the same code the command calls: use the `kumosql_api` function, or the library
+module under it for typed access.
+
+`kumosql capabilities` prints this table as JSON (`kumosql/capabilities/v1`), generated from the
+same registry in `crates/kumosql-api/src/capabilities.rs`, so a script can ask a binary which
+commands, schemas, input formats and optional features it has instead of parsing `--help`.
+`kumosql schema capabilities` prints the schema. The document is stable across patch releases:
+a patch release never removes or renames a command, an input format id or a field, and only
+`kumosql_version` differs between two builds with the same features. New commands arrive in minor
+releases and add rows to `commands`.
+
+`kumosql lsp` (feature `lsp`) and `kumosql schema` print no report and are listed under
+`other_commands`. The `features` list names the optional Cargo features compiled into the binary
+(`lsp`); the Python package is built without optional features.
+
+## Commands
+
+Rows are checked against the registry by `crates/kumosql-cli/tests/integration/command_map.rs`:
+add a command, and the test fails until its row is here and its schema file exists. The `kumosql
+schema` name is the first column.
+
+| Command | Invocation | API function | Library module | Schema |
+| --- | --- | --- | --- | --- |
+| `actions` | `kumosql actions` | `kumosql_api::actions` | `kumosql_pipeline::actions` | `kumosql/actions/v1` |
+| `malloy` | `kumosql malloy` | `kumosql_api::malloy` | `kumosql_pipeline::malloy_model` | `kumosql/malloy/v1` |
+| `malloy-resolve` | `kumosql malloy resolve` | `kumosql_api::malloy_resolve` | `kumosql_pipeline::malloy_model` | `kumosql/malloy-resolve/v1` |
+| `transforms` | `kumosql transforms` | `kumosql_api::transforms` | `kumosql_pipeline::transforms` | `kumosql/transforms/v1` |
+| `untangle` | `kumosql untangle` | `kumosql_api::untangle` | `kumosql_analysis::untangle` | `kumosql/untangle/v1` |
+| `serve` | `kumosql serve` | `kumosql_api::serve` | `kumosql_analysis::malloy_serving` | `kumosql/serve/v1` |
+| `containment` | `kumosql containment` | `kumosql_api::containment` | `kumosql_analysis::value_containment` | `kumosql/containment/v1` |
+| `to-sqlx` | `kumosql to-sqlx` | `kumosql_api::to_sqlx` | `kumosql_pipeline::to_sqlx` | `kumosql/to-sqlx/v1` |
+| `fix` | `kumosql fix` | `kumosql_api::fix_sql` | `kumosql_rewrite` | `kumosql/fix/v1` |
+| `format` | `kumosql format` | `kumosql_api::format_sql` | `kumosql_sql::formatting` | `kumosql/format/v1` |
+| `rewrite` | `kumosql rewrite` | `kumosql_api::rewrite` | `kumosql_rewrite` | `kumosql/rewrite/v1` |
+| `prove` | `kumosql prove` | `kumosql_api::prove_with_contracts` | `kumosql_prover` | `kumosql/prove/v1` |
+| `check` | `kumosql check` | `kumosql_api::check` | `kumosql_types` | `kumosql/check/v1` |
+| `lineage` | `kumosql lineage` | `kumosql_api::lineage` | `kumosql_pipeline::lineage` | `kumosql/lineage/v1` |
+| `query-containment` | `kumosql query-containment` | `kumosql_api::query_containment` | `kumosql_prover` | `kumosql/query-containment/v1` |
+| `assets` | `kumosql assets` | `kumosql_api::scan_assets` | `kumosql_assets::asset_index` | `kumosql/assets/v1` |
+| `change-report` | `kumosql change-report` | `kumosql_api::change_report` | `kumosql_refactor::change_report` | `kumosql/change-report/v1` |
+| `mcp-tools` | `kumosql mcp tools` | `kumosql_api::mcp_tools` | `kumosql_mcp::tools` | `kumosql/mcp-tools/v1` |
+| `mcp-call` | `kumosql mcp call` | `kumosql_api::mcp_call` | `kumosql_mcp::tools` | `kumosql/mcp-call/v1` |
+| `facts` | `kumosql facts` | `kumosql_api::facts` | `kumosql_analysis::assertion_facts` | `kumosql/facts/v1` |
+| `checks` | `kumosql checks` | `kumosql_api::checks` | `kumosql_checks` | `kumosql/checks/v1` |
+| `business-checks` | `kumosql business-checks` | `kumosql_api::business_checks` | `kumosql_checks` | `kumosql/business-checks/v1` |
+| `cube-plan` | `kumosql cube-plan` | `kumosql_api::cube_plan_with_contracts` | `kumosql_analysis::cube_plan` | `kumosql/cube-plan/v1` |
+| `semantic-parity` | `kumosql semantic-parity` | `kumosql_api::semantic_parity` | `kumosql_analysis::semantic_parity` | `kumosql/semantic-parity/v1` |
+| `sql-complexity` | `kumosql sql-complexity` | `kumosql_api::sql_complexity` | `kumosql_sql::formatting` | `kumosql/sql-complexity/v1` |
+| `sql-validate` | `kumosql sql-validate` | `kumosql_api::sql_validate` | `kumosql_sql::validation` | `kumosql/sql-validate/v1` |
+| `sql-script` | `kumosql sql-script` | `kumosql_api::sql_script` | `kumosql_sql::scripts` | `kumosql/sql-script/v1` |
+| `translate-duckdb` | `kumosql translate-duckdb` | `kumosql_api::translate_duckdb` | `kumosql_duckdb::translate` | `kumosql/translate-duckdb/v1` |
+| `eval` | `kumosql eval` | `kumosql_api::eval_sql` | `kumosql_eval` | `kumosql/eval/v1` |
+| `facts-propagate` | `kumosql facts-propagate` | `kumosql_api::facts_propagate` | `kumosql_pipeline::fact_propagation` | `kumosql/facts-propagate/v1` |
+| `contracts-admit` | `kumosql contracts-admit` | `kumosql_api::contracts_admit` | `kumosql_contracts` | `kumosql/contracts-admit/v1` |
+| `simplify-fd` | `kumosql simplify-fd` | `kumosql_api::simplify_fd` | `kumosql_prover::fd_rewrite` | `kumosql/simplify-fd/v1` |
+| `ties` | `kumosql ties` | `kumosql_api::ties` | `kumosql_prover::tie_determinism` | `kumosql/ties/v1` |
+| `pipeline-graph` | `kumosql pipeline-graph` | `kumosql_api::pipeline_graph` | `kumosql_pipeline::graph` | `kumosql/pipeline-graph/v1` |
+| `impact` | `kumosql impact` | `kumosql_api::impact` | `kumosql_pipeline::impact` | `kumosql/impact/v1` |
+| `schema-change` | `kumosql schema-change` | `kumosql_api::schema_change` | `kumosql_pipeline::schema_change` | `kumosql/schema-change/v1` |
+| `project-checks` | `kumosql project-checks` | `kumosql_api::project_checks` | `kumosql_pipeline::project_checks` | `kumosql/project-checks/v1` |
+| `column-docs` | `kumosql column-docs` | `kumosql_api::column_docs` | `kumosql_pipeline::column_docs` | `kumosql/column-docs/v1` |
+| `coverage` | `kumosql coverage` | `kumosql_api::coverage` | `kumosql_pipeline::coverage` | `kumosql/coverage/v1` |
+| `warehouse-lineage` | `kumosql warehouse-lineage` | `kumosql_api::warehouse_lineage` | `kumosql_pipeline::lineage_table` | `kumosql/warehouse-lineage/v1` |
+| `table-profile` | `kumosql table-profile` | `kumosql_api::table_profile` | `kumosql_pipeline::table_profile` | `kumosql/table-profile/v1` |
+| `duplicates` | `kumosql duplicates` | `kumosql_api::duplicates` | `kumosql_analysis::duplicates` | `kumosql/duplicates/v1` |
+| `overlap` | `kumosql overlap` | `kumosql_api::overlap` | `kumosql_analysis::overlap` | `kumosql/overlap/v1` |
+| `rollups` | `kumosql rollups` | `kumosql_api::rollups` | `kumosql_analysis::rollups` | `kumosql/rollups/v1` |
+| `model-reuse` | `kumosql model-reuse` | `kumosql_api::model_reuse` | `kumosql_analysis::model_reuse` | `kumosql/model-reuse/v1` |
+| `view-candidates` | `kumosql view-candidates` | `kumosql_api::view_candidates` | `kumosql_analysis::view_candidates` | `kumosql/view-candidates/v1` |
+| `reconcile-sql` | `kumosql reconcile-sql` | `kumosql_api::reconcile_sql` | `kumosql_analysis::reconcile` | `kumosql/reconcile-sql/v1` |
+| `fingerprint-sql` | `kumosql fingerprint-sql` | `kumosql_api::fingerprint_sql` | `kumosql_analysis::fingerprint` | `kumosql/fingerprint-sql/v1` |
+| `key-check-sql` | `kumosql key-check-sql` | `kumosql_api::key_check_sql` | `kumosql_analysis::key_check` | `kumosql/key-check-sql/v1` |
+| `join-order` | `kumosql join-order` | `kumosql_api::join_order` | `kumosql_analysis::joinorder` | `kumosql/join-order/v1` |
+| `incremental` | `kumosql incremental` | `kumosql_api::incremental` | `kumosql_analysis::incremental` | `kumosql/incremental/v1` |
+| `ci-check` | `kumosql ci-check` | `kumosql_api::ci_check_report` | `kumosql_refactor::ci_check` | `kumosql/ci-check/v1` |
+| `consolidate` | `kumosql consolidate` | `kumosql_api::consolidate` | `kumosql_refactor::consolidate` | `kumosql/consolidate/v1` |
+| `shared-models` | `kumosql shared-models` | `kumosql_api::shared_models` | `kumosql_refactor::shared_models` | `kumosql/shared-models/v1` |
+| `minimize` | `kumosql minimize` | `kumosql_api::minimize` | `kumosql_refactor::table_minimizer` | `kumosql/minimize/v1` |
+| `reduce` | `kumosql reduce` | `kumosql_api::reduce` | `kumosql_refactor::project_reduction` | `kumosql/reduce/v1` |
+| `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
+| `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
+| `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
+| `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
+
+The request documents of `business-checks` and `cube-plan` have their own schemas in
+`crates/kumosql-api/schemas/v1/requests/`. The `kumosql/error/v1` document of a failed run has a
+schema (`kumosql schema error`) but no command line of its own.
+
+## Input formats
+
+`inputs` in `capabilities` names these ids.
+
+| Id | Accepts |
+| --- | --- |
+| `sql` | SQL or SQLX text, a local file, or - for stdin |
+| `dataform-project` | A Dataform project folder of SQLX, SQL and JavaScript files |
+| `malloy-dir` | A folder of .malloy files |
+| `malloy-text` | Malloy source text passed inline or on stdin |
+| `table-schema` | Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines) |
+| `contracts` | A contract manifest (JSON or YAML) or a saved kumosql/facts/v1 report |
+| `request-json` | One versioned kumosql/<command>-request/v1 JSON document |
+| `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
+| `compiled-graph-json` | The JSON printed by dataform compile --json |
+| `job-history` | A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them |
+| `usage-table` | A table usage file (CSV or JSON) |
+| `tableau-workbook` | A Tableau .twb or .twbx workbook, or a JSON column list |
+| `notebook` | A Jupyter notebook, or a folder of them |
+| `malloy-run-file` | A .malloy file holding run: statements |
+| `json-input` | Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots) |
+
+## Library modules and their commands
+
+Every public module of the analysis crates (`kumosql-analysis`, `kumosql-refactor`,
+`kumosql-pipeline`, `kumosql-checks`) is listed once: with the command that exposes it, or with the
+reason it has none. The test above reads this table and fails when a `pub mod` of those crates is
+missing here, when a row names a module that no longer exists, when a command name is unknown, or
+when a row has neither a command nor a reason. Adding a public analysis to the library therefore
+means adding a command or writing down why not.
+
+| Module | Command | Exception |
+| --- | --- | --- |
+| `kumosql_analysis::assertion_facts` | `facts` | |
+| `kumosql_analysis::audit_columns` | | Library-only: proposes load-timestamp columns from comparison results a caller produced; no local input format is defined. |
+| `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
+| `kumosql_analysis::cube_plan` | `cube-plan` | |
+| `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |
+| `kumosql_analysis::duckdb_executor` | | Runs generated SQL on a caller's DuckDB database. The command line runs no SQL. |
+| `kumosql_analysis::duplicates` | `duplicates` | |
+| `kumosql_analysis::equivalences` | | Saved column equivalences kept by an application; state, not an analysis. |
+| `kumosql_analysis::expression_search` | | Library-only: an index plus a search over a project, built for an application session. No one-shot command yet. |
+| `kumosql_analysis::fingerprint` | `fingerprint-sql` | |
+| `kumosql_analysis::incremental` | `incremental` | |
+| `kumosql_analysis::join_sql` | `key-check-sql` | |
+| `kumosql_analysis::joinorder` | `join-order` | |
+| `kumosql_analysis::key_check` | `key-check-sql` | |
+| `kumosql_analysis::malloy_serving` | `serve` | |
+| `kumosql_analysis::model_reuse` | `model-reuse` | |
+| `kumosql_analysis::overlap` | `overlap` | |
+| `kumosql_analysis::reconcile` | `reconcile-sql` | |
+| `kumosql_analysis::reconcile_rules` | | Known-difference predicates for reconciliation; not a flag of `reconcile-sql` yet. |
+| `kumosql_analysis::repeated_work` | `repeated-work` | |
+| `kumosql_analysis::rollups` | `rollups` | |
+| `kumosql_analysis::semantic_parity` | `semantic-parity` | |
+| `kumosql_analysis::shared_logic` | | Library-only: proposals for logic repeated across models. `shared-models` covers repeated CTEs. |
+| `kumosql_analysis::source_grain` | `table-profile` | |
+| `kumosql_analysis::table_roles` | `table-profile` | |
+| `kumosql_analysis::untangle` | `untangle` | |
+| `kumosql_analysis::value_containment` | `containment` | |
+| `kumosql_analysis::view_candidates` | `view-candidates` | |
+| `kumosql_checks::asof` | | Library-only: as-of check SQL is not one of the `business-checks` request kinds yet. |
+| `kumosql_checks::periods` | `business-checks` | |
+| `kumosql_checks::reconciliation` | `business-checks` | |
+| `kumosql_checks::relational` | `business-checks` | |
+| `kumosql_pipeline::actions` | `actions` | |
+| `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
+| `kumosql_pipeline::column_docs` | `column-docs` | |
+| `kumosql_pipeline::coverage` | `coverage` | |
+| `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
+| `kumosql_pipeline::docs_keys` | `table-profile` | |
+| `kumosql_pipeline::error` | | Support module: error types. |
+| `kumosql_pipeline::fact_propagation` | `facts-propagate` | |
+| `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
+| `kumosql_pipeline::graph` | `pipeline-graph` | |
+| `kumosql_pipeline::impact` | `impact` | |
+| `kumosql_pipeline::incremental_execution` | `incremental` | |
+| `kumosql_pipeline::job_sql` | `lineage` | |
+| `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
+| `kumosql_pipeline::js_tokens` | | Support module: tokenizer for Dataform config blocks. |
+| `kumosql_pipeline::lineage` | `lineage` | |
+| `kumosql_pipeline::lineage_filters` | | Detail view of column lineage; `lineage` reports the row conditions. |
+| `kumosql_pipeline::lineage_logic` | | Detail view of column lineage; `lineage` reports the sources of each column. |
+| `kumosql_pipeline::lineage_status` | | Detail view of column lineage; `lineage` reports gaps. |
+| `kumosql_pipeline::lineage_table` | `warehouse-lineage` | |
+| `kumosql_pipeline::loader` | | Support module: loads a project for every project command. |
+| `kumosql_pipeline::malloy` | `table-profile` | |
+| `kumosql_pipeline::malloy_check` | | Library-only: confronts a Malloy model with held table facts. `malloy` and `serve` cover reading and serving. |
+| `kumosql_pipeline::malloy_model` | `malloy`, `malloy-resolve` | |
+| `kumosql_pipeline::pipeline` | | Support module: the loaded pipeline type. |
+| `kumosql_pipeline::policy_tags` | | Library-only: reads the policy tags a project declares. No command yet. |
+| `kumosql_pipeline::procedures` | | Support module: stored procedure bodies for lineage. |
+| `kumosql_pipeline::project_checks` | `project-checks` | |
+| `kumosql_pipeline::ratios` | | Support module: context for the ratio check in `kumosql_types`. |
+| `kumosql_pipeline::schema_change` | `schema-change` | |
+| `kumosql_pipeline::schema_file` | | Support module: the parser behind `--schema`. |
+| `kumosql_pipeline::session` | | Application project session; see `project-session.md`. |
+| `kumosql_pipeline::sqlutil` | | Support module: SQL helpers. |
+| `kumosql_pipeline::sqlx_config` | | Support module: SQLX config block reader. |
+| `kumosql_pipeline::table_profile` | `table-profile` | |
+| `kumosql_pipeline::templates` | | Support module: Dataform template expansion. |
+| `kumosql_pipeline::to_sqlx` | `to-sqlx` | |
+| `kumosql_pipeline::transforms` | `transforms` | |
+| `kumosql_pipeline::types` | | Support module: shared types. |
+| `kumosql_pipeline::udf_model` | | Support module: user-defined function model for the loader. |
+| `kumosql_pipeline::view_definitions` | | Support module: view definitions loaded for lineage. |
+| `kumosql_pipeline::warehouse_schema` | | Support module: warehouse schema snapshot type; `--schema` reads schemas. |
+| `kumosql_pipeline::workflow_configs` | | Support module: workflow configuration reader for the loader. |
+| `kumosql_pipeline::writers` | | Writes project files. The command line writes no files. |
+| `kumosql_refactor::advisor` | `advisor` | |
+| `kumosql_refactor::backtest` | | Compares predicted with measured savings from a ledger an application keeps. |
+| `kumosql_refactor::catalogs` | | Application state: saved catalogs. |
+| `kumosql_refactor::change_report` | `change-report` | |
+| `kumosql_refactor::ci_check` | `ci-check` | |
+| `kumosql_refactor::consolidate` | `consolidate` | |
+| `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
+| `kumosql_refactor::costs` | `advisor` | |
+| `kumosql_refactor::data_sources` | | Application state: saved data sources. |
+| `kumosql_refactor::incremental_fit` | `advisor` | |
+| `kumosql_refactor::live_insights` | | Application view over a loaded project and its job history; the analyses under it have commands (`change-report`, `repeated-work`, `advisor`). |
+| `kumosql_refactor::materialization` | `advisor` | |
+| `kumosql_refactor::minimizer_identity` | `minimize` | |
+| `kumosql_refactor::observed_usage` | | Support module: usage facts for application views. |
+| `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |
+| `kumosql_refactor::pipeline_equivalence` | `consolidate`, `reduce` | |
+| `kumosql_refactor::project_reduction` | `reduce` | |
+| `kumosql_refactor::proposal_readiness` | | Readiness gate for proposals in an application review flow. |
+| `kumosql_refactor::query_sources` | | Support module: table reads of SQL; `lineage` and `assets` report them. |
+| `kumosql_refactor::recommendations` | | Record type for application recommendation views. |
+| `kumosql_refactor::reduction_app` | | Request validation for an application page; `reduce` covers the analysis. |
+| `kumosql_refactor::refactor` | | Interactive refactor session over protected and editable tables; `reduce` and `minimize` are the one-shot forms. |
+| `kumosql_refactor::repositories` | | Application state: connected repositories. |
+| `kumosql_refactor::savings` | | Ledger of accepted changes kept by an application. |
+| `kumosql_refactor::scope_queries` | | Application state: scope conditions. |
+| `kumosql_refactor::scopes` | | Application state: saved scopes. |
+| `kumosql_refactor::shared_models` | `shared-models` | |
+| `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
+| `kumosql_refactor::table_minimizer` | `minimize` | |
+| `kumosql_refactor::tags` | | Application state: tags. |
+| `kumosql_refactor::util` | | Support module: text helpers. |
+| `kumosql_refactor::workload` | | Support module: job-history workload view; `advisor` and `warehouse-lineage` read job history. |
+| `kumosql_refactor::workspace` | | Application state: where saved settings live. |
+
+## Crates
+
+Each crate under `crates/` is listed. `yes` crates have their modules in the table above. Others
+are engines, data types or hosts whose analyses reach the command line through the commands named
+here, or that have no analysis to expose.
+
+| Crate | Scanned | Commands or reason |
+| --- | --- | --- |
+| `kumosql` | no | Facade crate re-exporting the libraries. |
+| `kumosql-analysis` | yes | |
+| `kumosql-api` | no | The host library the commands run through. |
+| `kumosql-assets` | no | Asset readers behind `assets` and `semantic-parity`. |
+| `kumosql-bq` | no | BigQuery client: an external connection the offline command line never makes. |
+| `kumosql-checks` | yes | |
+| `kumosql-cli` | no | Argument parser over `kumosql-api`. |
+| `kumosql-contracts` | no | Contract engine behind `contracts-admit`, `prove`, `facts-propagate` and `cube-plan`. |
+| `kumosql-core` | no | Shared error, path and version helpers. |
+| `kumosql-duckdb` | no | Translator behind `translate-duckdb`. |
+| `kumosql-eval` | no | In-memory evaluator behind `eval`. |
+| `kumosql-facts` | no | Fact graph behind `facts`, `facts-propagate` and `contracts-admit`. |
+| `kumosql-googlesql-fixtures` | no | Test fixtures. |
+| `kumosql-lineage` | no | Documentation generator. |
+| `kumosql-mcp` | no | Tools behind `mcp tools` and `mcp call`. |
+| `kumosql-pipeline` | yes | |
+| `kumosql-protocol` | no | Wire types for the inline protocol. |
+| `kumosql-prover` | no | Equivalence prover behind `prove`, `query-containment`, `simplify-fd` and `ties`. |
+| `kumosql-refactor` | yes | |
+| `kumosql-regression-bench` | no | Benchmark harness. |
+| `kumosql-rewrite` | no | Verified rewrites behind `rewrite` and `fix`. |
+| `kumosql-sql` | no | Parser and formatter behind `format`, `sql-complexity`, `sql-validate` and `sql-script`. |
+| `kumosql-types` | no | Type checker behind `check`. |

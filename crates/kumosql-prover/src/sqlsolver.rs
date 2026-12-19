@@ -13,7 +13,9 @@
 //!   anything the port does not translate is refused (`cannot translate for SQLSolver: ...`)
 //!   instead of being passed through, and `/` (BigQuery divides as floats, Calcite as integers),
 //!   `LIMIT`, window functions, arrays, structs, subscripts, tuples, `SAFE_CAST`, dotted function
-//!   names, set-operation modes and every non-deterministic call are refused;
+//!   names, set-operation modes and every non-deterministic call are refused, and so are
+//!   `FLOAT64`, `NUMERIC` and `BIGNUMERIC` values, which linear integer arithmetic reads without
+//!   fractions, rounding or NaN;
 //! * the pure-Rust constraint prover stands in for the Python `algebraic` stage, and a pair that
 //!   stage refutes is not sent to SQLSolver. The Python `z3` stage is the separate, opt-in
 //!   [`crate::z3`] backend (an external `z3` executable, never required).
@@ -490,11 +492,12 @@ impl Visitor for Refusals {
             Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Nested(_) => {}
             Expr::Literal(literal) => match literal {
                 Literal::Null | Literal::Bool(_) | Literal::String(_) | Literal::Date(_) => {}
-                Literal::Int(text) | Literal::Float(text) => {
+                Literal::Int(text) => {
                     if text.starts_with("0x") || text.starts_with("0X") {
                         self.add("hexadecimal literals are not translated for SQLSolver");
                     }
                 }
+                Literal::Float(_) => self.add(FRACTIONAL),
                 Literal::Datetime(_) | Literal::Time(_) | Literal::Timestamp(_) => {}
                 _ => self.add("this literal type is not translated for SQLSolver"),
             },
@@ -543,7 +546,9 @@ impl Visitor for Refusals {
                 if format.is_some() || time_zone.is_some() {
                     self.add("CAST ... FORMAT is not supported by SQLSolver");
                 }
-                if cast_type(data_type).is_none() {
+                if fractional_type(data_type) {
+                    self.add(FRACTIONAL);
+                } else if cast_type(data_type).is_none() {
                     self.add("this CAST target type is not translated for SQLSolver");
                 }
             }
@@ -567,6 +572,10 @@ impl Visitor for Refusals {
 
 impl Refusals {
     fn function(&mut self, f: &Function) {
+        let name = f.upper_name();
+        if FLOAT_FUNCTIONS.contains(&name.as_str()) || name.starts_with("ST_") {
+            self.add(FRACTIONAL);
+        }
         if f.over.is_some() {
             self.add("Window is not supported by SQLSolver");
         }
@@ -599,6 +608,79 @@ impl Refusals {
             self.add("table and model arguments are not supported by SQLSolver");
         }
     }
+}
+
+/// Why a query that computes with FLOAT64, NUMERIC or BIGNUMERIC values is refused. SQLSolver
+/// decides with linear integer arithmetic, which reads `n > 1 AND n < 2` as never TRUE and
+/// `(f + 1) - 1` as `f`; Calcite also reads the FLOAT64 literal `0.1` as an exact DECIMAL. A column
+/// of these types may still be carried by `*`, where only its identity matters.
+const FRACTIONAL: &str = "FLOAT64, NUMERIC and BIGNUMERIC values are not translated for SQLSolver (it decides with linear integer arithmetic: no fractions, rounding or NaN)";
+
+/// Built-in functions that return a FLOAT64 for INT64 arguments.
+const FLOAT_FUNCTIONS: &[&str] = &[
+    "AVG",
+    "STDDEV",
+    "STDDEV_POP",
+    "STDDEV_SAMP",
+    "VARIANCE",
+    "VAR_POP",
+    "VAR_SAMP",
+    "CORR",
+    "COVAR_POP",
+    "COVAR_SAMP",
+    "SQRT",
+    "CBRT",
+    "POW",
+    "POWER",
+    "EXP",
+    "LN",
+    "LOG",
+    "LOG10",
+    "IEEE_DIVIDE",
+    "SAFE_DIVIDE",
+    "CEIL",
+    "CEILING",
+    "FLOOR",
+    "ROUND",
+    "TRUNC",
+    "SIN",
+    "COS",
+    "TAN",
+    "COT",
+    "SEC",
+    "CSC",
+    "ASIN",
+    "ACOS",
+    "ATAN",
+    "ATAN2",
+    "SINH",
+    "COSH",
+    "TANH",
+    "COTH",
+    "SECH",
+    "CSCH",
+    "ASINH",
+    "ACOSH",
+    "ATANH",
+    "PARSE_NUMERIC",
+    "PARSE_BIGNUMERIC",
+];
+
+fn fractional_type(data_type: &DataType) -> bool {
+    matches!(
+        data_type,
+        DataType::Float64 | DataType::Numeric(_) | DataType::BigNumeric(_)
+    )
+}
+
+/// Whether a declared column type holds fractional values (see [`FRACTIONAL`]).
+fn fractional_column(type_name: &str) -> bool {
+    let upper = type_name.to_ascii_uppercase();
+    let base = upper.split(['<', '(']).next().unwrap_or("").trim();
+    matches!(
+        base,
+        "FLOAT64" | "FLOAT" | "DOUBLE" | "NUMERIC" | "BIGNUMERIC" | "DECIMAL" | "BIGDECIMAL"
+    )
 }
 
 /// The Calcite spelling of a CAST target, for the scalar types SQLSolver reads.
@@ -644,6 +726,7 @@ pub fn translate_query(sql: &str, schema: &SqlSolverSchema) -> Result<String, Tr
 
     let known = flat_tables(schema)?;
     let mut missing: Vec<String> = Vec::new();
+    let mut read: BTreeSet<String> = BTreeSet::new();
     query.visit_tables_mut(&mut |factor, cte_bound| {
         let TableFactor::Table { name, .. } = factor else {
             return;
@@ -654,6 +737,7 @@ pub fn translate_query(sql: &str, schema: &SqlSolverSchema) -> Result<String, Tr
         let original = name.dotted();
         let flat = flatten_table_name(&original);
         if known.get(&flat).is_some_and(|&table| table == original) {
+            read.insert(original);
             *name = ObjectName::new([Ident::new(flat)]);
         } else {
             missing.push(original);
@@ -661,6 +745,31 @@ pub fn translate_query(sql: &str, schema: &SqlSolverSchema) -> Result<String, Tr
     });
     if let Some(table) = missing.first() {
         return refuse(format!("table {table} is missing from the schema"));
+    }
+    // A name the query reads that is a fractional column of a table it reads. Matching by name
+    // alone may refuse an unrelated alias of the same name, never accept a fractional read.
+    let fractional: BTreeSet<String> = read
+        .iter()
+        .flat_map(|table| schema.tables[table.as_str()].iter())
+        .filter(|(_, ty)| ty.as_deref().is_some_and(fractional_column))
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect();
+    let mut reads_fractional = false;
+    query.walk_exprs(|e| {
+        let parts: &[Ident] = match e {
+            Expr::Identifier(id) => std::slice::from_ref(id),
+            Expr::CompoundIdentifier(parts) => parts,
+            _ => return,
+        };
+        if parts
+            .iter()
+            .any(|p| fractional.contains(&p.value.to_ascii_lowercase()))
+        {
+            reads_fractional = true;
+        }
+    });
+    if reads_fractional {
+        return refuse(FRACTIONAL);
     }
 
     walk_query_exprs_mut(&mut query, &mut |expr| {
@@ -1152,15 +1261,54 @@ mod tests {
 
     #[test]
     fn translation_flattens_tables_lowercases_names_and_maps_casts() {
-        let sql = r"SELECT o.ID, CAST(o.qty AS FLOAT64) AS Q FROM `proj.ds.orders` AS o WHERE o.status != 'a\'b' AND o.id IN (1, 2)";
+        let sql = r"SELECT o.ID, CAST(o.qty AS STRING) AS Q FROM `proj.ds.orders` AS o WHERE o.status != 'a\'b' AND o.id IN (1, 2)";
         let out = translate_query(sql, &orders()).unwrap();
         assert!(!out.contains('`'), "{out}");
         assert!(out.contains("proj__ds__orders as o"), "{out}");
-        assert!(out.contains("cast ( o . qty as double )"), "{out}");
+        assert!(out.contains("cast ( o . qty as varchar )"), "{out}");
         assert!(out.contains("<> 'a''b'"), "{out}");
         assert!(out.contains("select o . id"), "{out}");
         // one line
         assert!(!out.contains('\n'));
+    }
+
+    #[test]
+    fn fractional_values_are_refused() {
+        // Linear integer arithmetic reads `x > 1 AND x < 2` as never TRUE and `(x + 1) - 1` as
+        // `x`, which a FLOAT64 or NUMERIC 1.5 or 1e-20 refutes; Calcite reads `0.1` as exact.
+        let schema = SqlSolverSchema::from_json(
+            r#"{"t": [["id", "INT64"], ["f", "FLOAT64"], ["n", "NUMERIC"], ["b", "BIGNUMERIC(40, 2)"]],
+                "u": [["id", "INT64"]]}"#,
+        )
+        .unwrap();
+        for sql in [
+            "SELECT id FROM t WHERE f > 1 AND f < 2",
+            "SELECT t.n AS v FROM t",
+            "SELECT id FROM t WHERE b > 0",
+            "SELECT (f + 1) - 1 AS v FROM t",
+            "SELECT id FROM u WHERE 0.1 + 0.2 = 0.3",
+            "SELECT id FROM u WHERE id > 1.5",
+            "SELECT CAST(id AS FLOAT64) AS v FROM u",
+            "SELECT CAST(id AS NUMERIC) AS v FROM u",
+            "SELECT AVG(id) AS v FROM u",
+            "SELECT ROUND(id) AS v FROM u",
+            "SELECT SAFE_DIVIDE(id, 2) AS v FROM u",
+            "SELECT u.id FROM u JOIN t ON u.id = t.id WHERE t.f IS NULL",
+        ] {
+            let err = translate_query(sql, &schema).unwrap_err().0;
+            assert!(
+                err.contains("FLOAT64, NUMERIC and BIGNUMERIC"),
+                "{sql}: {err}"
+            );
+        }
+        // integer reads, and a fractional column only carried by `*`, still translate
+        for sql in [
+            "SELECT id FROM t WHERE id > 1 AND id < 2",
+            "SELECT * FROM t",
+            "SELECT id, CAST(id AS STRING) AS s FROM u",
+        ] {
+            assert!(translate_query(sql, &schema).is_ok(), "{sql}");
+        }
     }
 
     #[test]
@@ -1299,6 +1447,42 @@ mod tests {
             assert_eq!(result.status, SmtStatus::Unknown, "{verdicts:?}");
             assert!(result.reason.contains("did not accept one of the queries"));
         }
+    }
+
+    #[test]
+    fn a_fractional_pair_never_reaches_sqlsolver() {
+        // Read with integer arithmetic, `f > 1 AND f < 2` holds for no row, so SQLSolver would
+        // answer EQ against `WHERE FALSE` (the stub answers as it would). A FLOAT64 1.5 refutes it.
+        let schema =
+            SqlSolverSchema::from_json(r#"{"t": [["id", "INT64"], ["f", "FLOAT64"]]}"#).unwrap();
+        let stub = Stub::new(&["EQ", "NEQ", "NEQ"]);
+        let result = prove_equivalent_sqlsolver(
+            "SELECT id FROM t WHERE f > 1 AND f < 2",
+            "SELECT id FROM t WHERE FALSE",
+            &schema,
+            Some(&runtime()),
+            Duration::from_secs(5),
+            &stub,
+        );
+        assert_eq!(result.status, SmtStatus::Unknown);
+        assert!(
+            result.reason.contains("FLOAT64, NUMERIC and BIGNUMERIC"),
+            "{}",
+            result.reason
+        );
+        assert!(stub.seen.borrow().is_empty());
+        // the same pair over an INT64 column is still sent
+        let stub = Stub::new(&["EQ", "NEQ", "NEQ"]);
+        let result = prove_equivalent_sqlsolver(
+            "SELECT id FROM t WHERE id > 1 AND id < 2",
+            "SELECT id FROM t WHERE FALSE",
+            &schema,
+            Some(&runtime()),
+            Duration::from_secs(5),
+            &stub,
+        );
+        assert_eq!(result.status, SmtStatus::Proven);
+        assert_eq!(stub.seen.borrow().len(), 1);
     }
 
     /// Answers like [`Stub`] after `delay`.

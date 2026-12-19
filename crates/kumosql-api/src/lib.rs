@@ -74,6 +74,13 @@ pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
 mod local;
 pub use local::*;
+mod capabilities;
+pub use capabilities::{
+    api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
+    InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
+};
+mod repeated_work;
+pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
 pub use semantic_parity::{extract_workbook_columns, semantic_parity, MAX_STAR_BYTES};
 mod parity_core;
@@ -156,12 +163,14 @@ pub enum Command {
     Reduce,
     Advisor,
     Config,
+    RepeatedWork,
+    Capabilities,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 59] = [
+    pub const ALL: [Command; 61] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -220,6 +229,8 @@ impl Command {
         Command::Reduce,
         Command::Advisor,
         Command::Config,
+        Command::RepeatedWork,
+        Command::Capabilities,
         Command::Error,
     ];
 
@@ -284,6 +295,8 @@ impl Command {
             Command::Reduce => "reduce",
             Command::Advisor => "advisor",
             Command::Config => "config",
+            Command::RepeatedWork => "repeated-work",
+            Command::Capabilities => "capabilities",
             Command::Error => "error",
         }
     }
@@ -354,6 +367,8 @@ impl Command {
             Command::Reduce => "kumosql/reduce/v1",
             Command::Advisor => "kumosql/advisor/v1",
             Command::Config => "kumosql/config/v1",
+            Command::RepeatedWork => "kumosql/repeated-work/v1",
+            Command::Capabilities => "kumosql/capabilities/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -423,6 +438,8 @@ impl Command {
             Command::Reduce => include_str!("../schemas/v1/reduce.schema.json"),
             Command::Advisor => include_str!("../schemas/v1/advisor.schema.json"),
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
+            Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
+            Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -1239,6 +1256,18 @@ pub enum Request {
         schema: Option<PathBuf>,
     },
     McpTools,
+    /// List the commands, schemas, input formats and optional features of this build.
+    Capabilities {
+        /// Optional Cargo features the host was built with (for example `lsp`).
+        features: Vec<String>,
+    },
+    RepeatedWork {
+        project_dir: PathBuf,
+        min_nodes: usize,
+        similarity: FloatArg,
+        min_readers: usize,
+        schema: Option<PathBuf>,
+    },
     McpCall {
         project_dir: PathBuf,
         tool: String,
@@ -1552,6 +1581,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::McpCall { schema, .. }
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
+        | Request::RepeatedWork { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
         | Request::ModelReuse { schema, .. }
@@ -1600,6 +1630,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
+        | Request::Capabilities { .. }
         | Request::McpTools
         | Request::Config { .. }
         | Request::ToSqlx { .. }
@@ -1625,6 +1656,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
+        | Request::Capabilities { .. }
         | Request::McpTools
         | Request::Config { .. }
         | Request::ToSqlx { .. }
@@ -1764,6 +1796,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             Output::document(local::change_report_with_schema(base, head, schema), pretty)
         }
         Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
+        Request::Capabilities { features } => {
+            let features: Vec<&str> = features.iter().map(String::as_str).collect();
+            Output::document(Ok(capabilities(&features)), pretty)
+        }
         Request::McpCall {
             project_dir,
             tool,
@@ -1860,6 +1896,22 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
+            pretty,
+        ),
+        Request::RepeatedWork {
+            project_dir,
+            min_nodes,
+            similarity,
+            min_readers,
+            ..
+        } => Output::document(
+            repeated_work::repeated_work_with_schema(
+                project_dir,
+                *min_nodes,
+                *similarity,
+                *min_readers,
+                schema,
+            ),
             pretty,
         ),
         Request::Overlap {
