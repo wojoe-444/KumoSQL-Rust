@@ -87,7 +87,7 @@ for result in paths["results"]:
 | `to_sqlx(path=None, *, sql=None)` | `kumosql to-sqlx [<sql-file>]` (pass either a path or input text; returns files and warnings without writing files) |
 | `scan_tableau(path)` | `kumosql assets tableau <path>` |
 | `scan_notebook(path)` | `kumosql assets notebook <path>` |
-| `change_report(base, head, schema=None)` | `kumosql change-report <base> <head>` |
+| `change_report(base, head, schema=None, *, repo=None)` | `kumosql change-report <base> <head> [--repo DIR]` |
 
 The project functions `actions`, `transforms`, `untangle`, `change_report` and `reduce` take optional `compiled=` (or `base_compiled=`, `head_compiled=`, `compare_compiled=`) paths to a `dataform compile --json` file, like the CLI `--compiled` flag. Their results carry a `resolution` count of actions read from the graph versus raw SQLX.
 
@@ -116,7 +116,7 @@ schemas = {t["name"]: t["inputSchema"] for t in kumosql.mcp_tools()["tools"]}
 result = kumosql.mcp_call("dataform", "describe_table", {"table": "summary"})["result"]
 ```
 
-Both scans accept one file or a folder and use the `assets` schema. Look at `unknown` for gaps. Notebook scans inspect SQL magic cells without running them. The `change-report` document compares two Dataform folders without editing either one. Pass a dictionary of JSON arguments to `mcp_call`. The default is an empty object. The `mcp-tools` and `mcp-call` documents cover only the [local tool subset](cli.md#discover-and-call-local-mcp-tools). Calls never start a server or use saved profiles or crosswalks. Successful answers can include project SQL expressions.
+Both scans accept one file or a folder and use the `assets` schema. Look at `unknown` for gaps. Notebook scans inspect SQL magic cells without running them. The `change-report` document compares two Dataform folders or git revisions without editing either one. A revision is read with the local `git` program, read-only (see [comparing git revisions](cli.md#comparing-git-revisions)); `untangle` takes `compare` and `repo` the same way. Pass a dictionary of JSON arguments to `mcp_call`. The default is an empty object. The `mcp-tools` and `mcp-call` documents cover only the [local tool subset](cli.md#discover-and-call-local-mcp-tools). Calls never start a server or use saved profiles or crosswalks. Successful answers can include project SQL expressions.
 
 The [proof and check walkthrough](prove-and-checks.md) uses inline queries and a contract manifest with both Python and the CLI.
 

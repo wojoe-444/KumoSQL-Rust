@@ -43,7 +43,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql lineage --compiled-graph FILE [--jobs PATH]` | Trace output columns through compiled Dataform actions and optional scheduled jobs |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
-| `kumosql change-report <base> <head>` | Model changes between two local Dataform folders |
+| `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision |
 | `kumosql mcp tools` | Available local MCP tools and their input schemas |
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
@@ -154,6 +154,35 @@ The document of every such command gets a `project` member after `kumosql_versio
 `folder` is the project folder relative to the folder you gave (`.` when it is that folder). `ignored` lists the skipped folders, sorted by path, with their count; `reason` is `node_modules`, `hidden folder`, `ignore pattern "<glob>"` or `unreadable: <kind>` (a folder that could not be listed). Paths inside the project in other fields (such as an action's `file`) stay relative to the project folder.
 
 A project folder that cannot be read is an error document that names the path, relative to the folder you gave and with forward slashes, and the OS error kind in words, never the raw OS message (which can hold an absolute path), for example `cannot read analytics/workflow_settings.yaml: permission denied`. This covers the given folder itself and a settings file that is there but cannot be read. A folder below it that cannot be looked into during the search is skipped and listed in `ignored` with the reason `unreadable: permission denied`. A source file inside the project that cannot be read does not stop the run: it is listed in `unknown` or `unread` with its path and reason, as before.
+
+## Comparing git revisions
+
+`change-report` and `untangle --compare` take a folder or a git revision for each side, in any mix:
+
+```sh
+kumosql change-report --base origin/main --head HEAD
+kumosql change-report origin/main HEAD --repo analytics
+kumosql untangle HEAD~5 --compare HEAD --repo analytics
+kumosql change-report v1.2.0 ./analytics
+```
+
+`--base` and `--head` are the same as the two arguments (use one form or the other). The untangle base is its `PROJECT_DIR`.
+
+**Folder or revision.** A value starting with `git:` is a revision (`git:main` is the branch even when a folder `main` exists). Otherwise an existing folder is a folder. Anything else is tried as a revision that names a commit (a branch, tag, remote-tracking branch such as `origin/main`, `HEAD~2`, or a full or abbreviated commit id). A value that is neither is a `not_found` error that says so; nothing is guessed. A branch that shares its name with a folder is reached with `git:<name>` or `refs/heads/<name>`.
+
+**Which repository, and `--project-dir` subfolders.** `--repo DIR` names a folder inside the repository. Without it the repository holding the folder side is used (the first, when both are folders), else the one holding the current folder. The folder the repository is entered at is also the project folder inside every revision: `--repo analytics` reads `analytics/` of each commit. Project discovery then runs below it exactly as for a folder, with the same `node_modules`, hidden-folder and `ignore` rules, so a repository root with one Dataform project works, and one with several asks you to name the folder. A subfolder that does not exist in a commit is an error that names it.
+
+**What is read.** Only committed files: the working tree, the index, and untracked and ignored files are never read, so they cannot leak into a comparison. The files are read with the same filters and limits as a folder (`.sqlx`, `.sql`, `.js`, Dataform settings; 20,000 files and 256 MiB at most, checked before any file is read). Symbolic links (mode `120000`) and submodules (`160000`) are never followed or read: each is reported as a gap (`linked_path`, `submodule_path`) in `diagnostics`. Paths that could not be written safely are skipped as `path_rejected`.
+
+**The output** records where each side came from. `change-report` has `snapshots.base` and `snapshots.head`; `untangle` has `snapshot` and `compare_snapshot`:
+
+```json
+"snapshots":{"base":{"kind":"git","ref":"origin/main","commit":"4cb5fca77e3fc1dd7045ae2a974c56f5af943f3d","working_tree_ignored":true},"head":{"kind":"folder","working_tree_ignored":false}}
+```
+
+`commit` is the full commit id the revision resolved to; `working_tree_ignored` is `true` for a revision and `false` for a folder (read as it is on disk). A folder side carries no commit.
+
+**Local side effect.** A revision is read by running the `git` program on this computer, read-only: `git rev-parse` resolves the revision, `git ls-tree` lists the commit and `git cat-file --batch` reads the files. This is a local subprocess, not a network call: nothing is fetched, checked out or written, the index is not refreshed (no `git status`), no lock is taken (`--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`), no credentials are used or prompted for, and missing objects of a partial clone are not downloaded (`GIT_NO_LAZY_FETCH=1`), so a revision not yet fetched is reported as unreadable. `git` must be on `PATH`; without it a revision is a `not_readable` error and folders work as before. The repository is treated as untrusted input: the listing size, file count and total bytes are capped, and no file contents appear in an error.
 
 ## Exit status
 
@@ -331,7 +360,7 @@ Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau
 kumosql change-report base head --pretty
 ```
 
-Supply two local folders. An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It makes no Git calls and applies no edits.
+Supply two Dataform project states, each a local folder or a [git revision](#comparing-git-revisions). An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It applies no edits. A git revision is read read-only from the object store; see [Comparing git revisions](#comparing-git-revisions).
 
 ### Discover and call local MCP tools
 

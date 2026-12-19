@@ -37,7 +37,7 @@ pub use kumosql_prover::admission::{
 };
 use kumosql_prover::smt::Condition;
 use kumosql_prover::{
-    prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+    prove_equivalent_shared, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
 use kumosql_sql::ast::*;
 use serde::Serialize;
@@ -873,7 +873,7 @@ pub fn prove_pair_within(
     conditional: bool,
     timeout: Option<Duration>,
 ) -> kumosql_prover::EquivalenceResult {
-    prove_equivalent(left, right, &pair_options(schema, conditional, timeout))
+    prove_equivalent_shared(left, right, &pair_options(schema, conditional, timeout))
 }
 
 /// [`prove_pair_within`], answered from `cache` when it holds this exact question's proof.
@@ -1466,7 +1466,7 @@ pub fn prove_queries(
         schema: schema.cloned(),
         ..ProveOptions::default()
     };
-    let result = prove_equivalent(left, right, &options);
+    let result = prove_equivalent_shared(left, right, &options);
     let status = match result.status {
         EquivalenceStatus::Proven => "proven_equivalent",
         EquivalenceStatus::NotEquivalent => "not_equivalent",

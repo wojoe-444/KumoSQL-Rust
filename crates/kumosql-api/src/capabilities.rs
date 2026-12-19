@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 16] = [
+pub const INPUT_FORMATS: [InputFormat; 17] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -85,6 +85,10 @@ pub const INPUT_FORMATS: [InputFormat; 16] = [
         id: "json-input",
         description: "Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots)",
     },
+    InputFormat {
+        id: "git-revision",
+        description: "A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder",
+    },
 ];
 
 /// One command of the registry.
@@ -147,6 +151,7 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::untangle",
             &[
                 "dataform-project",
+                "git-revision",
                 "compiled-graph-json",
                 "usage-table",
                 "table-schema",
@@ -208,7 +213,12 @@ fn entry(command: Command) -> Option<Entry> {
             "change-report",
             "change_report",
             "kumosql_refactor::change_report",
-            &["dataform-project", "compiled-graph-json", "table-schema"],
+            &[
+                "dataform-project",
+                "git-revision",
+                "compiled-graph-json",
+                "table-schema",
+            ],
         ),
         Command::McpTools => e("mcp tools", "mcp_tools", "kumosql_mcp::tools", &[]),
         Command::McpCall => e(

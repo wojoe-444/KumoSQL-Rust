@@ -615,14 +615,21 @@ def change_report(
     schema_text: str | None = None,
     base_compiled: StrPath | None = None,
     head_compiled: StrPath | None = None,
+    repo: StrPath | None = None,
 ) -> dict[str, Any]:
-    """Compare two local Dataform folders, optionally using the same schema for both.
+    """Compare two Dataform project states, optionally using the same schema for both.
 
+    ``base`` and ``head`` are each a folder or a git revision of a local repository
+    (``"origin/main"``, ``"HEAD~2"``, a tag, a commit id; ``"git:<name>"`` forces a revision).
+    A revision is read read-only from the git object store with the ``git`` program: nothing is
+    fetched, checked out or written, and the working tree is ignored. ``repo`` is a folder inside
+    the repository, which is also the project folder inside every revision (default: the folder
+    side, else the current folder). The document records ``snapshots`` (the commit of each side).
     ``base_compiled`` and ``head_compiled`` are ``dataform compile --json`` files of each side.
     """
     return _document(
         _native.change_report(
-            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled
+            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled, repo
         )
     )
 
@@ -638,9 +645,13 @@ def untangle(
     schema_text: str | None = None,
     compiled: StrPath | None = None,
     compare_compiled: StrPath | None = None,
+    repo: StrPath | None = None,
 ) -> dict[str, Any]:
     """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
     (``kumosql untangle``).
+
+    ``project_dir`` and ``compare`` are each a folder or a git revision (see :func:`change_report`);
+    ``repo`` is the folder inside the repository that revisions are read from.
 
     Returns a ``kumosql/untangle/v1`` document.
     """
@@ -658,6 +669,7 @@ def untangle(
             *_schema_args(schema, schema_text),
             compiled,
             compare_compiled,
+            repo,
         )
     )
 
