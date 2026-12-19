@@ -8,11 +8,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-use kumosql_facts::{CmpOp, Term};
 use kumosql_facts::{
-    Column, Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, Matching,
-    NotNullFact, Predicate, Relation, RowPredicateFact, Scope, UniqueFact, UnknownHandling, Value,
+    AgreementMode, Column, ColumnAgreementFact, Fact, FunctionalDependencyFact, InclusionFact,
+    InclusionMultiplicity, Matching, NotNullFact, Predicate, Relation, RowPredicateFact, Scope,
+    UniqueFact, UnknownHandling, Value,
 };
+use kumosql_facts::{CmpOp, Term};
 
 use crate::error::{CheckError, Unsupported};
 use crate::options::{CheckOptions, TableRef};
@@ -97,6 +98,14 @@ fn column_names(fact: &Fact) -> BTreeSet<String> {
                 .chain(&f.right_columns)
                 .map(|c| c.as_str().to_owned()),
         ),
+        Fact::ColumnAgreement(f) => out.extend(
+            f.child_keys
+                .iter()
+                .chain(&f.parent_keys)
+                .chain(&f.child_columns)
+                .chain(&f.parent_columns)
+                .map(|c| c.as_str().to_owned()),
+        ),
         _ => {}
     }
     out
@@ -136,6 +145,7 @@ impl<'a> Gen<'a> {
                 f.matching,
                 &taken,
             )?,
+            Fact::ColumnAgreement(f) => self.column_agreement(f, &taken)?,
             Fact::Custom(f) => {
                 return Err(Unsupported::CustomFact {
                     kind: f.kind.clone(),
@@ -567,6 +577,74 @@ impl<'a> Gen<'a> {
         let (select, names) = self.keyed_select(&c, &keys, &count);
         let group: Vec<String> = keys.iter().map(|k| self.column(&c, k)).collect();
         let from = format!("{} AS {c}", self.table(&f.child.relation)?);
+        Ok((Self::assemble(&select, &from, &conds, &group, None), names))
+    }
+
+    /// The joined rows that disagree, counted per child key:
+    ///
+    /// ```sql
+    /// SELECT _c.k AS k, COUNT(*) AS violating_rows
+    /// FROM child AS _c
+    /// LEFT JOIN parent AS _p              -- INNER JOIN for matched-only agreement
+    ///   ON _c.k = _p.k AND <parent scope>  -- the scope stays in ON: in WHERE it would drop the
+    ///                                      -- unmatched child rows a LEFT JOIN must compare
+    /// WHERE <child scope>
+    ///   AND (_c.a IS DISTINCT FROM _p.a OR ...)
+    /// GROUP BY _c.k
+    /// ```
+    ///
+    /// `=` never matches a `NULL` key, so such a child row is unmatched, as in
+    /// [`kumosql_facts::Fact::check`]. `IS DISTINCT FROM` compares `NULL` with `NULL` as equal
+    /// and `NULL` with a value as different (`<>` would miss the second). Every matched parent row
+    /// is its own joined row, so a parent key that repeats with different payloads is reported.
+    /// `violating_rows` counts disagreeing joined rows (child row, matched parent row), or one for
+    /// an unmatched child row.
+    fn column_agreement(
+        &self,
+        f: &ColumnAgreementFact,
+        taken: &BTreeSet<String>,
+    ) -> Result<(String, Vec<String>), CheckError> {
+        let c = fresh("_c", taken);
+        let p = fresh("_p", taken);
+        let keys = distinct_columns(&f.child_keys);
+        let count = fresh("violating_rows", &key_names(&keys));
+        let mut on: Vec<String> = f
+            .child_keys
+            .iter()
+            .zip(&f.parent_keys)
+            .map(|(ck, pk)| format!("{} = {}", self.column(&c, ck), self.column(&p, pk)))
+            .collect();
+        on.extend(self.scope_conditions(&f.parent, &p));
+        let distinct: Vec<String> = f
+            .child_columns
+            .iter()
+            .zip(&f.parent_columns)
+            .map(|(cc, pc)| {
+                format!(
+                    "{} IS DISTINCT FROM {}",
+                    self.column(&c, cc),
+                    self.column(&p, pc)
+                )
+            })
+            .collect();
+        let disagreement = match distinct.as_slice() {
+            [one] => one.clone(),
+            many => format!("({})", many.join(" OR ")),
+        };
+        let mut conds = self.scope_conditions(&f.child, &c);
+        conds.push(disagreement);
+        let join = match f.mode {
+            AgreementMode::LeftJoin => "LEFT JOIN",
+            AgreementMode::MatchedOnly => "INNER JOIN",
+        };
+        let from = format!(
+            "{} AS {c}\n{join} {} AS {p}\n{INDENT}ON {}",
+            self.table(&f.child.relation)?,
+            self.table(&f.parent.relation)?,
+            on.join(&format!("\n{INDENT}AND "))
+        );
+        let (select, names) = self.keyed_select(&c, &keys, &count);
+        let group: Vec<String> = keys.iter().map(|k| self.column(&c, k)).collect();
         Ok((Self::assemble(&select, &from, &conds, &group, None), names))
     }
 

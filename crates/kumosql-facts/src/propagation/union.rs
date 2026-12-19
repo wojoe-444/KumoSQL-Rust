@@ -900,6 +900,11 @@ impl<'a> Union<'a> {
                     DropReason::UnknownFactKind,
                     "custom facts have no propagation semantics",
                 ),
+                Fact::ColumnAgreement(_) => self.why(
+                    &f.id,
+                    DropReason::NotCarriedByStep,
+                    "a column agreement relates two relations and is not carried across a union",
+                ),
                 Fact::RowPredicate(_)
                 | Fact::Unique(_)
                 | Fact::NotNull(_)

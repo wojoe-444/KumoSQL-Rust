@@ -1,7 +1,7 @@
 //! Shared fact model for KumoSQL-Rust.
 //!
 //! * [`fact`]: scoped row predicates, uniqueness, non-nullness, inclusion, functional
-//!   dependencies and disjoint keys, with explicit comparison, NULL, multiplicity and predicate truth semantics.
+//!   dependencies, disjoint keys and column agreement through a join, with explicit comparison, NULL, multiplicity and predicate truth semantics.
 //! * [`predicate`] and [`value`]: the row-predicate language and its three-valued evaluator.
 //! * [`ident`]: relation and column names and stable [`FactId`]s.
 //! * [`builder`]: `Fact::unique(..)`, `Fact::inclusion(..)` and friends.
@@ -38,8 +38,8 @@ pub use admission::{
     ReasonCode, SelectionPolicy, Status, MAX_ALTERNATIVES,
 };
 pub use builder::{
-    CustomBuilder, DisjointKeysBuilder, FunctionalDependencyBuilder, InclusionBuilder,
-    NotNullBuilder, RowPredicateBuilder, UniqueBuilder,
+    ColumnAgreementBuilder, CustomBuilder, DisjointKeysBuilder, FunctionalDependencyBuilder,
+    InclusionBuilder, NotNullBuilder, RowPredicateBuilder, UniqueBuilder,
 };
 pub use check::{row, Instance, Violation, ViolationReason};
 pub use consistency::{
@@ -51,9 +51,9 @@ pub use evidence::{
     Population, SnapshotId, Timestamp, MAX_LABEL_BYTES,
 };
 pub use fact::{
-    CustomFact, DisjointKeysFact, Fact, FactError, FunctionalDependencyFact, InclusionFact,
-    InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact,
-    UnknownHandling,
+    AgreementMode, ColumnAgreementFact, CustomFact, DisjointKeysFact, Fact, FactError,
+    FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, Matching, NotNullFact,
+    RowPredicateFact, Scope, UniqueFact, UnknownHandling,
 };
 pub use graph::{
     Derivation, DerivationStep, Explanation, ExplanationStep, FactGraph, GraphError, GRAPH_SCHEMA,

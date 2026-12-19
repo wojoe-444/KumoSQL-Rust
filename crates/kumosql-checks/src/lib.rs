@@ -12,6 +12,7 @@
 //! | row predicate | likewise, for rows whose predicate is not `TRUE` (or is `FALSE`, when `UNKNOWN` is permitted) |
 //! | inclusion | child key tuples without an in-scope parent tuple; bag containment also reports excess multiplicity |
 //! | functional dependency | determinant groups whose dependents are not null-safe constant |
+//! | column agreement | child key groups with a joined row (`LEFT JOIN`, or `INNER JOIN` for matched-only) whose payload `IS DISTINCT FROM` the parent's; the parent scope stays in `ON` |
 //!
 //! ```
 //! use kumosql_checks::{violation_sql, CheckOptions};
@@ -82,7 +83,8 @@ pub struct ViolationSql {
     pub sql: String,
     /// The output columns, in order: the violating key (or identity) columns, then
     /// `violating_rows` (and `violation` for bag inclusion). For disjoint keys: the shared key
-    /// columns, then `left_rows` and `right_rows`. Renamed with a trailing `_` when a key column
+    /// columns, then `left_rows` and `right_rows`. For a column agreement: the child key columns,
+    /// then `violating_rows`, the number of disagreeing joined rows. Renamed with a trailing `_` when a key column
     /// already has the name.
     pub columns: Vec<String>,
 }

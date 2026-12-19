@@ -61,6 +61,7 @@
 //! | `inclusion` | `child` and `parent` (each `relation`, `columns`, `where`), `matching` (`sql` default, `null_safe`), `multiplicity` (`set` default, `bag`) |
 //! | `functional_dependency` | `relation`, `determinant`, `dependent`, `where`, `determinant_matching` (`null_safe` default, `sql`) |
 //! | `row_predicate` | `relation`, `predicate`, `where`, `unknown` (`violates` default, `permitted`) |
+//! | `column_agreement` | `child` and `parent` (each `relation`, `columns` for the join keys, `where`), `child_payload`, `parent_payload` (default: `child_payload`), `mode` (`left_join` default, `matched_only`) |
 //! | `custom` | `name` (`vendor/kind`), `scopes` (array of `relation`, `where`), `parameters` |
 //!
 //! A **predicate** is the JSON form of `kumosql_facts::Predicate`, for example
@@ -86,8 +87,8 @@ use crate::authorization::{
     Authorization, AuthorizationError, ClaimKind, ClaimMask, ClaimNote, ClaimOutcome, Target,
 };
 use kumosql_facts::{
-    Enforcement, Evidence, EvidenceError, EvidenceTable, Fact, FactError, FactGraph, FactId,
-    GraphError, InclusionMultiplicity, Matching, Observation, ObservationResult, Origin,
+    AgreementMode, Enforcement, Evidence, EvidenceError, EvidenceTable, Fact, FactError, FactGraph,
+    FactId, GraphError, InclusionMultiplicity, Matching, Observation, ObservationResult, Origin,
     Population, Predicate, Scope, SnapshotId, Timestamp, UnknownHandling, MAX_LABEL_BYTES,
 };
 use serde_json::{json, Map, Value};
@@ -1114,6 +1115,39 @@ fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
             }
             b.build()
         }
+        "column_agreement" => {
+            only(
+                map,
+                path,
+                &[
+                    "kind",
+                    "child",
+                    "parent",
+                    "child_payload",
+                    "parent_payload",
+                    "mode",
+                ],
+            )?;
+            let child = read_side(req(map, path, "child")?, &join(path, "child"))?;
+            let parent = read_side(req(map, path, "parent")?, &join(path, "parent"))?;
+            let child_payload = strings(
+                req(map, path, "child_payload")?,
+                &join(path, "child_payload"),
+            )?;
+            let parent_payload = match map.get("parent_payload") {
+                Some(v) => strings(v, &join(path, "parent_payload"))?,
+                None => child_payload.clone(),
+            };
+            let mut b = Fact::column_agreement(child.relation, child.columns)
+                .references(parent.relation, parent.columns)
+                .columns(child_payload, parent_payload)
+                .child_filter(child.filter)
+                .parent_filter(parent.filter);
+            if let Some(m) = map.get("mode") {
+                b = b.mode(word(m, &join(path, "mode"), &["left_join", "matched_only"])?);
+            }
+            b.build()
+        }
         "custom" => {
             only(map, path, &["kind", "name", "scopes", "parameters"])?;
             let mut b = Fact::custom(req_string(map, path, "name")?);
@@ -1140,7 +1174,7 @@ fn read_fact(v: &Value, path: &str) -> Result<Fact, ManifestError> {
         _ => {
             return Err(ManifestError::new(
                 join(path, "kind"),
-                "unknown fact kind (known: unique, not_null, inclusion, functional_dependency, row_predicate, custom)",
+                "unknown fact kind (known: unique, not_null, inclusion, functional_dependency, row_predicate, column_agreement, custom)",
             ))
         }
     };
@@ -1292,6 +1326,27 @@ fn write_fact(f: &Fact, path: &str) -> Result<Value, ManifestError> {
             put_filter(&mut m, &r.scope.filter)?;
             if r.unknown != UnknownHandling::Violates {
                 m.insert("unknown".into(), to_word(&r.unknown));
+            }
+        }
+        Fact::ColumnAgreement(a) => {
+            m.insert("kind".into(), json!("column_agreement"));
+            m.insert(
+                "child".into(),
+                Value::Object(side(&a.child, &a.child_keys)?),
+            );
+            m.insert(
+                "parent".into(),
+                Value::Object(side(&a.parent, &a.parent_keys)?),
+            );
+            let names = |cs: &[kumosql_facts::Column]| {
+                json!(cs.iter().map(|c| c.as_str()).collect::<Vec<_>>())
+            };
+            m.insert("child_payload".into(), names(&a.child_columns));
+            if a.parent_columns != a.child_columns {
+                m.insert("parent_payload".into(), names(&a.parent_columns));
+            }
+            if a.mode != AgreementMode::LeftJoin {
+                m.insert("mode".into(), to_word(&a.mode));
             }
         }
         Fact::Custom(c) => {

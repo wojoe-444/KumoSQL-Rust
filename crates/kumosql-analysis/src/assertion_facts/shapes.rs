@@ -5,7 +5,7 @@
 //! at a schema or at any fact: a column is nullable, unique or a key only as far as the query
 //! itself says.
 
-use kumosql_facts::{Column, Fact, FactError, Matching, Predicate};
+use kumosql_facts::{AgreementMode, Column, Fact, FactError, Matching, Predicate};
 use kumosql_pipeline::{AssertionClaim, AssertionClaimKind};
 use kumosql_sql::ast::{
     BinaryOperator, Expr, FunctionArg, GroupBy, GroupByItem, Join, JoinConstraint, JoinKind,
@@ -531,17 +531,33 @@ impl Reader<'_> {
     /// `CUBE` and the empty set (a grand-total row over no input), a threshold or any other
     /// `HAVING`, `COUNT(col)` (which skips `NULL`s) and a select list of anything but the grouped
     /// columns and row counts.
+    ///
+    /// A grouped select over one join (`child [LEFT] JOIN parent`) is read the same way, with the
+    /// grouped columns taken from the child, and the join read as [`Self::anti_join`] reads it.
     fn counting_wrapper(&self, sel: &Select) -> Vec<Outcome> {
-        match self.check_counting_wrapper(sel) {
+        if let [from] = sel.from.as_slice() {
+            if let [join] = from.joins.as_slice() {
+                let checked = self
+                    .source(&from.relation)
+                    .and_then(|child| self.check_counting_wrapper(sel, &child));
+                return match checked {
+                    Ok(()) => self.anti_join(sel, &from.relation, join),
+                    Err(d) => vec![Err(d)],
+                };
+            }
+        }
+        match self
+            .single_source(sel)
+            .and_then(|source| self.check_counting_wrapper(sel, &source))
+        {
             Ok(()) => self.single_table(sel),
             Err(d) => vec![Err(d)],
         }
     }
 
-    fn check_counting_wrapper(&self, sel: &Select) -> Result<(), Decline> {
-        let source = self.single_source(sel)?;
+    fn check_counting_wrapper(&self, sel: &Select, source: &Source) -> Result<(), Decline> {
         let keys = match &sel.group_by {
-            Some(_) => Some(self.key_columns(sel, &source)?),
+            Some(_) => Some(self.key_columns(sel, source)?),
             None => None,
         };
         match (&keys, &sel.having) {
@@ -966,12 +982,18 @@ impl Reader<'_> {
 
     /// `child LEFT JOIN parent ON child.k = parent.k [AND parent filter] WHERE parent.k IS NULL
     /// [AND child filter]`.
+    ///
+    /// Also the column-agreement shape: `WHERE [child filter AND] (child.a IS DISTINCT FROM
+    /// parent.a [OR ..])`. Under a `LEFT JOIN` an unmatched child row is compared with the `NULL`s
+    /// the join supplies, which is [`AgreementMode::LeftJoin`]; an `INNER JOIN` compares matched
+    /// pairs only ([`AgreementMode::MatchedOnly`]). A `parent.k IS NULL` disjunct (on a join key)
+    /// also lists every unmatched child row, so the query's emptiness adds the anti-join's facts.
     fn anti_join(&self, sel: &Select, relation: &TableFactor, join: &Join) -> Vec<Outcome> {
         let result = (|| -> Result<Vec<Outcome>, Decline> {
-            if join.kind != JoinKind::Left || join.natural {
+            if !matches!(join.kind, JoinKind::Left | JoinKind::Inner) || join.natural {
                 return no(
                     UnminedCode::UnsupportedSource,
-                    "only a LEFT JOIN, not natural, is read as an anti-join",
+                    "only a LEFT JOIN (or an INNER JOIN comparing columns), not natural, is read",
                 );
             }
             let child = self.source(relation)?;
@@ -1030,12 +1052,24 @@ impl Reader<'_> {
             };
             let mut markers = 0;
             let mut child_conjuncts: Vec<&Expr> = Vec::new();
+            let mut agreement: Option<Agreement> = None;
             for conjunct in split_and(w) {
                 if is_not_in_subquery(conjunct) {
                     return no(
                         UnminedCode::NotInNullSemantics,
                         "NOT IN (subquery) returns nothing when the subquery holds a NULL",
                     );
+                }
+                if let Some(found) =
+                    agreement_disjuncts(conjunct, &child.qualifier, &parent.qualifier)
+                {
+                    if agreement.replace(found).is_some() {
+                        return no(
+                            UnminedCode::UnrecognizedShape,
+                            "more than one IS DISTINCT FROM test joined with AND lists only rows that differ on all of them",
+                        );
+                    }
+                    continue;
                 }
                 match parent_is_null(conjunct, &parent.qualifier) {
                     Some(column) => {
@@ -1051,6 +1085,29 @@ impl Reader<'_> {
                     }
                     None => child_conjuncts.push(conjunct),
                 }
+            }
+            if let Some(agreement) = agreement {
+                if markers > 0 {
+                    return no(
+                        UnminedCode::UnrecognizedShape,
+                        "a `joined.key IS NULL` test joined with AND to an IS DISTINCT FROM test lists only unmatched rows with a payload",
+                    );
+                }
+                return self.agreement_facts(
+                    &child,
+                    &parent,
+                    pairs,
+                    agreement,
+                    &child_conjuncts,
+                    parent_filter,
+                    join.kind,
+                );
+            }
+            if join.kind != JoinKind::Left {
+                return no(
+                    UnminedCode::UnsupportedSource,
+                    "an INNER JOIN lists only matched rows, so it is read only with an IS DISTINCT FROM test",
+                );
             }
             if markers == 0 {
                 return no(
@@ -1074,6 +1131,73 @@ impl Reader<'_> {
             )
         })();
         result.unwrap_or_else(|d| vec![Err(d)])
+    }
+
+    /// The facts of the column-agreement shape (see [`Self::anti_join`]).
+    #[allow(clippy::too_many_arguments)]
+    fn agreement_facts(
+        &self,
+        child: &Source,
+        parent: &Source,
+        pairs: Vec<(Column, Column)>,
+        agreement: Agreement,
+        child_conjuncts: &[&Expr],
+        parent_filter: Predicate,
+        kind: JoinKind,
+    ) -> Result<Vec<Outcome>, Decline> {
+        let Agreement { payload, key_nulls } = agreement;
+        for column in &key_nulls {
+            if !pairs.iter().any(|(_, p)| p == column) {
+                return no(
+                    UnminedCode::ParentColumnNotJoinKey,
+                    "the NULL test is on a joined column that is not a join key, which a matched row can also have NULL",
+                );
+            }
+        }
+        let mode = match kind {
+            JoinKind::Left => AgreementMode::LeftJoin,
+            _ if key_nulls.is_empty() => AgreementMode::MatchedOnly,
+            _ => {
+                return no(
+                    UnminedCode::UnrecognizedShape,
+                    "a `joined.key IS NULL` test under an INNER JOIN never holds",
+                )
+            }
+        };
+        let cols = Columns::qualified(&child.qualifier);
+        let child_filter = conjunction(child_conjuncts, &cols)?;
+        let mut out = Vec::new();
+        if !key_nulls.is_empty() {
+            // Every unmatched in-scope child row is listed too: the anti-join's facts.
+            out = self.inclusion_facts(
+                child,
+                parent,
+                &KeyMatch {
+                    pairs: pairs.clone(),
+                    matching: Matching::Sql,
+                },
+                &ChildScope {
+                    conjuncts: child_conjuncts,
+                    cols: Columns::qualified(&child.qualifier),
+                },
+                parent_filter.clone(),
+                Shape::ColumnAgreement,
+            )?;
+        }
+        let (child_keys, parent_keys): (Vec<Column>, Vec<Column>) = pairs.into_iter().unzip();
+        let (child_columns, parent_columns): (Vec<Column>, Vec<Column>) =
+            payload.into_iter().unzip();
+        out.push(recognized(
+            Fact::column_agreement(child.relation.as_str(), child_keys)
+                .references(parent.relation.as_str(), parent_keys)
+                .columns(child_columns, parent_columns)
+                .child_filter(child_filter)
+                .parent_filter(parent_filter)
+                .mode(mode)
+                .build(),
+            Shape::ColumnAgreement,
+        ));
+        Ok(out)
     }
 
     /// `FROM child WHERE NOT EXISTS (SELECT .. FROM parent WHERE parent.k = child.k [AND ..])`.
@@ -1391,6 +1515,43 @@ fn split_guards<'e>(
         }
     }
     (guarded, rest)
+}
+
+/// The payload pairs of `child.a IS DISTINCT FROM parent.b [OR ..]` (either way round), and the
+/// parent columns of any `parent.k IS NULL` disjuncts. `None` unless every disjunct is one of
+/// those and at least one is an `IS DISTINCT FROM`.
+struct Agreement {
+    payload: Vec<(Column, Column)>,
+    key_nulls: Vec<Column>,
+}
+
+fn agreement_disjuncts(e: &Expr, child: &str, parent: &str) -> Option<Agreement> {
+    let mut payload = Vec::new();
+    let mut key_nulls = Vec::new();
+    for d in disjuncts(e) {
+        if let Some(column) = parent_is_null(d, parent) {
+            key_nulls.push(column);
+            continue;
+        }
+        let Expr::IsDistinctFrom {
+            left,
+            right,
+            negated: false,
+        } = d.unnested()
+        else {
+            return None;
+        };
+        let (lq, lc) = qualified_column(left)?;
+        let (rq, rc) = qualified_column(right)?;
+        if lq == child && rq == parent {
+            payload.push((lc, rc));
+        } else if lq == parent && rq == child {
+            payload.push((rc, lc));
+        } else {
+            return None;
+        }
+    }
+    (!payload.is_empty()).then_some(Agreement { payload, key_nulls })
 }
 
 /// `parent.column IS NULL`: the column.

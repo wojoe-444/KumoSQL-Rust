@@ -15,6 +15,7 @@
 //! | [`InclusionFact`] | every in-scope child key tuple occurs among the in-scope parent key tuples |
 //! | [`FunctionalDependencyFact`] | in-scope rows that agree on the determinant agree on the dependent columns |
 //! | [`DisjointKeysFact`] | no in-scope left key tuple agrees with an in-scope right key tuple under the fact's [`Matching`] |
+//! | [`ColumnAgreementFact`] | joining in-scope child rows to in-scope parent rows on the keys with SQL `=` (a `LEFT JOIN`, or only the matched pairs), each child payload column `IS NOT DISTINCT FROM` its parent column |
 //!
 //! Duplicate rows are legal everywhere unless a [`UniqueFact`] forbids them: a functional
 //! dependency can hold on a bag with identical duplicate rows, and a set inclusion says nothing
@@ -89,6 +90,32 @@ impl InclusionMultiplicity {
         match self {
             InclusionMultiplicity::Set => "set",
             InclusionMultiplicity::Bag => "bag",
+        }
+    }
+}
+
+/// Which joined rows a [`ColumnAgreementFact`] compares.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AgreementMode {
+    /// `child LEFT JOIN parent`: every in-scope child row is compared. A child row that matches no
+    /// in-scope parent row is compared with the `NULL`s the join supplies, so its payload columns
+    /// must all be `NULL`. Reading the child's payload columns is then row for row the same as
+    /// joining the parent and reading the parent's columns, whenever the join cannot fan out.
+    #[default]
+    LeftJoin,
+    /// `child INNER JOIN parent`: only the matched (child, parent) pairs are compared. A child row
+    /// without a match is unconstrained.
+    MatchedOnly,
+}
+
+impl AgreementMode {
+    fn name(self) -> &'static str {
+        match self {
+            AgreementMode::LeftJoin => "left_join",
+            AgreementMode::MatchedOnly => "matched_only",
         }
     }
 }
@@ -251,6 +278,44 @@ pub struct DisjointKeysFact {
     pub matching: Matching,
 }
 
+/// Payload columns a child relation carries agree with the columns a join to the parent supplies.
+///
+/// Join the in-scope `child` rows to the in-scope `parent` rows on `child_keys[i] =
+/// parent_keys[i]` (SQL `=`: a key tuple containing a `NULL` matches nothing, as in a SQL join).
+/// For every joined row, each `child_columns[i] IS NOT DISTINCT FROM parent_columns[i]`:
+///
+/// * a matched pair agrees on every payload column, `NULL` with `NULL` included; when the parent
+///   has several rows with the child's key, **every** one of them must agree;
+/// * under [`AgreementMode::LeftJoin`] a child row with no matching in-scope parent row is
+///   compared with the `NULL`s of the outer join, so its payload columns must all be `NULL`; under
+///   [`AgreementMode::MatchedOnly`] such a row is unconstrained.
+///
+/// The parent keys need **not** be unique: this fact says nothing about fan-out. Using it to drop
+/// a join also needs a unique key on the parent. Value agreement is by value identity of the
+/// reference semantics (`Value` equality), the same null-safe comparison a functional
+/// dependency's dependents use.
+///
+/// Key pairs and payload pairs each normalize as aligned pairs (sorted, duplicates removed), so
+/// the order the columns are listed in does not change the fact's identity.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnAgreementFact {
+    /// The rows that carry the pre-populated columns.
+    pub child: Scope,
+    /// The child join key columns, matched positionally with `parent_keys`.
+    pub child_keys: Vec<Column>,
+    /// The rows the join reads the canonical columns from.
+    pub parent: Scope,
+    /// The parent join key columns.
+    pub parent_keys: Vec<Column>,
+    /// The child payload columns, matched positionally with `parent_columns`.
+    pub child_columns: Vec<Column>,
+    /// The parent payload columns.
+    pub parent_columns: Vec<Column>,
+    /// Which joined rows are compared.
+    #[serde(default)]
+    pub mode: AgreementMode,
+}
+
 /// An extension fact whose meaning is owned by the crate that defines `kind`.
 ///
 /// The facts crate stores, identifies, serializes and explains custom facts but gives them no
@@ -288,6 +353,8 @@ pub enum Fact {
     FunctionalDependency(FunctionalDependencyFact),
     /// See [`DisjointKeysFact`].
     DisjointKeys(DisjointKeysFact),
+    /// See [`ColumnAgreementFact`].
+    ColumnAgreement(ColumnAgreementFact),
     /// See [`CustomFact`].
     Custom(CustomFact),
 }
@@ -337,6 +404,16 @@ pub enum FactError {
         left: usize,
         /// Number of right columns.
         right: usize,
+    },
+    /// Child and parent column lists of a column agreement differ in length.
+    #[error("column agreement has {child} child {what} but {parent} parent {what}")]
+    AgreementArityMismatch {
+        /// Which lists (`key columns` or `payload columns`).
+        what: &'static str,
+        /// Number of child columns.
+        child: usize,
+        /// Number of parent columns.
+        parent: usize,
     },
 }
 
@@ -465,6 +542,35 @@ impl Fact {
                 }
                 Ok(())
             }
+            Fact::ColumnAgreement(f) => {
+                f.child.validate()?;
+                f.parent.validate()?;
+                for (what, child, parent) in [
+                    ("key columns", &f.child_keys, &f.parent_keys),
+                    ("payload columns", &f.child_columns, &f.parent_columns),
+                ] {
+                    if child.is_empty() || parent.is_empty() {
+                        return Err(FactError::EmptyColumns {
+                            what: if what == "key columns" {
+                                "column agreement keys"
+                            } else {
+                                "column agreement payload"
+                            },
+                        });
+                    }
+                    if child.len() != parent.len() {
+                        return Err(FactError::AgreementArityMismatch {
+                            what,
+                            child: child.len(),
+                            parent: parent.len(),
+                        });
+                    }
+                    for c in child.iter().chain(parent) {
+                        check_name(c.as_str(), "column")?;
+                    }
+                }
+                Ok(())
+            }
             Fact::FunctionalDependency(f) => {
                 f.scope.validate()?;
                 validate_columns(&f.determinant, "determinant", true)?;
@@ -493,6 +599,7 @@ impl Fact {
     /// * inclusion column pairs sort together (pairs stay aligned) and deduplicate;
     /// * disjoint-key column pairs do the same, and the two sides are put in one order, since
     ///   disjointness is symmetric;
+    /// * column-agreement key pairs and payload pairs each sort together and deduplicate;
     /// * custom parameters sort object keys.
     pub fn normalized(&self) -> Fact {
         match self {
@@ -530,6 +637,20 @@ impl Fact {
                 })
             }
             Fact::DisjointKeys(f) => Fact::DisjointKeys(normalized_disjoint(f)),
+            Fact::ColumnAgreement(f) => {
+                let (child_keys, parent_keys) = sorted_pairs(&f.child_keys, &f.parent_keys);
+                let (child_columns, parent_columns) =
+                    sorted_pairs(&f.child_columns, &f.parent_columns);
+                Fact::ColumnAgreement(ColumnAgreementFact {
+                    child: f.child.normalized(),
+                    child_keys,
+                    parent: f.parent.normalized(),
+                    parent_keys,
+                    child_columns,
+                    parent_columns,
+                    mode: f.mode,
+                })
+            }
             Fact::FunctionalDependency(f) => {
                 let determinant = sorted_unique(&f.determinant);
                 let dependent: Vec<Column> = sorted_unique(&f.dependent)
@@ -598,6 +719,16 @@ impl Fact {
                 quoted_list(&f.right_columns),
                 f.matching.name()
             ),
+            Fact::ColumnAgreement(f) => format!(
+                "column_agreement({},{},{},{},{},{},{})",
+                f.child.canonical(),
+                quoted_list(&f.child_keys),
+                f.parent.canonical(),
+                quoted_list(&f.parent_keys),
+                quoted_list(&f.child_columns),
+                quoted_list(&f.parent_columns),
+                f.mode.name()
+            ),
             Fact::FunctionalDependency(f) => format!(
                 "functional_dependency({},{},{},{})",
                 f.scope.canonical(),
@@ -637,12 +768,13 @@ impl Fact {
             Fact::Inclusion(_) => "inclusion",
             Fact::FunctionalDependency(_) => "functional_dependency",
             Fact::DisjointKeys(_) => "disjoint_keys",
+            Fact::ColumnAgreement(_) => "column_agreement",
             Fact::Custom(f) => &f.kind,
         }
     }
 
-    /// Every scope the fact mentions (child before parent for inclusions, left before right for
-    /// disjoint keys).
+    /// Every scope the fact mentions (child before parent for inclusions and column agreements,
+    /// left before right for disjoint keys).
     pub fn scopes(&self) -> Vec<&Scope> {
         match self {
             Fact::RowPredicate(f) => vec![&f.scope],
@@ -651,6 +783,7 @@ impl Fact {
             Fact::Inclusion(f) => vec![&f.child, &f.parent],
             Fact::FunctionalDependency(f) => vec![&f.scope],
             Fact::DisjointKeys(f) => vec![&f.left, &f.right],
+            Fact::ColumnAgreement(f) => vec![&f.child, &f.parent],
             Fact::Custom(f) => f.scopes.iter().collect(),
         }
     }
@@ -660,6 +793,15 @@ impl Fact {
         let set: BTreeSet<&Relation> = self.scopes().into_iter().map(|s| &s.relation).collect();
         set.into_iter().collect()
     }
+}
+
+/// Positionally matched columns as sorted, deduplicated pairs, split back into two lists.
+fn sorted_pairs(left: &[Column], right: &[Column]) -> (Vec<Column>, Vec<Column>) {
+    let mut pairs: Vec<(Column, Column)> =
+        left.iter().cloned().zip(right.iter().cloned()).collect();
+    pairs.sort();
+    pairs.dedup();
+    pairs.into_iter().unzip()
 }
 
 /// Sorted, deduplicated column pairs, with the sides in the order whose canonical text is
@@ -774,6 +916,17 @@ impl fmt::Display for Fact {
                 write!(f, ") and {} (", x.right)?;
                 write_columns(f, &x.right_columns)?;
                 write!(f, ") [{} matching]", x.matching.name())
+            }
+            Fact::ColumnAgreement(x) => {
+                write!(f, "{} column agreement {} (", x.mode.name(), x.child)?;
+                write_columns(f, &x.child_columns)?;
+                write!(f, ") with {} (", x.parent)?;
+                write_columns(f, &x.parent_columns)?;
+                f.write_str(") joined on (")?;
+                write_columns(f, &x.child_keys)?;
+                f.write_str(") = (")?;
+                write_columns(f, &x.parent_keys)?;
+                f.write_str(") [null-safe agreement]")
             }
             Fact::Custom(x) => {
                 write!(f, "custom {}", x.kind)?;

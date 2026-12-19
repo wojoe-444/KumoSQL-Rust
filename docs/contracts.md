@@ -98,6 +98,7 @@ A JSON document, conventionally `kumosql.facts.json` ([example](../crates/kumosq
 | `inclusion` | `child`, `parent` (each `relation`, `columns`, `where`), `matching` (`sql` default, `null_safe`), `multiplicity` (`set` default, `bag`) |
 | `functional_dependency` | `relation`, `determinant`, `dependent`, `where`, `determinant_matching` |
 | `row_predicate` | `relation`, `predicate`, `where`, `unknown` (`violates` default, `permitted`) |
+| `column_agreement` | `child`, `parent` (each `relation`, `columns` for the join keys, `where`), `child_payload`, `parent_payload` (default: `child_payload`), `mode` (`left_join` default, `matched_only`) |
 | `custom` | `name` (`vendor/kind`), `scopes`, `parameters` |
 
 Semantics are exactly those of [Facts and derivations](facts.md): scopes, `NULL` matching, set versus bag inclusion, predicate truth. A predicate is the JSON form of `kumosql_facts::Predicate`.

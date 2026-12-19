@@ -18,6 +18,7 @@ Every fact is about the **bag** of rows of one or more relations, restricted by 
 | Inclusion | `Fact::inclusion(child, [..]).references(parent, [..])` | each in-scope child tuple occurs among the in-scope parent tuples |
 | Functional dependency | `Fact::functional_dependency(rel, [det], [dep])` | in-scope rows that agree on `det` agree on `dep` |
 | Disjoint keys | `Fact::disjoint_keys(left, [..]).from_keys_of(right, [..])` | no in-scope left key tuple agrees with an in-scope right key tuple |
+| Column agreement | `Fact::column_agreement(child, [k]).references(parent, [k]).same_columns([..])` | joining in-scope child rows to in-scope parent rows on the keys (SQL `=`), each child payload column `IS NOT DISTINCT FROM` the parent's |
 | Custom | `Fact::custom("vendor/kind")` | defined by the owner of the kind |
 
 ### Semantics that matter
@@ -28,6 +29,8 @@ Every fact is about the **bag** of rows of one or more relations, restricted by 
 - **Multiplicity.** Duplicates are legal unless a unique fact forbids them. A functional dependency holds on identical duplicate rows and does not imply uniqueness. Inclusion is **set** inclusion by default; `.bag()` requires each tuple to occur in the child no more often than in the parent. Mutual inclusion does not imply uniqueness.
 - **Both sides of an inclusion carry a scope.** Filtering the child keeps an inclusion true; filtering the parent may break it.
 - **Disjoint keys are a set property and symmetric.** Duplicates inside one side are allowed, and a fact and its mirror image have one identity. Filtering either side keeps it true. Under `Sql` matching a `NULL`-containing key is never shared, so `NULL` keys may occur on both sides; `NullSafe` forbids that too. It defaults to `Sql`, like the [disjoint-keys check](relational-checks.md) that establishes it (`DisjointKeysCheck::fact`).
+
+- **Column agreement is a join-shaped equality.** A relation that carries copies of a parent's columns (`orders.(location_id, region)` beside `locations` keyed by `location_id`) states that the copies match. The default `AgreementMode::LeftJoin` compares every in-scope child row with what `child LEFT JOIN parent` supplies, so a child row without an in-scope parent (a `NULL` key included) must have only `NULL` payload columns; `.matched_only()` compares only matched pairs. When several parent rows share a key, each one must agree. The fact says nothing about existence or fan-out: replacing a join with the child's own columns also needs the parent key unique, and for an inner join an inclusion. Its violation check is a `LEFT JOIN` (or `INNER JOIN`) whose `WHERE` lists `child.col IS DISTINCT FROM parent.col`; the parent scope stays in `ON`. Contract manifests declare it as `column_agreement`, and the assertion miner reads `child LEFT JOIN parent ON keys WHERE child.a IS DISTINCT FROM parent.a [OR ...]` back into it (with `OR parent.key IS NULL`, also an inclusion). Propagation does not carry it yet.
 
 `Fact::check(&Instance)` is the executable specification of the above: it replays a fact on small in-memory rows and returns violations as relation, row indexes and reason. It never reports row values.
 

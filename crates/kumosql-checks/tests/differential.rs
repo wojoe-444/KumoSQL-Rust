@@ -9,7 +9,8 @@ use std::collections::BTreeMap;
 
 use kumosql_checks::{violation_sql, CheckOptions};
 use kumosql_facts::{
-    col, lit, Column, Fact, Instance, Matching, Predicate, Relation, Row, Value, ViolationReason,
+    col, lit, AgreementMode, Column, ColumnAgreementFact, Fact, Instance, Matching, Predicate,
+    Relation, Row, Truth, Value, ViolationReason,
 };
 use kumosql_prover::eval::{evaluate_sql, Database, Table};
 use kumosql_prover::Value as Sv;
@@ -521,4 +522,313 @@ fn set_inclusion_ignores_multiplicity_but_bag_does_not() {
     };
     assert!(rows(&set).is_empty());
     assert_eq!(rows(&bag).len(), 1);
+}
+
+// ------------------------------------------------------------------ column agreement
+
+/// What the agreement query must return, computed by brute force over joined pairs: per child key
+/// (grouped null-safely, as `GROUP BY` does), the number of disagreeing joined rows. An
+/// unmatched child row is one joined row (the parent side all `NULL`) under `LEFT JOIN`.
+fn agreement_pairs(f: &ColumnAgreementFact, instance: &Instance) -> Vec<Vec<Sv>> {
+    let in_scope = |scope: &kumosql_facts::Scope| -> Vec<Row> {
+        instance
+            .rows(&scope.relation)
+            .unwrap()
+            .iter()
+            .filter(|r| scope.filter.evaluate(r).unwrap() == Truth::True)
+            .cloned()
+            .collect()
+    };
+    let project =
+        |r: &Row, cols: &[Column]| -> Vec<Value> { cols.iter().map(|c| r[c].clone()).collect() };
+    let parents = in_scope(&f.parent);
+    let mut groups: BTreeMap<Vec<Value>, i64> = BTreeMap::new();
+    for child in in_scope(&f.child) {
+        let key = project(&child, &f.child_keys);
+        let payload = project(&child, &f.child_columns);
+        // SQL `=`: a NULL on either side never matches
+        let matched: Vec<Vec<Value>> = parents
+            .iter()
+            .filter(|p| {
+                let pk = project(p, &f.parent_keys);
+                key.iter()
+                    .zip(&pk)
+                    .all(|(a, b)| !a.is_null() && !b.is_null() && a == b)
+            })
+            .map(|p| project(p, &f.parent_columns))
+            .collect();
+        let bad = if matched.is_empty() {
+            i64::from(f.mode == AgreementMode::LeftJoin && payload.iter().any(|v| !v.is_null()))
+        } else {
+            // IS DISTINCT FROM: NULL equals NULL, NULL differs from a value
+            matched.iter().filter(|p| **p != payload).count() as i64
+        };
+        if bad > 0 {
+            *groups.entry(key).or_default() += bad;
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(key, n)| {
+            let mut r: Vec<Sv> = key.iter().map(sv).collect();
+            r.push(Sv::Int(n));
+            r
+        })
+        .collect()
+}
+
+/// Runs every combination of child and parent bags: the generated query must list exactly the
+/// brute-force violating key groups and counts, and must return no rows exactly when
+/// `Fact::check` finds no violation (whose child keys are exactly the listed groups).
+fn agreement(fact: Fact, child: Rel, parent: Rel) {
+    let Fact::ColumnAgreement(f) = &fact else {
+        panic!("not an agreement")
+    };
+    let check = violation_sql(&fact, &CheckOptions::new()).unwrap();
+    let key_names: Vec<String> = distinct_keys(&f.child_keys);
+    assert_eq!(check.columns[..key_names.len()], key_names[..]);
+    let children = child.bags();
+    let parents = parent.bags();
+    let (mut tried, mut violating) = (0, 0);
+    for cb in &children {
+        for pb in &parents {
+            let instance = Instance::new()
+                .with_rows(
+                    Relation::from(child.name),
+                    cb.iter().map(|v| row_of(&child.columns, v)).collect(),
+                )
+                .with_rows(
+                    Relation::from(parent.name),
+                    pb.iter().map(|v| row_of(&parent.columns, v)).collect(),
+                );
+            let mut db = Database::new();
+            for (rel, bag) in [(&child, cb), (&parent, pb)] {
+                db.insert(
+                    rel.name,
+                    Table {
+                        columns: rel.columns.iter().map(|c| (*c).to_owned()).collect(),
+                        rows: bag.iter().map(|r| r.iter().map(sv).collect()).collect(),
+                    },
+                );
+            }
+            let got = evaluate_sql(&check.sql, &db)
+                .unwrap_or_else(|e| panic!("evaluator failed: {e:?}\n{}", check.sql))
+                .rows;
+            let want = agreement_pairs(f, &instance);
+            assert_eq!(
+                sorted(got.clone()),
+                sorted(want),
+                "violating groups differ for {fact}\nsql:\n{}\ninstance: {instance:?}",
+                check.sql
+            );
+            // The reference semantics: holds exactly when the query is empty, and the violating
+            // child rows are exactly the listed key groups.
+            let violations = fact.check(&instance).unwrap();
+            assert_eq!(
+                violations.is_empty(),
+                got.is_empty(),
+                "{fact}\n{instance:?}"
+            );
+            let rows = instance.rows(&f.child.relation).unwrap();
+            let mut keys: Vec<Vec<Sv>> = violations
+                .iter()
+                .flat_map(|v| v.rows.iter())
+                .map(|&i| {
+                    key_names
+                        .iter()
+                        .map(|k| sv(&rows[i][&Column::from(k.as_str())]))
+                        .collect()
+                })
+                .collect();
+            keys.sort_by_key(|k| format!("{k:?}"));
+            keys.dedup();
+            let mut listed: Vec<Vec<Sv>> =
+                got.iter().map(|r| r[..key_names.len()].to_vec()).collect();
+            listed.sort_by_key(|k| format!("{k:?}"));
+            assert_eq!(keys, listed, "{fact}\n{instance:?}");
+            tried += 1;
+            if !violations.is_empty() {
+                violating += 1;
+            }
+        }
+    }
+    assert!(violating > 0, "no violating instance for {fact}");
+    assert!(violating < tried, "every instance violates {fact}");
+}
+
+fn distinct_keys(columns: &[Column]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in columns {
+        if !out.iter().any(|o| o == c.as_str()) {
+            out.push(c.as_str().to_owned());
+        }
+    }
+    out
+}
+
+#[test]
+fn column_agreement_left_join_and_matched_only_exhaustive() {
+    for mode in [AgreementMode::LeftJoin, AgreementMode::MatchedOnly] {
+        let fact = Fact::column_agreement("ext_orders", ["location_id"])
+            .references("dim_location", ["location_id"])
+            .same_columns(["region"])
+            .mode(mode)
+            .build()
+            .unwrap();
+        // up to two rows per side over {NULL, 1, 2}: NULL keys, unmatched rows, NULL payloads and
+        // a parent key that repeats with different payloads (fan-out) all occur
+        agreement(
+            fact,
+            Rel::new(
+                "ext_orders",
+                &["location_id", "region"],
+                &nulls_and(&[1, 2]),
+                2,
+            ),
+            Rel::new(
+                "dim_location",
+                &["location_id", "region"],
+                &nulls_and(&[1, 2]),
+                2,
+            ),
+        );
+    }
+}
+
+#[test]
+fn column_agreement_two_payload_columns_and_renamed_parent_columns() {
+    for mode in [AgreementMode::LeftJoin, AgreementMode::MatchedOnly] {
+        let fact = Fact::column_agreement("ext_orders", ["location_id"])
+            .references("dim_location", ["id"])
+            .columns(["region", "subregion"], ["region_name", "subregion_name"])
+            .mode(mode)
+            .build()
+            .unwrap();
+        agreement(
+            fact,
+            Rel::new(
+                "ext_orders",
+                &["location_id", "region", "subregion"],
+                &nulls_and(&[1]),
+                2,
+            ),
+            Rel::new(
+                "dim_location",
+                &["id", "region_name", "subregion_name"],
+                &nulls_and(&[1]),
+                2,
+            ),
+        );
+    }
+}
+
+#[test]
+fn column_agreement_composite_key_with_partial_nulls() {
+    for mode in [AgreementMode::LeftJoin, AgreementMode::MatchedOnly] {
+        let fact = Fact::column_agreement("ext_orders", ["k1", "k2"])
+            .references("dim_location", ["k1", "k2"])
+            .same_columns(["region"])
+            .mode(mode)
+            .build()
+            .unwrap();
+        agreement(
+            fact,
+            Rel::new("ext_orders", &["k1", "k2", "region"], &nulls_and(&[1]), 2),
+            Rel::new("dim_location", &["k1", "k2", "region"], &nulls_and(&[1]), 2),
+        );
+    }
+}
+
+#[test]
+fn column_agreement_scopes_on_both_sides() {
+    // The parent scope must stay inside the join: a child row whose only parent row is out of
+    // scope is unmatched (LEFT JOIN: its payload must be NULL), not dropped from the check.
+    for mode in [AgreementMode::LeftJoin, AgreementMode::MatchedOnly] {
+        for child_filter in [None, Some(Predicate::is_not_null(col("g")))] {
+            let mut b = Fact::column_agreement("ext_orders", ["location_id"])
+                .references("dim_location", ["location_id"])
+                .same_columns(["region"])
+                .parent_filter(Predicate::eq(col("active"), lit(true)))
+                .mode(mode);
+            if let Some(f) = child_filter.clone() {
+                b = b.child_filter(f);
+            }
+            agreement(
+                b.build().unwrap(),
+                Rel::new(
+                    "ext_orders",
+                    &["location_id", "region", "g"],
+                    &nulls_and(&[1]),
+                    2,
+                ),
+                Rel::new(
+                    "dim_location",
+                    &["location_id", "region", "active"],
+                    &nulls_and(&[1]),
+                    2,
+                )
+                .domain(
+                    "active",
+                    &[Value::Null, Value::Bool(true), Value::Bool(false)],
+                ),
+            );
+        }
+    }
+}
+
+#[test]
+fn column_agreement_parent_scope_is_not_an_outer_filter() {
+    // A child row whose parent is filtered out: under LEFT JOIN its non-NULL payload violates.
+    // A WHERE-placed parent filter would have dropped the row and passed.
+    let fact = Fact::column_agreement("ext_orders", ["location_id"])
+        .references("dim_location", ["location_id"])
+        .same_columns(["region"])
+        .parent_filter(Predicate::eq(col("active"), lit(true)))
+        .build()
+        .unwrap();
+    let check = violation_sql(&fact, &CheckOptions::new()).unwrap();
+    let on = check.sql.find("ON").unwrap();
+    let wh = check.sql.find("WHERE").unwrap();
+    let active = check.sql.find("`active`").unwrap();
+    assert!(on < active && active < wh, "{}", check.sql);
+    let mut db = Database::new();
+    db.insert(
+        "ext_orders",
+        Table {
+            columns: vec!["location_id".into(), "region".into()],
+            rows: vec![vec![Sv::Int(1), Sv::Str("north".into())]],
+        },
+    );
+    db.insert(
+        "dim_location",
+        Table {
+            columns: vec!["location_id".into(), "region".into(), "active".into()],
+            rows: vec![vec![Sv::Int(1), Sv::Str("north".into()), Sv::Bool(false)]],
+        },
+    );
+    assert_eq!(evaluate_sql(&check.sql, &db).unwrap().rows.len(), 1);
+}
+
+#[test]
+fn column_agreement_sql_is_independent_of_column_order() {
+    let a = Fact::column_agreement("ext_orders", ["location_id"])
+        .references("dim_location", ["location_id"])
+        .same_columns(["region", "subregion"])
+        .build()
+        .unwrap();
+    let b = Fact::column_agreement("ext_orders", ["location_id"])
+        .references("dim_location", ["location_id"])
+        .same_columns(["subregion", "region"])
+        .build()
+        .unwrap();
+    assert_eq!(a.id(), b.id());
+    let opts = CheckOptions::new();
+    assert_eq!(
+        violation_sql(&a, &opts).unwrap().sql,
+        violation_sql(&b, &opts).unwrap().sql
+    );
+    let sql = violation_sql(&a, &opts).unwrap().sql;
+    assert!(sql.contains("LEFT JOIN"), "{sql}");
+    assert!(sql.contains("IS DISTINCT FROM"), "{sql}");
+    assert!(!sql.contains("<>") && !sql.contains("!="), "{sql}");
 }

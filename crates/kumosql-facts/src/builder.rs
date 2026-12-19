@@ -4,9 +4,9 @@
 //! always well-formed and in canonical form.
 
 use crate::fact::{
-    CustomFact, DisjointKeysFact, Fact, FactError, FunctionalDependencyFact, InclusionFact,
-    InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact,
-    UnknownHandling,
+    AgreementMode, ColumnAgreementFact, CustomFact, DisjointKeysFact, Fact, FactError,
+    FunctionalDependencyFact, InclusionFact, InclusionMultiplicity, Matching, NotNullFact,
+    RowPredicateFact, Scope, UniqueFact, UnknownHandling,
 };
 use crate::ident::{Column, Relation};
 use crate::predicate::Predicate;
@@ -68,6 +68,38 @@ impl Fact {
                 right: Scope::all(""),
                 right_columns: Vec::new(),
                 matching: Matching::Sql,
+            },
+        }
+    }
+
+    /// Starts a column agreement: joining `child` on `child_keys` to the parent given by
+    /// [`ColumnAgreementBuilder::references`], the payload columns given by
+    /// [`ColumnAgreementBuilder::columns`] (or [`ColumnAgreementBuilder::same_columns`]) agree
+    /// null-safely. Defaults to [`AgreementMode::LeftJoin`].
+    ///
+    /// ```
+    /// use kumosql_facts::Fact;
+    ///
+    /// let fact = Fact::column_agreement("ext_orders", ["location_id"])
+    ///     .references("dim_location", ["location_id"])
+    ///     .same_columns(["region", "subregion"])
+    ///     .build()
+    ///     .unwrap();
+    /// assert_eq!(fact.kind_name(), "column_agreement");
+    /// ```
+    pub fn column_agreement<C: Into<Column>>(
+        child: impl Into<Relation>,
+        child_keys: impl IntoIterator<Item = C>,
+    ) -> ColumnAgreementBuilder {
+        ColumnAgreementBuilder {
+            fact: ColumnAgreementFact {
+                child: Scope::all(child),
+                child_keys: columns(child_keys),
+                parent: Scope::all(""),
+                parent_keys: Vec::new(),
+                child_columns: Vec::new(),
+                parent_columns: Vec::new(),
+                mode: AgreementMode::LeftJoin,
             },
         }
     }
@@ -256,6 +288,70 @@ impl DisjointKeysBuilder {
     }
 }
 finish!(DisjointKeysBuilder, DisjointKeys);
+
+/// Builds a [`ColumnAgreementFact`]. Defaults to [`AgreementMode::LeftJoin`].
+#[derive(Clone, Debug)]
+pub struct ColumnAgreementBuilder {
+    fact: ColumnAgreementFact,
+}
+
+impl ColumnAgreementBuilder {
+    /// Names the parent relation and its key columns, matched positionally with the child keys.
+    #[must_use]
+    pub fn references<C: Into<Column>>(
+        mut self,
+        parent: impl Into<Relation>,
+        parent_keys: impl IntoIterator<Item = C>,
+    ) -> Self {
+        self.fact.parent.relation = parent.into();
+        self.fact.parent_keys = columns(parent_keys);
+        self
+    }
+    /// Sets the payload columns: `child_columns[i]` agrees with `parent_columns[i]`.
+    #[must_use]
+    pub fn columns<C: Into<Column>, P: Into<Column>>(
+        mut self,
+        child_columns: impl IntoIterator<Item = C>,
+        parent_columns: impl IntoIterator<Item = P>,
+    ) -> Self {
+        self.fact.child_columns = columns(child_columns);
+        self.fact.parent_columns = columns(parent_columns);
+        self
+    }
+    /// Sets payload columns that have the same name on both sides.
+    #[must_use]
+    pub fn same_columns<C: Into<Column>>(mut self, names: impl IntoIterator<Item = C>) -> Self {
+        let names = columns(names);
+        self.fact.child_columns = names.clone();
+        self.fact.parent_columns = names;
+        self
+    }
+    /// Restricts the child rows (the rows that must agree).
+    #[must_use]
+    pub fn child_filter(mut self, filter: Predicate) -> Self {
+        self.fact.child.filter = filter;
+        self
+    }
+    /// Restricts the parent rows the join may match. Under [`AgreementMode::LeftJoin`] a child
+    /// row whose only parent rows are filtered out is unmatched, so its payload must be `NULL`.
+    #[must_use]
+    pub fn parent_filter(mut self, filter: Predicate) -> Self {
+        self.fact.parent.filter = filter;
+        self
+    }
+    /// Sets which joined rows are compared.
+    #[must_use]
+    pub fn mode(mut self, mode: AgreementMode) -> Self {
+        self.fact.mode = mode;
+        self
+    }
+    /// Compares only matched pairs ([`AgreementMode::MatchedOnly`]).
+    #[must_use]
+    pub fn matched_only(self) -> Self {
+        self.mode(AgreementMode::MatchedOnly)
+    }
+}
+finish!(ColumnAgreementBuilder, ColumnAgreement);
 
 /// Builds a [`FunctionalDependencyFact`]. Defaults to a null-safe determinant.
 #[derive(Clone, Debug)]

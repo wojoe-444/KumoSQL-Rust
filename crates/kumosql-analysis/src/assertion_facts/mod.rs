@@ -108,6 +108,9 @@ pub enum Shape {
     ExceptDistinct,
     /// `.. EXCEPT ALL ..`.
     ExceptAll,
+    /// `child LEFT JOIN parent ON .. WHERE child.a IS DISTINCT FROM parent.a [OR ..]` (or an
+    /// `INNER JOIN` for matched pairs only).
+    ColumnAgreement,
 }
 
 impl Shape {
@@ -124,6 +127,7 @@ impl Shape {
             Shape::NotExists => "not-exists",
             Shape::ExceptDistinct => "except-distinct",
             Shape::ExceptAll => "except-all",
+            Shape::ColumnAgreement => "column-agreement",
         }
     }
 }

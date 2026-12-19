@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::fact::{
-    DisjointKeysFact, Fact, FunctionalDependencyFact, InclusionFact, InclusionMultiplicity,
-    Matching, NotNullFact, RowPredicateFact, Scope, UniqueFact, UnknownHandling,
+    AgreementMode, ColumnAgreementFact, DisjointKeysFact, Fact, FunctionalDependencyFact,
+    InclusionFact, InclusionMultiplicity, Matching, NotNullFact, RowPredicateFact, Scope,
+    UniqueFact, UnknownHandling,
 };
 use crate::ident::{Column, FactId, Relation};
 use crate::value::{EvalError, Row, Truth, Value};
@@ -66,6 +67,12 @@ pub enum ViolationReason {
     ExcessMultiplicity,
     /// A key tuple occurs on both sides of a disjoint-keys fact.
     SharedKey,
+    /// A child row of a column agreement is joined to a parent row whose payload differs
+    /// (null-safely) from the child's.
+    AgreementConflict,
+    /// A child row of a [`AgreementMode::LeftJoin`] column agreement matches no in-scope parent
+    /// row but has a non-`NULL` payload column (the join would supply `NULL`).
+    UnmatchedPayload,
 }
 
 /// Rows of one relation that break a fact. Carries indexes, never values.
@@ -96,6 +103,7 @@ impl Fact {
             Fact::Inclusion(f) => check_inclusion(&id, f, instance),
             Fact::FunctionalDependency(f) => check_fd(&id, f, instance),
             Fact::DisjointKeys(f) => check_disjoint(&id, f, instance),
+            Fact::ColumnAgreement(f) => check_agreement(&id, f, instance),
             Fact::Custom(f) => Err(EvalError::UnsupportedKind(f.kind.clone())),
         }
     }
@@ -317,6 +325,54 @@ fn check_disjoint(
                 rows,
                 ViolationReason::SharedKey,
             ));
+        }
+    }
+    Ok(out)
+}
+
+/// The child rows whose joined rows disagree: those with a matched in-scope parent row that
+/// differs on a payload column (every matched parent row is compared), and, for a `LEFT JOIN`
+/// agreement, those with no match and a non-`NULL` payload column. One violation per reason.
+fn check_agreement(
+    id: &FactId,
+    f: &ColumnAgreementFact,
+    instance: &Instance,
+) -> Result<Vec<Violation>, EvalError> {
+    // SQL `=`: a parent key tuple with a NULL matches nothing.
+    let mut parents: BTreeMap<Vec<Value>, Vec<Vec<Value>>> = BTreeMap::new();
+    for (_, r) in in_scope(instance, &f.parent)? {
+        let key = project(r, &f.parent_keys)?;
+        let payload = project(r, &f.parent_columns)?;
+        if participates(&key, Matching::Sql) {
+            parents.entry(key).or_default().push(payload);
+        }
+    }
+    let (mut conflicts, mut unmatched) = (Vec::new(), Vec::new());
+    for (i, r) in in_scope(instance, &f.child)? {
+        let key = project(r, &f.child_keys)?;
+        let payload = project(r, &f.child_columns)?;
+        let matched = if participates(&key, Matching::Sql) {
+            parents.get(&key).map(Vec::as_slice).unwrap_or_default()
+        } else {
+            &[]
+        };
+        if matched.is_empty() {
+            // The outer join supplies NULL for every parent column.
+            if f.mode == AgreementMode::LeftJoin && payload.iter().any(|v| !v.is_null()) {
+                unmatched.push(i);
+            }
+        } else if matched.iter().any(|p| *p != payload) {
+            // Null-safe agreement is structural equality of `Value`.
+            conflicts.push(i);
+        }
+    }
+    let mut out = Vec::new();
+    for (rows, reason) in [
+        (conflicts, ViolationReason::AgreementConflict),
+        (unmatched, ViolationReason::UnmatchedPayload),
+    ] {
+        if !rows.is_empty() {
+            out.push(violation(id, &f.child.relation, rows, reason));
         }
     }
     Ok(out)
