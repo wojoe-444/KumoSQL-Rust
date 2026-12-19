@@ -51,10 +51,14 @@ pub struct ProjectLocation {
 pub struct RunOptions {
     /// Extra ignore globs (`ignore:` of `kumosql.yaml`), relative to the given project folder.
     pub ignore: Vec<String>,
+    /// The comment that marks a generated file (`generated_marker` of `kumosql.yaml`); `None` is
+    /// the default marker (see [`kumosql_pipeline::generated_files`]).
+    pub generated_marker: Option<String>,
 }
 
 struct Scan {
     ignore: Vec<String>,
+    generated_marker: Option<String>,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -66,6 +70,7 @@ pub(crate) fn begin(options: &RunOptions) {
     SCAN.with(|s| {
         *s.borrow_mut() = Some(Scan {
             ignore: options.ignore.clone(),
+            generated_marker: options.generated_marker.clone(),
             loaded: Vec::new(),
         });
     });
@@ -81,6 +86,11 @@ pub(crate) fn finish() -> Vec<ProjectLocation> {
         }
     }
     seen
+}
+
+/// The configured generated-file marker of this run (`None`: the default marker).
+pub(crate) fn configured_generated_marker() -> Option<String> {
+    SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.generated_marker.clone()))
 }
 
 fn configured_ignore() -> Vec<String> {
@@ -160,6 +170,7 @@ pub(crate) fn load_project_with(
         project_dir.join(&found.folder)
     };
     let mut options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    options.generated_marker = configured_generated_marker();
     if let Some(graph) = compiled {
         options.compiled_graph = Some(crate::read_compiled_input(graph)?);
     }
@@ -237,6 +248,7 @@ mod tests {
             };
             let options = RunOptions {
                 ignore: ignore.iter().map(|s| s.to_string()).collect(),
+                ..RunOptions::default()
             };
             let out = run_with_options(&request, false, None, &options);
             (out.exit_code, serde_json::from_str(&out.stdout).unwrap())
@@ -309,6 +321,120 @@ mod tests {
             .map(|a| a["file"].as_str().unwrap())
             .collect();
         assert_eq!(names, vec!["definitions/fct_sales.sqlx"]);
+    }
+
+    #[test]
+    fn actions_list_generated_files_with_the_configured_marker() {
+        let tree = Tree::new("generated");
+        tree.write("workflow_settings.yaml", "defaultDataset: shop\n");
+        tree.write(
+            "definitions/fct_sales.sqlx",
+            "-- Generated from specs/sales.yaml. Do not edit.\nconfig { type: \"table\" }\nselect 1 as id\n",
+        );
+        tree.write(
+            "definitions/dim_shop.sqlx",
+            "// made by gen: specs/shop.yaml\nconfig { type: \"table\" }\nselect 1 as id\n",
+        );
+        tree.write(
+            "definitions/hand_written.sqlx",
+            "config { type: \"table\" }\nselect 1 as id\n",
+        );
+        let request = Request::Actions {
+            project_dir: tree.0.clone(),
+            schema: None,
+            compiled: None,
+        };
+        let run = |marker: Option<&str>| -> Value {
+            let options = RunOptions {
+                generated_marker: marker.map(str::to_string),
+                ..RunOptions::default()
+            };
+            let out = run_with_options(&request, false, None, &options);
+            assert_eq!(out.exit_code, 0, "{}", out.stdout);
+            serde_json::from_str(&out.stdout).unwrap()
+        };
+        let default = run(None);
+        let listed = default["generated_files"].as_array().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0]["file"], "definitions/fct_sales.sqlx");
+        assert_eq!(listed[0]["spec"], "specs/sales.yaml");
+        assert_eq!(listed[0]["action"], "shop.fct_sales");
+        assert_eq!(listed[0]["reasons"], serde_json::json!([]));
+        let custom = run(Some("// made by gen: {spec}"));
+        assert_eq!(
+            custom["generated_files"][0]["file"],
+            "definitions/dim_shop.sqlx"
+        );
+        assert_eq!(custom["generated_files"][0]["spec"], "specs/shop.yaml");
+        // nothing marked: the member is absent
+        let none = run(Some("-- never present {spec}"));
+        assert!(none.get("generated_files").is_none());
+    }
+
+    #[test]
+    fn reduce_leaves_a_generated_file_alone_unless_asked() {
+        let tree = Tree::new("generated-reduce");
+        tree.write("workflow_settings.yaml", "defaultDataset: shop\n");
+        tree.write(
+            "definitions/orders.sqlx",
+            "config { type: \"declaration\", schema: \"raw\", name: \"orders\" }\n",
+        );
+        tree.write(
+            "definitions/fct_sales.sqlx",
+            "config { type: \"table\" }\nselect id from ${ref(\"orders\")}\n",
+        );
+        tree.write(
+            "definitions/old_copy.sqlx",
+            "-- Generated from specs/copy.yaml. Do not edit.\nconfig { type: \"table\" }\nselect id from ${ref(\"orders\")}\n",
+        );
+        let reduce = |include_generated: bool| -> Value {
+            let request = Request::Reduce {
+                project_dir: tree.0.clone(),
+                compiled: None,
+                keep: vec!["fct_sales".into()],
+                keep_assertions: false,
+                strict: false,
+                no_rewrite: true,
+                no_factor: true,
+                new_table_type: "view".into(),
+                max_seconds: None,
+                timeout_seconds: None,
+                work_budget: None,
+                proof_cache: None,
+                include_generated,
+                schema: None,
+            };
+            let out = run_with_options(&request, false, None, &RunOptions::default());
+            assert_eq!(out.exit_code, 0, "{}", out.stdout);
+            serde_json::from_str(&out.stdout).unwrap()
+        };
+        let files = |doc: &Value| -> Vec<String> {
+            doc["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| {
+                    format!(
+                        "{} {}",
+                        f["action"].as_str().unwrap(),
+                        f["path"].as_str().unwrap()
+                    )
+                })
+                .collect()
+        };
+        let default = reduce(false);
+        assert!(
+            !files(&default).iter().any(|f| f.ends_with("old_copy.sqlx")),
+            "{default}"
+        );
+        assert_eq!(default["generated"][0]["spec"], "specs/copy.yaml");
+        assert_eq!(default["generated"][0]["edited"], false);
+        let asked = reduce(true);
+        assert!(
+            files(&asked).contains(&"delete definitions/old_copy.sqlx".to_string()),
+            "{asked}"
+        );
+        assert_eq!(asked["generated"][0]["edited"], true);
     }
 
     #[test]

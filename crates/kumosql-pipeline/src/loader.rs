@@ -78,6 +78,10 @@ pub struct LoadOptions {
     /// dependencies and declarations of an action are the truth and the raw files supply only
     /// the project-relative paths (see [`crate::compiled_input`]).
     pub compiled_graph: Option<Value>,
+    /// The comment that marks a generated file (`generated_marker` of `kumosql.yaml`; see
+    /// [`crate::generated_files`]). `None` is [`crate::generated_files::DEFAULT_MARKER`]; an
+    /// empty string turns detection off.
+    pub generated_marker: Option<String>,
 }
 
 impl LoadOptions {
@@ -398,6 +402,8 @@ struct Project {
     /// `(reader, table, function)` for each `ref()` or `resolve()` that reads a table's output.
     /// Config dependencies only order execution, so they are not here.
     reads_output: Vec<(String, Target, &'static str)>,
+    /// `(file, table key)` of each definition a later file of the same table replaced.
+    replaced: Vec<(String, String)>,
 }
 
 /// Whether `text` declares `name` itself (`const name`, `let name`, `var name`, `function name`).
@@ -946,6 +952,9 @@ impl Project {
         let key = model.key();
         if let Some(previous) = self.models.get(&key) {
             let earlier = previous.path.clone().unwrap_or_else(|| key.clone());
+            if let Some(path) = &previous.path {
+                self.replaced.push((path.clone(), key.clone()));
+            }
             self.diag(
                 model.path.clone().unwrap_or_else(|| key.clone()),
                 "duplicate_model",
@@ -1383,7 +1392,28 @@ fn build(
     for asset in pending {
         project.second_step(asset);
     }
-    let raw = finish(project, options);
+    let marker = crate::generated_files::Marker::resolve(options.generated_marker.as_deref());
+    let generated = crate::generated_files::detect(
+        marker.as_ref(),
+        &crate::generated_files::Detection {
+            files: &files,
+            models: &project.models,
+            source_paths: &project.source_paths,
+            diagnostics: &project.diagnostics,
+            replaced: &project.replaced,
+            skipped: &|path| {
+                if inside_nested(path) {
+                    Some(crate::generated_files::GeneratedReason::InNestedProject)
+                } else if use_definitions && !path.starts_with("definitions/") {
+                    Some(crate::generated_files::GeneratedReason::OutsideDefinitions)
+                } else {
+                    None
+                }
+            },
+        },
+    );
+    let mut raw = finish(project, options);
+    raw.generated_files = generated;
     match &options.compiled_graph {
         Some(graph) => crate::compiled_input::overlay(raw, graph, options),
         None => raw,
