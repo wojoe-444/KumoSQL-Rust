@@ -93,6 +93,7 @@ __all__ = [
     "metric_definition",
     "metric_diff",
     "duplicate_drift",
+    "job_lineage_compare",
     "transforms",
     "untangle",
 ]
@@ -1558,6 +1559,44 @@ def duplicate_drift(
         _native.duplicate_drift(
             project_dir,
             timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def job_lineage_compare(
+    project_dir: StrPath,
+    job_lineage: StrPath | Sequence[StrPath],
+    *,
+    mapping: Mapping[str, str] | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Compare a staged table of what jobs read with the project's lineage, in both directions.
+
+    ``job_lineage`` is one export file or several (CSV or JSON lines). ``mapping`` names the export
+    column of each field (``job_id``, ``table``, ``column``, ``user``, ``time``, ``destination``).
+    ``window_start`` (inclusive) and ``window_end`` (exclusive) are dates or timestamps. The result
+    lists reads no model of the project explains and project edges no job exercised, with counts
+    and at most ``examples`` examples each. User names are never returned.
+    """
+    files = (
+        [job_lineage]
+        if isinstance(job_lineage, (str, os.PathLike))
+        else list(job_lineage)
+    )
+    pairs = [f"{field}={column}" for field, column in (mapping or {}).items()]
+    return _document(
+        _native.job_lineage_compare(
+            project_dir,
+            files,
+            pairs,
+            window_start,
+            window_end,
+            examples,
             *_schema_args(schema, schema_text),
         )
     )

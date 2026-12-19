@@ -643,6 +643,35 @@ fn duplicate_drift(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, job_lineage, mapping=Vec::new(), window_start=None, window_end=None, examples=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn job_lineage_compare(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    job_lineage: Vec<PathBuf>,
+    mapping: Vec<String>,
+    window_start: Option<String>,
+    window_end: Option<String>,
+    examples: Option<usize>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::JobLineageCompare {
+            project_dir,
+            job_lineage,
+            mapping,
+            window_start,
+            window_end,
+            examples,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -668,5 +697,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
     m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
+    m.add_function(wrap_pyfunction!(job_lineage_compare, m)?)?;
     Ok(())
 }

@@ -490,3 +490,13 @@ def duplicate_drift(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def job_lineage_compare(
+    project_dir: _Path,
+    job_lineage: list[_Path],
+    mapping: list[str] = ...,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
