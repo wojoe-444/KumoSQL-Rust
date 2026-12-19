@@ -578,6 +578,31 @@ fn metric_definition(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), schema=None, schema_text=None))]
+fn metric_diff(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    left: String,
+    right: String,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricDiff {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            markdown: false,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -601,5 +626,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reduce, m)?)?;
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
     Ok(())
 }

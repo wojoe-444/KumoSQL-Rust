@@ -5,6 +5,7 @@
 ### New
 
 - **Metric definitions.** `kumosql_analysis::metrics::metric_definition` and `kumosql metric-definition` (`kumosql/metric-definition/v1`) state each output column in one canonical form: aggregate, measure, conditional, ratio with its zero-denominator behavior, exact scale and rounding, row scope in conjunctive normal form, time window, grain, fan-out risks, null handling and source locations. Equivalent spellings agree, differences stay visible, and anything that cannot be resolved is listed with a reason. See [metric consistency](docs/metric-consistency.md).
+- **Metric logic diff.** `kumosql_analysis::metrics::diff_metrics` and `kumosql metric-diff <project> --left MODEL.COLUMN --right MODEL.COLUMN [--format json|markdown]` (`kumosql/metric-diff/v1`) explain how two metric definitions differ: distinct against rows, aggregate function, measure expression, extra, missing or conflicting row conditions (compared by the prover's implication, not by text), ratio numerator and denominator, zero-denominator behavior, scale and rounding, `NULL` handling, grain with its roll-up relation, time window and fan-out. Each difference carries a severity, the fragments on both sides with file and line, and a one-sentence explanation; undecided pairs are reported with relation `unknown`, never as equal. See [metric consistency](docs/metric-consistency.md#logic-diff).
 
 ## 0.4.1
 
