@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/simplify-fd.schema.json",
+  "title": "kumosql simplify-fd",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "sql", "changed", "applied", "declined", "assumptions"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/simplify-fd/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "sql": {"type": "string"},
+    "changed": {"type": "boolean"},
+    "applied": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "location", "detail", "premises"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "group_by_dependents_removed",
+              "partition_by_dependents_removed",
+              "distinct_to_group_by",
+              "distinct_removed_by_key",
+              "aggregate_over_determined"
+            ]
+          },
+          "location": {"type": "string"},
+          "detail": {"type": "string"},
+          "premises": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "declined": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["location", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "location": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "assumptions": {"type": "array", "items": {"type": "string"}}
+  }
+}

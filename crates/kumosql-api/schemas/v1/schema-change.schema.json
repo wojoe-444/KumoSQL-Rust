@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/schema-change.schema.json",
+  "title": "kumosql schema-change",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "diff", "effects", "skipped", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/schema-change/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "diff": {
+      "type": "object",
+      "required": ["added_tables", "removed_tables", "changed", "added_edges", "removed_edges"],
+      "additionalProperties": false,
+      "properties": {
+        "added_tables": {"type": "array", "items": {"type": "string"}},
+        "removed_tables": {"type": "array", "items": {"type": "string"}},
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["table", "added_columns", "removed_columns", "changed_lineage", "kind_changed", "sql_changed"],
+            "additionalProperties": false,
+            "properties": {
+              "table": {"type": "string"},
+              "added_columns": {"type": "array", "items": {"type": "string"}},
+              "removed_columns": {"type": "array", "items": {"type": "string"}},
+              "changed_lineage": {"type": "array", "items": {"type": "string"}},
+              "kind_changed": {
+                "type": ["array", "null"],
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {"type": "string"}
+              },
+              "sql_changed": {"type": "boolean"},
+              "policy_tags_changed": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["path", "before", "after"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "path": {"type": "array", "items": {"type": "string"}},
+                    "before": {"type": ["object", "null"]},
+                    "after": {"type": ["object", "null"]}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "added_edges": {
+          "type": "array",
+          "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string"}}
+        },
+        "removed_edges": {
+          "type": "array",
+          "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string"}}
+        }
+      }
+    },
+    "effects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["change", "table", "breaks", "output_changes", "unknown", "complete"],
+        "additionalProperties": false,
+        "properties": {
+          "change": {"$ref": "#/$defs/change"},
+          "table": {"type": "string"},
+          "breaks": {"type": "array", "items": {"$ref": "#/$defs/effect"}},
+          "output_changes": {"type": "array", "items": {"$ref": "#/$defs/effect"}},
+          "unknown": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["model", "reason", "owned"],
+              "additionalProperties": false,
+              "properties": {
+                "model": {"type": "string"},
+                "reason": {"type": "string"},
+                "owned": {"type": "boolean"}
+              }
+            }
+          },
+          "complete": {"type": "boolean"}
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["table", "change", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "table": {"type": "string"},
+          "change": {"$ref": "#/$defs/change"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "unread": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "code", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "file": {"type": "string"},
+          "code": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "change": {
+      "type": "object",
+      "required": ["kind", "column"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["add_column", "drop_column", "rename_column", "retype_column"]},
+        "column": {"type": "string"},
+        "to": {"type": "string"}
+      }
+    },
+    "effect": {
+      "type": "object",
+      "required": ["model", "distance", "broken", "added", "removed", "retyped"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "distance": {"type": "integer", "minimum": 0},
+        "broken": {"type": "array", "items": {"type": "string"}},
+        "added": {"type": "array", "items": {"type": "string"}},
+        "removed": {"type": "array", "items": {"type": "string"}},
+        "retyped": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

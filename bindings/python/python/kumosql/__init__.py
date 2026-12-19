@@ -55,6 +55,22 @@ __all__ = [
     "serve",
     "to_sqlx",
     "serve_text",
+    "sql_complexity",
+    "sql_script",
+    "sql_validate",
+    "simplify_fd",
+    "ties",
+    "translate_duckdb",
+    "eval_sql",
+    "facts_propagate",
+    "contracts_admit",
+    "pipeline_graph",
+    "impact",
+    "schema_change",
+    "project_checks",
+    "column_docs",
+    "coverage",
+    "warehouse_lineage",
     "transforms",
     "untangle",
 ]
@@ -647,3 +663,210 @@ def semantic_parity(
             same_tie_breaking,
         )
     )
+def _json_arg(
+    value: StrPath | Mapping[str, Any] | None, kind: str = "bad_input"
+) -> tuple[StrPath | None, str | None]:
+    if value is None:
+        return None, None
+    if isinstance(value, Mapping):
+        return None, _json_text(value, _native.MAX_PARITY_JSON_BYTES, kind)
+    if isinstance(value, (str, os.PathLike)):
+        return value, None
+    raise TypeError("pass a JSON mapping, a file path, or None")
+
+
+def sql_complexity(sql: str) -> dict[str, Any]:
+    """Structural complexity score and breakdown for SQL or SQLX (``kumosql sql-complexity``)."""
+    return _document(_native.sql_complexity(sql))
+
+
+def sql_validate(sql: str, *, max_chars: int | None = None) -> dict[str, Any]:
+    """Validate that ``sql`` is a single read-only SELECT statement (``kumosql sql-validate``)."""
+    return _document(_native.sql_validate(sql, max_chars))
+
+
+def sql_script(sql: str) -> dict[str, Any]:
+    """Split and classify GoogleSQL script statements (``kumosql sql-script``)."""
+    return _document(_native.sql_script(sql))
+
+
+def translate_duckdb(
+    sql: str, *, bindings: StrPath | Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Offline AST translation from GoogleSQL or static SQLX to DuckDB SQL (``kumosql translate-duckdb``)."""
+    path, text = _json_arg(bindings)
+    return _document(_native.translate_duckdb(sql, path, text))
+
+
+def eval_sql(
+    sql: str,
+    tables: StrPath | Mapping[str, Any] | None = None,
+    *,
+    time_zone: str | None = None,
+    now_micros: int | None = None,
+) -> dict[str, Any]:
+    """Evaluate GoogleSQL or static SQLX in memory over JSON table rows (``kumosql eval``)."""
+    path, text = _json_arg(tables)
+    return _document(_native.eval_sql(sql, path, text, time_zone, now_micros))
+
+
+def facts_propagate(
+    dir: StrPath,
+    *,
+    contracts: StrPath | None = None,
+    policy: str = "contractual",
+    now: int | None = None,
+    max_age_seconds: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Propagate admitted contract facts through a Dataform project (``kumosql facts-propagate``)."""
+    return _document(
+        _native.facts_propagate(
+            dir, contracts, policy, now, max_age_seconds, *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def contracts_admit(
+    contracts: StrPath,
+    *,
+    policy: str = "analysis",
+    now: int | None = None,
+    max_age_seconds: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Admit a JSON/YAML contract manifest or saved facts report (``kumosql contracts-admit``)."""
+    return _document(
+        _native.contracts_admit(
+            contracts, policy, now, max_age_seconds, *_schema_args(schema, schema_text)
+        )
+    )
+
+
+def simplify_fd(
+    sql: str,
+    *,
+    fds: StrPath | Mapping[str, Any] | None = None,
+    representative: str = "auto",
+    distinct: bool = True,
+    partition_by: bool = True,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Simplify a query using functional dependencies and unique keys (``kumosql simplify-fd``)."""
+    path, text = _json_arg(fds)
+    return _document(
+        _native.simplify_fd(
+            sql, path, text, representative, bool(distinct), bool(partition_by),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def ties(
+    sql: str,
+    *,
+    facts: StrPath | Mapping[str, Any] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Inspect a query for tie-dependent operations (``kumosql ties``)."""
+    path, text = _json_arg(facts)
+    return _document(_native.ties(sql, path, text, *_schema_args(schema, schema_text)))
+
+
+def pipeline_graph(
+    dir: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
+) -> dict[str, Any]:
+    """Return a Dataform project DAG with layers, roots, leaves, and cycles (``kumosql pipeline-graph``)."""
+    return _document(_native.pipeline_graph(dir, *_schema_args(schema, schema_text)))
+
+
+def impact(
+    dir: StrPath,
+    table: str,
+    column: str | None = None,
+    *,
+    kind: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Assess downstream impact for changing a table or column (``kumosql impact``)."""
+    return _document(_native.impact(dir, table, column, kind, *_schema_args(schema, schema_text)))
+
+
+def schema_change(dir: StrPath, before: StrPath, after: StrPath) -> dict[str, Any]:
+    """Compare before/after schema snapshots against a Dataform project (``kumosql schema-change``)."""
+    return _document(_native.schema_change(dir, before, after))
+
+
+def project_checks(
+    dir: StrPath,
+    *,
+    check: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Run static repository checks on a Dataform project (``kumosql project-checks``)."""
+    return _document(_native.project_checks(dir, check, *_schema_args(schema, schema_text)))
+
+
+def column_docs(
+    dir: StrPath,
+    *,
+    table: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Extract column documentation and coverage metrics (``kumosql column-docs``)."""
+    return _document(_native.column_docs(dir, table, *_schema_args(schema, schema_text)))
+
+
+def coverage(
+    dir: StrPath,
+    *,
+    thresholds: StrPath | Mapping[str, Any] | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Report pipeline coverage metrics and optional release-gate status (``kumosql coverage``)."""
+    path, text = _json_arg(thresholds)
+    return _document(_native.coverage(dir, path, text, *_schema_args(schema, schema_text)))
+
+
+def warehouse_lineage(
+    *,
+    jobs: Sequence[StrPath] = (),
+    project: StrPath | None = None,
+    columns: StrPath | None = None,
+    roots: Sequence[str] = (),
+    targets: Sequence[str] = (),
+    rows: str = "per_writer",
+    window_start: str | None = None,
+    window_end: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Build a warehouse column lineage table from local job exports (``kumosql warehouse-lineage``)."""
+    if isinstance(jobs, (str, os.PathLike)):
+        raise TypeError("pass jobs as a sequence of paths, not a single path")
+    if isinstance(roots, str):
+        raise TypeError("pass roots as a sequence of strings, not a single string")
+    if isinstance(targets, str):
+        raise TypeError("pass targets as a sequence of strings, not a single string")
+    return _document(
+        _native.warehouse_lineage(
+            list(jobs),
+            project,
+            columns,
+            list(roots),
+            list(targets),
+            rows,
+            window_start,
+            window_end,
+            *_schema_args(schema, schema_text),
+        )
+    )
+

@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/contracts-admit.schema.json",
+  "title": "kumosql contracts-admit",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "policy",
+    "now",
+    "max_age_seconds",
+    "converted",
+    "carried",
+    "excluded",
+    "claims"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/contracts-admit/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "policy": {"enum": ["strict", "analysis", "contractual", "exploratory"]},
+    "now": {"type": ["integer", "null"]},
+    "max_age_seconds": {"type": ["integer", "null"]},
+    "converted": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["fact", "support", "authorized", "labels"],
+        "additionalProperties": false,
+        "properties": {
+          "fact": {"type": "string"},
+          "support": {"enum": ["enforced", "verified", "contract", "derived"]},
+          "authorized": {"type": "boolean"},
+          "labels": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "carried": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["fact", "support", "authorized", "reason", "labels"],
+        "additionalProperties": false,
+        "properties": {
+          "fact": {"type": "string"},
+          "support": {"enum": ["enforced", "verified", "contract", "derived"]},
+          "authorized": {"type": "boolean"},
+          "reason": {
+            "enum": [
+              "scoped",
+              "sql_matching_unique",
+              "functional_dependency",
+              "row_predicate",
+              "column_agreement",
+              "custom",
+              "other"
+            ]
+          },
+          "labels": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["fact", "status", "reason_codes"],
+        "additionalProperties": false,
+        "properties": {
+          "fact": {"type": "string"},
+          "status": {"enum": ["admitted", "excluded", "withheld"]},
+          "reason_codes": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "claims": {"type": "array", "items": {"type": "string"}}
+  }
+}

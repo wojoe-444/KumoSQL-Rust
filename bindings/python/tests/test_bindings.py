@@ -193,6 +193,120 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["prove", VOLATILE, VOLATILE],
     ),
     (
+        "sql-complexity",
+        lambda: kumosql.sql_complexity(MODEL),
+        ["sql-complexity", MODEL],
+    ),
+    (
+        "sql-validate",
+        lambda: kumosql.sql_validate("SELECT id FROM orders"),
+        ["sql-validate", "SELECT id FROM orders"],
+    ),
+    (
+        "sql-script",
+        lambda: kumosql.sql_script("DECLARE x INT64; SELECT id FROM orders;"),
+        ["sql-script", "DECLARE x INT64; SELECT id FROM orders;"],
+    ),
+    (
+        "translate-duckdb",
+        lambda: kumosql.translate_duckdb("SELECT id FROM orders"),
+        ["translate-duckdb", "SELECT id FROM orders"],
+    ),
+    (
+        "eval-sql",
+        lambda: kumosql.eval_sql(
+            "SELECT id, amount * 2 AS doubled FROM shop.orders ORDER BY id",
+            tables={
+                "shop.orders": {
+                    "columns": [
+                        {"name": "id", "type": "INT64"},
+                        {"name": "amount", "type": "FLOAT64"},
+                    ],
+                    "rows": [[1, 2.5], [2, 3.0]],
+                }
+            },
+        ),
+        [
+            "eval",
+            "SELECT id, amount * 2 AS doubled FROM shop.orders ORDER BY id",
+            "--tables-json",
+            '{"tables":{"shop.orders":{"columns":[{"name":"id","type":"INT64"},{"name":"amount","type":"FLOAT64"}],"rows":[[1,2.5],[2,3.0]]}}}',
+        ],
+    ),
+    (
+        "facts-propagate",
+        lambda: kumosql.facts_propagate(PROOFS / "project", contracts=FD, schema=PROOFS / "schema.json"),
+        [
+            "facts-propagate",
+            PROOFS / "project",
+            "--contracts",
+            FD,
+            "--schema",
+            PROOFS / "schema.json",
+        ],
+    ),
+    (
+        "contracts-admit",
+        lambda: kumosql.contracts_admit(FD, policy="contractual"),
+        ["contracts-admit", FD, "--policy", "contractual"],
+    ),
+    (
+        "simplify-fd",
+        lambda: kumosql.simplify_fd(
+            GROUPED,
+            fds={"t": {"functional_dependencies": [{"determinant": ["a"], "dependent": ["b"]}]}},
+            schema=PROOFS / "schema.json",
+        ),
+        [
+            "simplify-fd",
+            GROUPED,
+            "--fds-json",
+            '{"t":{"functional_dependencies":[{"determinant":["a"],"dependent":["b"]}]}}',
+            "--schema",
+            PROOFS / "schema.json",
+        ],
+    ),
+    (
+        "ties",
+        lambda: kumosql.ties(TIED),
+        ["ties", TIED],
+    ),
+    (
+        "pipeline-graph",
+        lambda: kumosql.pipeline_graph(DATAFORM, schema=SCHEMA),
+        ["pipeline-graph", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "impact",
+        lambda: kumosql.impact(DATAFORM, "stg_orders", "amount", schema=SCHEMA),
+        ["impact", DATAFORM, "--table", "stg_orders", "--column", "amount", "--schema", SCHEMA],
+    ),
+    (
+        "schema-change",
+        lambda: kumosql.schema_change(DATAFORM, PROOFS / "schema.json", PROOFS / "schema.json"),
+        ["schema-change", DATAFORM, "--before", PROOFS / "schema.json", "--after", PROOFS / "schema.json"],
+    ),
+    (
+        "project-checks",
+        lambda: kumosql.project_checks(DATAFORM, schema=SCHEMA),
+        ["project-checks", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "column-docs",
+        lambda: kumosql.column_docs(DATAFORM, schema=SCHEMA),
+        ["column-docs", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "coverage",
+        lambda: kumosql.coverage(DATAFORM, schema=SCHEMA),
+        ["coverage", DATAFORM, "--schema", SCHEMA],
+    ),
+    (
+        "warehouse-lineage",
+        lambda: kumosql.warehouse_lineage(jobs=[HISTORY], schema=SCHEMA),
+        ["warehouse-lineage", "--jobs", HISTORY, "--schema", SCHEMA],
+    ),
+    (
         "lineage-graph",
         lambda: kumosql.lineage(compiled_graph=GRAPH),
         ["lineage", "--compiled-graph", GRAPH],
@@ -720,6 +834,22 @@ def test_json_schema_returns_dicts() -> None:
         "business-checks",
         "cube-plan",
         "semantic-parity",
+        "sql-complexity",
+        "sql-validate",
+        "sql-script",
+        "translate-duckdb",
+        "eval",
+        "facts-propagate",
+        "contracts-admit",
+        "simplify-fd",
+        "ties",
+        "pipeline-graph",
+        "impact",
+        "schema-change",
+        "project-checks",
+        "column-docs",
+        "coverage",
+        "warehouse-lineage",
         "error",
     )
     for command in kumosql.COMMANDS:

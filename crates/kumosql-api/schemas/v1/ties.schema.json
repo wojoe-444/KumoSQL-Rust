@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/ties.schema.json",
+  "title": "kumosql ties",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "deterministic",
+    "findings",
+    "sites_checked",
+    "judged_assuming",
+    "unsupported"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/ties/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "deterministic": {"type": "boolean"},
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "function", "location", "detail", "fix"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {"enum": ["window", "limit", "aggregate", "approximate", "array"]},
+          "function": {"type": "string"},
+          "location": {"type": "string"},
+          "detail": {"type": "string"},
+          "fix": {"type": "string"}
+        }
+      }
+    },
+    "sites_checked": {"type": "integer", "minimum": 0},
+    "judged_assuming": {"type": "array", "items": {"type": "string"}},
+    "unsupported": {"type": ["string", "null"]}
+  }
+}

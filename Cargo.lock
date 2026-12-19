@@ -1092,6 +1092,8 @@ dependencies = [
  "kumosql-assets",
  "kumosql-checks",
  "kumosql-contracts",
+ "kumosql-duckdb",
+ "kumosql-eval",
  "kumosql-facts",
  "kumosql-mcp",
  "kumosql-pipeline",
