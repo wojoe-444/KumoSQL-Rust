@@ -10,6 +10,7 @@ description = "Standalone warehouse contracts for KumoSQL-Rust: a versioned fram
 [dependencies]
 kumosql-facts.workspace = true
 kumosql-prover.workspace = true
+kumosql-sql.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true

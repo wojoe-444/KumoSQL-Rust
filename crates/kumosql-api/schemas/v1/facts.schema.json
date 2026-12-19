@@ -46,6 +46,7 @@
                 "inclusion",
                 "functional_dependency",
                 "row_predicate",
+                "column_agreement",
                 "custom"
               ]
             }
@@ -103,6 +104,7 @@
                 "inclusion",
                 "functional_dependency",
                 "row_predicate",
+                "column_agreement",
                 "custom"
               ]
             }
