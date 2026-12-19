@@ -724,7 +724,7 @@ pub fn parse(text: &str) -> Result<Option<ConsumerUsage>, UsageFormatError> {
     let rows: Vec<Row> = rows.iter().map(normalized).collect();
     let canonical = rows
         .iter()
-        .any(|r| r.contains_key("reads") && !is_job_row(r));
+        .any(|r| r.get("reads").is_some_and(Value::is_array) && !is_job_row(r));
     let shaped = rows.iter().any(|r| is_job_row(r) || is_consumer_row(r));
     if !shaped && !canonical {
         return Ok(None);
@@ -893,6 +893,12 @@ impl ConsumerUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_usage_table_with_a_reads_count_is_not_a_consumer_export() {
+        let text = r#"{"rows":[{"table":"sales_a","queries":12},{"table":"sales_b","reads":8,"dashboard_views":1}]}"#;
+        assert!(parse(text).unwrap().is_none());
+    }
 
     fn usage(text: &str) -> ConsumerUsage {
         parse(text).unwrap().expect("a consumer export")
