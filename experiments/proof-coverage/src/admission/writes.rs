@@ -690,6 +690,7 @@ pub fn run() -> Result<()> {
                 "row_conditions : Vec < RowCondition >",
                 "not_nan : Vec < String >",
                 "defaults : Option < IndexMap < String , String > >",
+                "kind : Option < RelationKind >",
             ],
         "TableSchema",
     )?;
@@ -904,7 +905,8 @@ structure FK where
 
 /-- `TableSchema`. `facts` holds `not_null`, `unique_keys`,
     `scoped_unique_keys`, `functional_dependencies`, `row_conditions`,
-    `not_nan` and `defaults`, which `restrict` keeps or clears together. -/
+    `not_nan`, `defaults` and `kind`, which `restrict` keeps or clears
+    together. -/
 structure Table (Φ : Type) where
   columns : List String := []
   types : List (String × String) := []

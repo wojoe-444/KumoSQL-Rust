@@ -116,8 +116,8 @@ pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{
-    key_comparison, ForeignKey, KeyComparison, ProverSchema, ScopedUniqueKey, TableSchema,
-    BINARY_COLLATION_PREMISE, DECLARED_FACTS_NOTE, EXACT_VALUE_PREMISE,
+    key_comparison, ForeignKey, KeyComparison, ProverSchema, RelationKind, ScopedUniqueKey,
+    TableSchema, BINARY_COLLATION_PREMISE, DECLARED_FACTS_NOTE, EXACT_VALUE_PREMISE,
 };
 pub use search::{ColType, Comparison, SearchConfig};
 pub use smt::{
