@@ -915,6 +915,8 @@ pub struct ReconcileOptions {
     pub float_relative: f64,
     /// Per-column tolerances: `"amount=0.01, rate=0:1e-6, score=exact"`.
     pub tolerance: Option<String>,
+    /// Read every base table of both sides `FOR SYSTEM_TIME AS OF` one shared timestamp.
+    pub snapshot: Option<kumosql_prover::SnapshotPin>,
 }
 
 impl Default for ReconcileOptions {
@@ -929,6 +931,7 @@ impl Default for ReconcileOptions {
             float_tolerance: DEFAULT_FLOAT_ABSOLUTE,
             float_relative: DEFAULT_FLOAT_RELATIVE,
             tolerance: None,
+            snapshot: None,
         }
     }
 }
@@ -1527,8 +1530,12 @@ pub fn plan_reconcile_inputs(
         amount(options.float_relative, "--float-relative")?,
     );
     let specs = tolerance_specs(options.tolerance.as_deref())?;
-    let lin = left.resolve(executor.as_executor(), "--left")?;
-    let rin = right.resolve(executor.as_executor(), "--right")?;
+    let mut lin = left.resolve(executor.as_executor(), "--left")?;
+    let mut rin = right.resolve(executor.as_executor(), "--right")?;
+    if let Some(pin) = &options.snapshot {
+        pin_input(&mut lin, pin)?;
+        pin_input(&mut rin, pin)?;
+    }
     let key_specs = key_specs(keys)?;
     let walk = options
         .crosswalk
@@ -1538,6 +1545,12 @@ pub fn plan_reconcile_inputs(
     let lcols = executor.columns(&lin.source)?;
     let rcols = executor.columns(&rin.source)?;
     let mut notes: Vec<String> = walk.as_ref().map(|w| w.notes.clone()).unwrap_or_default();
+    if let Some(pin) = &options.snapshot {
+        notes.push(format!(
+            "every base-table read of both sides uses {} (one shared value; tables that cannot be time-travelled, such as INFORMATION_SCHEMA, are read as they are)",
+            pin.clause()
+        ));
+    }
     let links: Vec<Link> = walk.as_ref().map(|w| w.links.clone()).unwrap_or_default();
     let mut mapping: BTreeMap<String, String> = BTreeMap::new();
     for link in links.iter().filter(|l| !l.missing()) {
@@ -1871,8 +1884,30 @@ pub fn plan_reconcile_inputs(
         float_tolerance: defaults,
     };
     plan.sql = build_sql(&plan, &rule_texts, &needed);
+    if let Some(pin) = &options.snapshot {
+        plan.sql = format!("-- snapshot: {}\n{}", pin.clause(), plan.sql);
+    }
     readonly(&plan.sql, "the comparison query")?;
     Ok(plan)
+}
+
+/// Add `FOR SYSTEM_TIME AS OF` to every base-table read of one side. A table becomes
+/// `(SELECT * FROM table <clause>)`; a query is pinned in place.
+fn pin_input(input: &mut Input, pin: &kumosql_prover::SnapshotPin) -> Result<(), ReconcileError> {
+    if input.kind == "table" {
+        input.source = format!("(SELECT * FROM {} {})", input.source, pin.clause());
+        return Ok(());
+    }
+    let inner = input
+        .source
+        .strip_prefix("(\n")
+        .and_then(|s| s.strip_suffix("\n)"))
+        .unwrap_or(&input.source);
+    let pinned = pin
+        .pin_query(inner)
+        .map_err(|e| invalid(format!("--as-of: {e}")))?;
+    input.source = format!("(\n{}\n)", pinned.sql);
+    Ok(())
 }
 
 /// The one read-only query [`reconcile`] would run (nothing runs).

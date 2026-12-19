@@ -65,6 +65,7 @@ pub mod error;
 pub mod fact_propagation;
 pub mod generated_files;
 pub mod git_repo;
+pub mod git_snapshot;
 pub mod graph;
 pub mod impact;
 pub mod includes_eval;

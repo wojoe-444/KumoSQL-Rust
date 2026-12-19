@@ -1012,6 +1012,7 @@ pub fn reconcile_sql(
     float_tolerance: f64,
     float_relative: f64,
     tolerance: Option<&str>,
+    as_of: Option<&str>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     reconcile_sql_with_schema(
@@ -1025,6 +1026,7 @@ pub fn reconcile_sql(
         FloatArg::from_f64(float_tolerance)?,
         FloatArg::from_f64(float_relative)?,
         tolerance,
+        as_of,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1041,6 +1043,7 @@ pub(crate) fn reconcile_sql_with_schema(
     float_tolerance: FloatArg,
     float_relative: FloatArg,
     tolerance: Option<&str>,
+    as_of: Option<&str>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     let schema = schema.ok_or_else(|| {
@@ -1060,6 +1063,10 @@ pub(crate) fn reconcile_sql_with_schema(
         float_tolerance: float_tolerance.get(),
         float_relative: float_relative.get(),
         tolerance: tolerance.map(str::to_string),
+        snapshot: as_of
+            .map(kumosql_prover::SnapshotPin::parse)
+            .transpose()
+            .map_err(|e| bad_args(e.to_string()))?,
         ..ReconcileOptions::default()
     };
     let mut executor = SchemaExecutor::new(schema);

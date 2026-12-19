@@ -33,6 +33,9 @@
 //!    change the bag;
 //! 6. rename aliases to `__t0`, `__t1`, ... in canonical order and normalize again.
 
+mod by_name;
+mod dedupe;
+mod group_by_all;
 mod group_keys;
 mod join_rules;
 mod reshape;
@@ -1780,6 +1783,19 @@ impl<'a> Canon<'a> {
             } => {
                 let left = self.norm_set_expr(*left)?;
                 let right = self.norm_set_expr(*right)?;
+                // a by-name operation becomes the positional one when that is exact
+                let (mode, corresponding, left, right) = match corresponding {
+                    Some(c) => match by_name::positionalize(quantifier, mode, &c, &left, &right) {
+                        Some((l, r)) => {
+                            self.step(
+                                "set operation matched by name rewritten to positional columns",
+                            );
+                            (None, None, l, r)
+                        }
+                        None => (mode, Some(c), left, right),
+                    },
+                    None => (mode, None, left, right),
+                };
                 if self.preserve_input_order || mode.is_some() || corresponding.is_some() {
                     return Ok(SetExpr::SetOperation {
                         op,
@@ -2053,6 +2069,12 @@ impl<'a> Canon<'a> {
             });
         }
         s.projection = projection;
+        if let Some(keys) = group_by_all::keys(&s) {
+            s.group_by = Some(GroupBy::Items(
+                keys.into_iter().map(GroupByItem::Expr).collect(),
+            ));
+            self.step("GROUP BY ALL read as its explicit keys");
+        }
         if let Some(GroupBy::Items(items)) = &mut s.group_by {
             let mut out = Vec::new();
             for item in std::mem::take(items) {
@@ -2070,7 +2092,10 @@ impl<'a> Canon<'a> {
             None => None,
         };
         s.qualify = match s.qualify.take() {
-            Some(e) => Some(self.norm_expr(e)?),
+            Some(e) => {
+                let e = self.norm_expr(e)?;
+                Some(self.first_row_filters(e)?)
+            }
             None => None,
         };
 
@@ -2086,6 +2111,9 @@ impl<'a> Canon<'a> {
                     break;
                 }
             }
+        }
+        if self.unresolved.is_empty() {
+            self.absorb_rank_filter(&mut s, order_by)?;
         }
         if self.unresolved.is_empty() {
             self.group_key_rules(&mut s, order_by)?;
@@ -4279,6 +4307,9 @@ fn alpha_text(b: &SetExpr) -> String {
 }
 
 /// The names of a query's output columns (`""` for an unnamed one), or `None` behind a `*`.
+pub(crate) use by_name::unexpanded_construct as unexpanded_by_name;
+
+/// The names of a query's output columns (`""` for an unnamed one), or `None` behind a `*`.
 pub(crate) fn output_columns(q: &Query) -> Option<Vec<String>> {
     fn body(b: &SetExpr) -> Option<Vec<String>> {
         match b {
@@ -4293,6 +4324,12 @@ pub(crate) fn output_columns(q: &Query) -> Option<Vec<String>> {
                 })
                 .collect(),
             SetExpr::Query(q) => output_columns(q),
+            // a set operation that matches by name has the columns of every branch
+            SetExpr::SetOperation {
+                corresponding: Some(_),
+                ..
+            }
+            | SetExpr::SetOperation { mode: Some(_), .. } => None,
             SetExpr::SetOperation { left, .. } => body(left),
             SetExpr::From(_) => None,
         }

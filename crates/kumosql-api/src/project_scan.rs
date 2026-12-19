@@ -93,7 +93,7 @@ pub(crate) fn configured_generated_marker() -> Option<String> {
     SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.generated_marker.clone()))
 }
 
-fn configured_ignore() -> Vec<String> {
+pub(crate) fn configured_ignore() -> Vec<String> {
     SCAN.with(|s| {
         s.borrow()
             .as_ref()
@@ -102,7 +102,7 @@ fn configured_ignore() -> Vec<String> {
     })
 }
 
-fn record(location: ProjectLocation) {
+pub(crate) fn record(location: ProjectLocation) {
     SCAN.with(|s| {
         if let Some(scan) = s.borrow_mut().as_mut() {
             scan.loaded.push(location);
@@ -128,7 +128,7 @@ pub fn find_project(root: &Path, ignore: &[String]) -> Result<Discovery, CliErro
     discover_project(root, ignore).map_err(|e| discovery_error(&e))
 }
 
-fn entries(mut folders: Vec<IgnoredFolder>) -> IgnoredFolders {
+pub(crate) fn entries(mut folders: Vec<IgnoredFolder>) -> IgnoredFolders {
     folders.sort();
     folders.dedup();
     IgnoredFolders {
@@ -159,6 +159,15 @@ pub(crate) fn load_project_with(
     schema: Option<&SchemaFile>,
     compiled: Option<&Path>,
 ) -> Result<Pipeline, CliError> {
+    load_project_located(project_dir, schema, compiled).map(|(pipeline, _)| pipeline)
+}
+
+/// [`load_project_with`] also returning the folder the project was found in.
+pub(crate) fn load_project_located(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+    compiled: Option<&Path>,
+) -> Result<(Pipeline, std::path::PathBuf), CliError> {
     let ignore = configured_ignore();
     let found = find_project(project_dir, &ignore)?;
     let rules = IgnoreRules::new(&ignore)
@@ -198,7 +207,7 @@ pub(crate) fn load_project_with(
         folder: found.label(),
         ignored: entries(all),
     });
-    Ok(pipeline)
+    Ok((pipeline, folder))
 }
 
 /// Add `project` (one folder read) or `projects` (several) after `kumosql_version`.

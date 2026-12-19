@@ -54,6 +54,8 @@ The helpers derive the window from job times and report billed bytes using the d
 
 Load the base and proposed projects as `kumosql::pipeline::Pipeline` values. Pass them to `kumosql::refactor::change_report::build_change_report` with `change_report::ReportOptions`. The report combines available evidence about changed definitions, output behavior, downstream consumers, and cost.
 
+To compare git revisions of a local repository, read each with `kumosql::pipeline::git_snapshot::Repository` (read-only `git` subprocess, committed files only) and load the files with `loader::load_from_bytes_with_gaps`. Set `ReportOptions::base_texts` and `head_texts` to the decoded file texts so the raw text of each model is compared, as it is for folders. The `kumosql change-report` command does this; see [comparing git revisions](cli.md#comparing-git-revisions).
+
 Use `kumosql::refactor::costs` to process saved BigQuery job records. Use `kumosql::refactor::ci_check::build_check` for a structured check and `render_comment` for a Markdown review comment.
 
 A change to how a model runs is reported even when its full-refresh query is unchanged. `definition_changed` names each changed part: `disabled`, `pre_operations`, `post_operations`, and for an incremental table `incremental_query`, `incremental_pre_operations`, `incremental_post_operations`, `merge_key`, `update_partition_filter` and `incremental_settings`. The comparison reads the loaded models, so it works the same for SQLX folders, in-memory files and compiled graphs. When any part changed, a proof or planner check of the query text is not presented as verification: the label is `unproven` and the reason names the parts without quoting their SQL.

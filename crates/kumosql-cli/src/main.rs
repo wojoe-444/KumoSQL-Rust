@@ -131,14 +131,19 @@ enum Cmd {
     },
     /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
     Untangle {
-        /// The Dataform project folder (base snapshot when --compare is used).
+        /// The Dataform project folder, or a git revision (base snapshot when --compare is used).
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
         #[command(flatten)]
         compiled: CompiledArg,
-        /// Head Dataform project folder to compare against PROJECT_DIR.
-        #[arg(long, value_name = "DIR")]
+        /// Head Dataform project folder or git revision (`origin/main`, `HEAD`, a tag, a commit
+        /// id; `git:<name>` forces a revision) to compare against PROJECT_DIR.
+        #[arg(long, value_name = "DIR_OR_REV")]
         compare: Option<PathBuf>,
+        /// A folder inside the git repository that revisions are read from (default: the folder
+        /// side, else the current folder). Only committed files are read; nothing is written.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
         /// Compiled Dataform graph (dataform compile --json) of the --compare project.
         #[arg(long, requires = "compare", value_name = "FILE")]
         compare_compiled: Option<PathBuf>,
@@ -377,6 +382,8 @@ enum Cmd {
         #[command(flatten)]
         admission: AdmissionArgs,
         #[command(flatten)]
+        reconcile: ReconcileArgs,
+        #[command(flatten)]
         output: SqlOutput,
     },
     /// Find repeated logic and repeated table scans across the models of a Dataform project.
@@ -502,6 +509,35 @@ struct AdmissionArgs {
     /// --admit data).
     #[arg(long, value_name = "RULE")]
     data: Option<String>,
+}
+
+/// Options for `reconciliation_sql`: one snapshot, a business key, a numeric tolerance. Without
+/// them the SQL is unchanged.
+#[derive(Args, Debug, Default)]
+struct ReconcileArgs {
+    /// Read every base table of reconciliation_sql FOR SYSTEM_TIME AS OF one timestamp: a
+    /// timestamp (2026-01-31 or 2026-01-31 10:00:00 UTC), auto (CURRENT_TIMESTAMP(), one value
+    /// per statement) or @as_of (a query parameter you bind).
+    #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+    as_of: Option<String>,
+    /// Business key column(s), comma-separated: reconciliation_sql then joins the two sides on
+    /// the key and reports missing, duplicate, NULL-key and per-column differences.
+    #[arg(long = "key", value_delimiter = ',', value_name = "COLUMNS")]
+    reconcile_key: Vec<String>,
+    /// Tolerance for FLOAT64 and NUMERIC columns (needs --key): abs:VALUE, rel:VALUE or a bare
+    /// absolute VALUE, e.g. rel:1e-6. Columns of unknown type are compared exactly.
+    #[arg(long, value_name = "abs:V|rel:V")]
+    float_tolerance: Option<String>,
+}
+
+impl ReconcileArgs {
+    fn flags(self) -> kumosql_api::ReconcileFlags {
+        kumosql_api::ReconcileFlags {
+            as_of: self.as_of,
+            key: self.reconcile_key,
+            float_tolerance: self.float_tolerance,
+        }
+    }
 }
 
 impl AdmissionArgs {
@@ -744,6 +780,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             project_dir,
             compiled,
             compare,
+            repo,
             compare_compiled,
             usage,
             generated_tags,
@@ -755,6 +792,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                 compiled: compiled.compiled,
                 compare_dir: compare,
                 compare_compiled,
+                repo,
                 usage,
                 generated_tags,
                 generated_paths,
@@ -1011,6 +1049,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             congruence,
             shared_choice,
             admission,
+            reconcile,
             output,
         } => {
             let admission = admission.policy()?;
@@ -1037,6 +1076,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     congruence,
                     shared_choice,
                     admission,
+                    reconcile: reconcile.flags(),
                 },
                 output.pretty,
             )

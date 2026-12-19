@@ -88,7 +88,7 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `containment_values(a_values, b_values, *, a_complete=False, b_complete=False, a_nulls=0, schema=None)` | `kumosql containment --values` | The same report for two collections, labeled `a` and `b` |
 | `scan_tableau(path)` | `kumosql assets tableau` | Table reads in local Tableau workbooks |
 | `scan_notebook(path)` | `kumosql assets notebook` | Reads and writes in notebook SQL magic cells |
-| `change_report(base, head, schema=None)` | `kumosql change-report` | Model changes between two Dataform folders |
+| `change_report(base, head, schema=None, *, repo=None)` | `kumosql change-report` | Model changes between two Dataform folders or git revisions |
 | `mcp_tools()` | `kumosql mcp tools` | Supported offline tools and their input schemas |
 | `capabilities()` | `kumosql capabilities` | Commands, schemas, input formats and optional features of this build |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` | Repeated logic and repeated table scans across a Dataform project |
