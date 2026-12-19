@@ -86,6 +86,8 @@ const METHODS: &[(&str, usize)] = &[
     // strings
     ("chars", 0),
     ("to_lowercase", 0),
+    ("to_ascii_lowercase", 0),
+    ("is_ascii", 0),
     ("strip_prefix", 1),
     ("starts_with", 1),
     // integers and ordering

@@ -35,7 +35,10 @@ fn a_schema_difference_needs_no_database_and_can_be_scoped_out() {
 fn equal_rows_do_not_settle_empty_or_all_null_schemas() {
     let db = Database::default();
     for (left, right) in [
-        ("SELECT 1 AS x WHERE FALSE", "SELECT TRUE AS x WHERE FALSE"),
+        (
+            "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE",
+            "SELECT TRUE AS x FROM (SELECT 1) WHERE FALSE",
+        ),
         ("SELECT 1 + NULL AS x", "SELECT (1 = NULL) AS x"),
     ] {
         assert_eq!(
@@ -45,6 +48,13 @@ fn equal_rows_do_not_settle_empty_or_all_null_schemas() {
         assert!(!prove_equivalent(left, right, &ProveOptions::default()).proven());
     }
     assert!(prove_equivalent(
+        "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE",
+        "SELECT 2 AS x FROM (SELECT 1) WHERE FALSE",
+        &ProveOptions::default()
+    )
+    .proven());
+    // BigQuery refuses `WHERE` without `FROM`, so that spelling has no result to compare.
+    assert!(!prove_equivalent(
         "SELECT 1 AS x WHERE FALSE",
         "SELECT 2 AS x WHERE FALSE",
         &ProveOptions::default()

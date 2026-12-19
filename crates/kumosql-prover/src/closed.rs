@@ -328,18 +328,30 @@ fn kinds(r: &Relation) -> Vec<Vec<&'static str>> {
 /// `Some(reason)` when both queries are closed and the decision of the translated kernel
 /// ([`crate::closed_lower::decide_queries`], over [`crate::closed_kernel`]) accepts them.
 ///
-/// The bounded evaluator runs first, as before: it enforces the step budget and the deadline
-/// polls, and its own comparison must agree. It can only turn a success into Unknown, so every
-/// reported success is one the kernel decided. Debug builds check that the two agree.
+/// The kernel decision is the correctness argument: `ClosedRefinement.lean` proves that each of
+/// its successes is an equivalence in the independent BigQuery specification. The bounded
+/// evaluator still runs first, only because it enforces the step budget and the deadline
+/// polls; it can turn a success into Unknown but never cause one. The kernel refuses more than
+/// the evaluator (whatever BigQuery leaves undetermined), so debug builds only check that a
+/// kernel success agrees with the evaluator's row count.
 pub(crate) fn prove_closed(l: &Query, r: &Query, compare_names: bool) -> Option<String> {
     let legacy = legacy_prove_closed(l, r, compare_names)?;
     let rows = crate::closed_lower::decide_queries(l, r, compare_names);
-    debug_assert_eq!(
-        rows.map(closed_reason).as_ref(),
-        Some(&legacy),
+    debug_assert!(
+        rows.is_none_or(|n| closed_reason(n) == legacy),
         "closed kernel and bounded evaluator disagree"
     );
     rows.map(closed_reason)
+}
+
+/// Test hook for the closed-route fixtures: the kernel decision alone
+/// (`closed_lower::decide_queries`) on two SQL texts, `None` when either does not parse. The
+/// closed route also requires the bounded evaluator to accept.
+#[doc(hidden)]
+pub fn closed_kernel_decides(l: &str, r: &str, compare_names: bool) -> Option<usize> {
+    let l = kumosql_sql::parse_query(l).ok()?;
+    let r = kumosql_sql::parse_query(r).ok()?;
+    crate::closed_lower::decide_queries(&l, &r, compare_names)
 }
 
 fn closed_reason(rows: usize) -> String {
