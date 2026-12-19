@@ -49,6 +49,10 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cost::{
+    day_range, sum_bytes, CostContext, CostEstimate, DayRange, Field, QueryRead, Source,
+};
+
 /// The `request` value of every v1 request.
 pub const CUBE_PLAN_REQUEST: &str = "kumosql/cube-plan-request/v1";
 /// The most outputs, pinned and existing cubes in one request, together.
@@ -403,6 +407,13 @@ pub struct CubePlan {
     /// Candidate join shortcuts that were refused or excluded (omitted when empty).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shortcuts_skipped: Vec<SkippedJoinShortcut>,
+    /// Row and distinct counts that came from statistics (omitted when none did).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stats_applied: Vec<StatsApplied>,
+    /// Bytes, slot time and money of the plan against reading every output from its base tables;
+    /// present when cost inputs were given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_estimate: Option<PlanCost>,
 }
 
 /// One join shortcut applied to a cube specification.
@@ -560,6 +571,256 @@ pub fn check_rollup(
         sql: planner.derived_sql(t, s, &d),
         late_joins: d.late.into_iter().collect(),
     })
+}
+
+// ================================================================================ cost estimates
+
+/// What statistics filled in for one table of a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatsApplied {
+    pub table: String,
+    /// The row count came from statistics.
+    pub rows: bool,
+    /// Columns whose distinct count came from a key profile.
+    pub distinct: Vec<String>,
+}
+
+/// Bytes, slot time and money of a plan: all outputs from the base tables (`naive`) against the
+/// chosen plan, which also builds and reads the shared cubes.
+///
+/// Bytes count reads of base tables from statistics (upper bounds; partition filters of a cube
+/// prune when partition-level statistics were given). A cube read is its rows times the average
+/// row bytes of its fact table, an `estimate`: the cube is narrower than the fact table, so this
+/// overstates. The bytes written to materialize cubes are not counted, as they are not scanned.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlanCost {
+    pub naive: CostEstimate,
+    pub planned: CostEstimate,
+    /// `naive` bytes minus `planned` bytes (0 when the plan reads more).
+    pub bytes_saved: Field<u64>,
+}
+
+/// Fill undeclared row counts and distinct counts from `ctx`'s statistics: a declared figure is
+/// never overwritten. Returns the request to plan and what was filled in.
+pub fn apply_stats(
+    request: &CubePlanRequest,
+    ctx: &CostContext,
+) -> (CubePlanRequest, Vec<StatsApplied>) {
+    let mut out = request.clone();
+    let mut names = BTreeSet::new();
+    for spec in request
+        .outputs
+        .iter()
+        .chain(&request.pinned)
+        .chain(&request.existing)
+    {
+        names.insert(spec.fact.clone());
+        names.extend(spec.joins.iter().map(|j| j.dim.clone()));
+    }
+    let mut applied = Vec::new();
+    for name in names {
+        let Some(stats) = ctx.stats.get(&name) else {
+            continue;
+        };
+        let position = out.tables.iter().position(|t| t.name == name);
+        let mut decl = position.map_or_else(
+            || TableDecl {
+                name: name.clone(),
+                rows: None,
+                key: Vec::new(),
+                distinct: BTreeMap::new(),
+            },
+            |i| out.tables[i].clone(),
+        );
+        let mut note = StatsApplied {
+            table: name.clone(),
+            rows: false,
+            distinct: Vec::new(),
+        };
+        if let (None, Some(rows)) = (decl.rows, stats.rows) {
+            decl.rows = Some(rows as f64);
+            note.rows = true;
+        }
+        for (column, count) in &stats.distinct {
+            let declared = decl.distinct.keys().any(|k| k.eq_ignore_ascii_case(column));
+            if !declared && *count >= 1 {
+                decl.distinct.insert(column.clone(), *count as f64);
+                note.distinct.push(column.clone());
+            }
+        }
+        if !note.rows && note.distinct.is_empty() {
+            continue;
+        }
+        match position {
+            Some(i) => out.tables[i] = decl,
+            None => out.tables.push(decl),
+        }
+        applied.push(note);
+    }
+    (out, applied)
+}
+
+/// The reads of `spec` from its base tables: the fact table (pruned by literal date filters on
+/// its columns) and each joined dimension.
+fn spec_reads(spec: &CubeSpec) -> Vec<QueryRead> {
+    let mut bounds: BTreeMap<String, DayRange> = BTreeMap::new();
+    for filter in &spec.filters {
+        let Some((table, column)) = split_col(&filter.column) else {
+            continue;
+        };
+        if table != spec.fact {
+            continue;
+        }
+        let values: Vec<String> = match &filter.value {
+            Value::Array(items) => items
+                .iter()
+                .map(|v| v.as_str().unwrap_or_default().to_string())
+                .collect(),
+            Value::String(s) => vec![s.clone()],
+            _ => continue,
+        };
+        if let Some(range) = day_range(filter.op.sql(), &values) {
+            let entry = bounds.entry(column.to_lowercase()).or_default();
+            *entry = entry.intersect(range);
+        }
+    }
+    let mut reads = vec![QueryRead {
+        table: spec.fact.clone(),
+        bounds,
+    }];
+    reads.extend(spec.joins.iter().map(|j| QueryRead {
+        table: j.dim.clone(),
+        bounds: BTreeMap::new(),
+    }));
+    reads
+}
+
+/// The cost of a plan; see [`PlanCost`].
+pub fn estimate_plan_cost(
+    request: &CubePlanRequest,
+    plan: &CubePlan,
+    ctx: &CostContext,
+) -> PlanCost {
+    let base_bytes = |reads: &[QueryRead]| ctx.estimate_reads(reads).bytes;
+    let mut specs: BTreeMap<&str, &CubeSpec> = BTreeMap::new();
+    for spec in request
+        .outputs
+        .iter()
+        .chain(&request.pinned)
+        .chain(&request.existing)
+    {
+        specs.insert(spec.id.as_str(), spec);
+    }
+    for cube in &plan.intermediates {
+        specs.insert(cube.spec.id.as_str(), &cube.spec);
+    }
+    let mut rows: BTreeMap<&str, f64> = BTreeMap::new();
+    for cube in &plan.intermediates {
+        rows.insert(cube.spec.id.as_str(), cube.estimated_rows);
+    }
+    for output in &plan.outputs {
+        rows.insert(output.id.as_str(), output.estimated_rows);
+    }
+    for spec in &request.existing {
+        if let Some(r) = spec.rows {
+            rows.insert(spec.id.as_str(), r);
+        }
+    }
+    // The bytes of reading the cube `id`: its statistics when it has them (an existing table),
+    // else its rows times the average row bytes of its fact table.
+    let cube_bytes = |id: &str| -> Field<u64> {
+        let Some(spec) = specs.get(id) else {
+            return Field::missing(format!("the cube {id}"));
+        };
+        let table = spec.table.as_deref().unwrap_or(&spec.id);
+        if let Some(bytes) = ctx.stats.get(table).and_then(|s| s.bytes) {
+            return Field::Value {
+                value: bytes,
+                source: Source::Stats,
+                basis: format!("bytes of {table} from statistics"),
+            };
+        }
+        let (Some(rows), Some(avg)) = (rows.get(id), ctx.avg_row_bytes(&spec.fact)) else {
+            return Field::missing(format!(
+                "rows and bytes of {} (statistics) to size the cube {id}",
+                spec.fact
+            ));
+        };
+        Field::Value {
+            value: (rows * avg).round() as u64,
+            source: Source::Estimate,
+            basis: format!(
+                "rows of {id} x average row bytes of {}: an upper bound, the cube is narrower",
+                spec.fact
+            ),
+        }
+    };
+    let naive: Vec<Field<u64>> = request
+        .outputs
+        .iter()
+        .map(|spec| base_bytes(&spec_reads(spec)))
+        .collect();
+    let mut planned: Vec<Field<u64>> = Vec::new();
+    let mut item = |id: &str, source: &str, late_joins: &[String]| {
+        let Some(spec) = specs.get(id) else {
+            return;
+        };
+        if source == "base" {
+            planned.push(base_bytes(&spec_reads(spec)));
+        } else {
+            planned.push(cube_bytes(source));
+            for dim in late_joins {
+                let read = QueryRead {
+                    table: dim.clone(),
+                    bounds: BTreeMap::new(),
+                };
+                planned.push(base_bytes(&[read]));
+            }
+        }
+    };
+    for cube in &plan.intermediates {
+        item(&cube.spec.id, &cube.source, &cube.late_joins);
+    }
+    for output in &plan.outputs {
+        item(&output.id, &output.source, &output.late_joins);
+    }
+    let naive = sum_bytes(&naive, "every output read from its base tables");
+    let planned = sum_bytes(
+        &planned,
+        "reads of base tables and of the shared cubes the plan builds",
+    );
+    let bytes_saved = match (&naive, &planned) {
+        (
+            Field::Value {
+                value: n,
+                source: a,
+                ..
+            },
+            Field::Value {
+                value: p,
+                source: b,
+                ..
+            },
+        ) => Field::Value {
+            value: n.saturating_sub(*p),
+            source: if a == b { *a } else { Source::Estimate },
+            basis: "naive bytes minus planned bytes".into(),
+        },
+        _ => Field::missing(
+            [naive.missing_input(), planned.missing_input()]
+                .into_iter()
+                .flatten()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect::<Vec<_>>()
+                .join("; "),
+        ),
+    };
+    PlanCost {
+        naive: ctx.priced(naive, Vec::new()),
+        planned: ctx.priced(planned, Vec::new()),
+        bytes_saved,
+    }
 }
 
 // ================================================================================ validation
@@ -2373,6 +2634,8 @@ impl Planner {
             refusals,
             shortcuts_applied: self.shortcuts_applied.clone(),
             shortcuts_skipped: self.shortcuts_skipped.clone(),
+            stats_applied: Vec::new(),
+            cost_estimate: None,
         }
     }
 

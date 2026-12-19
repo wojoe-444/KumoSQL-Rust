@@ -29,6 +29,11 @@ def change_report(
     base_compiled: _Path | None = None,
     head_compiled: _Path | None = None,
     repo: _Path | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
     usage: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
@@ -101,6 +106,11 @@ def untangle(
     today: str | None = None,
     tag_groups: dict[str, list[str]] | None = None,
     score_weights: dict[str, float] | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -147,10 +157,24 @@ def replay(
 def business_checks(request: _Path) -> tuple[int, str]: ...
 def business_checks_json(json: str) -> tuple[int, str]: ...
 def cube_plan(
-    request: _Path, contracts: _Path | None = None, policy: str | None = None
+    request: _Path,
+    contracts: _Path | None = None,
+    policy: str | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> tuple[int, str]: ...
 def cube_plan_json(
-    json: str, contracts: _Path | None = None, policy: str | None = None
+    json: str,
+    contracts: _Path | None = None,
+    policy: str | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> tuple[int, str]: ...
 def prove(
     left: str,
@@ -421,6 +445,7 @@ def shared_models(
     name: str | None = None,
     kind: str | None = None,
     min_nodes: int = 12,
+    conventions: _Path | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

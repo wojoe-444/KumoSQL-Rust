@@ -6,6 +6,7 @@ use kumosql_cli::{AssetKind, Request, ToolArguments};
 use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum Local {
     /// Scan a Tableau workbook or Jupyter notebook, or a folder of them, for table references.
     Assets {
@@ -53,6 +54,8 @@ pub enum Local {
         /// repeatable. Each change lists the consumers it reaches as external_consumers.
         #[arg(long, value_name = "FILE")]
         usage: Vec<PathBuf>,
+        #[command(flatten)]
+        cost: crate::cost_args::CostArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -123,6 +126,7 @@ impl Local {
                 base_compiled,
                 head_compiled,
                 usage,
+                cost,
                 common,
             } => (
                 Request::ChangeReport {
@@ -133,6 +137,7 @@ impl Local {
                     head_compiled,
                     schema: common.schema,
                     usage,
+                    cost: cost.options(),
                 },
                 common.pretty,
             ),

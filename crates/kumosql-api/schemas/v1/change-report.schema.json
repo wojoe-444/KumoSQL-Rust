@@ -58,6 +58,101 @@
     "diagnostics": { "type": "array", "items": { "$ref": "#/$defs/diagnostic" } }
   },
   "$defs": {
+    "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
+    "cost_u64": {
+      "description": "A figure with its source, or the input that is missing. Never null.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "integer", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_f64": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_read": {
+      "type": "object",
+      "required": ["table"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "partitions": {
+          "type": "object",
+          "required": ["matched", "total"],
+          "additionalProperties": false,
+          "properties": {
+            "matched": { "type": "integer", "minimum": 0 },
+            "total": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "cost_estimate": {
+      "description": "Estimated bytes, slot time and money, each with its source or the missing input.",
+      "type": "object",
+      "required": ["bytes", "slot_ms", "money"],
+      "additionalProperties": false,
+      "properties": {
+        "bytes": { "$ref": "#/$defs/cost_u64" },
+        "slot_ms": { "$ref": "#/$defs/cost_u64" },
+        "money": { "$ref": "#/$defs/cost_f64" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/cost_read" } }
+      }
+    },
+    "model_cost": {
+      "type": "object",
+      "required": ["model", "bytes", "slot_ms", "money"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "bytes": { "$ref": "#/$defs/cost_u64" },
+        "slot_ms": { "$ref": "#/$defs/cost_u64" },
+        "money": { "$ref": "#/$defs/cost_f64" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/cost_read" } }
+      }
+    },
+    "plan_cost": {
+      "type": "object",
+      "required": ["naive", "planned", "bytes_saved"],
+      "additionalProperties": false,
+      "properties": {
+        "naive": { "$ref": "#/$defs/cost_estimate" },
+        "planned": { "$ref": "#/$defs/cost_estimate" },
+        "bytes_saved": { "$ref": "#/$defs/cost_u64" }
+      }
+    },
     "snapshotSource": {
       "description": "Where one side of a comparison was read from.",
       "type": "object",
@@ -195,6 +290,16 @@
           "description": "Readers outside the project (from --usage) that this change reaches, with the columns they read and why they are listed.",
           "type": "array",
           "items": { "$ref": "#/$defs/externalConsumer" }
+        },
+        "cost_estimate": {
+          "description": "With cost inputs: the model estimated before and after.",
+          "type": "object",
+          "required": ["before", "after"],
+          "additionalProperties": false,
+          "properties": {
+            "before": { "$ref": "#/$defs/cost_estimate" },
+            "after": { "$ref": "#/$defs/cost_estimate" }
+          }
         }
       }
     },

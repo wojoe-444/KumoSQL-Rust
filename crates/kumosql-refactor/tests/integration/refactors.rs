@@ -336,7 +336,7 @@ fn shared_models_are_a_checked_patch_not_an_edit() {
     let patch = extract_shared_model(&files, &group.id, &options).unwrap();
     assert_eq!(patch.new_file, "definitions/paid.sqlx");
     assert!(patch.files["definitions/paid.sqlx"].starts_with(
-        "config {\n  type: \"view\"\n}\n\nSELECT id, amount, status FROM ${ref(\"orders\")}"
+        "config {\n  type: \"view\",\n  assertions: {\n    nonNull: [\"amount\", \"status\"]\n  }\n}\n\nSELECT id, amount, status FROM ${ref(\"orders\")}"
     ));
     let a = &patch.files["definitions/a.sqlx"];
     assert!(

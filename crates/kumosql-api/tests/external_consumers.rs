@@ -84,6 +84,7 @@ fn change_report(base: &Path, head: &Path, usage: Vec<PathBuf>) -> (i32, Value) 
         head_compiled: None,
         schema: None,
         usage,
+        cost: Default::default(),
     })
 }
 

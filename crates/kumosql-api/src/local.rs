@@ -149,6 +149,10 @@ pub struct ModelChange {
     pub verification: Verification,
     pub consumers: Value,
     pub cost: Value,
+    /// With cost inputs: the model's estimated bytes, slot time and money `before` and `after`,
+    /// each with its source or the input that is missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_estimate: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contract: Option<Value>,
     /// Execution-relevant parts that changed besides the full-refresh query, by name only
@@ -197,9 +201,11 @@ pub fn change_report(
         None,
         load_schema(schema)?.as_ref(),
         &[],
+        &crate::CostOptions::default(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn change_report_with_schema(
     base: &Path,
     head: &Path,
@@ -208,8 +214,10 @@ pub(crate) fn change_report_with_schema(
     repo: Option<&Path>,
     schema: Option<&SchemaFile>,
     usage: &[PathBuf],
+    cost: &crate::CostOptions,
 ) -> Result<Envelope<ChangeReport>, CliError> {
     let usage = crate::load_usage_opt(usage)?;
+    let cost_context = cost.context()?;
     let anchors = git_input::Anchors::new(repo, &[base, head]);
     let base_side = git_input::load_side(base, &anchors, schema, base_compiled)?;
     let head_side = git_input::load_side(head, &anchors, schema, head_compiled)?;
@@ -225,6 +233,7 @@ pub(crate) fn change_report_with_schema(
         generated_at: Some(String::new()),
         skip_overlaps: true,
         usage: usage.as_ref(),
+        cost_inputs: cost_context.as_ref(),
         ..Default::default()
     };
     let (base, head) = (base_side.pipeline, head_side.pipeline);

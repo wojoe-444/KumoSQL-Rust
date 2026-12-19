@@ -2,6 +2,7 @@
 //! JSON document. Nothing else happens here.
 
 mod config_args;
+mod cost_args;
 mod malloy_args;
 
 use std::io::Write;
@@ -181,6 +182,8 @@ enum Cmd {
         /// The date suppression expiries are compared with (YYYY-MM-DD; default: today, UTC).
         #[arg(long, value_name = "DATE")]
         today: Option<String>,
+        #[command(flatten)]
+        cost: cost_args::CostArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -390,6 +393,8 @@ enum Cmd {
         /// Admission policy for --contracts (default: contractual). Exploratory never applies shortcuts.
         #[arg(long, value_enum)]
         policy: Option<kumosql_cli::ContractPolicy>,
+        #[command(flatten)]
+        cost: cost_args::CostArgs,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -883,6 +888,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             kinds,
             suppressions,
             today,
+            cost,
             common,
         } => (
             Request::Untangle {
@@ -907,6 +913,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     kinds,
                     suppressions,
                     today,
+                    cost: cost.options(),
                 },
                 schema: common.schema,
             },
@@ -1154,6 +1161,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             request,
             contracts,
             policy,
+            cost,
             output,
         } => {
             let request = if request.as_os_str() == "-" {
@@ -1161,12 +1169,14 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
                     contracts,
                     policy,
+                    cost: cost.clone().options(),
                 }
             } else {
                 Request::CubePlan {
                     request,
                     contracts,
                     policy,
+                    cost: cost.options(),
                 }
             };
             (request, output.pretty)

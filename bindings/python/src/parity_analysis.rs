@@ -411,7 +411,7 @@ fn consolidate(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, conventions=None, schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn shared_models(
     py: Python<'_>,
@@ -420,6 +420,7 @@ fn shared_models(
     name: Option<String>,
     kind: Option<String>,
     min_nodes: usize,
+    conventions: Option<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
 ) -> (i32, String) {
@@ -431,6 +432,7 @@ fn shared_models(
             name,
             kind,
             min_nodes,
+            conventions,
             schema,
         },
         schema_text,
