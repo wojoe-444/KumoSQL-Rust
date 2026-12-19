@@ -26,9 +26,7 @@ use kumosql_pipeline::lineage_table::{
     build_lineage_table, HistoryWindow, LineageTable, LineageTableInputs, LineageTableOptions,
     RowView, TableFilter,
 };
-use kumosql_pipeline::project_checks::{
-    findings as project_findings, summarize_findings, CheckSummary, Finding,
-};
+use kumosql_pipeline::project_checks::{summarize_findings, CheckSummary, Finding};
 use kumosql_pipeline::schema_change::{
     assess_schema_change, diff_pipelines, PipelineDiff, SchemaChange, SchemaChangeReport,
 };
@@ -1750,7 +1748,11 @@ pub(crate) fn project_checks_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ProjectChecksOutput>, CliError> {
     let pipeline = load_project(project_dir, schema)?;
-    let all = project_findings(&pipeline);
+    let facts = kumosql_pipeline::project_checks::ProjectFacts {
+        schema,
+        ..Default::default()
+    };
+    let all = kumosql_pipeline::project_checks::findings_with(&pipeline, &facts);
     let summary = summarize_findings(&all, check);
     let findings = match check {
         Some(wanted) => all.into_iter().filter(|f| f.check == wanted).collect(),
