@@ -411,6 +411,15 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Derive the columns of undeclared source tables from how a Dataform project reads them,
+    /// labeled inferred_from_usage with a confidence, with a read-only SQL check that they exist.
+    InferSchema {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Find repeated logic and repeated table scans across the models of a Dataform project.
     RepeatedWork {
         /// The Dataform project folder.
@@ -626,6 +635,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
         | Cmd::RepeatedWork { common, .. }
+        | Cmd::InferSchema { common, .. }
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
@@ -1131,6 +1141,16 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                 output.pretty,
             )
         }
+        Cmd::InferSchema {
+            project_dir,
+            common,
+        } => (
+            Request::InferSchema {
+                project_dir,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
         Cmd::RepeatedWork {
             project_dir,
             min_nodes,

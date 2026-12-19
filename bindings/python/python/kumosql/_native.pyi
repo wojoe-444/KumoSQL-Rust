@@ -437,6 +437,11 @@ def reduce(
     include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
+def infer_schema(
+    project_dir: _Path,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def repeated_work(
     project_dir: _Path,
     min_nodes: int = 12,

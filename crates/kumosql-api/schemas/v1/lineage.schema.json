@@ -47,6 +47,11 @@
             "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
           }
         },
+        "column_lists": {
+          "description": "Where each source table's column list came from: declared (project declarations, DDL or a hand-written schema), snapshot (an INFORMATION_SCHEMA.COLUMNS export) or inferred_from_usage. An inferred list is never complete and never expands a star.",
+          "type": "array",
+          "items": { "$ref": "#/$defs/columnList" }
+        },
         "column_lineage": { "type": "array", "items": { "$ref": "#/$defs/row" } },
         "node_identities": {
           "description": "Scheduled job writers keyed by destination node.",
@@ -71,6 +76,17 @@
     }
   ],
   "$defs": {
+    "columnList": {
+      "type": "object",
+      "required": ["table", "column_source", "complete", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string", "minLength": 1 },
+        "column_source": { "enum": ["declared", "snapshot", "inferred_from_usage"] },
+        "complete": { "description": "Whether the list is the table's whole column list; false only for inferred_from_usage.", "type": "boolean" },
+        "columns": { "type": "integer", "minimum": 0 }
+      }
+    },
     "source": {
       "type": "object",
       "required": ["table", "column"],

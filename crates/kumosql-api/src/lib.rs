@@ -104,7 +104,9 @@ pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
+mod infer_schema;
 mod repeated_work;
+pub use infer_schema::{infer_schema, InferSchemaOutput};
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
 pub use semantic_parity::ReconcileFlags;
@@ -182,6 +184,7 @@ pub enum Command {
     ReconcileSql,
     FingerprintSql,
     KeyCheckSql,
+    InferSchema,
     JoinOrder,
     Incremental,
     CiCheck,
@@ -201,7 +204,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 64] = [
+    pub const ALL: [Command; 65] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -251,6 +254,7 @@ impl Command {
         Command::ReconcileSql,
         Command::FingerprintSql,
         Command::KeyCheckSql,
+        Command::InferSchema,
         Command::JoinOrder,
         Command::Incremental,
         Command::CiCheck,
@@ -320,6 +324,7 @@ impl Command {
             Command::ReconcileSql => "reconcile-sql",
             Command::FingerprintSql => "fingerprint-sql",
             Command::KeyCheckSql => "key-check-sql",
+            Command::InferSchema => "infer-schema",
             Command::JoinOrder => "join-order",
             Command::Incremental => "incremental",
             Command::CiCheck => "ci-check",
@@ -395,6 +400,7 @@ impl Command {
             Command::ReconcileSql => "kumosql/reconcile-sql/v1",
             Command::FingerprintSql => "kumosql/fingerprint-sql/v1",
             Command::KeyCheckSql => "kumosql/key-check-sql/v1",
+            Command::InferSchema => "kumosql/infer-schema/v1",
             Command::JoinOrder => "kumosql/join-order/v1",
             Command::Incremental => "kumosql/incremental/v1",
             Command::CiCheck => "kumosql/ci-check/v1",
@@ -469,6 +475,7 @@ impl Command {
             Command::ReconcileSql => include_str!("../schemas/v1/reconcile-sql.schema.json"),
             Command::FingerprintSql => include_str!("../schemas/v1/fingerprint-sql.schema.json"),
             Command::KeyCheckSql => include_str!("../schemas/v1/key-check-sql.schema.json"),
+            Command::InferSchema => include_str!("../schemas/v1/infer-schema.schema.json"),
             Command::JoinOrder => include_str!("../schemas/v1/join-order.schema.json"),
             Command::Incremental => include_str!("../schemas/v1/incremental.schema.json"),
             Command::CiCheck => include_str!("../schemas/v1/ci-check.schema.json"),
@@ -563,6 +570,9 @@ pub struct TransformsOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
     pub resolution: InputResolution,
+    /// Where each source table's column list came from (declared, a warehouse snapshot, or
+    /// inferred from usage, which is never complete and never expands a `*`).
+    pub column_lists: Vec<kumosql_pipeline::schema_infer::ColumnList>,
 }
 
 /// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
@@ -936,6 +946,7 @@ fn transforms_with_schema(
             unknown: report.unknown,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
+            column_lists: kumosql_pipeline::schema_infer::column_lists(&pipeline, schema),
         },
     ))
 }
@@ -1385,6 +1396,12 @@ pub enum Request {
         /// Optional Cargo features the host was built with (for example `lsp`).
         features: Vec<String>,
     },
+    /// Derive the columns of undeclared source tables from how the project reads them.
+    InferSchema {
+        project_dir: PathBuf,
+        /// Tables already known: they are not inferred.
+        schema: Option<PathBuf>,
+    },
     RepeatedWork {
         project_dir: PathBuf,
         min_nodes: usize,
@@ -1778,6 +1795,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
         | Request::RepeatedWork { schema, .. }
+        | Request::InferSchema { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
         | Request::ModelReuse { schema, .. }
@@ -2143,6 +2161,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
+            pretty,
+        ),
+        Request::InferSchema { project_dir, .. } => Output::document(
+            infer_schema::infer_schema_with_schema(project_dir, schema),
             pretty,
         ),
         Request::RepeatedWork {

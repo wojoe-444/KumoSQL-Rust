@@ -107,11 +107,55 @@ pub struct PathMiss {
     pub reason: String,
 }
 
+/// Where a table's column list came from.
+///
+/// Only `snapshot` and `inferred_from_usage` are recorded in a [`SchemaFile`]; a table with no
+/// record is `declared` (a table map, table metadata or `CREATE TABLE` DDL a person wrote).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColumnSource {
+    /// Written as the table's schema.
+    Declared,
+    /// Read from an `INFORMATION_SCHEMA.COLUMNS` export of the warehouse (CSV, JSON array or
+    /// JSON lines): complete as of the export.
+    Snapshot,
+    /// Derived from the columns the project's queries read. Never complete: the table may have
+    /// more columns than any query names.
+    InferredFromUsage,
+}
+
+impl ColumnSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ColumnSource::Declared => "declared",
+            ColumnSource::Snapshot => "snapshot",
+            ColumnSource::InferredFromUsage => "inferred_from_usage",
+        }
+    }
+
+    /// Whether a column list of this source lists every column of the table.
+    pub fn is_complete(self) -> bool {
+        !matches!(self, ColumnSource::InferredFromUsage)
+    }
+
+    fn parse(text: &str) -> Option<ColumnSource> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "declared" => Some(ColumnSource::Declared),
+            "snapshot" => Some(ColumnSource::Snapshot),
+            "inferred_from_usage" => Some(ColumnSource::InferredFromUsage),
+            _ => None,
+        }
+    }
+}
+
 /// The tables of a schema file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchemaFile {
     /// Every table by its lower-case name, backticks removed.
     pub tables: BTreeMap<String, Vec<SchemaField>>,
+    /// Where each table that is not `declared` got its columns (keyed like `tables`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub column_sources: BTreeMap<String, ColumnSource>,
 }
 
 /// Schema and constraints extracted from `CREATE TABLE` DDL statements.
@@ -210,15 +254,33 @@ impl SchemaFile {
                 .into_iter()
                 .map(|(k, v)| (normalize(&k), v))
                 .collect(),
+            ..SchemaFile::default()
         }
+    }
+
+    /// Record where the columns of `table` came from (see [`ColumnSource`]).
+    pub fn with_column_source(mut self, table: &str, source: ColumnSource) -> Self {
+        let key = normalize(table);
+        if source == ColumnSource::Declared {
+            self.column_sources.remove(&key);
+        } else {
+            self.column_sources.insert(key, source);
+        }
+        self
     }
 
     /// The top-level columns of every table as a loader source schema (column -> type as
     /// written, empty when unknown), so a project loaded with it can expand `SELECT *` over
-    /// declared tables. A record stays one column.
+    /// declared tables. A record stays one column. A table whose columns were inferred from usage is
+    /// left out: its list is partial, and a loader would expand a star to it.
     pub fn to_source_schema(&self) -> crate::types::SourceSchema {
         self.tables
             .iter()
+            .filter(|(table, _)| {
+                self.column_sources
+                    .get(*table)
+                    .is_none_or(|source| source.is_complete())
+            })
             .map(|(table, fields)| {
                 (
                     table.clone(),
@@ -233,6 +295,50 @@ impl SchemaFile {
 
     pub fn is_empty(&self) -> bool {
         self.tables.is_empty()
+    }
+
+    /// Where the columns of the table spelled `name` came from, `None` when the file lists no
+    /// such table.
+    pub fn column_source(&self, name: &str) -> Option<ColumnSource> {
+        let key = self.resolve(name)?;
+        Some(
+            self.column_sources
+                .get(key)
+                .copied()
+                .unwrap_or(ColumnSource::Declared),
+        )
+    }
+
+    /// A copy without the tables whose columns were inferred from usage. Those lists are
+    /// partial, so nothing that needs a table's whole column list (a `SELECT *` expansion, the
+    /// prover's "exactly its declared columns") may read them.
+    pub fn complete(&self) -> SchemaFile {
+        let keep = |k: &String| {
+            self.column_sources
+                .get(k)
+                .is_none_or(|source| source.is_complete())
+        };
+        SchemaFile {
+            tables: self
+                .tables
+                .iter()
+                .filter(|(k, _)| keep(k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            column_sources: self
+                .column_sources
+                .iter()
+                .filter(|(k, _)| keep(k))
+                .map(|(k, v)| (k.clone(), *v))
+                .collect(),
+        }
+    }
+
+    /// Whether any table's columns were inferred from usage.
+    pub fn has_inferred(&self) -> bool {
+        self.column_sources
+            .values()
+            .any(|source| !source.is_complete())
     }
 
     /// The key a spelling finds: the exact name, else the one table whose name ends with it;
@@ -474,7 +580,10 @@ pub fn parse_ddl_schema(sql: &str) -> Result<DdlSchema> {
     }
 
     Ok(DdlSchema {
-        schema: SchemaFile { tables },
+        schema: SchemaFile {
+            tables,
+            ..SchemaFile::default()
+        },
         unique_keys,
         not_null,
     })
@@ -494,7 +603,14 @@ fn snapshot_to_schema_file(snapshot: kumosql_types::SchemaSnapshot) -> SchemaFil
             .collect();
         tables.insert(key.clone(), fields);
     }
-    SchemaFile { tables }
+    let column_sources = tables
+        .keys()
+        .map(|k| (k.clone(), ColumnSource::Snapshot))
+        .collect();
+    SchemaFile {
+        tables,
+        column_sources,
+    }
 }
 
 fn has_extension(source: &str, exts: &[&str]) -> bool {
@@ -540,7 +656,10 @@ fn parse_object(map: &serde_json::Map<String, Value>, source: &str) -> Result<Op
         let (key, fields) = parse_table_entry(map, source)?;
         let mut tables = BTreeMap::new();
         tables.insert(key, fields);
-        return Ok(Some(SchemaFile { tables }));
+        return Ok(Some(SchemaFile {
+            tables,
+            ..SchemaFile::default()
+        }));
     }
 
     if let Some(tables_val) = map.get("tables") {
@@ -746,6 +865,7 @@ fn table_entry_name(map: &serde_json::Map<String, Value>) -> Option<String> {
 
 fn parse_table_array(items: &[Value], source: &str) -> Result<SchemaFile> {
     let mut tables = BTreeMap::new();
+    let mut column_sources = BTreeMap::new();
     for item in items {
         let map = item.as_object().ok_or_else(|| {
             PipelineError::Invalid(format!(
@@ -753,9 +873,15 @@ fn parse_table_array(items: &[Value], source: &str) -> Result<SchemaFile> {
             ))
         })?;
         let (key, fields) = parse_table_entry(map, source)?;
+        if let Some(kind) = table_column_source(map, source)? {
+            column_sources.insert(key.clone(), kind);
+        }
         tables.insert(key, fields);
     }
-    Ok(SchemaFile { tables })
+    Ok(SchemaFile {
+        tables,
+        column_sources,
+    })
 }
 
 fn parse_table_entry(
@@ -820,6 +946,7 @@ fn is_nested_map(map: &serde_json::Map<String, Value>) -> bool {
 
 fn nested(map: &serde_json::Map<String, Value>, source: &str) -> Result<SchemaFile> {
     let mut tables = BTreeMap::new();
+    let mut column_sources = BTreeMap::new();
     for (table, value) in map {
         let list = match value {
             Value::Array(a) => a.as_slice(),
@@ -827,9 +954,38 @@ fn nested(map: &serde_json::Map<String, Value>, source: &str) -> Result<SchemaFi
             _ => unreachable!("checked"),
         };
         let fields = field_list(list, source, table, 0)?;
-        tables.insert(normalize(table), fields);
+        let key = normalize(table);
+        if let Value::Object(o) = value {
+            if let Some(kind) = table_column_source(o, source)? {
+                column_sources.insert(key.clone(), kind);
+            }
+        }
+        tables.insert(key, fields);
     }
-    Ok(SchemaFile { tables })
+    Ok(SchemaFile {
+        tables,
+        column_sources,
+    })
+}
+
+/// The optional `column_source` of a table object (`declared`, `snapshot` or
+/// `inferred_from_usage`); `declared` is the default and is not recorded.
+fn table_column_source(
+    map: &serde_json::Map<String, Value>,
+    source: &str,
+) -> Result<Option<ColumnSource>> {
+    let Some(value) = map.get("column_source") else {
+        return Ok(None);
+    };
+    let kind = value
+        .as_str()
+        .and_then(ColumnSource::parse)
+        .ok_or_else(|| {
+            PipelineError::Invalid(format!(
+                "{source}: \"column_source\" must be declared, snapshot or inferred_from_usage"
+            ))
+        })?;
+    Ok((kind != ColumnSource::Declared).then_some(kind))
 }
 
 fn field_list(list: &[Value], source: &str, table: &str, depth: usize) -> Result<Vec<SchemaField>> {
@@ -1229,5 +1385,93 @@ tables:
         let bad_yaml = format!("tables:\n  orders: \"{secret}\" [unclosed");
         let err = SchemaFile::parse(&bad_yaml, "bad.yaml").unwrap_err();
         assert!(!err.to_string().contains(secret), "{err}");
+    }
+
+    #[test]
+    fn snapshot_formats_are_labeled_snapshot_and_table_maps_declared() {
+        let csv = "table_schema,table_name,column_name,data_type\nraw,orders,id,INT64\n";
+        let array = r#"[{"table_schema":"raw","table_name":"orders","column_name":"id","data_type":"INT64"}]"#;
+        let lines = r#"{"table_schema":"raw","table_name":"orders","column_name":"id","data_type":"INT64"}"#;
+        let wrapper = r#"{"rows":[{"table_schema":"raw","table_name":"orders","column_name":"id","data_type":"INT64"}]}"#;
+        for (text, source) in [
+            (csv, "columns.csv"),
+            (array, "columns.json"),
+            (lines, "columns.jsonl"),
+            (wrapper, "columns.json"),
+        ] {
+            let schema = SchemaFile::parse(text, source).unwrap();
+            assert_eq!(
+                schema.column_source("raw.orders"),
+                Some(ColumnSource::Snapshot),
+                "{source}"
+            );
+            assert!(
+                schema.to_source_schema().contains_key("raw.orders"),
+                "{source}"
+            );
+        }
+        let map =
+            SchemaFile::parse(r#"{"raw.orders": {"fields": [{"name": "id"}]}}"#, "m.json").unwrap();
+        assert_eq!(
+            map.column_source("raw.orders"),
+            Some(ColumnSource::Declared)
+        );
+        assert!(
+            map.column_sources.is_empty(),
+            "declared is the default and is not recorded"
+        );
+        assert_eq!(map.column_source("raw.missing"), None);
+    }
+
+    #[test]
+    fn a_table_can_carry_its_column_source() {
+        let text = r#"{
+          "a.inferred": {"column_source": "inferred_from_usage", "fields": [{"name": "x"}]},
+          "a.snap": {"column_source": "snapshot", "fields": [{"name": "y"}]},
+          "a.plain": {"column_source": "declared", "fields": [{"name": "z"}]}
+        }"#;
+        let schema = SchemaFile::parse(text, "s.json").unwrap();
+        assert_eq!(
+            schema.column_source("a.inferred"),
+            Some(ColumnSource::InferredFromUsage)
+        );
+        assert_eq!(schema.column_source("a.snap"), Some(ColumnSource::Snapshot));
+        assert_eq!(
+            schema.column_source("a.plain"),
+            Some(ColumnSource::Declared)
+        );
+        assert!(schema.has_inferred());
+        // an inferred table is partial: it never reaches a star expansion or the prover's schema
+        let source = schema.to_source_schema();
+        assert!(!source.contains_key("a.inferred"));
+        assert!(source.contains_key("a.snap") && source.contains_key("a.plain"));
+        assert!(!schema.complete().tables.contains_key("a.inferred"));
+        // the same through the array form
+        let array = r#"{"tables":[{"table":"a.t","column_source":"inferred_from_usage","fields":[{"name":"x"}]}]}"#;
+        let schema = SchemaFile::parse(array, "s.json").unwrap();
+        assert_eq!(
+            schema.column_source("a.t"),
+            Some(ColumnSource::InferredFromUsage)
+        );
+    }
+
+    #[test]
+    fn a_bad_column_source_and_malformed_snapshots_are_errors_not_panics() {
+        for (text, source) in [
+            (
+                r#"{"t": {"column_source": "guess", "fields": [{"name": "a"}]}}"#,
+                "s.json",
+            ),
+            (
+                r#"{"t": {"column_source": 3, "fields": [{"name": "a"}]}}"#,
+                "s.json",
+            ),
+            ("table_name,column_name\n\"unterminated", "c.csv"),
+            ("table_name,column_name,data_type\norders\n", "c.csv"),
+            (r#"[{"table_name":"t"}]"#, "c.json"),
+            ("{\"table_name\":\"t\"\n", "c.jsonl"),
+        ] {
+            assert!(SchemaFile::parse(text, source).is_err(), "{source}: {text}");
+        }
     }
 }

@@ -39,7 +39,7 @@ pub const INPUT_FORMATS: [InputFormat; 18] = [
     },
     InputFormat {
         id: "table-schema",
-        description: "Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines)",
+        description: "Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry column_source (declared, snapshot, inferred_from_usage)",
     },
     InputFormat {
         id: "contracts",
@@ -402,6 +402,12 @@ fn entry(command: Command) -> Option<Entry> {
             "key_check_sql",
             "kumosql_analysis::key_check",
             &["sql", "table-schema"],
+        ),
+        Command::InferSchema => e(
+            "infer-schema",
+            "infer_schema",
+            "kumosql_pipeline::schema_infer",
+            &["dataform-project", "table-schema"],
         ),
         Command::JoinOrder => e(
             "join-order",
