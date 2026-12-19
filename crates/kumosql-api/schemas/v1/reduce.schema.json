@@ -74,6 +74,7 @@
     "notes": { "$ref": "#/$defs/strings" },
     "evidence": { "type": "string" },
     "timed_out": { "type": "boolean" },
+    "generated": { "description": "Every generated file of the project (header marker, see docs/config.md) and whether the patch edits it. Left out when no file is marked. A generated file is left as written unless the request allows edits (--include-generated).", "type": "array", "items": { "$ref": "#/$defs/generated_file" } },
     "work_budget": { "type": "integer", "minimum": 0 },
     "work_units": { "type": "integer", "minimum": 0 },
     "proof_cache": {
@@ -90,6 +91,24 @@
     }
   },
   "$defs": {
+    "generated_reason": {
+      "description": "Why a generated file is not a live, configured action, or what is odd about its spec.",
+      "enum": ["no_config_block", "disabled_action", "name_collision", "spec_outside_project", "spec_not_named", "unreadable_file", "outside_definitions", "in_nested_project", "defines_no_action"]
+    },
+    "generated_file": {
+      "description": "A file whose header marks it as generated from a spec.",
+      "type": "object",
+      "required": ["file", "spec", "action", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "description": "Project-relative path, forward slashes.", "type": "string", "minLength": 1 },
+        "spec": { "description": "The spec path the marker names, relative to the project root; null when it names none or names one outside the project.", "type": ["string", "null"] },
+        "action": { "description": "The key of the action the file defines; null when it defines none.", "type": ["string", "null"] },
+        "reasons": { "description": "Why the file is not a live, configured action, sorted. Empty for an ordinary action.", "type": "array", "items": { "$ref": "#/$defs/generated_reason" } },
+        "conflicts_with": { "description": "For name_collision, the file whose definition was kept.", "type": "string" },
+        "edited": { "description": "Whether the patch edits the file (only in a reduction).", "type": "boolean" }
+      }
+    },
     "strings": { "type": "array", "items": { "type": "string" } },
     "check": {
       "type": "object",

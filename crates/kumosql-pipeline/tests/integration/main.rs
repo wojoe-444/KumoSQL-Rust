@@ -11,6 +11,7 @@ mod fact_propagation_fixtures;
 mod fact_propagation_subqueries;
 mod fact_propagation_transforms;
 mod flexible_inputs;
+mod generated_files;
 mod git_objects;
 mod impact;
 mod inline_sql;

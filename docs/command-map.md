@@ -169,6 +169,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::docs_keys` | `table-profile` | |
 | `kumosql_pipeline::error` | | Support module: error types. |
 | `kumosql_pipeline::fact_propagation` | `facts-propagate` | |
+| `kumosql_pipeline::generated_files` | | Support module: the generated-file header marker. Its files are listed in the `generated_files` member of `actions`, and `reduce` and `consolidate` leave them alone unless `--include-generated` is given. |
 | `kumosql_pipeline::git_repo` | | Reads a project from a git remote, which is an external connection the offline command line never makes. Callers pick a remote through the library. |
 | `kumosql_pipeline::git_snapshot` | | Support module: reads a git revision of a local repository, read-only, for `change-report` and `untangle`. |
 | `kumosql_pipeline::graph` | `pipeline-graph` | |

@@ -390,6 +390,7 @@ def consolidate(
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def shared_models(
     project_dir: _Path,
@@ -425,6 +426,7 @@ def reduce(
     schema: _Path | None = None,
     schema_text: str | None = None,
     compiled: _Path | None = None,
+    include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def repeated_work(

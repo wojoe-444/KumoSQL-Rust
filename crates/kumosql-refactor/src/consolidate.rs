@@ -31,6 +31,9 @@ pub const FOLDABLE: &[ModelKind] = &[ModelKind::Table, ModelKind::View, ModelKin
 pub struct ConsolidationError {
     pub message: String,
     pub readers: BTreeMap<String, Vec<String>>,
+    /// The fold was refused because a table it edits is a generated file (see
+    /// [`ConsolidateOptions::include_generated`]); the message names the table and its spec.
+    pub generated: bool,
 }
 
 impl ConsolidationError {
@@ -38,6 +41,7 @@ impl ConsolidationError {
         ConsolidationError {
             message: message.into(),
             readers: BTreeMap::new(),
+            generated: false,
         }
     }
 
@@ -149,6 +153,7 @@ fn check_models(
                 found[0]
             ),
             readers: outside.clone(),
+            generated: false,
         });
     }
     for key in members {
@@ -275,6 +280,9 @@ pub struct ConsolidateOptions {
     pub schema: Option<ProverSchema>,
     /// Accept proofs that assume a LIMIT picks the same rows from a stored or a recomputed table.
     pub stable_selection: bool,
+    /// Allow folding a generated file (see [`kumosql_pipeline::generated_files`]): by default a
+    /// target or member whose file is marked as generated from a spec is refused.
+    pub include_generated: bool,
     /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
     /// cut short is not a proof: the result is `unknown` with `timed_out` set.
     pub timeout: Option<std::time::Duration>,
@@ -320,6 +328,25 @@ pub fn consolidate_tables(
         return Err(ConsolidationError::new(
             "name at least one table to fold into the target",
         ));
+    }
+    if !options.include_generated {
+        for key in members.iter().chain(std::iter::once(&target_key)) {
+            if let Some(file) = pipeline
+                .generated_files
+                .iter()
+                .find(|g| g.action.as_deref() == Some(key.as_str()))
+            {
+                let origin = file
+                    .spec
+                    .as_deref()
+                    .map_or("a spec".to_string(), |spec| format!("spec {spec}"));
+                let mut error = ConsolidationError::new(format!(
+                    "{key} is generated from {origin}, so folding it would be overwritten by the next generation run; edit the spec, or allow edits with include_generated"
+                ));
+                error.generated = true;
+                return Err(error);
+            }
+        }
     }
     check_models(pipeline, &members, &target_key)?;
     let members: Vec<String> = pipeline

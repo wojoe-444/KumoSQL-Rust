@@ -1568,6 +1568,8 @@ pub enum Request {
         tables: Vec<String>,
         target: String,
         stable_selection: bool,
+        /// Allow folding generated files (see [`kumosql_pipeline::generated_files`]).
+        include_generated: bool,
         timeout_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
@@ -1607,6 +1609,9 @@ pub enum Request {
         work_budget: Option<u64>,
         /// A folder to remember proofs in across runs. Nothing is cached without one.
         proof_cache: Option<PathBuf>,
+        /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default
+        /// they are left as written and findings name their spec.
+        include_generated: bool,
         schema: Option<PathBuf>,
     },
     Advisor {
@@ -2352,6 +2357,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             target,
             stable_selection,
             timeout_seconds,
+            include_generated,
             ..
         } => Output::document(
             parity_analysis::consolidate_with_schema(
@@ -2359,6 +2365,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 tables,
                 target,
                 *stable_selection,
+                *include_generated,
                 *timeout_seconds,
                 schema,
             ),
@@ -2419,6 +2426,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             timeout_seconds,
             work_budget,
             proof_cache,
+            include_generated,
             ..
         } => Output::document(
             parity_analysis::reduce_with_schema(
@@ -2435,6 +2443,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 &parity_analysis::ReduceLimits {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
+                    include_generated: *include_generated,
                 },
                 schema,
             ),
