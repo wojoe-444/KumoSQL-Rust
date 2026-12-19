@@ -374,6 +374,29 @@ fn facts(
     )
 }
 
+/// `kumosql assertions <project>`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (project_dir, documented_keys=None, contracts=None, schema=None, schema_text=None))]
+fn assertions(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    documented_keys: Option<Vec<PathBuf>>,
+    contracts: Option<PathBuf>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Assertions {
+            project_dir,
+            documented_keys: documented_keys.unwrap_or_default(),
+            contracts,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 #[pyfunction]
 #[pyo3(signature = (contracts, schema=None, schema_text=None))]
 fn checks(
@@ -688,6 +711,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(format_sql, m)?)?;
     m.add_function(wrap_pyfunction!(rewrite, m)?)?;
     m.add_function(wrap_pyfunction!(facts, m)?)?;
+    m.add_function(wrap_pyfunction!(assertions, m)?)?;
     m.add_function(wrap_pyfunction!(checks, m)?)?;
     m.add_function(wrap_pyfunction!(replay, m)?)?;
     m.add(

@@ -429,9 +429,32 @@ pub enum ParityAnalysis {
         /// the original `.sqlx` text.
         #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
         compiled: Option<PathBuf>,
-        /// Output model to keep (repeatable).
-        #[arg(long = "keep", required = true)]
+        /// Output model to keep (repeatable). `auto` also keeps every action that no action
+        /// reads (an assertion does not count as a reader). Give this or `--keep-file`.
+        #[arg(long = "keep", required_unless_present = "keep_file")]
         keep: Vec<String>,
+        /// A keep-set saved from an earlier run (its `keep_set` member, or the whole reduce
+        /// document), used as given.
+        #[arg(long, value_name = "FILE")]
+        keep_file: Option<PathBuf>,
+        /// A usage export (CSV or JSON as `untangle --usage` reads it, or a `kumosql assets`
+        /// report; repeatable, also the `usage` config key). Every table it names stays: it is
+        /// never deleted or folded away unless `--allow-delete` says so.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// Delete this action although a usage export or protected pattern names it (repeatable).
+        #[arg(long, value_name = "ACTION")]
+        allow_delete: Vec<String>,
+        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
+        #[arg(long = "protect-schema", value_name = "GLOB")]
+        protect_schemas: Vec<String>,
+        /// Table or action name glob that stays (repeatable, also config `protected.names`).
+        #[arg(long = "protect-name", value_name = "GLOB")]
+        protect_names: Vec<String>,
+        /// Plan only: list every deletion and fold with its reason and evidence; prove and patch
+        /// nothing. Add --no-rewrite to skip the rewrite search and plan deletions only.
+        #[arg(long)]
+        preview: bool,
         /// Keep assertions over surviving tables.
         #[arg(long)]
         keep_assertions: bool,
@@ -1063,6 +1086,12 @@ impl ParityAnalysis {
                 work_budget,
                 proof_cache,
                 include_generated,
+                keep_file,
+                usage,
+                allow_delete,
+                protect_schemas,
+                protect_names,
+                preview,
                 common,
             } => (
                 Request::Reduce {
@@ -1079,6 +1108,14 @@ impl ParityAnalysis {
                     work_budget,
                     proof_cache,
                     include_generated,
+                    keep_args: kumosql_api::ReduceKeepArgs {
+                        usage,
+                        keep_file,
+                        allow_delete,
+                        protect_schemas,
+                        protect_names,
+                        preview,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,

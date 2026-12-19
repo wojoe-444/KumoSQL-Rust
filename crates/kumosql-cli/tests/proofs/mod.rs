@@ -252,3 +252,81 @@ fn a_proof_is_recorded_on_request_and_replays_offline() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn assertions_report_reasons_documented_keys_and_the_round_trip() {
+    let project = fixture("assertions/project");
+    let docs = fixture("assertions/docs");
+    let run = kumosql(&[
+        "assertions",
+        &project,
+        "--documented-keys",
+        &docs,
+        "--offline",
+    ]);
+    compact(&run);
+    assert_eq!(
+        run.stdout,
+        kumosql(&["assertions", &project, "--documented-keys", &docs]).stdout
+    );
+    let doc = checked(&run, "assertions");
+    let summary = &doc["summary"];
+    assert_eq!(summary["mined"], 7, "{doc}");
+    assert_eq!(summary["unmined"], 2);
+    assert_eq!(summary["reasons"]["computed_row_condition"], 1);
+    assert_eq!(summary["reasons"]["unsupported_shape"], 1);
+    assert_eq!(summary["documented_keys"]["declared"], 1);
+    assert_eq!(summary["documented_keys"]["missing_unique"], 1);
+    assert_eq!(summary["documented_keys"]["missing_non_null"], 1);
+    assert_eq!(summary["documented_keys"]["model_not_found"], 1);
+    let counts = &doc["round_trip"]["counts"];
+    assert_eq!(
+        (counts["matched"].as_u64(), counts["missing"].as_u64()),
+        (Some(5), Some(2))
+    );
+    // every entry is mined or says why
+    for entry in doc["assertions"].as_array().unwrap() {
+        assert!(
+            entry["status"] == "mined" || !entry["reasons"].as_array().unwrap().is_empty(),
+            "{entry}"
+        );
+    }
+    let pretty = kumosql(&["assertions", &project, "--pretty"]);
+    ok(&pretty);
+    checked(&pretty, "assertions");
+}
+
+#[test]
+fn assertions_read_documented_keys_and_the_project_from_kumosql_yaml() {
+    let config = fixture("assertions/kumosql.yaml");
+    let run = kumosql(&["--config", &config, "assertions"]);
+    ok(&run);
+    let doc = checked(&run, "assertions");
+    assert_eq!(doc["config"]["path"], "kumosql.yaml");
+    assert_eq!(doc["summary"]["documented_keys"]["declared"], 1);
+    // a flag replaces the file's list
+    let other = fixture("assertions/project");
+    let run = kumosql(&[
+        "--config",
+        &config,
+        "assertions",
+        "--documented-keys",
+        &other,
+    ]);
+    ok(&run);
+    let doc = checked(&run, "assertions");
+    assert_eq!(doc["documented_keys"], serde_json::json!([]));
+    // the project folder holds one YAML file, which documents no keys
+    assert_eq!(doc["docs"]["files_with_keys"], 0);
+}
+
+#[test]
+fn assertions_name_a_missing_documents_path_without_echoing_it() {
+    let project = fixture("assertions/project");
+    let run = kumosql(&["assertions", &project, "--documented-keys", "no_such_docs"]);
+    let doc = input_error(&run, "not_found");
+    assert!(doc["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("no_such_docs"));
+}

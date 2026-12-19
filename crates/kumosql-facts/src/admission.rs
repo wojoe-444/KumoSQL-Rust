@@ -1125,8 +1125,13 @@ fn conflict_column(column: &Column) -> Column {
 
 fn conflict_predicate(mut predicate: Predicate) -> Predicate {
     fn fold_term(term: &mut Term) {
-        if let Term::Column { name } = term {
-            *name = conflict_column(name);
+        match term {
+            Term::Column { name } => *name = conflict_column(name),
+            Term::Value { .. } => {}
+            Term::Arith { left, right, .. } => {
+                fold_term(left);
+                fold_term(right);
+            }
         }
     }
     fn fold(predicate: &mut Predicate) {

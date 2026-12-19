@@ -239,6 +239,12 @@ impl<'a> Gen<'a> {
         match term {
             Term::Column { name } => self.column(alias, name),
             Term::Value { value } => self.literal(value),
+            Term::Arith { op, left, right } => format!(
+                "({} {} {})",
+                self.term(alias, left),
+                op.symbol(),
+                self.term(alias, right)
+            ),
         }
     }
 

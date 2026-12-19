@@ -44,6 +44,8 @@ The adapter is in `kumosql-analysis`, not `kumosql-facts` (which stays data only
 
 Reports serialize with serde.
 
+See also the [assertion audit](assertion-audit.md): `kumosql assertions` lists every declared assertion with the facts it gave or a reason code, lints documented keys and compares expected checks with declared ones.
+
 ## What each shape means
 
 A zero-row assertion passes when its query returns nothing. The mined fact follows from that and says no more.
@@ -52,7 +54,7 @@ A zero-row assertion passes when its query returns nothing. The mined fact follo
 | --- | --- | --- |
 | `nonNull: [c]` | rows with `c IS NULL` | `NOT NULL c` |
 | `uniqueKey`, `uniqueKeys` | `GROUP BY` key groups of more than one row (`NULL`s equal) | unique, null-safe |
-| `rowConditions: [p]` | `WHERE NOT (p)` | row predicate `p`, `UNKNOWN` permitted |
+| `rowConditions: [p]` | `WHERE NOT (p)` | row predicate `p`, `UNKNOWN` permitted (see [computed row conditions](assertion-audit.md#computed-row-conditions)) |
 | `WHERE c IS NULL [AND f]` (also `UNION ALL` branches) | rows of scope `f` with `NULL` | `NOT NULL c`, scope `f` |
 | `WHERE a IS NULL OR b IS NULL` | either `NULL` | `NOT NULL a` and `NOT NULL b` |
 | `GROUP BY k HAVING COUNT(*) > 1`, also `COUNT(1)`, `>= 2`, and the `SELECT * FROM (SELECT k, COUNT(*) AS n ..) WHERE n > 1` form | duplicate groups | unique `k`, null-safe, in the `WHERE` scope |

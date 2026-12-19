@@ -75,6 +75,33 @@
     "evidence": { "type": "string" },
     "timed_out": { "type": "boolean" },
     "generated": { "description": "Every generated file of the project (header marker, see docs/config.md) and whether the patch edits it. Left out when no file is marked. A generated file is left as written unless the request allows edits (--include-generated).", "type": "array", "items": { "$ref": "#/$defs/generated_file" } },
+    "keep_set": { "$ref": "#/$defs/keep_set" },
+    "keep_refusals": {
+      "description": "Roots kept only because a usage export or protected pattern names them (refused), and those the request allowed to be deleted (allowed).",
+      "type": "object",
+      "required": ["refused", "allowed"],
+      "additionalProperties": false,
+      "properties": {
+        "refused": { "type": "array", "items": { "$ref": "#/$defs/refusal" } },
+        "allowed": { "type": "array", "items": { "type": "object" } }
+      }
+    },
+    "deletion_groups": {
+      "description": "Every deletion and fold, grouped by reason, each with the evidence used. Left out when nothing goes.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/deletion_group" }
+    },
+    "usage_exports": {
+      "description": "Present when usage exports were given: how many table references they hold and which matched no action.",
+      "type": "object",
+      "required": ["references", "unmatched"],
+      "additionalProperties": false,
+      "properties": {
+        "references": { "type": "integer", "minimum": 0 },
+        "unmatched": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "preview": { "description": "True when the run only planned (--preview): nothing was proved and no patch is offered.", "type": "boolean" },
     "work_budget": { "type": "integer", "minimum": 0 },
     "work_units": { "type": "integer", "minimum": 0 },
     "proof_cache": {
@@ -107,6 +134,62 @@
         "reasons": { "description": "Why the file is not a live, configured action, sorted. Empty for an ordinary action.", "type": "array", "items": { "$ref": "#/$defs/generated_reason" } },
         "conflicts_with": { "description": "For name_collision, the file whose definition was kept.", "type": "string" },
         "edited": { "description": "Whether the patch edits the file (only in a reduction).", "type": "boolean" }
+      }
+    },
+    "keep_set": {
+      "description": "The keep-set used, by origin. Save it and pass it back with --keep-file.",
+      "type": "object",
+      "required": ["explicit", "auto_roots"],
+      "additionalProperties": false,
+      "properties": {
+        "explicit": { "$ref": "#/$defs/strings" },
+        "auto_roots": {
+          "type": "object",
+          "required": ["no_readers", "usage_exports", "protected"],
+          "additionalProperties": false,
+          "properties": {
+            "no_readers": { "description": "Added by --keep auto: no reader other than assertions.", "$ref": "#/$defs/strings" },
+            "usage_exports": { "description": "Referenced by a usage export.", "$ref": "#/$defs/strings" },
+            "protected": { "description": "Matching a protected schema or name pattern.", "$ref": "#/$defs/strings" }
+          }
+        }
+      }
+    },
+    "refusal": {
+      "type": "object",
+      "required": ["model", "evidence", "reason", "allow_with"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "evidence": { "$ref": "#/$defs/strings" },
+        "reason": { "type": "string" },
+        "allow_with": { "type": "string" }
+      }
+    },
+    "deletion_group": {
+      "type": "object",
+      "required": ["reason", "description", "count", "items"],
+      "additionalProperties": false,
+      "properties": {
+        "reason": { "enum": ["no_readers", "only_assertion_readers", "unneeded_by_kept_outputs", "folded", "assertion_dropped", "declaration_unused"] },
+        "description": { "type": "string" },
+        "count": { "type": "integer", "minimum": 1 },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/deletion_item" } }
+      }
+    },
+    "deletion_item": {
+      "type": "object",
+      "required": ["model", "path", "kind", "evidence", "readers", "assertion_readers", "in_usage_export", "usage_evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "path": { "type": ["string", "null"] },
+        "kind": { "type": ["string", "null"] },
+        "evidence": { "description": "Why it goes and what was checked: its readers, and whether a usage export names it.", "$ref": "#/$defs/strings" },
+        "readers": { "description": "Actions other than assertions that read it.", "$ref": "#/$defs/strings" },
+        "assertion_readers": { "$ref": "#/$defs/strings" },
+        "in_usage_export": { "type": "boolean" },
+        "usage_evidence": { "$ref": "#/$defs/strings" }
       }
     },
     "strings": { "type": "array", "items": { "type": "string" } },

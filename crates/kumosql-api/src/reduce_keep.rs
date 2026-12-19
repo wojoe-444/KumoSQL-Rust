@@ -1,0 +1,215 @@
+//! The keep-set inputs of `reduce`: usage exports (also a `kumosql assets` report), protected
+//! patterns, a saved keep-set, per-action overrides and the preview switch. Reads the files the
+//! caller names and nothing else.
+
+use std::path::{Path, PathBuf};
+
+use kumosql_analysis::untangle::{UsageTable, MAX_USAGE_BYTES};
+use kumosql_refactor::project_reduction::keep_set::{KeepPolicy, KeepSet, UsageRef};
+use serde_json::Value;
+
+use crate::{display_name, require_file, CliError, ErrorKind};
+
+/// The schema id of a `kumosql assets` report, accepted as a usage export.
+const ASSETS_SCHEMA: &str = "kumosql/assets/v1";
+
+/// What `reduce` adds to its plain keep list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReduceKeepArgs {
+    /// Usage exports (`untangle --usage` files, or `kumosql assets` reports). Every table they
+    /// name stays.
+    pub usage: Vec<PathBuf>,
+    /// A keep-set saved from an earlier run (`keep_set` of its output).
+    pub keep_file: Option<PathBuf>,
+    /// Actions that may be deleted although a usage export or protected pattern names them.
+    pub allow_delete: Vec<String>,
+    /// Schema name globs that stay (config `protected.schemas`).
+    pub protect_schemas: Vec<String>,
+    /// Table or action name globs that stay (config `protected.names`).
+    pub protect_names: Vec<String>,
+    /// Plan only: list deletions and folds, prove nothing.
+    pub preview: bool,
+}
+
+fn bad_input(message: impl Into<String>) -> CliError {
+    CliError::new(ErrorKind::BadInput, message)
+}
+
+fn read_text(path: &Path, role: &str) -> Result<String, CliError> {
+    require_file(path, role)?;
+    let unreadable = || {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the {role} {} could not be read", display_name(path)),
+        )
+    };
+    let size = std::fs::metadata(path).map_err(|_| unreadable())?.len();
+    if size > MAX_USAGE_BYTES as u64 {
+        return Err(bad_input(format!(
+            "the {role} {} exceeds the {MAX_USAGE_BYTES}-byte limit",
+            display_name(path)
+        )));
+    }
+    let bytes = std::fs::read(path).map_err(|_| unreadable())?;
+    String::from_utf8(bytes).map_err(|_| {
+        bad_input(format!(
+            "the {role} {} is not UTF-8 text",
+            display_name(path)
+        ))
+    })
+}
+
+/// The tables one export names. A `kumosql assets` report names the tables its workbooks and
+/// notebooks read or write; anything else is parsed as a flat usage table.
+fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
+    let text = read_text(path, "usage file")?;
+    let source = display_name(path);
+    if let Ok(Value::Object(report)) = serde_json::from_str::<Value>(&text) {
+        if report.get("schema").and_then(Value::as_str) == Some(ASSETS_SCHEMA) {
+            return Ok(report
+                .get("references")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|r| r.get("table").and_then(Value::as_str))
+                .map(|table| UsageRef {
+                    table: table.to_string(),
+                    source: source.clone(),
+                })
+                .collect());
+        }
+    }
+    let table = UsageTable::parse(&text)
+        .map_err(|e| bad_input(format!("the usage file {source} could not be read: {e}")))?;
+    Ok(table
+        .rows
+        .into_iter()
+        .map(|row| UsageRef {
+            table: row.table,
+            source: source.clone(),
+        })
+        .collect())
+}
+
+impl ReduceKeepArgs {
+    /// Read the named files into the policy the reduction takes.
+    pub(crate) fn policy(&self) -> Result<KeepPolicy, CliError> {
+        let mut usage = Vec::new();
+        for path in &self.usage {
+            usage.extend(usage_refs(path)?);
+        }
+        let keep_file =
+            match &self.keep_file {
+                None => None,
+                Some(path) => {
+                    let text = read_text(path, "keep file")?;
+                    let value: Value = serde_json::from_str(&text).map_err(|_| {
+                        bad_input(format!(
+                            "the keep file {} is not valid JSON",
+                            display_name(path)
+                        ))
+                    })?;
+                    Some(KeepSet::from_json(&value).map_err(|e| {
+                        bad_input(format!("the keep file {}: {e}", display_name(path)))
+                    })?)
+                }
+            };
+        Ok(KeepPolicy {
+            usage,
+            protect_schemas: self.protect_schemas.clone(),
+            protect_names: self.protect_names.clone(),
+            allow_delete: self.allow_delete.clone(),
+            keep_file,
+            preview: self.preview,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str, text: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kumosql-reduce-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_csv_usage_export_names_its_tables() {
+        let path = temp(
+            "views.csv",
+            "table_name,query_count\nreporting.dash_feed,12\nshop.orders,0\n",
+        );
+        let policy = ReduceKeepArgs {
+            usage: vec![path],
+            ..ReduceKeepArgs::default()
+        }
+        .policy()
+        .unwrap();
+        let tables: Vec<&str> = policy.usage.iter().map(|u| u.table.as_str()).collect();
+        assert_eq!(tables, ["reporting.dash_feed", "shop.orders"]);
+        assert_eq!(policy.usage[0].source, "views.csv");
+    }
+
+    #[test]
+    fn an_assets_report_is_a_usage_export() {
+        let path = temp(
+            "workbooks.json",
+            r#"{"schema":"kumosql/assets/v1","kind":"tableau","files":1,"unknown":[],
+                "references":[{"table":"reporting.dash_feed","relation":"reads","file":"a.twb",
+                "actor":"Sheet 1","origin":"parsed","confidence":"high"}]}"#,
+        );
+        let policy = ReduceKeepArgs {
+            usage: vec![path],
+            ..ReduceKeepArgs::default()
+        }
+        .policy()
+        .unwrap();
+        assert_eq!(policy.usage.len(), 1);
+        assert_eq!(policy.usage[0].table, "reporting.dash_feed");
+    }
+
+    #[test]
+    fn a_keep_file_reads_a_whole_report_or_the_set() {
+        let set = r#"{"explicit":["a"],"auto_roots":{"no_readers":["b"],"usage_exports":[],"protected":["c"]}}"#;
+        for text in [
+            set.to_string(),
+            format!(r#"{{"keep_set":{set},"other":1}}"#),
+        ] {
+            let policy = ReduceKeepArgs {
+                keep_file: Some(temp("keep.json", &text)),
+                preview: true,
+                ..ReduceKeepArgs::default()
+            }
+            .policy()
+            .unwrap();
+            let file = policy.keep_file.unwrap();
+            assert_eq!(file.explicit, ["a"]);
+            assert_eq!(file.no_readers, ["b"]);
+            assert_eq!(file.protected, ["c"]);
+            assert!(policy.preview);
+        }
+    }
+
+    #[test]
+    fn bad_inputs_are_errors_that_name_the_file_only() {
+        let bad = temp("bad_keep.json", r#"{"explicit":"a"}"#);
+        let error = ReduceKeepArgs {
+            keep_file: Some(bad),
+            ..ReduceKeepArgs::default()
+        }
+        .policy()
+        .unwrap_err();
+        assert!(error.message.contains("bad_keep.json"), "{}", error.message);
+        let missing = ReduceKeepArgs {
+            usage: vec![PathBuf::from("no_such_usage_file.csv")],
+            ..ReduceKeepArgs::default()
+        }
+        .policy()
+        .unwrap_err();
+        assert_eq!(missing.kind, ErrorKind::NotFound);
+    }
+}

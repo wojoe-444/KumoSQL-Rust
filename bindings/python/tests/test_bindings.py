@@ -179,6 +179,11 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["query-containment", TIED, TIED, "--set", "--same-tie-breaking"],
     ),
     ("facts", lambda: kumosql.facts(PROOFS / "project"), ["facts", PROOFS / "project", "--offline"]),
+    (
+        "assertions",
+        lambda: kumosql.assertions(PROOFS / "project"),
+        ["assertions", PROOFS / "project", "--offline"],
+    ),
     ("checks", lambda: kumosql.checks(FD), ["checks", FD, "--offline"]),
     (
         "business-checks",
@@ -777,7 +782,8 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "--schema",
             METRIC_DIFF / "schema.json",
         ],
-    ),    (
+    ),
+    (
         "metric-candidates",
         lambda: kumosql.metric_candidates(
             METRIC_CANDIDATES / "project",
@@ -785,7 +791,17 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             candidate_threshold=0.4,
             schema=METRIC_CANDIDATES / "schema.json",
         ),
-
+        [
+            "metric-candidates",
+            METRIC_CANDIDATES / "project",
+            "--abbreviation",
+            "rev=revenue",
+            "--candidate-threshold",
+            "0.4",
+            "--schema",
+            METRIC_CANDIDATES / "schema.json",
+        ],
+    ),
     (
         "duplicate-drift",
         lambda: kumosql.duplicate_drift(
@@ -1204,6 +1220,7 @@ def test_json_schema_returns_dicts() -> None:
         "metric-candidates",
         "duplicate-drift",
         "config",
+        "assertions",
         "repeated-work",
         "replay",
         "capabilities",

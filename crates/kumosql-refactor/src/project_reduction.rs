@@ -34,6 +34,8 @@ use kumosql_sql::sqlx::SqlxSectionKind;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
+pub mod keep_set;
+
 use crate::sqltools::{cte_names, print, single_query};
 use crate::table_minimizer::{minimize_tables, verify_tables, MinimizeOptions, TableMinimization};
 
@@ -142,6 +144,8 @@ pub struct ProjectReduction {
     /// Every generated file of the project (see [`kumosql_pipeline::generated_files`]) and whether
     /// the patch edits it: `{file, spec, action, reasons, edited}`.
     pub generated: Vec<Value>,
+    /// The keep-set, refusals and grouped deletions (see [`keep_set`]); `Null` until planned.
+    pub keep_report: Value,
 }
 
 impl ProjectReduction {
@@ -287,6 +291,11 @@ impl ProjectReduction {
             },
             "evidence": "proof: every kept output of the patched project is re-proved equal to the original",
         });
+        if let (Some(extra), Some(target)) = (self.keep_report.as_object(), out.as_object_mut()) {
+            for (name, value) in extra {
+                target.insert(name.clone(), value.clone());
+            }
+        }
         if !self.generated.is_empty() {
             out["generated"] = json!(self.generated);
         }
@@ -1531,6 +1540,10 @@ pub struct ReduceOptions {
     /// The comment that marks a generated file (`None`: the default marker; an empty string
     /// turns detection off).
     pub generated_marker: Option<String>,
+    /// What usage exports, protected patterns, a saved keep-set and `--preview` add to the plain
+    /// keep list (see [`keep_set`]). The keep name `auto` also keeps every action that only
+    /// assertions read.
+    pub keep_policy: keep_set::KeepPolicy,
 }
 
 impl Default for ReduceOptions {
@@ -1551,6 +1564,7 @@ impl Default for ReduceOptions {
             compiled_graph: None,
             include_generated: false,
             generated_marker: None,
+            keep_policy: keep_set::KeepPolicy::default(),
         }
     }
 }
@@ -1574,6 +1588,9 @@ struct Plan {
     generated_paths: BTreeSet<String>,
     /// Every generated file of the project, for the report.
     generated: Vec<kumosql_pipeline::generated_files::GeneratedFile>,
+    /// The keep-set and what named each root (see [`keep_set`]).
+    derived: keep_set::Derived,
+    keep_policy: keep_set::KeepPolicy,
 }
 
 /// The smallest project found that still produces every kept output, as a proved patch. Reads the
@@ -1703,6 +1720,22 @@ fn run_reduction(
         &options.new_table_type,
         &notes,
     );
+    if options.keep_policy.preview {
+        // plan only: nothing was proved and no patch is offered
+        result.files.clear();
+        result.changed.clear();
+        result.proofs.clear();
+        result.checks.clear();
+        result.score_after = result.score_before;
+        result.verified = false;
+        result.actions_after =
+            (result.actions_before + added.len()).saturating_sub(result.removed.len());
+        result.notes.push(
+            "preview: deletions and folds are planned, not proved; nothing is patched".into(),
+        );
+        result.seconds = started.elapsed().as_secs_f64();
+        return Ok(result);
+    }
     if in_memory_pipeline {
         verify_pipeline(
             project,
@@ -1762,7 +1795,19 @@ fn plan(
     options: &ReduceOptions,
 ) -> Result<Plan, ReductionError> {
     let models = &project.pipeline.models;
-    let kept = resolve_keep(&project.pipeline, keep)?;
+    let inputs = keep_set::Inputs {
+        pipeline: &project.pipeline,
+        reads: &project.reads,
+        js_words: &project.js_words,
+    };
+    let derived = keep_set::derive(
+        &inputs,
+        keep,
+        &options.keep_policy,
+        &|names| resolve_keep(&project.pipeline, names),
+        &|roots| needed(project, roots).0,
+    )?;
+    let kept = derived.kept.clone();
     let leave = generated_to_leave(project, options);
     let generated_paths: BTreeSet<String> = if options.include_generated {
         BTreeSet::new()
@@ -1925,6 +1970,8 @@ fn plan(
         cache: options.proof_cache.clone(),
         generated_paths,
         generated,
+        derived,
+        keep_policy: options.keep_policy.clone(),
     })
 }
 
@@ -2253,6 +2300,17 @@ fn build_with_state(
             entry
         })
         .collect();
+    result.keep_report = keep_set::report(
+        &keep_set::Inputs {
+            pipeline: &project.pipeline,
+            reads: &project.reads,
+            js_words: &project.js_words,
+        },
+        &plan.derived,
+        &plan.keep_policy,
+        &removed,
+        &dropped,
+    );
     result.removed = removed;
     result.fixed = fixed;
     result.dropped_assertions = dropped;

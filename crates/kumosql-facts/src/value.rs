@@ -180,6 +180,9 @@ pub enum EvalError {
         /// Type of the right operand.
         right: &'static str,
     },
+    /// An `INT64` addition or subtraction overflowed (BigQuery fails the query).
+    #[error("INT64 arithmetic overflowed")]
+    Overflow,
     /// The instance has no rows for a relation the fact mentions.
     #[error("instance has no relation `{0}`")]
     UnknownRelation(Relation),
