@@ -1,0 +1,10 @@
+{
+  "tables": {
+    "t": {
+      "columns": [
+        {"column_name": "a", "data_type": "INT64"},
+        {"column_name": "b", "data_type": "INT64"}
+      ]
+    }
+  }
+}

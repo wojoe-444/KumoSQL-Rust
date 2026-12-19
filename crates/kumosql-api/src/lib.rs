@@ -495,7 +495,7 @@ pub fn read_schema_text(reader: impl std::io::Read) -> Result<String, CliError> 
     Ok(text)
 }
 
-/// Load one optional schema from a path or inline DDL, nested JSON or snapshot text.
+/// Load one optional schema from a path or inline DDL, JSON, YAML or column snapshot text.
 pub fn load_schema_input(
     path: Option<&Path>,
     text: Option<&str>,
@@ -514,7 +514,7 @@ pub fn load_schema_input(
         Ok(schema) if !schema.is_empty() => Ok(Some(schema)),
         _ => Err(CliError::new(
             ErrorKind::BadSchemaFile,
-            "expected a nonempty schema as CREATE TABLE DDL, nested JSON or a column snapshot",
+            "expected a nonempty schema as CREATE TABLE DDL, JSON/YAML table metadata, or a column snapshot",
         )),
     }
 }

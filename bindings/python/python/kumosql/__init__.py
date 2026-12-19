@@ -381,7 +381,7 @@ def facts(
 def checks(
     contracts: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
 ) -> dict[str, Any]:
-    """Render violation SQL and Dataform assertions from a manifest or saved facts report."""
+    """Render violation SQL and Dataform assertions from a JSON or YAML manifest or saved facts report."""
     return _document(_native.checks(contracts, *_schema_args(schema, schema_text)))
 
 
@@ -413,7 +413,7 @@ def prove(
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
-    """Prove query equivalence under optional assumptions from a manifest or facts report.
+    """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
     Opt in to same_tie_breaking only if ties break identically on both sides.
     Read status together with assumptions, contract_assumptions and excluded_contracts.
