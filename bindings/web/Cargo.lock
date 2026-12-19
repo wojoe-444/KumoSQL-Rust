@@ -155,7 +155,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "kumosql-core"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "dirs",
  "hex",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-protocol"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "kumosql-sql",
  "serde",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-sql"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "encoding_rs",
  "hex",
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "kumosql-web"
-version = "0.4.1"
+version = "0.4.2"
 dependencies = [
  "kumosql-protocol",
 ]

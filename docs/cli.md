@@ -4,16 +4,16 @@
 
 ## Install
 
-### Published CLI 0.4.1
+### Published CLI 0.4.2
 
 With Rust 1.90 or newer, install the offline JSON CLI from crates.io.
 
 ```sh
-cargo install kumosql-cli --version '=0.4.1' --locked
+cargo install kumosql-cli --version '=0.4.2' --locked
 kumosql --help
 ```
 
-Every command below is in the 0.4.1 CLI. The first table lists the commands of the original 0.3.0 CLI, plus `to-sqlx` from 0.3.5. A build with the optional `lsp` feature also adds `kumosql lsp`; see the [language server](language-server.md).
+Every command below is in the 0.4.2 CLI. The first table lists the commands of the original 0.3.0 CLI, plus `to-sqlx` from 0.3.5. A build with the optional `lsp` feature also adds `kumosql lsp`; see the [language server](language-server.md).
 
 | Command | What it reports |
 | --- | --- |
@@ -131,7 +131,7 @@ An optional `kumosql.yaml` at the repository root supplies the project folder, s
 Analysis reports and errors start with the same two keys:
 
 ```json
-{"schema":"kumosql/actions/v1","kumosql_version":"0.4.1", ...the report's fields... }
+{"schema":"kumosql/actions/v1","kumosql_version":"0.4.2", ...the report's fields... }
 ```
 
 `schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-api/schemas/v1`](../crates/kumosql-api/schemas/v1).
@@ -239,7 +239,7 @@ Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`.
 | `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line |
 
 ```json
-{"schema":"kumosql/error/v1","kumosql_version":"0.4.1","error":{"kind":"not_found","message":"the project folder my_project does not exist"}}
+{"schema":"kumosql/error/v1","kumosql_version":"0.4.2","error":{"kind":"not_found","message":"the project folder my_project does not exist"}}
 ```
 
 `error.kind` is one of `not_found`, `not_readable`, `bad_schema_file`, `bad_input`, `bad_arguments`, or `internal`. Messages refer to files by name only. They never include file contents or SQL. `--help` and `--version` print plain text and exit with status 0.
@@ -267,7 +267,7 @@ kumosql actions my_dataform_project
 ```
 
 ```json
-{"schema":"kumosql/actions/v1","kumosql_version":"0.4.1","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
+{"schema":"kumosql/actions/v1","kumosql_version":"0.4.2","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
 
 #### Generated files
@@ -306,7 +306,7 @@ Each buffer and the target SQL may contain up to 1,000,000 UTF-8 bytes. Supply u
 Reads every `.malloy` file under the folder. Imports are followed only to files inside that folder. Each source lists its table or SQL query, the source it extends, and its dimensions, measures, joins, and filters, including inherited ones (`inherited_from` names the source that defines each one).
 
 ```json
-{"schema":"kumosql/malloy/v1","kumosql_version":"0.4.1","sources":[{"name":"orders","file":"orders.malloy","table":"proj.raw.orders","sql":false,"extends":null,"primary_key":"id","dimensions":[{"name":"region_name","expression":"regions.name","line":6,"file":"orders.malloy","inherited_from":null}],"measures":[...],"joins":[{"alias":"regions","target":"regions","target_type":"source","target_file":"shared/base.malloy","kind":"one","on_columns":["region_id"],"inherited_from":null}],"filters":[],"views":[],"sql_columns":null,"sql_columns_unknown":null,"unknown":[]}],"files":["dangling.malloy","orders.malloy","shared/base.malloy"],"unknown":[{"file":"dangling.malloy","what":"import \"not_here.malloy\"","reason":"the imported file is not among the files read; sources it defines are unknown"}]}
+{"schema":"kumosql/malloy/v1","kumosql_version":"0.4.2","sources":[{"name":"orders","file":"orders.malloy","table":"proj.raw.orders","sql":false,"extends":null,"primary_key":"id","dimensions":[{"name":"region_name","expression":"regions.name","line":6,"file":"orders.malloy","inherited_from":null}],"measures":[...],"joins":[{"alias":"regions","target":"regions","target_type":"source","target_file":"shared/base.malloy","kind":"one","on_columns":["region_id"],"inherited_from":null}],"filters":[],"views":[],"sql_columns":null,"sql_columns_unknown":null,"unknown":[]}],"files":["dangling.malloy","orders.malloy","shared/base.malloy"],"unknown":[{"file":"dangling.malloy","what":"import \"not_here.malloy\"","reason":"the imported file is not among the files read; sources it defines are unknown"}]}
 ```
 
 ### `kumosql malloy resolve <models-dir> <source> <path>...`
@@ -318,7 +318,7 @@ kumosql malloy resolve models orders regions.region_label customer.zip --schema 
 ```
 
 ```json
-{"schema":"kumosql/malloy-resolve/v1","kumosql_version":"0.4.1","source":"orders","results":[{"path":"regions.region_label","status":"ok","reason":null,"detail":null,"resolved_to":{"source":"regions","file":"shared/base.malloy","table":"proj.raw.regions","field":"region_label","kind":"dimension"}},{"path":"customer.zip","status":"missing","reason":"no_such_field","detail":"customer of source orders (table proj.raw.orders) has no field zip","resolved_to":null}],"unknown":[]}
+{"schema":"kumosql/malloy-resolve/v1","kumosql_version":"0.4.2","source":"orders","results":[{"path":"regions.region_label","status":"ok","reason":null,"detail":null,"resolved_to":{"source":"regions","file":"shared/base.malloy","table":"proj.raw.regions","field":"region_label","kind":"dimension"}},{"path":"customer.zip","status":"missing","reason":"no_such_field","detail":"customer of source orders (table proj.raw.orders) has no field zip","resolved_to":null}],"unknown":[]}
 ```
 
 ### `kumosql lineage --compiled-graph FILE [--jobs PATH]`
@@ -347,7 +347,7 @@ Check the top-level `complete` flag for compilation errors or gaps that block li
 For each table built by a query, sorts every output column into a transform class: `passthrough`, `rename`, `cast`, `unpivot`, `unnest`, `pivot`, `lookup_label`, `aggregate`, `window`, `derived_expression`, `literal`, or `unknown`. The report also gives the `reshape_only` verdict, the row filters, and the input tables. `unknown` lists any `--table` names that could not be summarized. `unread` lists project files that could not be read.
 
 ```json
-{"schema":"kumosql/transforms/v1","kumosql_version":"0.4.1","tables":[{"table":"proj.staging.stg_orders","name":"stg_orders","schema":"staging","file":"definitions/staging/stg_orders.sqlx","columns":[{"column":"order_id","class":"rename","sources":[{"table":"proj.raw.orders","column":"id"}],"expression":"id","reason":null},{"column":"amount","class":"cast","sources":[{"table":"proj.raw.orders","column":"amount"}],"expression":"CAST(amount AS NUMERIC)","reason":null},...],"reshape_only":true,"breaking_columns":[],"row_filters":{"filters_rows":true,"conditions":[{"kind":"where","condition":"status != 'test'","scope":"main","incremental_only":false}],"complete":true},"inputs":{"data_inputs":["proj.raw.orders"],"label_lookups":[]},"unknown":[]}],"unknown":[],"unread":[]}
+{"schema":"kumosql/transforms/v1","kumosql_version":"0.4.2","tables":[{"table":"proj.staging.stg_orders","name":"stg_orders","schema":"staging","file":"definitions/staging/stg_orders.sqlx","columns":[{"column":"order_id","class":"rename","sources":[{"table":"proj.raw.orders","column":"id"}],"expression":"id","reason":null},{"column":"amount","class":"cast","sources":[{"table":"proj.raw.orders","column":"amount"}],"expression":"CAST(amount AS NUMERIC)","reason":null},...],"reshape_only":true,"breaking_columns":[],"row_filters":{"filters_rows":true,"conditions":[{"kind":"where","condition":"status != 'test'","scope":"main","incremental_only":false}],"complete":true},"inputs":{"data_inputs":["proj.raw.orders"],"label_lookups":[]},"unknown":[]}],"unknown":[],"unread":[]}
 ```
 
 ### `kumosql serve <run-file> --target <TABLE> [--project <dir>] [--equivalence] [--synthetic]`
@@ -359,7 +359,7 @@ kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 ```
 
 ```json
-{"schema":"kumosql/serve/v1","kumosql_version":"0.4.1","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
+{"schema":"kumosql/serve/v1","kumosql_version":"0.4.2","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
 ```
 
 ### `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>`
@@ -367,7 +367,7 @@ kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 Answers from saved data profiles: either one JSON file (a single profile, a list, or `{"profiles": [...]}`) or a folder of them. The result is `contained`, `not_contained`, or `unknown`, with a reason. Only a complete value set can prove containment, and only a complete value set for B can disprove it.
 
 ```json
-{"schema":"kumosql/containment/v1","kumosql_version":"0.4.1","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
+{"schema":"kumosql/containment/v1","kumosql_version":"0.4.2","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
 
 ### `kumosql to-sqlx [<sql-file>]`
