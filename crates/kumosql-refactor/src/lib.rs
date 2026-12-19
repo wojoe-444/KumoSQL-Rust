@@ -54,6 +54,7 @@ pub mod pipeline_equivalence;
 pub mod project_reduction;
 pub mod reduction_app;
 pub mod refactor;
+pub mod shared_model_advice;
 pub mod shared_models;
 pub mod table_minimizer;
 

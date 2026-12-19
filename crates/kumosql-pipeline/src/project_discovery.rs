@@ -221,7 +221,7 @@ fn is_project(dir: &Path, relative: &str) -> Result<bool, Probe> {
     let mut found = false;
     for name in CONFIG_FILES {
         let path = dir.join(name);
-        let metadata = match std::fs::symlink_metadata(&path) {
+        let metadata = match kumosql_core::fs_paths::symlink_metadata(&path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(stat_failure(&e)),
@@ -239,7 +239,7 @@ fn is_project(dir: &Path, relative: &str) -> Result<bool, Probe> {
                 "not a regular file"
             }));
         }
-        if let Err(e) = std::fs::File::open(&path) {
+        if let Err(e) = kumosql_core::fs_paths::open_file(&path) {
             return Err(unreadable(io_reason(&e)));
         }
         found = true;
@@ -247,7 +247,7 @@ fn is_project(dir: &Path, relative: &str) -> Result<bool, Probe> {
     if found {
         return Ok(true);
     }
-    match std::fs::symlink_metadata(dir.join("definitions")) {
+    match kumosql_core::fs_paths::symlink_metadata(dir.join("definitions")) {
         Ok(m) => Ok(m.is_dir()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(stat_failure(&e)),
@@ -444,8 +444,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for path in paths {
             let full = dir.path().join(path);
-            std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-            std::fs::write(full, "select 1").unwrap();
+            kumosql_core::fs_paths::create_dir_all(full.parent().unwrap()).unwrap();
+            kumosql_core::fs_paths::write(full, "select 1").unwrap();
         }
         dir
     }
@@ -614,7 +614,7 @@ mod tests {
         );
         // A settings file that is there but unreadable stays fatal (see the next test).
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("app/dataform.json")).unwrap();
+        kumosql_core::fs_paths::create_dir_all(dir.path().join("app/dataform.json")).unwrap();
         assert!(matches!(
             is_project(&dir.path().join("app"), "app"),
             Err(Probe::Settings(_))
@@ -634,7 +634,8 @@ mod tests {
             }
         );
         let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("app/workflow_settings.yaml")).unwrap();
+        kumosql_core::fs_paths::create_dir_all(dir.path().join("app/workflow_settings.yaml"))
+            .unwrap();
         let error = discover_project(dir.path(), &[]).unwrap_err();
         assert!(error.to_string().contains("app/workflow_settings.yaml"));
     }

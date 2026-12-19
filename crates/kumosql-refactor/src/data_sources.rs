@@ -290,7 +290,7 @@ fn rows_path(ws: &Workspace, id: &str) -> Option<PathBuf> {
 
 fn delete_rows(ws: &Workspace, id: &str) {
     if let Some(path) = rows_path(ws, id) {
-        let _ = std::fs::remove_file(path);
+        let _ = kumosql_core::fs_paths::remove_file(path);
     }
 }
 
@@ -311,7 +311,7 @@ fn prune_rows(ws: &Workspace, context: &str) {
     let Some(dir) = rows_dir(ws) else {
         return;
     };
-    let Ok(listing) = std::fs::read_dir(&dir) else {
+    let Ok(listing) = kumosql_core::fs_paths::read_dir(&dir) else {
         return;
     };
     let now = ws.now();
@@ -341,7 +341,7 @@ fn prune_rows(ws: &Workspace, context: &str) {
                 })
         });
         if !valid {
-            let _ = std::fs::remove_file(&path);
+            let _ = kumosql_core::fs_paths::remove_file(&path);
         }
     }
 }

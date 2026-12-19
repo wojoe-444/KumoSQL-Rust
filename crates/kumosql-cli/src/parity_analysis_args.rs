@@ -390,6 +390,10 @@ pub enum ParityAnalysis {
         /// Minimum AST node count for repeated CTE detection.
         #[arg(long, default_value_t = 12)]
         min_nodes: usize,
+        /// A YAML convention file the new model must follow: name prefix and pattern, required
+        /// tags, description and schema rules (default: `conventions` of `kumosql.yaml`).
+        #[arg(long, value_name = "FILE")]
+        conventions: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -593,6 +597,10 @@ pub enum ParityAnalysis {
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
+        /// Also compare the calculated fields of Tableau workbooks (a .twb or .twbx file, or a
+        /// folder of them; repeatable). Read from files only; nothing is contacted.
+        #[arg(long = "assets", value_name = "PATH")]
+        assets: Vec<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -1086,6 +1094,7 @@ impl ParityAnalysis {
                 name,
                 kind,
                 min_nodes,
+                conventions,
                 common,
             } => (
                 Request::SharedModels {
@@ -1094,6 +1103,7 @@ impl ParityAnalysis {
                     name,
                     kind,
                     min_nodes,
+                    conventions,
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1242,6 +1252,7 @@ impl ParityAnalysis {
                 abbreviations,
                 compare_within_model,
                 assume_grain,
+                assets,
                 common,
             } => (
                 Request::MetricCandidates {
@@ -1254,6 +1265,7 @@ impl ParityAnalysis {
                     abbreviations,
                     compare_within_model,
                     assume_grain,
+                    assets,
                     // The loaded config file is added by the caller.
                     config: None,
                     schema: common.schema,

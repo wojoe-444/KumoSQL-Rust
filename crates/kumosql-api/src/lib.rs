@@ -21,6 +21,7 @@
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
 mod proofs;
+pub use kumosql_pipeline::fs_paths;
 pub use kumosql_prover::AssumptionPolicy;
 pub use proofs::{
     checks, facts, prove_recording, prove_with_contracts, prove_with_policy, replay, Check,
@@ -1274,7 +1275,7 @@ pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
     let (text, what) = match input {
         SqlInput::File(path) => {
             require_file(path, "SQL file")?;
-            let bytes = std::fs::read(path).map_err(|_| {
+            let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
                 CliError::new(
                     ErrorKind::NotReadable,
                     format!("the SQL file {} could not be read", display_name(path)),
@@ -1680,6 +1681,8 @@ pub enum Request {
         name: Option<String>,
         kind: Option<String>,
         min_nodes: usize,
+        /// A YAML convention file ([`kumosql_pipeline::conventions`]) the new model must follow.
+        conventions: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Minimize {
@@ -1758,6 +1761,9 @@ pub enum Request {
         abbreviations: Vec<String>,
         compare_within_model: bool,
         assume_grain: Vec<String>,
+        /// Workbook files or folders of workbooks (`.twb`, `.twbx`) whose calculated fields are
+        /// compared with the warehouse columns; read from files only.
+        assets: Vec<PathBuf>,
         /// The loaded config file, for its `metrics` section.
         config: Option<LoadedConfig>,
         schema: Option<PathBuf>,
@@ -2572,6 +2578,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             name,
             kind,
             min_nodes,
+            conventions,
             ..
         } => Output::document(
             parity_analysis::shared_models_with_schema(
@@ -2580,6 +2587,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 name.as_deref(),
                 kind.as_deref(),
                 *min_nodes,
+                conventions.as_deref(),
                 schema,
             ),
             pretty,
@@ -2718,6 +2726,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             abbreviations,
             compare_within_model,
             assume_grain,
+            assets,
             config,
             ..
         } => Output::document(
@@ -2732,6 +2741,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     abbreviations: abbreviations.clone(),
                     compare_within_model: *compare_within_model,
                     assume_grain: assume_grain.clone(),
+                    assets: assets.clone(),
                     config: config.as_ref().map(|c| c.settings.metrics.clone()),
                 },
                 schema,

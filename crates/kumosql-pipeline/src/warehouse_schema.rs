@@ -411,13 +411,13 @@ pub fn read_information_schema_columns(path: impl AsRef<Path>) -> Result<Warehou
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let size = std::fs::metadata(path)?.len();
+    let size = kumosql_core::fs_paths::metadata(path)?.len();
     if size > MAX_EXPORT_BYTES {
         return Err(PipelineError::Invalid(format!(
             "schema export {name} is larger than {MAX_EXPORT_BYTES} bytes"
         )));
     }
-    let bytes = std::fs::read(path)?;
+    let bytes = kumosql_core::fs_paths::read(path)?;
     let text = String::from_utf8(bytes)
         .map_err(|_| PipelineError::Invalid(format!("schema export {name} is not UTF-8 text")))?;
     parse_information_schema_columns_str(&text, &name)

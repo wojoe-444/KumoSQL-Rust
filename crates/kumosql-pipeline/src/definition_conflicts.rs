@@ -695,7 +695,7 @@ pub fn read_malloy_folders(folders: &[&Path]) -> MalloyFolders {
         files.sort();
         if files.len() > MAX_MALLOY_FILES {
             unknown.push((
-                folder.display().to_string(),
+                kumosql_core::fs_paths::display_path(folder).to_string(),
                 format!(
                     "{} Malloy files; only the first {MAX_MALLOY_FILES} were read",
                     files.len()
@@ -710,11 +710,11 @@ pub fn read_malloy_folders(folders: &[&Path]) -> MalloyFolders {
                 .map(|c| c.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("/");
-            match std::fs::metadata(path) {
+            match kumosql_core::fs_paths::metadata(path) {
                 Ok(m) if m.len() > MAX_MALLOY_FILE => {
                     unknown.push((name, "a Malloy file over 1 MB was not read".into()))
                 }
-                _ => match std::fs::read_to_string(path) {
+                _ => match kumosql_core::fs_paths::read_to_string(path) {
                     Ok(text) => texts.push((name, text)),
                     Err(_) => unknown.push((name, "the Malloy file could not be read".into())),
                 },

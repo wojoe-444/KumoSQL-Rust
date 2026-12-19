@@ -312,7 +312,7 @@ pub fn load_job_sql(path: impl AsRef<Path>) -> R<JobSet> {
 }
 
 fn read_text(path: &Path, what: &str, limit: u64) -> R<String> {
-    let meta = std::fs::metadata(path)
+    let meta = kumosql_core::fs_paths::metadata(path)
         .map_err(|e| JobSqlError(format!("{what} cannot be read ({:?})", e.kind())))?;
     if meta.len() > limit {
         return Err(JobSqlError(format!(
@@ -320,7 +320,7 @@ fn read_text(path: &Path, what: &str, limit: u64) -> R<String> {
             limit / 1_000_000
         )));
     }
-    let bytes = std::fs::read(path)
+    let bytes = kumosql_core::fs_paths::read(path)
         .map_err(|e| JobSqlError(format!("{what} cannot be read ({:?})", e.kind())))?;
     let text =
         String::from_utf8(bytes).map_err(|_| JobSqlError(format!("{what} is not UTF-8 text")))?;
@@ -1012,7 +1012,7 @@ impl ObservedJob {
 /// The rows of an exported job history: a JSON array, JSON lines, or CSV file.
 pub fn load_jobs(path: &Path) -> R<Vec<ObservedJob>> {
     let where_ = format!("job history {}", file_name(path));
-    let raw = std::fs::read(path)
+    let raw = kumosql_core::fs_paths::read(path)
         .map_err(|e| JobSqlError(format!("{where_} cannot be read ({:?})", e.kind())))?;
     let text = String::from_utf8(raw)
         .map_err(|_| JobSqlError(format!("{where_} cannot be read (UnicodeDecodeError)")))?;
@@ -4522,7 +4522,7 @@ pub fn job_files(paths: &[PathBuf]) -> Vec<PathBuf> {
         if !matches!(suffix.as_str(), "yaml" | "yml" | "json") || !manifest.is_file() {
             continue;
         }
-        let Ok(raw) = std::fs::read_to_string(&manifest) else {
+        let Ok(raw) = kumosql_core::fs_paths::read_to_string(&manifest) else {
             continue;
         };
         let data: Option<Value> = if suffix == "json" {

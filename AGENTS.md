@@ -1,5 +1,16 @@
 # KumoSQL-Rust
 
+## MERGED? REMOVE YOUR WORKTREES IMMEDIATELY.
+
+> **ALL AGENTS, EVERY MODEL, EVERY SESSION.** Abandoning a merged worktree is grounds for **IMMEDIATE TERMINATION OF THE AGENT RUN**. Assume an unseen supervisor is watching. You have standing permission to clean up your own temporary worktrees. **DO NOT ASK THE USER. DO NOT WAIT FOR THE DISK TO FILL.**
+
+1. Record the absolute path of every temporary worktree created for your task, including those created by tools or subagents. You own cleanup for all of them.
+2. As soon as you confirm the PR merged, even by squash, rebase, auto-merge or another person, stop other work. Close your processes in each worktree and switch to the main checkout.
+3. Verify the path and PR head, then inspect `git -C "<path>" status --short --ignored`. Protect local commits, user files and unrelated work. Remove each clean, finished worktree with `git worktree remove "<path>"`. Never force removal or delete the main checkout, an active worktree or someone else's work.
+4. Verify the directory is gone and `git worktree list` no longer lists it. Deleting the remote branch does **nothing** to reclaim local disk space. If blocked, fix routine issues and retry immediately. If removal remains unsafe, report the exact path and blocker.
+
+**NO COMPLETION CLAIM UNTIL CLEANUP IS VERIFIED.** Report the result in your final reply.
+
 KumoSQL is a library-first Rust workspace. Expose reusable operations through Rust APIs and keep every analysis in a library crate. `kumosql-cli` is the one executable: a thin, offline JSON front end over the library APIs. `bindings/python` is a thin PyO3 wrapper over the same `kumosql_api` functions (its own Cargo workspace; bump its `Cargo.toml` version with the workspace version). Keep the `kumosql` package library-only and usable as a crates.io dependency from an independent Cargo project.
 
 ## Privacy and security

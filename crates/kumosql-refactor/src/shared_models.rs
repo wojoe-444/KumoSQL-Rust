@@ -18,6 +18,12 @@
 //! [`ExtractOptions::admission`] (see docs/project-proof-admission.md); a proof that is found but
 //! refused is `proven_with_assumptions`, and [`SharedModelPatch::admission`] carries the reasons. The
 //! verdict is the weakest of its models.
+//!
+//! Around the patch ([`crate::shared_model_advice`]): the name and config follow the consumers and
+//! the project (and a convention file, [`ExtractOptions::conventions`]), the loaded patch is linted
+//! ([`PatchAdvice::lint`]), an existing model that already holds the query is proposed for reuse
+//! when every consumer is proved against it ([`PatchAdvice::reuse`]), and the view-or-table advice
+//! comes with its evidence ([`PatchAdvice::materialization`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -34,6 +40,10 @@ use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::shared_model_advice::{
+    advise_materialization, find_reuse, infer_config, lint_patch, propose_name, ref_expression,
+    ReuseProposal,
+};
 use crate::sqltools::{bare_reads, cte_names, print, query_or_error, run_dependent};
 
 pub const KINDS: &[&str] = &["view", "table"];
@@ -635,7 +645,7 @@ impl ModelCheck {
 
 /// The patch may be applied automatically only when every check is admitted (and there is no
 /// diagnostic and at least one check).
-fn admission_of(diagnostics: &[String], checks: &[ModelCheck]) -> Admission {
+pub(crate) fn admission_of(diagnostics: &[String], checks: &[ModelCheck]) -> Admission {
     if let Some(d) = diagnostics.first() {
         return Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, d.clone()));
     }
@@ -660,9 +670,23 @@ pub struct SharedModelPatch {
     pub diff: String,
     pub checks: Vec<ModelCheck>,
     pub diagnostics: Vec<String>,
+    /// Name, inferred config, lint, reuse and materialization advice.
+    pub advice: PatchAdvice,
 }
 
-fn verdict_of(diagnostics: &[String], checks: &[ModelCheck]) -> &'static str {
+/// What surrounds a patch: how the name and config were chosen, whether they pass the project's
+/// rules, whether an existing model could be reused, and view versus table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchAdvice {
+    pub name: crate::shared_model_advice::NameProposal,
+    pub config: crate::shared_model_advice::InferredConfig,
+    pub lint: crate::shared_model_advice::LintReport,
+    pub reuse: Option<crate::shared_model_advice::ReuseProposal>,
+    pub reuse_candidates_checked: usize,
+    pub materialization: crate::shared_model_advice::Materialization,
+}
+
+pub(crate) fn verdict_of(diagnostics: &[String], checks: &[ModelCheck]) -> &'static str {
     if !diagnostics.is_empty() || checks.is_empty() {
         return UNKNOWN;
     }
@@ -704,6 +728,12 @@ impl SharedModelPatch {
             "verdict": self.verdict(), "assumptions": self.assumptions(), "admission": self.admission(),
             "checks": self.checks.iter().map(ModelCheck::to_json).collect::<Vec<_>>(),
             "diagnostics": self.diagnostics,
+            "name_proposal": self.advice.name.to_json(&self.name),
+            "inferred_config": self.advice.config.to_json(),
+            "lint": self.advice.lint.to_json(),
+            "reuse": self.advice.reuse.as_ref().map(ReuseProposal::to_json),
+            "reuse_candidates_checked": self.advice.reuse_candidates_checked,
+            "materialization": self.advice.materialization.to_json(&self.kind),
         })
     }
 }
@@ -794,7 +824,7 @@ fn free_name(
 pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     fn visit(dir: &Path, root: &Path, files: &mut BTreeMap<String, String>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
+        let Ok(entries) = kumosql_core::fs_paths::read_dir(dir) else {
             return;
         };
         let mut entries: Vec<_> = entries.flatten().collect();
@@ -813,9 +843,10 @@ pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
             if PROJECT_SUFFIXES.iter().any(|s| lower.ends_with(s))
                 || CONFIG_FILES.contains(&lower.as_str())
             {
-                if let (Ok(text), Ok(relative)) =
-                    (std::fs::read_to_string(&path), path.strip_prefix(root))
-                {
+                if let (Ok(text), Ok(relative)) = (
+                    kumosql_core::fs_paths::read_to_string(&path),
+                    path.strip_prefix(root),
+                ) {
                     let key = relative
                         .components()
                         .map(|c| c.as_os_str().to_string_lossy().to_string())
@@ -859,7 +890,7 @@ fn inline(after_sql: &str, shared_key: &str, shared_sql: &str) -> Result<String,
     }
 }
 
-fn check(
+pub(crate) fn check(
     prove: &dyn Fn(&str, &str) -> EquivalenceResult,
     model: &str,
     before: &str,
@@ -922,7 +953,7 @@ fn check(
 pub struct ExtractOptions<'a> {
     /// The new model's name (default: the CTE name).
     pub name: Option<String>,
-    /// `view` (default) or `table`.
+    /// `view` or `table` (default: the materialization advice, see [`PatchAdvice::materialization`]).
     pub kind: Option<String>,
     /// The project already loaded from `files`.
     pub pipeline: Option<&'a Pipeline>,
@@ -934,9 +965,14 @@ pub struct ExtractOptions<'a> {
     /// What an edited model's proof may rest on beyond an unconditional proof. The default admits
     /// only unconditional proofs.
     pub admission: AdmissionPolicy,
+    /// The project's convention file ([`kumosql_pipeline::conventions`]): name prefix and pattern,
+    /// required tags, description and schema rules. The patch is linted against it.
+    pub conventions: Option<&'a kumosql_pipeline::conventions::Conventions>,
+    /// Model key to cron expressions, for the view-or-table advice (default: tags only).
+    pub schedules: Option<&'a BTreeMap<String, Vec<String>>>,
 }
 
-fn rewrite_cte_bodies(text: &str, sites: &[&Site], ref_expr: &str) -> String {
+pub(crate) fn rewrite_cte_bodies(text: &str, sites: &[&Site], ref_expr: &str) -> String {
     let mut out = text.to_string();
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     for site in sites {
@@ -968,7 +1004,7 @@ fn rewrite_cte_bodies(text: &str, sites: &[&Site], ref_expr: &str) -> String {
     out
 }
 
-fn verify_extraction(
+pub(crate) fn verify_extraction(
     before: &Pipeline,
     after: &Pipeline,
     shared_key: &str,
@@ -1208,13 +1244,15 @@ fn extract_from_files(
     options: &ExtractOptions<'_>,
     inline: bool,
 ) -> Result<SharedModelPatch, SharedModelError> {
-    let kind = options.kind.clone().unwrap_or_else(|| "view".into());
-    if !KINDS.contains(&kind.as_str()) {
-        return Err(SharedModelError(format!(
-            "kind must be one of {}",
-            KINDS.join(", ")
-        )));
+    if let Some(kind) = &options.kind {
+        if !KINDS.contains(&kind.as_str()) {
+            return Err(SharedModelError(format!(
+                "kind must be one of {}",
+                KINDS.join(", ")
+            )));
+        }
     }
+    let conventions = options.conventions.cloned().unwrap_or_default();
     if let Some(name) = &options.name {
         if !name_re().is_match(name) {
             return Err(SharedModelError(
@@ -1238,10 +1276,16 @@ fn extract_from_files(
     let first = &group.sites[0];
     let folder = folder_of(&first.path);
     let mut taken = model_names(before);
+    let materialization = advise_materialization(before, &group, options.schedules);
+    let kind = options
+        .kind
+        .clone()
+        .unwrap_or_else(|| materialization.recommended.clone());
+    let proposal = propose_name(&group, &conventions, !conventions.is_empty());
     let wanted = options
         .name
         .clone()
-        .unwrap_or_else(|| group.suggested_name());
+        .unwrap_or_else(|| proposal.name.clone());
     if let Some(name) = &options.name {
         if taken.contains(&name.to_lowercase()) {
             return Err(SharedModelError(format!(
@@ -1264,13 +1308,14 @@ fn extract_from_files(
     let first_text = &files[&first.path];
     let (start, end) = cte_bodies(first_text, &first.cte)[0];
     let shared_body = dedent(&first_text[start..end]);
-    let new_text = format!("config {{\n  type: \"{kind}\"\n}}\n\n{shared_body}\n");
+    let config = infer_config(before, &group, &name, &proposal, &conventions, inline);
+    let new_text = format!("{}\n\n{shared_body}\n", config.block(&kind));
 
     let mut by_path: BTreeMap<&String, Vec<&Site>> = BTreeMap::new();
     for site in &group.sites {
         by_path.entry(&site.path).or_default().push(site);
     }
-    let ref_expr = format!("${{ref(\"{name}\")}}");
+    let ref_expr = ref_expression(&name, config.schema.as_deref(), config.two_part_ref);
     let mut changed: BTreeMap<String, String> = BTreeMap::new();
     for (path, sites) in by_path {
         changed.insert(
@@ -1301,6 +1346,7 @@ fn extract_from_files(
                 diff,
                 checks: Vec::new(),
                 diagnostics,
+                advice: PatchAdvice::new(proposal, config, materialization),
             });
         }
     };
@@ -1337,9 +1383,22 @@ fn extract_from_files(
             diff,
             checks: Vec::new(),
             diagnostics,
+            advice: PatchAdvice::new(proposal, config, materialization),
         });
     };
     let checks = verify_extraction(before, &after, &shared_key, &group, options);
+    let mut advice = PatchAdvice::new(proposal, config, materialization);
+    advice.lint = lint_patch(before, &after, &shared_key, &conventions);
+    let (reuse, tried) = find_reuse(
+        before,
+        files,
+        &group,
+        options,
+        advice.config.two_part_ref,
+        inline,
+    );
+    advice.reuse = reuse;
+    advice.reuse_candidates_checked = tried;
     Ok(SharedModelPatch {
         group,
         name,
@@ -1349,6 +1408,7 @@ fn extract_from_files(
         diff,
         checks,
         diagnostics,
+        advice,
     })
 }
 
@@ -1363,4 +1423,21 @@ pub fn repeated_payload(pipeline: &Pipeline, files: &BTreeMap<String, String>) -
     });
     json!({"loaded": true, "files_available": !files.is_empty(),
            "groups": groups.iter().map(RepeatedCte::to_json).collect::<Vec<_>>()})
+}
+
+impl PatchAdvice {
+    fn new(
+        name: crate::shared_model_advice::NameProposal,
+        config: crate::shared_model_advice::InferredConfig,
+        materialization: crate::shared_model_advice::Materialization,
+    ) -> Self {
+        PatchAdvice {
+            name,
+            config,
+            lint: crate::shared_model_advice::LintReport::default(),
+            reuse: None,
+            reuse_candidates_checked: 0,
+            materialization,
+        }
+    }
 }

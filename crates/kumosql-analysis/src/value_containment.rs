@@ -445,8 +445,13 @@ fn normalize_number(text: &str) -> String {
 pub fn load_profiles(path: &Path) -> Result<Vec<DataProfile>, ProfileError> {
     let invalid = |m: String| ProfileError::Invalid(m);
     if path.is_dir() {
-        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(path)
-            .map_err(|e| invalid(format!("cannot read {}: {e}", path.display())))?
+        let mut files: Vec<std::path::PathBuf> = kumosql_core::fs_paths::read_dir(path)
+            .map_err(|e| {
+                invalid(format!(
+                    "cannot read {}: {e}",
+                    kumosql_core::fs_paths::display_path(path)
+                ))
+            })?
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| {
@@ -463,7 +468,7 @@ pub fn load_profiles(path: &Path) -> Result<Vec<DataProfile>, ProfileError> {
             return Err(invalid(format!(
                 "{} profile files in {}; at most {MAX_PROFILE_FILES} are read",
                 files.len(),
-                path.display()
+                kumosql_core::fs_paths::display_path(path)
             )));
         }
         let mut all = Vec::new();
@@ -504,12 +509,13 @@ fn read_profile_file(path: &Path) -> Result<Vec<DataProfile>, ProfileError> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "profile file".into());
-    let meta = std::fs::metadata(path).map_err(|e| invalid(format!("cannot read {name}: {e}")))?;
+    let meta = kumosql_core::fs_paths::metadata(path)
+        .map_err(|e| invalid(format!("cannot read {name}: {e}")))?;
     if meta.len() > MAX_PROFILE_BYTES {
         return Err(invalid(format!("{name} is too large to read")));
     }
-    let text =
-        std::fs::read_to_string(path).map_err(|_| invalid(format!("{name} is not UTF-8 text")))?;
+    let text = kumosql_core::fs_paths::read_to_string(path)
+        .map_err(|_| invalid(format!("{name} is not UTF-8 text")))?;
     parse_profiles(&text, &name)
 }
 

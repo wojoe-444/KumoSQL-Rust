@@ -33,7 +33,6 @@
 //! the loader never guesses a type.
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -368,7 +367,7 @@ fn accepted() -> &'static str {
 
 fn file_name(path: &Path) -> String {
     path.file_name().map_or_else(
-        || path.display().to_string(),
+        || kumosql_core::fs_paths::display_path(path).to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
 }
@@ -393,7 +392,7 @@ pub fn load_schema_snapshot(
 ) -> Result<SchemaSnapshot, SchemaSnapshotError> {
     let path = path.as_ref();
     let name = file_name(path);
-    let meta = std::fs::metadata(path).map_err(|e| {
+    let meta = kumosql_core::fs_paths::metadata(path).map_err(|e| {
         SchemaSnapshotError(format!("schema snapshot {name}: cannot read it ({e})"))
     })?;
     if meta.len() > MAX_BYTES {
@@ -402,7 +401,7 @@ pub fn load_schema_snapshot(
             meta.len()
         )));
     }
-    let file = File::open(path).map_err(|e| {
+    let file = kumosql_core::fs_paths::open_file(path).map_err(|e| {
         SchemaSnapshotError(format!("schema snapshot {name}: cannot read it ({e})"))
     })?;
     let mut snapshot = read(BufReader::new(file), format_for(path), &name, keep, None)?;
@@ -421,7 +420,7 @@ pub fn check_schema_snapshot(
 ) -> Result<(), SchemaSnapshotError> {
     let path = path.as_ref();
     let name = file_name(path);
-    let file = File::open(path).map_err(|e| {
+    let file = kumosql_core::fs_paths::open_file(path).map_err(|e| {
         SchemaSnapshotError(format!("schema snapshot {name}: cannot read it ({e})"))
     })?;
     let none = |_: &str, _: &str, _: &str| false;

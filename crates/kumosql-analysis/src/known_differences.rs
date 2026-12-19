@@ -395,7 +395,7 @@ pub fn load(path: &Path) -> Result<Vec<KnownDifference>, KnownDifferenceError> {
         .and_then(|n| n.to_str())
         .unwrap_or("the file")
         .to_string();
-    std::fs::File::open(path)
+    kumosql_core::fs_paths::open_file(path)
         .and_then(|f| f.take(MAX_FILE_BYTES + 1).read_to_string(&mut text))
         .map_err(|_| {
             err(format!(
