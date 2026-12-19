@@ -60,7 +60,17 @@
             "split_threshold": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
           }
         },
-        "conventions": { "type": ["string", "null"] }
+        "conventions": { "type": ["string", "null"] },
+        "cost_rates": {
+          "description": "Measured rates for cost estimates; absent when the file sets none.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "slot_ms_per_gb": { "type": "number", "minimum": 0 },
+            "usd_per_tb": { "type": "number", "minimum": 0 },
+            "usd_per_slot_hour": { "type": "number", "minimum": 0 }
+          }
+        }
       }
     },
     "origins": {
@@ -82,7 +92,8 @@
         "known_differences": { "$ref": "#/$defs/origin" },
         "documented_keys": { "$ref": "#/$defs/origin" },
         "metrics": { "$ref": "#/$defs/origin" },
-        "conventions": { "$ref": "#/$defs/origin" }
+        "conventions": { "$ref": "#/$defs/origin" },
+        "cost_rates": { "$ref": "#/$defs/origin" }
       }
     }
   },

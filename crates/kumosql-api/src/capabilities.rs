@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 21] = [
+pub const INPUT_FORMATS: [InputFormat; 23] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -105,6 +105,14 @@ pub const INPUT_FORMATS: [InputFormat; 21] = [
         id: "known-differences",
         description: "A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner)",
     },
+    InputFormat {
+        id: "cost-stats",
+        description: "A table statistics export for cost estimates: bq show --format=json output, INFORMATION_SCHEMA TABLE_STORAGE, TABLES or PARTITIONS rows, or key profiles with approx_count_distinct (CSV, a JSON array or JSON lines)",
+    },
+    InputFormat {
+        id: "dry-run-bytes",
+        description: "A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object)",
+    },
 ];
 
 /// One command of the registry.
@@ -172,6 +180,8 @@ fn entry(command: Command) -> Option<Entry> {
                 "usage-table",
                 "suppressions-file",
                 "table-schema",
+                "cost-stats",
+                "dry-run-bytes",
             ],
         ),
         Command::Serve => e(
@@ -235,6 +245,8 @@ fn entry(command: Command) -> Option<Entry> {
                 "git-revision",
                 "compiled-graph-json",
                 "table-schema",
+                "cost-stats",
+                "dry-run-bytes",
             ],
         ),
         Command::McpTools => e("mcp tools", "mcp_tools", "kumosql_mcp::tools", &[]),
@@ -261,7 +273,7 @@ fn entry(command: Command) -> Option<Entry> {
             "cube-plan",
             "cube_plan_with_contracts",
             "kumosql_analysis::cube_plan",
-            &["request-json", "contracts"],
+            &["request-json", "contracts", "cost-stats", "dry-run-bytes"],
         ),
         Command::SemanticParity => e(
             "semantic-parity",

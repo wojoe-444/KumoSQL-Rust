@@ -58,6 +58,7 @@ fn the_example_plans_the_same_everywhere_and_matches_the_schemas() {
             request: path,
             contracts: None,
             policy: None,
+            cost: Default::default(),
         },
         false,
     );
