@@ -52,6 +52,17 @@ struct Cli {
     command: Cmd,
 }
 
+/// The compiled Dataform graph of a project command.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct CompiledArg {
+    /// Local JSON output of `dataform compile --json` (also --compiled-graph). Its SQL, targets,
+    /// dependencies and declarations are the source of truth; PROJECT_DIR still supplies the
+    /// `.sqlx` paths and any action the graph does not list. The output reports how many actions
+    /// came from each (`resolution`).
+    #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+    pub(crate) compiled: Option<PathBuf>,
+}
+
 /// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
@@ -83,6 +94,8 @@ enum Cmd {
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// One record per Malloy source, imports followed across files; or `malloy resolve`.
@@ -96,6 +109,8 @@ enum Cmd {
         #[arg(long, value_name = "NAME")]
         table: Option<String>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle.
@@ -103,9 +118,14 @@ enum Cmd {
         /// The Dataform project folder (base snapshot when --compare is used).
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
+        #[command(flatten)]
+        compiled: CompiledArg,
         /// Head Dataform project folder to compare against PROJECT_DIR.
         #[arg(long, value_name = "DIR")]
         compare: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of the --compare project.
+        #[arg(long, requires = "compare", value_name = "FILE")]
+        compare_compiled: Option<PathBuf>,
         /// Usage CSV or JSON file for upstream rollup and orphan/report-chain scoring.
         #[arg(long, value_name = "FILE")]
         usage: Option<PathBuf>,
@@ -203,8 +223,12 @@ enum Cmd {
         /// SQL or SQLX text. Omit or pass - for stdin unless using --compiled-graph.
         #[arg(conflicts_with = "compiled_graph")]
         sql: Option<String>,
-        /// Local JSON output of dataform compile --json.
-        #[arg(long, value_name = "FILE")]
+        /// Local JSON output of dataform compile --json (also --compiled-graph).
+        #[arg(
+            long = "compiled",
+            visible_alias = "compiled-graph",
+            value_name = "FILE"
+        )]
         compiled_graph: Option<PathBuf>,
         /// Local job history export, job manifest, or folder containing a manifest.
         #[arg(long, requires = "compiled_graph", value_name = "PATH")]
@@ -518,10 +542,12 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
         Cmd::Lsp => unreachable!("handled before JSON report dispatch"),
         Cmd::Actions {
             project_dir,
+            compiled,
             common,
         } => (
             Request::Actions {
                 project_dir,
+                compiled: compiled.compiled,
                 schema: common.schema,
             },
             common.pretty,
@@ -586,18 +612,22 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
         Cmd::Transforms {
             project_dir,
             table,
+            compiled,
             common,
         } => (
             Request::Transforms {
                 project_dir,
                 table,
+                compiled: compiled.compiled,
                 schema: common.schema,
             },
             common.pretty,
         ),
         Cmd::Untangle {
             project_dir,
+            compiled,
             compare,
+            compare_compiled,
             usage,
             generated_tags,
             generated_paths,
@@ -605,7 +635,9 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
         } => (
             Request::Untangle {
                 project_dir,
+                compiled: compiled.compiled,
                 compare_dir: compare,
+                compare_compiled,
                 usage,
                 generated_tags,
                 generated_paths,

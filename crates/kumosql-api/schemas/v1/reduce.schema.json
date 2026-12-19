@@ -35,6 +35,16 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": ["from_compiled_graph", "from_sqlx"],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
+        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
+      }
+    },
     "schema": { "const": "kumosql/reduce/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "applied": { "const": false },

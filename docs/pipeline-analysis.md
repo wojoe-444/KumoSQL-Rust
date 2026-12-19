@@ -25,6 +25,33 @@ let findings = project_findings(&pipeline);
 
 Open a local Dataform or SQL folder with `kumosql::pipeline::load_sqlx_project` or pass `LoadOptions` to `load_sqlx_project_with` to supply source columns and tracing limits. You can also load compiled Dataform graphs or provide SQL files in memory.
 
+## Compiled graph as the project input
+
+Set `LoadOptions::compiled_graph` (or call `LoadOptions::with_compiled_graph_file`) with the JSON of `dataform compile --json`, and `load_sqlx_project_with` or `load_from_files_with` returns the graph's SQL, targets, dependencies and declarations for every action it lists, while each model keeps the project-relative `.sqlx` path of the file it came from. Actions the graph does not list stay as read from the files. Diagnostics about actions the graph covers (a masked `${...}`, an unresolved `ref()`) are dropped, because the graph holds their expansion. `Pipeline::input_resolution` returns an `InputResolution` with the number of actions resolved from the graph and from raw files.
+
+```rust
+use kumosql::pipeline::{load_sqlx_project_with, LoadOptions};
+
+let options = LoadOptions::default().with_compiled_graph_file(std::path::Path::new("graph.json"))?;
+let pipeline = load_sqlx_project_with(std::path::Path::new("my_dataform_project"), &options)?;
+let resolution = pipeline.input_resolution();
+println!("{} from the graph, {} from SQLX", resolution.from_compiled_graph, resolution.from_sqlx);
+```
+
+The project reducer takes the graph as `ReduceOptions::compiled_graph`. There the graph completes the dependencies and declarations the raw files name, but each model keeps its raw SQLX text: patches edit the original `.sqlx` and leave `${...}` expressions and `js` blocks untouched where they do not edit.
+
+## Includes helpers without a compiled graph
+
+A SQLX body may call a helper from `includes/` (`${calendar.fiscalWeekStart("order_date")}`) or read a constant (`${constants.FACT_DATASET}`). Without a compiled graph, the loader evaluates such an expression itself when every step stays inside a small safe subset:
+
+- literals (strings, template literals, numbers, booleans), array and object literals, `const` and `let` bindings and property lookups (`a.b`, `a["b"]`, `a[0]`);
+- pure functions (`function f(a) { return ... }` and arrow functions) that return an expression built from `+`, `-`, `*`, `/`, `%`, comparisons, `&&`, `||`, `!`, `?:`, template literals, calls of other such functions and the methods `toUpperCase`, `toLowerCase`, `trim`, `replace`, `replaceAll`, `join` and `map`, plus `.length`;
+- `module.exports = { ... }` and `exports.name = ...`.
+
+Nothing runs the code. The module is tokenised and parsed into a small tree that is interpreted with a step limit and a call-depth limit; there is no JavaScript engine. Anything else (a global such as `Date`, `Math` or `dataform`, `require`, loops, assignment, `new`, spread, regular expressions) is outside the subset. The expression then stays masked as before, and the loader adds an `include_helper_unevaluated` diagnostic naming the file, the function and a typed reason (`unsupported_syntax`, `unknown_identifier`, `unsupported_call`, `non_literal_argument`, `non_scalar_result`, `limit_exceeded` or `not_exported`). `kumosql actions` lists it under `unknown`.
+
+Sources declared in a loop (`["orders", "customers"].forEach(name => declare({ schema: "raw", name }))`, or `for (const name of [...])`) over a literal array, a local constant or an `includes/` constant are read as declarations. A loop over anything computed leaves the reading incomplete, as before.
+
 Use `Pipeline::report` for a structured project report and `Pipeline::trace_column` to follow a column upstream. Use `kumosql::pipeline::assess_change` to see which outputs a proposed schema change could affect.
 
 For a script that checks a staging table, copies it with `CREATE TABLE … COPY`, and drops the staging table, column lineage follows the copy when the source columns are known. Whole-script analysis records the validation query as a separate read. BigQuery evaluates the validation when the script runs.

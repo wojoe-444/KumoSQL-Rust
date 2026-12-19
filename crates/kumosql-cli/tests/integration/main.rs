@@ -3,6 +3,7 @@ mod business_common;
 
 mod business_checks;
 mod business_checks_schema;
+mod compiled_input;
 mod cube_plan;
 mod dependency_sql;
 mod malloy_text;
