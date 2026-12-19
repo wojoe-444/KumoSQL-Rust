@@ -447,6 +447,7 @@ CASES: list[tuple[str, Call, list[Any]]] = [
     ("mcp-tools", kumosql.mcp_tools, ["mcp", "tools"]),
     ("capabilities", kumosql.capabilities, ["capabilities"]),
     ("repeated-work", lambda: kumosql.repeated_work(DATAFORM), ["repeated-work", DATAFORM]),
+    ("infer-schema", lambda: kumosql.infer_schema(DATAFORM), ["infer-schema", DATAFORM]),
     (
         "mcp-call",
         lambda: kumosql.mcp_call(DATAFORM, "list_tables"),

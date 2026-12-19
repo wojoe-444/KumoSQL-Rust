@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use kumosql_pipeline::schema_infer::{column_lists, ColumnList};
 use kumosql_pipeline::{
     decode_text, job_sql, load_compiled_graph_value, InputResolution, Pipeline, SchemaFile,
 };
@@ -31,6 +32,9 @@ pub struct CompiledLineageOutput {
     pub gaps: BTreeMap<String, usize>,
     /// How many actions of the graph were resolved from it (every one, here).
     pub resolution: InputResolution,
+    /// Where each source table's column list came from (declared, a warehouse snapshot, or
+    /// inferred from usage, which is never complete and never expands a `*`).
+    pub column_lists: Vec<ColumnList>,
 }
 
 fn read_graph(path: &Path, schema: Option<&SchemaFile>) -> Result<Pipeline, CliError> {
@@ -144,6 +148,7 @@ pub(crate) fn compiled_lineage_with_schema(
             complete: errors == 0 && coverage.view("lineage"),
             gaps: coverage.by_code,
             resolution,
+            column_lists: column_lists(&pipeline, schema),
         },
     ))
 }

@@ -17,6 +17,11 @@
         "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
       }
     },
+    "column_lists": {
+      "description": "Where each source table's column list came from: declared (project declarations, DDL or a hand-written schema), snapshot (an INFORMATION_SCHEMA.COLUMNS export) or inferred_from_usage. An inferred list is never complete and never expands a star.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/columnList" }
+    },
     "schema": { "const": "kumosql/transforms/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
@@ -43,6 +48,17 @@
     }
   },
   "$defs": {
+    "columnList": {
+      "type": "object",
+      "required": ["table", "column_source", "complete", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string", "minLength": 1 },
+        "column_source": { "enum": ["declared", "snapshot", "inferred_from_usage"] },
+        "complete": { "description": "Whether the list is the table's whole column list; false only for inferred_from_usage.", "type": "boolean" },
+        "columns": { "type": "integer", "minimum": 0 }
+      }
+    },
     "projectLocation": {
       "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
       "type": "object",

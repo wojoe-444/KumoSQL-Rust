@@ -1260,7 +1260,7 @@ fn build_prover_schema(
     let mut out = ProverSchema::new();
     let mut tables: BTreeMap<String, TableSchema> = BTreeMap::new();
     if let Some(catalog) = schema {
-        for (name, fields) in &catalog.tables {
+        for (name, fields) in &catalog.complete().tables {
             let types = fields.iter().filter_map(|f| {
                 let t = f.field_type.as_ref()?;
                 let t = if f.is_repeated() {

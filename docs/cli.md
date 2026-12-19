@@ -52,6 +52,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
+| `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 
 Every command with its library function and schema is in the [command map](command-map.md). Scripts can ask a binary what it has with `kumosql capabilities`.
@@ -91,7 +92,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 
 | Flag | Meaning |
 | --- | --- |
-| `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). |
+| `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). A table object may carry `"column_source"` (`declared`, `snapshot`, `inferred_from_usage`); a snapshot is labeled `snapshot`, and an `inferred_from_usage` list is partial, so it never expands a `*` and is not a table's declared columns in a proof. |
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
 
@@ -397,6 +398,10 @@ The resolved settings of `kumosql.yaml` after flags are applied, as `kumosql/con
 ### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N]`
 
 Finds work that repeats across the models of a Dataform project: identical logic, similar logic (Jaccard similarity of at least `--similarity`, default 0.7, for SELECTs of at least `--min-nodes` nodes, default 12) and tables read by at least `--min-readers` models (default 3). Each finding carries `certainty` (`identical_text`, `similar` or `same_source`) so similarity is never mistaken for identity. Detection only: it never says how often something runs or what it costs.
+
+### `kumosql infer-schema <project-dir> [--schema FILE]`
+
+Reads a Dataform project (or a folder of SQL) and, for every table the models read that no model writes and no schema lists, derives the columns the project reads from it (select lists, filters, joins, grouping). Each source carries `column_source: "inferred_from_usage"`, `complete: false`, a `confidence` (`high` when every reading names its columns and every column resolved, `low` when a `*` or an unresolved column makes the list partial), the models that read it, and `existence_check_sql`: a read-only query over the dataset's `INFORMATION_SCHEMA.COLUMNS` that returns the expected columns the table lacks (an empty result means all exist). Run it yourself, where you choose; the command runs nothing and contacts no warehouse. `inferred_schema` repeats the lists in the `--schema` shape, marked `inferred_from_usage`, so a later run reads them back as partial. `--schema` names tables already known (a declaration or a snapshot); they are not inferred. See [column lists](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage).
 
 ### `kumosql capabilities`
 

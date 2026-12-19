@@ -81,6 +81,7 @@ __all__ = [
     "reconcile_sql",
     "fingerprint_sql",
     "key_check_sql",
+    "infer_schema",
     "join_order",
     "incremental",
     "ci_check",
@@ -1452,6 +1453,23 @@ def repeated_work(
             min_readers,
             *_schema_args(schema, schema_text),
         )
+    )
+
+
+def infer_schema(
+    project_dir: StrPath,
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Derive the columns of undeclared source tables from how a project reads them.
+
+    Each list is labeled ``inferred_from_usage`` with a confidence, is never complete, and comes
+    with a read-only SQL check that the columns exist. Tables ``schema`` already lists are not
+    inferred.
+    """
+    return _document(
+        _native.infer_schema(project_dir, *_schema_args(schema, schema_text))
     )
 
 
