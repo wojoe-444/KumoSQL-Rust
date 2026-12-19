@@ -87,6 +87,7 @@ schema` name is the first column.
 | `metric-proof` | `kumosql metric-proof` | `kumosql_api::metric_proof` | `kumosql_refactor::metric_proof` | `kumosql/metric-proof/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
+| `job-lineage-compare` | `kumosql job-lineage-compare` | `kumosql_api::job_lineage_compare` | `kumosql_pipeline::job_reads` | `kumosql/job-lineage-compare/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `assertions` | `kumosql assertions` | `kumosql_api::assertions` | `kumosql_analysis::assertion_audit` | `kumosql/assertions/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
@@ -115,6 +116,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
 | `compiled-graph-json` | The JSON printed by dataform compile --json |
 | `job-history` | A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them |
+| `job-lineage-table` | A staged table of what jobs read, one row per job, referenced table and column (CSV or JSON lines; Parquet is not read), with a configurable column mapping for job id, table, column, user, time and destination |
 | `usage-table` | A table usage file (CSV or JSON) |
 | `suppressions-file` | A file of finding suppressions (YAML or JSON), each by fingerprint, model pair or glob with a reason and an optional expiry date |
 | `tableau-workbook` | A Tableau .twb or .twbx workbook, or a JSON column list |
@@ -123,6 +125,8 @@ schema (`kumosql schema error`) but no command line of its own.
 | `json-input` | Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots) |
 | `git-revision` | A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder |
 | `known-differences` | A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner) |
+| `cost-stats` | A table statistics export for cost estimates: bq show --format=json output, INFORMATION_SCHEMA TABLE_STORAGE, TABLES or PARTITIONS rows, or key profiles with approx_count_distinct (CSV, a JSON array or JSON lines) |
+| `dry-run-bytes` | A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object) |
 
 ## Library modules and their commands
 
@@ -138,6 +142,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::assertion_audit` | `assertions` | |
 | `kumosql_analysis::assertion_facts` | `facts` | |
 | `kumosql_analysis::audit_columns` | | Library-only: proposes load-timestamp columns from comparison results a caller produced; no local input format is defined. |
+| `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
 | `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |
@@ -178,6 +183,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
 | `kumosql_pipeline::column_docs` | `column-docs` | |
 | `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
+| `kumosql_pipeline::conventions` | `shared-models` | |
 | `kumosql_pipeline::coverage` | `coverage` | |
 | `kumosql_pipeline::cycles` | `pipeline-graph` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
@@ -191,6 +197,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::impact` | `impact` | |
 | `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
 | `kumosql_pipeline::incremental_execution` | `incremental` | |
+| `kumosql_pipeline::job_reads` | `job-lineage-compare` | |
 | `kumosql_pipeline::job_sql` | `lineage` | |
 | `kumosql_pipeline::join_types` | `project-checks` | |
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
@@ -254,6 +261,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::savings` | | Ledger of accepted changes kept by an application. |
 | `kumosql_refactor::scope_queries` | | Application state: scope conditions. |
 | `kumosql_refactor::scopes` | | Application state: saved scopes. |
+| `kumosql_refactor::shared_model_advice` | `shared-models` | |
 | `kumosql_refactor::shared_models` | `shared-models` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
 | `kumosql_refactor::table_minimizer` | `minimize` | |

@@ -17,6 +17,8 @@ suppressions: docs/untangle_suppressions.yaml
 known_differences: docs/known_differences.yaml
 documented_keys: [docs/tables]
 metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6 }
+conventions: docs/model_conventions.yaml
+cost_rates: { slot_ms_per_gb: 1500, usd_per_tb: 6.25, usd_per_slot_hour: 0.04 }
 ```
 
 Every key is optional. An empty file is valid.
@@ -56,6 +58,8 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
 | `documented_keys` | list of paths | `assertions --documented-keys`, when the flag is absent: the flag replaces the whole list. Each path is a Markdown file (YAML front matter), a YAML file or a folder of them, read for a `keys` mapping of table names to key columns (see [assertion audit](assertion-audit.md#documented-keys)). Nothing is written. |
 | `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
+| `conventions` | path | `shared-models --conventions`, when the flag is absent: the flag wins. A local YAML file of rules a new model must follow (see [convention file](refactor.md#convention-file)). |
+| `cost_rates` | `{slot_ms_per_gb, usd_per_tb, usd_per_slot_hour}`, each a number not below 0 | `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` of `change-report`, `untangle` and `cube-plan`; a flag wins rate by rate. With a rate set, those commands add cost fields even without `--stats`: each names the statistics it is missing (see [cost estimates](cost-estimates.md)). `kumosql config` prints the key only when the file sets it. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
 

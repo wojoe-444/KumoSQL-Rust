@@ -96,6 +96,7 @@ __all__ = [
     "metric_candidates",
     "metric_proof",
     "duplicate_drift",
+    "job_lineage_compare",
     "transforms",
     "untangle",
 ]
@@ -150,6 +151,24 @@ def _schema_args(
     if isinstance(schema, (dict, list)):
         return None, _json_text(schema, _native.MAX_SCHEMA_BYTES, "bad_schema_file")
     return schema, schema_text
+
+
+def _cost_args(
+    stats: Sequence[StrPath] | None,
+    dry_run_bytes: StrPath | None,
+    slot_ms_per_gb: float | None,
+    usd_per_tb: float | None,
+    usd_per_slot_hour: float | None,
+) -> tuple[Any, ...]:
+    if isinstance(stats, (str, os.PathLike)):
+        raise TypeError("stats must be a sequence of paths, not a single path")
+    return (
+        list(stats) if stats else None,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    )
 
 
 def load_actions(
@@ -493,8 +512,17 @@ def cube_plan(
     *,
     contracts: StrPath | None = None,
     policy: str | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> dict[str, Any]:
     """Plan shared intermediate cubes for aggregate outputs over fact and dimension tables.
+
+    ``stats`` (statistics exports), ``dry_run_bytes`` and the three rates fill row and distinct
+    counts the request leaves out and add ``cost_estimate``: bytes, slot time and money of the
+    plan against the naive plan, each with its source or the input that is missing.
 
     ``request`` is a ``kumosql/cube-plan-request/v1`` mapping, or the path of a JSON file holding
     one. Optional ``contracts`` is the path of a JSON or YAML ``kumosql/contracts/v1`` manifest
@@ -508,10 +536,24 @@ def cube_plan(
         raise TypeError("policy must be a string or None")
     if isinstance(request, Mapping):
         text = _json_text(request, _native.MAX_CUBE_PLAN_BYTES, "bad_input")
-        return _document(_native.cube_plan_json(text, contracts, policy))
+        return _document(
+            _native.cube_plan_json(
+                text,
+                contracts,
+                policy,
+                *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
+            )
+        )
     if not isinstance(request, (str, os.PathLike)):
         raise TypeError("pass a request mapping or the path of a request file")
-    return _document(_native.cube_plan(request, contracts, policy))
+    return _document(
+        _native.cube_plan(
+            request,
+            contracts,
+            policy,
+            *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
+        )
+    )
 
 
 def prove(
@@ -655,8 +697,19 @@ def change_report(
     base_compiled: StrPath | None = None,
     head_compiled: StrPath | None = None,
     repo: StrPath | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> dict[str, Any]:
     """Compare two Dataform project states, optionally using the same schema for both.
+
+    With ``stats`` (statistics exports such as ``bq show --format=json`` output),
+    ``dry_run_bytes`` (a file of dry-run bytes by action key or query hash) or rates
+    (``slot_ms_per_gb``, ``usd_per_tb``, ``usd_per_slot_hour``), every change gets a
+    ``cost_estimate`` with the bytes, slot time and money of the model before and after, each
+    with its source or the input that is missing.
 
     ``base`` and ``head`` are each a folder or a git revision of a local repository
     (``"origin/main"``, ``"HEAD~2"``, a tag, a commit id; ``"git:<name>"`` forces a revision).
@@ -668,7 +721,13 @@ def change_report(
     """
     return _document(
         _native.change_report(
-            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled, repo
+            base,
+            head,
+            *_schema_args(schema, schema_text),
+            base_compiled,
+            head_compiled,
+            repo,
+            *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
         )
     )
 
@@ -694,9 +753,19 @@ def untangle(
     today: str | None = None,
     tag_groups: Mapping[str, Sequence[str]] | None = None,
     score_weights: Mapping[str, float] | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> dict[str, Any]:
     """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
     (``kumosql untangle``).
+
+    ``stats``, ``dry_run_bytes`` and the rates (the ``cost_rates`` keys of ``kumosql.yaml``,
+    which Python does not read) add ``model_costs``: the estimated bytes, slot time and money of
+    each model beside its score, each with its source or the input that is missing. No score
+    changes.
 
     ``project_dir`` and ``compare`` are each a folder or a git revision (see :func:`change_report`);
     ``repo`` is the folder inside the repository that revisions are read from.
@@ -739,6 +808,7 @@ def untangle(
             today,
             {k: list(v) for k, v in tag_groups.items()} if tag_groups else None,
             dict(score_weights) if score_weights else None,
+            *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
         )
     )
 
@@ -781,7 +851,7 @@ def request_json(request: str) -> dict[str, Any]:
 
 
 def semantic_parity(
-    legacy_sql: str,
+    legacy_sql: str = "",
     replacement_sql: str | None = None,
     *,
     columns: Sequence[str] | None = None,
@@ -801,6 +871,15 @@ def semantic_parity(
     known_differences: StrPath | None = None,
     old_model: str | None = None,
     new_model: str | None = None,
+    model: str | None = None,
+    replaces: str | None = None,
+    project: StrPath | None = None,
+    base: StrPath | None = None,
+    head: StrPath | None = None,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    inline_left: Sequence[str] = (),
+    inline_right: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -819,6 +898,14 @@ def semantic_parity(
     ``docs/known-differences.md``): a pair that differs only inside its entries is
     ``known_difference``, with the entry ids under ``known_differences``; ``old_model`` and
     ``new_model`` name the models the entries' ``models`` are matched against.
+
+    ``model`` takes both sides from models of the project folder ``project`` (default: the
+    current folder) instead of SQL: ``model`` with ``replaces`` compares two models, and
+    ``model`` with ``base`` and/or ``head`` (folders or git revisions, read with ``git``
+    read-only; ``repo`` is a folder in the repository) compares one model across two states.
+    ``compiled`` is a compiled Dataform graph. ``inline_left`` and ``inline_right`` fold
+    intermediate models (or ``"all"``) into a side. The resolved SQL, file and revision of each
+    side are in ``left`` and ``right``; ``old_model`` and ``new_model`` default to the models.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -847,6 +934,15 @@ def semantic_parity(
             known_differences,
             old_model,
             new_model,
+            model,
+            replaces,
+            project,
+            base,
+            head,
+            repo,
+            compiled,
+            list(inline_left),
+            list(inline_right),
         )
     )
 
@@ -1400,6 +1496,7 @@ def shared_models(
     name: str | None = None,
     kind: str | None = None,
     min_nodes: int = 12,
+    conventions: StrPath | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
@@ -1411,6 +1508,7 @@ def shared_models(
             name,
             kind,
             min_nodes,
+            conventions,
             *_schema_args(schema, schema_text),
         )
     )
@@ -1456,7 +1554,7 @@ def reduce(
     project_dir: StrPath,
     keep: Sequence[str],
     *,
-    keep_assertions: bool = False,
+    keep_assertions: bool | str = False,
     strict: bool = False,
     no_rewrite: bool = False,
     no_factor: bool = False,
@@ -1480,6 +1578,10 @@ def reduce(
     A file whose header marks it as generated is left as written unless ``include_generated``
     is true.
 
+    ``keep_assertions`` is ``False`` (the default: an assertion goes only when it checks nothing a
+    kept action reads, and the result says why), ``True`` (the same) or ``"strict"`` (no assertion
+    is dropped). The result lists ``retained_assertions`` with what keeps each one.
+
     ``keep`` may contain ``"auto"``: it keeps every action that only assertions read (or nothing
     reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
     ``kumosql assets`` report) and every action matching ``protect_schemas`` or ``protect_names``
@@ -1489,6 +1591,8 @@ def reduce(
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
+        raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
     for name, value in (
         ("usage", usage),
         ("allow_delete", allow_delete),
@@ -1517,6 +1621,7 @@ def reduce(
             None if protect_schemas is None else list(protect_schemas),
             None if protect_names is None else list(protect_names),
             bool(preview),
+            keep_assertions == "strict",
         )
     )
 
@@ -1702,6 +1807,44 @@ def duplicate_drift(
         _native.duplicate_drift(
             project_dir,
             timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def job_lineage_compare(
+    project_dir: StrPath,
+    job_lineage: StrPath | Sequence[StrPath],
+    *,
+    mapping: Mapping[str, str] | None = None,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Compare a staged table of what jobs read with the project's lineage, in both directions.
+
+    ``job_lineage`` is one export file or several (CSV or JSON lines). ``mapping`` names the export
+    column of each field (``job_id``, ``table``, ``column``, ``user``, ``time``, ``destination``).
+    ``window_start`` (inclusive) and ``window_end`` (exclusive) are dates or timestamps. The result
+    lists reads no model of the project explains and project edges no job exercised, with counts
+    and at most ``examples`` examples each. User names are never returned.
+    """
+    files = (
+        [job_lineage]
+        if isinstance(job_lineage, (str, os.PathLike))
+        else list(job_lineage)
+    )
+    pairs = [f"{field}={column}" for field, column in (mapping or {}).items()]
+    return _document(
+        _native.job_lineage_compare(
+            project_dir,
+            files,
+            pairs,
+            window_start,
+            window_end,
+            examples,
             *_schema_args(schema, schema_text),
         )
     )

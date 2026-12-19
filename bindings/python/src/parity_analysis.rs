@@ -411,7 +411,7 @@ fn consolidate(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, conventions=None, schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn shared_models(
     py: Python<'_>,
@@ -420,6 +420,7 @@ fn shared_models(
     name: Option<String>,
     kind: Option<String>,
     min_nodes: usize,
+    conventions: Option<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
 ) -> (i32, String) {
@@ -431,6 +432,7 @@ fn shared_models(
             name,
             kind,
             min_nodes,
+            conventions,
             schema,
         },
         schema_text,
@@ -479,7 +481,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -502,6 +504,7 @@ fn reduce(
     protect_schemas: Option<Vec<String>>,
     protect_names: Option<Vec<String>>,
     preview: bool,
+    strict_assertions: bool,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -534,6 +537,7 @@ fn reduce(
                 protect_schemas: protect_schemas.unwrap_or_default(),
                 protect_names: protect_names.unwrap_or_default(),
                 preview,
+                strict_assertions,
             },
             schema,
         },
@@ -734,6 +738,35 @@ fn duplicate_drift(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, job_lineage, mapping=Vec::new(), window_start=None, window_end=None, examples=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn job_lineage_compare(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    job_lineage: Vec<PathBuf>,
+    mapping: Vec<String>,
+    window_start: Option<String>,
+    window_end: Option<String>,
+    examples: Option<usize>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::JobLineageCompare {
+            project_dir,
+            job_lineage,
+            mapping,
+            window_start,
+            window_end,
+            examples,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -761,5 +794,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(metric_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(metric_proof, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
+    m.add_function(wrap_pyfunction!(job_lineage_compare, m)?)?;
     Ok(())
 }

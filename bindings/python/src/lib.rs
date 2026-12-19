@@ -150,9 +150,31 @@ fn transforms(
     )
 }
 
+/// The cost inputs of `change_report`, `untangle` and `cube_plan` (see `docs/cost-estimates.md`).
+pub(crate) fn cost_options(
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
+) -> Result<kumosql_api::CostOptions, Output> {
+    let rate = |v: Option<f64>| {
+        v.map(kumosql_api::FloatArg::from_f64)
+            .transpose()
+            .map_err(|e| Output::error(&e, false))
+    };
+    Ok(kumosql_api::CostOptions {
+        stats: stats.unwrap_or_default(),
+        dry_run_bytes,
+        slot_ms_per_gb: rate(slot_ms_per_gb)?,
+        usd_per_tb: rate(usd_per_tb)?,
+        usd_per_slot_hour: rate(usd_per_slot_hour)?,
+    })
+}
+
 /// `kumosql untangle`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None, repo=None, group_by=None, top=None, min_nodes=None, kinds=None, suppressions=None, today=None, tag_groups=None, score_weights=None))]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None, repo=None, group_by=None, top=None, min_nodes=None, kinds=None, suppressions=None, today=None, tag_groups=None, score_weights=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
 #[allow(clippy::too_many_arguments)]
 fn untangle(
     py: Python<'_>,
@@ -174,7 +196,22 @@ fn untangle(
     today: Option<String>,
     tag_groups: Option<BTreeMap<String, Vec<String>>>,
     score_weights: Option<BTreeMap<String, f64>>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
 ) -> (i32, String) {
+    let cost = match cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
     let mut groupings = Vec::new();
     for name in group_by.unwrap_or_default() {
         match name.parse::<GroupBy>() {
@@ -194,6 +231,7 @@ fn untangle(
         kinds: kinds.unwrap_or_default(),
         suppressions,
         today,
+        cost,
     };
     run(
         py,
@@ -457,15 +495,31 @@ fn parse_contract_policy(
 
 /// `kumosql cube-plan <request>`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (request, contracts=None, policy=None))]
+#[pyo3(signature = (request, contracts=None, policy=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
+#[allow(clippy::too_many_arguments)]
 fn cube_plan(
     py: Python<'_>,
     request: PathBuf,
     contracts: Option<PathBuf>,
     policy: Option<String>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
 ) -> (i32, String) {
     let policy = match parse_contract_policy(policy) {
         Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    let cost = match cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
         Err(output) => return (output.exit_code, output.stdout),
     };
     run(
@@ -474,6 +528,7 @@ fn cube_plan(
             request,
             contracts,
             policy,
+            cost,
         },
         None,
     )
@@ -481,15 +536,31 @@ fn cube_plan(
 
 /// `kumosql cube-plan -` with the request as JSON text: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (json, contracts=None, policy=None))]
+#[pyo3(signature = (json, contracts=None, policy=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
+#[allow(clippy::too_many_arguments)]
 fn cube_plan_json(
     py: Python<'_>,
     json: String,
     contracts: Option<PathBuf>,
     policy: Option<String>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
 ) -> (i32, String) {
     let policy = match parse_contract_policy(policy) {
         Ok(p) => p,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
+    let cost = match cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
         Err(output) => return (output.exit_code, output.stdout),
     };
     run(
@@ -498,6 +569,7 @@ fn cube_plan_json(
             json,
             contracts,
             policy,
+            cost,
         },
         None,
     )
@@ -546,7 +618,7 @@ fn prove(
 
 /// `kumosql semantic-parity`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None, as_of=None, reconcile_key=vec![], float_tolerance=None, known_differences=None, old_model=None, new_model=None))]
+#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None, as_of=None, reconcile_key=vec![], float_tolerance=None, known_differences=None, old_model=None, new_model=None, model=None, replaces=None, project=None, base=None, head=None, repo=None, compiled=None, inline_left=vec![], inline_right=vec![]))]
 #[allow(clippy::too_many_arguments)]
 fn semantic_parity(
     py: Python<'_>,
@@ -569,11 +641,31 @@ fn semantic_parity(
     known_differences: Option<PathBuf>,
     old_model: Option<String>,
     new_model: Option<String>,
+    model: Option<String>,
+    replaces: Option<String>,
+    project: Option<PathBuf>,
+    base: Option<PathBuf>,
+    head: Option<PathBuf>,
+    repo: Option<PathBuf>,
+    compiled: Option<PathBuf>,
+    inline_left: Vec<String>,
+    inline_right: Vec<String>,
 ) -> (i32, String) {
     let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
         Ok(policy) => policy,
         Err(error) => return error_result(&error),
     };
+    let models = model.map(|model| kumosql_api::ModelSelection {
+        model,
+        replaces,
+        project,
+        base,
+        head,
+        repo,
+        compiled,
+        inline_left,
+        inline_right,
+    });
     run(
         py,
         Request::SemanticParity {
@@ -596,6 +688,7 @@ fn semantic_parity(
                 old_model,
                 new_model,
             },
+            models,
         },
         schema_text,
     )

@@ -29,6 +29,11 @@ def change_report(
     base_compiled: _Path | None = None,
     head_compiled: _Path | None = None,
     repo: _Path | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
@@ -100,6 +105,11 @@ def untangle(
     today: str | None = None,
     tag_groups: dict[str, list[str]] | None = None,
     score_weights: dict[str, float] | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -146,10 +156,24 @@ def replay(
 def business_checks(request: _Path) -> tuple[int, str]: ...
 def business_checks_json(json: str) -> tuple[int, str]: ...
 def cube_plan(
-    request: _Path, contracts: _Path | None = None, policy: str | None = None
+    request: _Path,
+    contracts: _Path | None = None,
+    policy: str | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> tuple[int, str]: ...
 def cube_plan_json(
-    json: str, contracts: _Path | None = None, policy: str | None = None
+    json: str,
+    contracts: _Path | None = None,
+    policy: str | None = None,
+    stats: list[_Path] | None = None,
+    dry_run_bytes: _Path | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> tuple[int, str]: ...
 def prove(
     left: str,
@@ -182,6 +206,15 @@ def semantic_parity(
     known_differences: _Path | None = None,
     old_model: str | None = None,
     new_model: str | None = None,
+    model: str | None = None,
+    replaces: str | None = None,
+    project: _Path | None = None,
+    base: _Path | None = None,
+    head: _Path | None = None,
+    repo: _Path | None = None,
+    compiled: _Path | None = None,
+    inline_left: list[str] = ...,
+    inline_right: list[str] = ...,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
@@ -420,6 +453,7 @@ def shared_models(
     name: str | None = None,
     kind: str | None = None,
     min_nodes: int = 12,
+    conventions: _Path | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
@@ -455,6 +489,7 @@ def reduce(
     protect_schemas: list[str] | None = None,
     protect_names: list[str] | None = None,
     preview: bool = False,
+    strict_assertions: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -525,6 +560,16 @@ def metric_diff(
 def duplicate_drift(
     project_dir: _Path,
     timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def job_lineage_compare(
+    project_dir: _Path,
+    job_lineage: list[_Path],
+    mapping: list[str] = ...,
+    window_start: str | None = None,
+    window_end: str | None = None,
+    examples: int | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

@@ -29,6 +29,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Analyzing one query](query-api.md) | Get tables, columns, lineage, checks, types, formatting and verified rewrites for one SQL or SQLX string |
 | [Dataform projects and lineage](pipeline-analysis.md) | Trace columns through projects and scheduled jobs, and assess changes |
 | [Warehouse column lineage from job history](warehouse-lineage.md) | Turn a job-history export, a schema snapshot and a list of roots into one lineage table per writer and column, with table statuses and typed gaps, as JSON, JSON lines or CSV |
+| [Job-lineage table against the repository](job-lineage-compare.md) | Compare a staged table of what jobs read (job, table, column, user, time) with the project's lineage: reads it does not explain, and edges no job exercised in a window |
 | [Scalar SQL functions in lineage](scalar-udfs.md) | Trace calls of BigQuery SQL UDFs through their bodies, supply external definitions, and review calls left as written |
 | [Project sessions](project-session.md) | Keep a Dataform project open in memory across edits, with incremental analysis |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |

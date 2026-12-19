@@ -48,6 +48,7 @@ METRIC_DIFF = FIXTURES / "metric_diff"
 METRIC_CANDIDATES = FIXTURES / "metric_candidates"
 METRIC_PROOF = FIXTURES / "metric_proof"
 DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
+JOB_LINEAGE = FIXTURES / "job_lineage"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
 PARITY_KNOWN = PARITY / "known_differences.yaml"
@@ -841,6 +842,45 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             DUPLICATE_DRIFT / "schema.json",
         ],
     ),
+    (
+        "job-lineage-compare",
+        lambda: kumosql.job_lineage_compare(
+            JOB_LINEAGE / "project",
+            JOB_LINEAGE / "jobs.jsonl",
+            mapping={
+                "job_id": "id",
+                "table": "tbl",
+                "column": "cols",
+                "user": "who",
+                "time": "ts",
+            },
+            window_start="2026-11-01",
+            window_end="2026-12-01",
+            schema=JOB_LINEAGE / "schema.json",
+        ),
+        [
+            "job-lineage-compare",
+            JOB_LINEAGE / "project",
+            "--job-lineage",
+            JOB_LINEAGE / "jobs.jsonl",
+            "--map",
+            "job_id=id",
+            "--map",
+            "table=tbl",
+            "--map",
+            "column=cols",
+            "--map",
+            "user=who",
+            "--map",
+            "time=ts",
+            "--from",
+            "2026-11-01",
+            "--to",
+            "2026-12-01",
+            "--schema",
+            JOB_LINEAGE / "schema.json",
+        ],
+    ),
 ]
 
 
@@ -1246,6 +1286,7 @@ def test_json_schema_returns_dicts() -> None:
         "metric-candidates",
         "metric-proof",
         "duplicate-drift",
+        "job-lineage-compare",
         "config",
         "assertions",
         "repeated-work",
@@ -1526,3 +1567,37 @@ def test_cube_plan_invalid_policy_is_private() -> None:
         )
     assert exc.value.kind == "bad_arguments"
     assert "private_marker" not in exc.value.message
+
+
+def test_cube_plan_cost_options(tmp_path: Path) -> None:
+    stats = tmp_path / "orders.json"
+    stats.write_text(
+        json.dumps(
+            {
+                "tableReference": {"projectId": "acme", "datasetId": "shop", "tableId": "orders"},
+                "numBytes": "2147483648",
+                "numRows": "1000",
+            }
+        )
+    )
+    request = {
+        "request": "kumosql/cube-plan-request/v1",
+        "outputs": [
+            {
+                "id": "by_region",
+                "fact": "shop.orders",
+                "group_by": ["shop.orders.region_id"],
+                "measures": [{"name": "n", "agg": "COUNT"}],
+            }
+        ],
+    }
+    plain = kumosql.cube_plan(request)
+    assert "cost_estimate" not in plain
+    priced = kumosql.cube_plan(request, stats=[stats], slot_ms_per_gb=1000.0)
+    naive = priced["cost_estimate"]["naive"]
+    assert naive["bytes"]["value"] == 2147483648
+    assert naive["bytes"]["source"] == "stats"
+    assert naive["slot_ms"]["value"] == 2000
+    assert "usd_per_tb" in naive["money"]["missing"]
+    with pytest.raises(TypeError):
+        kumosql.cube_plan(request, stats=stats)  # type: ignore[arg-type]

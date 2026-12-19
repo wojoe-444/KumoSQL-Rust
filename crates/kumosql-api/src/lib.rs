@@ -73,12 +73,14 @@ pub use business::{
     MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
 };
 mod containment_input;
+mod cost_options;
+pub use cost_options::CostOptions;
 mod cube_plan;
 pub use cube_plan::{
-    cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_with_contracts,
-    parse_cube_plan_request, plan_cube_request, plan_cube_request_with_contracts,
-    read_cube_plan_json, ContractPolicy, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA,
-    MAX_CUBE_PLAN_BYTES,
+    cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
+    cube_plan_with_contracts, cube_plan_with_options, parse_cube_plan_request, plan_cube_request,
+    plan_cube_request_with_contracts, plan_cube_request_with_cost, read_cube_plan_json,
+    ContractPolicy, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES,
 };
 mod config;
 pub use config::*;
@@ -117,6 +119,8 @@ mod infer_schema;
 mod repeated_work;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
+mod parity_models;
+pub use parity_models::ModelSelection;
 mod semantic_parity;
 pub use semantic_parity::ReconcileFlags;
 pub use semantic_parity::{
@@ -209,6 +213,7 @@ pub enum Command {
     MetricCandidates,
     MetricProof,
     DuplicateDrift,
+    JobLineageCompare,
     Config,
     Assertions,
     RepeatedWork,
@@ -219,7 +224,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 69] = [
+    pub const ALL: [Command; 70] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -283,6 +288,7 @@ impl Command {
         Command::MetricCandidates,
         Command::MetricProof,
         Command::DuplicateDrift,
+        Command::JobLineageCompare,
         Command::Config,
         Command::Assertions,
         Command::RepeatedWork,
@@ -357,6 +363,7 @@ impl Command {
             Command::MetricCandidates => "metric-candidates",
             Command::MetricProof => "metric-proof",
             Command::DuplicateDrift => "duplicate-drift",
+            Command::JobLineageCompare => "job-lineage-compare",
             Command::Config => "config",
             Command::Assertions => "assertions",
             Command::RepeatedWork => "repeated-work",
@@ -437,6 +444,7 @@ impl Command {
             Command::MetricCandidates => "kumosql/metric-candidates/v1",
             Command::MetricProof => "kumosql/metric-proof/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
+            Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
@@ -521,6 +529,9 @@ impl Command {
             Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
+            }
+            Command::JobLineageCompare => {
+                include_str!("../schemas/v1/job-lineage-compare.schema.json")
             }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
@@ -645,6 +656,13 @@ pub struct UntangleOutput {
     pub snapshot: SnapshotSource,
     /// The same for `--compare`; absent without it.
     pub compare_snapshot: Option<SnapshotSource>,
+    /// With cost inputs: the estimated bytes, slot time and money of each model of
+    /// `project_dir`, by model key (the key of `models[].model`). Scores are unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_costs: Option<Vec<kumosql_analysis::cost::ModelCost>>,
+    /// The same for `--compare`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compare_model_costs: Option<Vec<kumosql_analysis::cost::ModelCost>>,
 }
 
 /// `kumosql serve`: the serving report, and what the `--project` loader could not read.
@@ -1041,6 +1059,7 @@ fn untangle_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
     let prepared = options.prepare(generated_tags, generated_paths)?;
+    let cost_context = options.cost.context()?;
     // Several usage exports are one table: their rows are added together.
     let mut loaded_usage: Option<UsageTable> = None;
     for path in usage {
@@ -1070,6 +1089,8 @@ fn untangle_with_schema(
     let base_side = git_input::load_side(project_dir, &anchors, schema, compiled)?;
     let pipeline = base_side.pipeline;
     let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
+    let model_costs = cost_context.as_ref().map(|c| c.model_costs(&pipeline));
+    let mut compare_model_costs = None;
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
     let cycles = {
@@ -1088,6 +1109,7 @@ fn untangle_with_schema(
                 let head_side = git_input::load_side(head_dir, &anchors, schema, compare_compiled)?;
                 let head_source = head_side.source;
                 let head_pipeline = head_side.pipeline;
+                compare_model_costs = cost_context.as_ref().map(|c| c.model_costs(&head_pipeline));
                 let mut head_report = score_pipeline(&head_pipeline, config, loaded_usage.as_ref());
                 // The diff reads the full reports; only the listed findings are cut.
                 let delta = diff_untangle(&report, &head_report);
@@ -1119,6 +1141,8 @@ fn untangle_with_schema(
             compare_resolution,
             snapshot: base_side.source,
             compare_snapshot,
+            model_costs,
+            compare_model_costs,
         },
     ))
 }
@@ -1459,6 +1483,8 @@ pub enum Request {
         /// side, else the current folder).
         repo: Option<PathBuf>,
         schema: Option<PathBuf>,
+        /// Statistics, dry-run bytes and rates: each change gets a `cost_estimate`.
+        cost: CostOptions,
     },
     McpTools,
     /// List the commands, schemas, input formats and optional features of this build.
@@ -1533,12 +1559,16 @@ pub enum Request {
         request: PathBuf,
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
+        /// Statistics, dry-run bytes and rates: table rows and key counts fill undeclared
+        /// `tables`, and the plan gets a `cost_estimate`.
+        cost: CostOptions,
     },
     /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
     CubePlanJson {
         json: String,
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
+        cost: CostOptions,
     },
     /// Check semantic information parity between legacy SQL and a replacement SQL or star spec.
     SemanticParity {
@@ -1557,6 +1587,9 @@ pub enum Request {
         admission: AssumptionPolicy,
         /// `--as-of`, `--key` and `--float-tolerance` for `reconciliation_sql`.
         reconcile: ReconcileFlags,
+        /// `--model`, `--replaces`, `--base`, `--head`: take the two sides from models of a
+        /// project instead of from `legacy_sql` and `replacement_sql`.
+        models: Option<ModelSelection>,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -1691,6 +1724,8 @@ pub enum Request {
         name: Option<String>,
         kind: Option<String>,
         min_nodes: usize,
+        /// A YAML convention file ([`kumosql_pipeline::conventions`]) the new model must follow.
+        conventions: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Minimize {
@@ -1796,6 +1831,18 @@ pub enum Request {
     DuplicateDrift {
         project_dir: PathBuf,
         timeout_seconds: Option<FloatArg>,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql job-lineage-compare`: a staged table of what jobs read (CSV or JSON lines)
+    /// against the project's lineage, in both directions. `mapping` holds `field=COLUMN` pairs;
+    /// `window_start` (inclusive) and `window_end` (exclusive) bound the rows compared.
+    JobLineageCompare {
+        project_dir: PathBuf,
+        job_lineage: Vec<PathBuf>,
+        mapping: Vec<String>,
+        window_start: Option<String>,
+        window_end: Option<String>,
+        examples: Option<usize>,
         schema: Option<PathBuf>,
     },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
@@ -1972,7 +2019,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricDiff { schema, .. }
         | Request::MetricCandidates { schema, .. }
         | Request::MetricProof { schema, .. }
-        | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
+        | Request::DuplicateDrift { schema, .. }
+        | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2200,6 +2248,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             base_compiled,
             head_compiled,
             repo,
+            cost,
             ..
         } => Output::document(
             local::change_report_with_schema(
@@ -2209,6 +2258,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 head_compiled.as_deref(),
                 repo.as_deref(),
                 schema,
+                cost,
             ),
             pretty,
         ),
@@ -2281,16 +2331,18 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             request,
             contracts,
             policy,
+            cost,
         } => Output::document(
-            cube_plan_with_contracts(request, contracts.as_deref(), *policy),
+            cube_plan_with_options(request, contracts.as_deref(), *policy, cost),
             pretty,
         ),
         Request::CubePlanJson {
             json,
             contracts,
             policy,
+            cost,
         } => Output::document(
-            cube_plan_json_with_contracts(json, contracts.as_deref(), *policy),
+            cube_plan_json_with_options(json, contracts.as_deref(), *policy, cost),
             pretty,
         ),
         Request::SemanticParity {
@@ -2305,6 +2357,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             shared_choice,
             admission,
             reconcile,
+            models,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -2320,6 +2373,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *shared_choice,
                 admission,
                 reconcile,
+                models.as_ref(),
             ),
             pretty,
         ),
@@ -2608,6 +2662,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             name,
             kind,
             min_nodes,
+            conventions,
             ..
         } => Output::document(
             parity_analysis::shared_models_with_schema(
@@ -2616,6 +2671,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 name.as_deref(),
                 kind.as_deref(),
                 *min_nodes,
+                conventions.as_deref(),
                 schema,
             ),
             pretty,
@@ -2804,6 +2860,26 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             parity_analysis::duplicate_drift_with_schema(project_dir, *timeout_seconds, schema),
+            pretty,
+        ),
+        Request::JobLineageCompare {
+            project_dir,
+            job_lineage,
+            mapping,
+            window_start,
+            window_end,
+            examples,
+            ..
+        } => Output::document(
+            parity_analysis::job_lineage_compare_with_schema(
+                project_dir,
+                job_lineage,
+                mapping,
+                window_start.as_deref(),
+                window_end.as_deref(),
+                *examples,
+                schema,
+            ),
             pretty,
         ),
         Request::Config {

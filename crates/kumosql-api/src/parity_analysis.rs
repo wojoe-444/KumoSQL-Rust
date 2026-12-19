@@ -52,8 +52,13 @@ use kumosql_assets::bi_metrics::{
     bi_metrics, read_bi_assets, BiAssetSummary, BiField, BiMetrics, UnparsedField,
 };
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
+use kumosql_pipeline::job_reads::{
+    compare_job_reads, read_job_reads, CompareOptions, JobLineageComparison, JobReadMapping,
+    DEFAULT_EXAMPLES, MAX_EXAMPLES,
+};
 use kumosql_pipeline::{
-    docs_keys, malloy as malloy_keys, InputResolution, Pipeline, SchemaField, SchemaFile,
+    docs_keys, malloy as malloy_keys, HistoryWindow, InputResolution, Pipeline, SchemaField,
+    SchemaFile,
 };
 use kumosql_prover::admission::AdmissionPolicy;
 use kumosql_refactor::advisor::{advise, load_sizes, AdviseOptions as MaterializationOptions};
@@ -1901,6 +1906,25 @@ pub(crate) fn consolidate_with_schema(
 
 // ================================================================================ 14. shared-models
 
+/// Read a convention file (YAML, up to 256 KiB). The error names the file, never its text.
+fn load_conventions(path: &Path) -> Result<kumosql_pipeline::conventions::Conventions, CliError> {
+    let name = display_name(path);
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotFound,
+            format!("the convention file {name} cannot be read"),
+        )
+    })?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the convention file {name} is not UTF-8"),
+        )
+    })?;
+    kumosql_pipeline::conventions::Conventions::parse(&text)
+        .map_err(|detail| bad_input(format!("{name}: {detail}")))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SharedModelsOutput {
     pub applied: bool,
@@ -1917,6 +1941,7 @@ pub fn shared_models(
     name: Option<&str>,
     kind: Option<&str>,
     min_nodes: usize,
+    conventions: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     shared_models_with_schema(
@@ -1925,6 +1950,7 @@ pub fn shared_models(
         name,
         kind,
         min_nodes,
+        conventions,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1935,6 +1961,7 @@ pub(crate) fn shared_models_with_schema(
     name: Option<&str>,
     kind: Option<&str>,
     min_nodes: usize,
+    conventions: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     if min_nodes < 1 {
@@ -1945,6 +1972,7 @@ pub(crate) fn shared_models_with_schema(
             return Err(bad_args("--kind must be 'view' or 'table'"));
         }
     }
+    let conventions = conventions.map(load_conventions).transpose()?;
     let pipeline = load_project(project_dir, schema)?;
     let files = read_project_files(project_dir);
     let mut groups = repeated_ctes(&pipeline, &files, min_nodes);
@@ -1964,6 +1992,8 @@ pub(crate) fn shared_models_with_schema(
                 prove: None,
                 min_nodes: Some(min_nodes),
                 admission: AdmissionPolicy::default(),
+                conventions: conventions.as_ref(),
+                schedules: None,
             };
             let extracted = extract_shared_model(&files, id, &options)
                 .map_err(|_| bad_input("could not build a shared-model patch for that group"))?;
@@ -2151,6 +2181,15 @@ pub struct ReduceOutput {
     pub added: Vec<Value>,
     pub fixed: Vec<Value>,
     pub dropped_assertions: Vec<Value>,
+    /// Every assertion that stays and the dependency that keeps it: `{model, path, kind, kept_by,
+    /// handling}`.
+    pub retained_assertions: Vec<Value>,
+    /// `guarding` (an assertion goes only when it guards nothing a kept action reads) or `strict`.
+    pub assertion_mode: String,
+    /// The declared keys and NOT NULL columns a proof may rest on, the assertion or declaration
+    /// that supplies each, and the kept outputs whose proofs may use it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fact_dependencies: Vec<Value>,
     pub moves: Vec<String>,
     pub rejected_moves: Vec<Value>,
     pub tried: usize,
@@ -2316,6 +2355,11 @@ pub(crate) fn reduce_with_schema(
     };
     let options = ReduceOptions {
         keep_assertions,
+        assertions: if limits.keep_args.strict_assertions {
+            kumosql_refactor::project_reduction::AssertionMode::Strict
+        } else {
+            kumosql_refactor::project_reduction::AssertionMode::Guarding
+        },
         strict,
         rewrite: !no_rewrite,
         factor: !no_factor,
@@ -2367,6 +2411,18 @@ pub(crate) fn reduce_with_schema(
             added: json["added"].as_array().cloned().unwrap_or_default(),
             fixed: json["fixed"].as_array().cloned().unwrap_or_default(),
             dropped_assertions: json["dropped_assertions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            retained_assertions: json["retained_assertions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            assertion_mode: json["assertion_mode"]
+                .as_str()
+                .unwrap_or("guarding")
+                .to_string(),
+            fact_dependencies: json["fact_dependencies"]
                 .as_array()
                 .cloned()
                 .unwrap_or_default(),
@@ -3056,6 +3112,112 @@ pub(crate) fn duplicate_drift_with_schema(
         Command::DuplicateDrift,
         DuplicateDriftOutput {
             report: compare_duplicates(&pipeline, &DriftOptions { timeout }),
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ============================================================ job-lineage-compare
+
+/// The body of a `kumosql/job-lineage-compare/v1` document: the comparison and what could not be
+/// read of the project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JobLineageCompareOutput {
+    #[serde(flatten)]
+    pub comparison: JobLineageComparison,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Compare a staged table of what jobs read (CSV or JSON lines exports, with a column mapping of
+/// `field=COLUMN` pairs) with the lineage of a project, in both directions: reads the repository
+/// does not explain and repository edges no job exercised. `window_start` (inclusive) and
+/// `window_end` (exclusive) bound the rows compared; `examples` bounds each list (default 10).
+/// Reads only the files named and never writes a file.
+pub fn job_lineage_compare(
+    project_dir: &Path,
+    job_lineage: &[PathBuf],
+    mapping: &[String],
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    examples: Option<usize>,
+    schema: Option<&Path>,
+) -> Result<Envelope<JobLineageCompareOutput>, CliError> {
+    job_lineage_compare_with_schema(
+        project_dir,
+        job_lineage,
+        mapping,
+        window_start,
+        window_end,
+        examples,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+fn window_bound(text: Option<&str>, flag: &str) -> Result<Option<String>, CliError> {
+    let Some(text) = text else { return Ok(None) };
+    let window = HistoryWindow::unbounded().with_start(text);
+    match window.start {
+        Some(time) if time.len() >= 20 && time.ends_with('Z') && time.as_bytes()[4] == b'-' => {
+            Ok(Some(time))
+        }
+        _ => Err(CliError::new(
+            ErrorKind::BadArguments,
+            format!("{flag} is not a date or a timestamp (2026-11-01 or 2026-11-01T06:00:00Z)"),
+        )),
+    }
+}
+
+pub(crate) fn job_lineage_compare_with_schema(
+    project_dir: &Path,
+    job_lineage: &[PathBuf],
+    mapping: &[String],
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    examples: Option<usize>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<JobLineageCompareOutput>, CliError> {
+    if job_lineage.is_empty() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "give at least one --job-lineage file",
+        ));
+    }
+    let mapping = JobReadMapping::from_pairs(mapping)
+        .map_err(|e| CliError::new(ErrorKind::BadArguments, e.0))?;
+    let examples = examples.unwrap_or(DEFAULT_EXAMPLES);
+    if examples > MAX_EXAMPLES {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            format!("--examples is at most {MAX_EXAMPLES}"),
+        ));
+    }
+    let start = window_bound(window_start, "--from")?;
+    let end = window_bound(window_end, "--to")?;
+    if let (Some(a), Some(b)) = (&start, &end) {
+        if a >= b {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--from must be before --to",
+            ));
+        }
+    }
+    let mut window = HistoryWindow::unbounded();
+    if let Some(start) = &start {
+        window = window.with_start(start);
+    }
+    if let Some(end) = &end {
+        window = window.with_end(end);
+    }
+    for path in job_lineage {
+        require_file(path, "job lineage file")?;
+    }
+    let reads = read_job_reads(job_lineage, &mapping).map_err(|e| bad_input(e.0))?;
+    let pipeline = load_project(project_dir, schema)?;
+    let comparison = compare_job_reads(&pipeline, &reads, &CompareOptions { window, examples });
+    Ok(Envelope::new(
+        Command::JobLineageCompare,
+        JobLineageCompareOutput {
+            comparison,
             unread: read_gaps(&pipeline),
         },
     ))

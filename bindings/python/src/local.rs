@@ -30,7 +30,7 @@ fn scan_notebook(py: Python<'_>, path: PathBuf) -> (i32, String) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, schema=None, schema_text=None, base_compiled=None, head_compiled=None, repo=None))]
+#[pyo3(signature = (base, head, schema=None, schema_text=None, base_compiled=None, head_compiled=None, repo=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None))]
 #[allow(clippy::too_many_arguments)]
 fn change_report(
     py: Python<'_>,
@@ -41,7 +41,22 @@ fn change_report(
     base_compiled: Option<PathBuf>,
     head_compiled: Option<PathBuf>,
     repo: Option<PathBuf>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
 ) -> (i32, String) {
+    let cost = match super::cost_options(
+        stats,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    ) {
+        Ok(cost) => cost,
+        Err(output) => return (output.exit_code, output.stdout),
+    };
     run(
         py,
         Request::ChangeReport {
@@ -51,6 +66,7 @@ fn change_report(
             base_compiled,
             head_compiled,
             schema,
+            cost,
         },
         schema_text,
     )

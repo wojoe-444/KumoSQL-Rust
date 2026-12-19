@@ -1023,10 +1023,22 @@ pub fn load_jobs(path: &Path) -> R<Vec<ObservedJob>> {
 }
 
 fn load_jobs_str(text: &str, where_: &str, csv: bool) -> R<Vec<ObservedJob>> {
+    let records = read_records(text, where_, "a job-history export", csv)?;
+    Ok(records.iter().map(ObservedJob::from_record).collect())
+}
+
+/// The rows of a JSON array, JSON lines or CSV text as objects (CSV values are strings). `what`
+/// names the expected kind of file in the error, which carries no row content.
+pub(crate) fn read_records(
+    text: &str,
+    where_: &str,
+    what: &str,
+    csv: bool,
+) -> R<Vec<serde_json::Map<String, Value>>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let bad = |e: String| {
         JobSqlError(format!(
-            "{where_} is not a job-history export (JSON, JSON lines or CSV): {}",
+            "{where_} is not {what} (JSON, JSON lines or CSV): {}",
             e.lines()
                 .next()
                 .unwrap_or("")
@@ -1066,7 +1078,7 @@ fn load_jobs_str(text: &str, where_: &str, csv: bool) -> R<Vec<ObservedJob>> {
             }
         }
     }
-    Ok(records.iter().map(ObservedJob::from_record).collect())
+    Ok(records)
 }
 
 fn is_temporary_destination(name: &str) -> bool {
