@@ -24,10 +24,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_prover::admission::{assess, decide, AdmissionPolicy, ProofOutcome};
+use kumosql_prover::admission::ProofOutcome;
 use kumosql_prover::{
-    prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, UnknownReasonCode,
-    VerdictReason,
+    assess_assumptions, classify_text, prove_equivalent, Assumption, AssumptionCategory,
+    AssumptionPolicy, EquivalenceStatus, ErrorPreservation, ProveOptions, ProverSchema,
+    UnknownReasonCode, VerdictReason,
 };
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{data_type_to_sql, expr_to_sql, query_to_sql_compact};
@@ -78,6 +79,8 @@ pub struct ParityRequest {
     pub schema: Option<ProverSchema>,
     /// Whether to assume ties are broken identically on both sides.
     pub same_tie_breaking: bool,
+    /// Which assumptions the admission decision may rely on. The default admits none.
+    pub admission: AssumptionPolicy,
 }
 
 /// Class of BI-expressible derivation transformation used in candidate `V(N)`.
@@ -156,7 +159,17 @@ pub struct ParityReport {
     pub proof_status: Option<String>,
     pub proof_reason: Option<String>,
     pub admission_permitted: Option<bool>,
+    /// The rules that admitted or refused (for example `proof.unconditional`,
+    /// `admit.universal`, `data.require_check_sql`).
+    #[serde(default)]
+    pub admission_rules: Vec<String>,
     pub assumptions: Vec<String>,
+    /// Each of `assumptions` typed: category, code, subject, text and how it stands.
+    #[serde(default)]
+    pub assumption_details: Vec<Assumption>,
+    /// Whether the replacement and the legacy query fail on the same inputs, and why not.
+    #[serde(default)]
+    pub error_preservation: Option<ErrorPreservation>,
     pub reconciliation_sql: Option<String>,
     pub assumption_sql: Vec<AssumptionCheck>,
     pub unknown: Vec<String>,
@@ -191,7 +204,10 @@ impl ParityReport {
             proof_status: None,
             proof_reason: None,
             admission_permitted: None,
+            admission_rules: Vec::new(),
             assumptions: Vec::new(),
+            assumption_details: Vec::new(),
+            error_preservation: None,
             reconciliation_sql: None,
             assumption_sql: Vec::new(),
             unknown_reason: Some(synthesis_reason(&reason)),
@@ -436,6 +452,42 @@ impl<'a> SynthCtx<'a> {
             self.assumption_sql.push(check);
         }
     }
+}
+
+/// Type every assumption text of a report: the proof's own classification when it has one, the
+/// parity analysis's notes by their shape, the prover's classification otherwise.
+fn parity_details(texts: &[String], assessed: &[Assumption]) -> Vec<Assumption> {
+    let mut out: Vec<Assumption> = Vec::new();
+    for text in texts {
+        let item = if let Some(found) = assessed.iter().find(|a| a.text == *text) {
+            found.clone()
+        } else if let Some(rest) = text.strip_prefix("join_one dimension '") {
+            let name = rest.split('\'').next().unwrap_or_default().to_string();
+            Assumption::declared(
+                AssumptionCategory::Data,
+                "join_one_unique",
+                Some(name),
+                text,
+            )
+        } else if text.starts_with("pivoted slice for ") {
+            Assumption::declared(AssumptionCategory::Data, "pivot_non_null", None, text)
+        } else if text.starts_with("one-hot indicator columns") {
+            Assumption::declared(AssumptionCategory::Data, "one_hot_exclusive", None, text)
+        } else if text.starts_with("candidate derivation was synthesized") {
+            Assumption::declared(
+                AssumptionCategory::User,
+                "unverified_derivation",
+                None,
+                text,
+            )
+        } else {
+            classify_text(text)
+        };
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    out
 }
 
 // ================================================================================ public entrypoint
@@ -745,6 +797,9 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             proof_status: None,
             proof_reason: None,
             admission_permitted: Some(false),
+            admission_rules: vec!["check.refused".to_string()],
+            assumption_details: parity_details(&ctx.assumptions, &[]),
+            error_preservation: None,
             assumptions: ctx.assumptions,
             reconciliation_sql: recon_sql,
             assumption_sql: ctx.assumption_sql,
@@ -764,6 +819,9 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             proof_status: None,
             proof_reason: None,
             admission_permitted: None,
+            admission_rules: Vec::new(),
+            assumption_details: parity_details(&ctx.assumptions, &[]),
+            error_preservation: None,
             assumptions: ctx.assumptions,
             reconciliation_sql: None,
             assumption_sql: ctx.assumption_sql,
@@ -788,13 +846,15 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         ..ProveOptions::default()
     };
     let eq_result = prove_equivalent(&inlined_v_sql, &projected_legacy_sql, &prove_options);
-    let assessment = assess(
+    let report = assess_assumptions(
         &inlined_v_sql,
         &projected_legacy_sql,
         &eq_result,
         &prove_options,
     );
-    let admission = decide(&assessment, &AdmissionPolicy::default());
+    let assessment = &report.assessment;
+    let decision = report.decide(&request.admission);
+    let admission = decision.admission.clone();
 
     let proof_status = Some(
         match assessment.outcome {
@@ -812,8 +872,13 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
     let proof_reason = Some(eq_result.reason.clone());
     let admission_permitted = Some(admission.permitted);
 
-    // Collect prover assumptions and conditional check SQL.
+    // Collect prover assumptions and conditional check SQL. A runtime-error caveat that the
+    // error-preservation analysis proved moot is not an assumption of this report.
+    let caveat_dropped = report.error_caveat_dropped();
     for a in &eq_result.assumptions {
+        if caveat_dropped && a == kumosql_prover::canonical::ERRORS_ASSUMPTION {
+            continue;
+        }
         ctx.add_assumption(a.clone());
     }
     for cond in &eq_result.conditions {
@@ -933,6 +998,9 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         proof_status,
         proof_reason,
         admission_permitted,
+        admission_rules: decision.rules,
+        assumption_details: parity_details(&ctx.assumptions, &report.assumptions()),
+        error_preservation: Some(report.error_preservation.clone()),
         assumptions: ctx.assumptions,
         reconciliation_sql,
         assumption_sql: ctx.assumption_sql,
@@ -3364,6 +3432,7 @@ mod tests {
             column_mask: None,
             schema: None,
             same_tie_breaking: false,
+            admission: AssumptionPolicy::default(),
         }
     }
 
@@ -3755,6 +3824,7 @@ mod tests {
             column_mask: None,
             schema: Some(schema),
             same_tie_breaking: false,
+            admission: AssumptionPolicy::default(),
         };
         let report = check_semantic_parity(&r);
         assert_all_generated_sql_readonly(&report);
