@@ -1,5 +1,6 @@
-//! Every unknown carries a typed reason, a location and a resolution; identical sources are
-//! never unknown.
+//! Every unknown carries a typed reason, a location and a resolution; a report that compares two
+//! byte-identical sources proves them by reflexivity (`EquivalenceResult::reflexive`), while the
+//! prover itself keeps them unknown when it cannot prove them.
 use std::time::Duration;
 
 use kumosql_prover::{
@@ -51,7 +52,7 @@ fn assert_complete(result: &EquivalenceResult, what: &str) {
 }
 
 #[test]
-fn identical_sources_are_always_proven() {
+fn identical_sources_are_proven_by_reflexivity_in_reports() {
     let sources = [
         "SELECT a FROM t WHERE b = 1",
         // nondeterministic values and row selection
@@ -73,10 +74,15 @@ fn identical_sources_are_always_proven() {
     ];
     for sql in sources {
         for options in [ProveOptions::default(), bare()] {
-            for result in [
+            for attempt in [
                 prove_equivalent(sql, sql, &options),
                 prove_statements(sql, sql, &options),
             ] {
+                // the prover itself never turns an unproven pair into a proof
+                if attempt.status == EquivalenceStatus::Unknown {
+                    assert!(attempt.unknown_reason.is_some(), "{sql:?}: {attempt:#?}");
+                }
+                let result = EquivalenceResult::reflexive(attempt, sql, sql);
                 assert_eq!(
                     result.status,
                     EquivalenceStatus::Proven,
@@ -93,7 +99,9 @@ fn identical_sources_are_always_proven() {
 fn identical_text_discloses_that_it_says_nothing_about_two_executions() {
     let sql = "SELECT RAND() AS x";
     let options = ProveOptions::default();
-    let result = prove_equivalent(sql, sql, &options);
+    let attempt = prove_equivalent(sql, sql, &options);
+    assert_eq!(attempt.status, EquivalenceStatus::Unknown);
+    let result = EquivalenceResult::reflexive(attempt, sql, sql);
     assert_eq!(result.proof_method.as_deref(), Some("identical"));
     assert!(result
         .assumptions

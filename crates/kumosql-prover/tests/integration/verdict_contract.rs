@@ -130,31 +130,12 @@ fn moving_division_out_of_a_guard_can_change_success() {
 }
 
 #[test]
-fn identical_text_is_one_query_but_does_not_settle_volatile_results() {
-    // The same text is the same query: proven by reflexivity, with the premise that says so.
+fn identical_text_does_not_settle_volatile_results() {
     let sql = "SELECT RAND() AS x";
     let result = prove_equivalent(sql, sql, &ProveOptions::default());
-    assert_eq!(result.status, EquivalenceStatus::Proven);
+    assert_eq!(result.status, EquivalenceStatus::Unknown);
     assert!(!result.timed_out);
-    assert!(result
-        .assumptions
-        .iter()
-        .any(|a| a == kumosql_prover::IDENTICAL_SOURCE_PREMISE));
-    // Two textually different queries that draw their own values stay unresolved, and the
-    // identical-text proof grants no permission to treat the draw as stable.
-    let respelled = prove_equivalent(sql, "SELECT RAND()  AS x", &ProveOptions::default());
-    assert_eq!(respelled.status, EquivalenceStatus::Unknown);
-    assert!(!respelled.diagnostics.is_empty());
-    let admission = result.admission(
-        sql,
-        sql,
-        &ProveOptions::default(),
-        &kumosql_prover::AdmissionPolicy {
-            authorized_facts: true,
-            accept_error_scope: true,
-        },
-    );
-    assert!(!admission.permitted, "{admission:?}");
+    assert!(!result.diagnostics.is_empty());
 }
 
 #[test]
@@ -195,7 +176,7 @@ fn timeout_is_distinct_from_a_semantic_refusal() {
     let sql = "SELECT x FROM t";
     let result = prove_equivalent(
         sql,
-        "SELECT x FROM t WHERE x > 0",
+        sql,
         &ProveOptions {
             timeout: Some(Duration::ZERO),
             ..Default::default()

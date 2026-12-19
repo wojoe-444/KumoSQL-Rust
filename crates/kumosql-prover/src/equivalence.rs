@@ -319,9 +319,9 @@ fn bound_options(input: &Input, opts: &ProveOptions) -> Option<ProveOptions> {
 
 /// Prove two queries equivalent.
 ///
-/// Two byte-identical sources are always [`EquivalenceStatus::Proven`]: see
-/// [`IDENTICAL_SOURCE_PREMISE`]. An unknown result always carries an
-/// [`EquivalenceResult::unknown_reason`].
+/// An unknown result always carries an [`EquivalenceResult::unknown_reason`]. Byte-identical
+/// sources are not special-cased here; reports apply [`EquivalenceResult::reflexive`] (see
+/// [`IDENTICAL_SOURCE_PREMISE`]).
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let result = prove_equivalent_inner(left, right, opts);
     settle(result, left, right, opts.extended_syntax)
@@ -633,18 +633,16 @@ fn parse_pair(left: &str, right: &str, extended: bool) -> Option<(Query, Query)>
     Some((one(left)?, one(right)?))
 }
 
-/// The last step of every public entry point: identical sources are proven, and any other
-/// unknown carries its typed reason.
+/// The last step of every public entry point: an unknown result gets its typed reason. It never
+/// changes a status: the prover's verdict contract (pinned by the Lean proof-coverage replay)
+/// is unchanged. Byte-identical sources the prover could not prove stay unknown here; callers
+/// that report file comparisons apply [`EquivalenceResult::reflexive`] on top.
 fn settle(
     mut result: EquivalenceResult,
     left: &str,
     right: &str,
     extended: bool,
 ) -> EquivalenceResult {
-    // an expired deadline refuses everything, identical text included
-    if left == right && result.status != EquivalenceStatus::Proven && !result.timed_out {
-        return identical_source(result);
-    }
     if result.status == EquivalenceStatus::Unknown && result.unknown_reason.is_none() {
         let pair = parse_pair(left, right, extended);
         result.unknown_reason = Some(reason_of(
@@ -656,9 +654,25 @@ fn settle(
     result
 }
 
-/// Equal by reflexivity. Whatever the prover could not decide about the text (a masked
-/// template, a nondeterministic call, a construct it does not model, a time limit) is not
-/// about whether the text equals itself, so it stays a note and does not change the answer.
+impl EquivalenceResult {
+    /// The report-level verdict for two sources: when `left` and `right` are byte-identical and
+    /// `attempt` (the prover's result for them) is not already proven, the pair is proven by
+    /// reflexivity under [`IDENTICAL_SOURCE_PREMISE`]. Whatever the prover could not decide
+    /// about the text (a masked template, a nondeterministic call, a construct it does not
+    /// model) is not about whether the text equals itself, so it stays a note. An expired time
+    /// limit and any non-identical pair return `attempt` unchanged.
+    ///
+    /// This is a reporting step, not a prover rule: [`prove_equivalent`] and
+    /// [`prove_statements`] never apply it. The premise is not in the admission registry, so it
+    /// fails closed as unrecognized and never permits a change.
+    pub fn reflexive(attempt: EquivalenceResult, left: &str, right: &str) -> EquivalenceResult {
+        if left != right || attempt.status == EquivalenceStatus::Proven || attempt.timed_out {
+            return attempt;
+        }
+        identical_source(attempt)
+    }
+}
+
 fn identical_source(attempt: EquivalenceResult) -> EquivalenceResult {
     let mut out = EquivalenceResult::unknown("the two sources are identical");
     out.status = EquivalenceStatus::Proven;
@@ -713,9 +727,9 @@ pub fn script_routine_calls_match(left: &[Statement], right: &[Statement]) -> bo
 
 /// Prove two scripts (or Dataform SQLX files) equivalent, statement by statement.
 ///
-/// Two byte-identical sources are always [`EquivalenceStatus::Proven`]: see
-/// [`IDENTICAL_SOURCE_PREMISE`]. An unknown result always carries an
-/// [`EquivalenceResult::unknown_reason`].
+/// An unknown result always carries an [`EquivalenceResult::unknown_reason`]. Byte-identical
+/// sources are not special-cased here; reports apply [`EquivalenceResult::reflexive`] (see
+/// [`IDENTICAL_SOURCE_PREMISE`]).
 pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let result = prove_statements_inner(left, right, opts);
     settle(result, left, right, opts.extended_syntax)
