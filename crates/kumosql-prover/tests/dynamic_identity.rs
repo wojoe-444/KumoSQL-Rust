@@ -43,7 +43,10 @@ fn mismatched_sources_and_volatile_identity_do_not_prove() {
     let other = TEMPLATE.replace("x > 1", "x > 2");
     assert!(!prove_equivalent(TEMPLATE, &other, &options).proven());
     let volatile = TEMPLATE.replace("SELECT a", "SELECT RAND()");
-    assert!(!prove_equivalent(&volatile, &volatile, &options).proven());
+    // identical text is one query, proven by reflexivity; a respelling of it is not
+    assert!(prove_equivalent(&volatile, &volatile, &options).proven());
+    let respelled = volatile.replace("SELECT RAND()", "SELECT  RAND()");
+    assert!(!prove_equivalent(&volatile, &respelled, &options).proven());
 }
 
 /// Finite observations for DisclosureExamples.lean. Emit the complete ordered

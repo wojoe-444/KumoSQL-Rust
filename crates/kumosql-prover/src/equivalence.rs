@@ -38,6 +38,7 @@ use crate::synthetic::{
     check_result_equivalence_with_runner, QueryRunner, ResultEquivalenceStatus,
 };
 use crate::util::fingerprint;
+use crate::verdict_reason::{derive, Signals, VerdictReason};
 
 /// Outcomes of the prover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -79,6 +80,11 @@ pub struct EquivalenceResult {
     /// does not model, or text it could not read), not because a search was inconclusive.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unsupported: bool,
+    /// For an [`EquivalenceStatus::Unknown`] result: a typed reason code, where the prover
+    /// stopped and the smallest input that would settle the pair (see [`crate::verdict_reason`]).
+    /// Always set by the public entry points; the free-text `reason` stays for compatibility.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<VerdictReason>,
 }
 
 impl EquivalenceResult {
@@ -114,6 +120,7 @@ impl EquivalenceResult {
             timed_out: false,
             conditional_assumptions: Vec::new(),
             unsupported: false,
+            unknown_reason: None,
         }
     }
 
@@ -311,7 +318,16 @@ fn bound_options(input: &Input, opts: &ProveOptions) -> Option<ProveOptions> {
 }
 
 /// Prove two queries equivalent.
+///
+/// Two byte-identical sources are always [`EquivalenceStatus::Proven`]: see
+/// [`IDENTICAL_SOURCE_PREMISE`]. An unknown result always carries an
+/// [`EquivalenceResult::unknown_reason`].
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+    let result = prove_equivalent_inner(left, right, opts);
+    settle(result, left, right, opts.extended_syntax)
+}
+
+fn prove_equivalent_inner(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let (left, right) = match Input::pair(left, right) {
         Ok(pair) => pair,
         Err(reason) => return EquivalenceResult::unsupported(reason),
@@ -373,6 +389,7 @@ pub(crate) fn prove_parsed(
         timed_out: smt.timed_out,
         conditional_assumptions: Vec::new(),
         unsupported: smt.unsupported,
+        unknown_reason: None,
     };
     if smt.status == SmtStatus::ProvenConditionally {
         out.reason = format!(
@@ -385,6 +402,9 @@ pub(crate) fn prove_parsed(
         if let Some(oracle) = &opts.oracle {
             consult_oracle(l, r, opts, oracle.as_ref(), &mut out);
         }
+    }
+    if out.status == EquivalenceStatus::Unknown {
+        out.unknown_reason = Some(reason_of(&out, Some((l, r)), "query"));
     }
     out
 }
@@ -576,6 +596,84 @@ fn statement_pair(
     }
 }
 
+/// What a proof of two byte-identical sources rests on. Identical text is the same query, so
+/// it is equal to itself by reflexivity; this is not a claim that two executions return the same
+/// rows. Random or clock values, rows picked among ties, routines and the expansion of a masked
+/// template can differ between runs of either query, and the proof says nothing about that.
+pub const IDENTICAL_SOURCE_PREMISE: &str = "the two sources are byte-identical, so they are the same query (equal by reflexivity); nondeterministic values, tie-breaking and masked templates can still differ between two executions";
+
+/// The reason an unresolved result stayed open, derived from what it recorded. `pair` holds the
+/// parsed queries when both sides are single queries.
+fn reason_of(
+    result: &EquivalenceResult,
+    pair: Option<(&Query, &Query)>,
+    scope: &str,
+) -> VerdictReason {
+    derive(
+        &Signals {
+            reason: &result.reason,
+            diagnostics: &result.diagnostics,
+            conditions: &result.conditions,
+            timed_out: result.timed_out,
+            unsupported: result.unsupported,
+        },
+        pair,
+        scope,
+    )
+}
+
+fn parse_pair(left: &str, right: &str, extended: bool) -> Option<(Query, Query)> {
+    let one = |sql: &str| {
+        let input = Input::new(sql).ok()?;
+        match statement_parser(extended)(&input.sql).ok()?.as_slice() {
+            [Statement::Query(q)] => Some((**q).clone()),
+            _ => None,
+        }
+    };
+    Some((one(left)?, one(right)?))
+}
+
+/// The last step of every public entry point: identical sources are proven, and any other
+/// unknown carries its typed reason.
+fn settle(
+    mut result: EquivalenceResult,
+    left: &str,
+    right: &str,
+    extended: bool,
+) -> EquivalenceResult {
+    // an expired deadline refuses everything, identical text included
+    if left == right && result.status != EquivalenceStatus::Proven && !result.timed_out {
+        return identical_source(result);
+    }
+    if result.status == EquivalenceStatus::Unknown && result.unknown_reason.is_none() {
+        let pair = parse_pair(left, right, extended);
+        result.unknown_reason = Some(reason_of(
+            &result,
+            pair.as_ref().map(|(l, r)| (l, r)),
+            "query",
+        ));
+    }
+    result
+}
+
+/// Equal by reflexivity. Whatever the prover could not decide about the text (a masked
+/// template, a nondeterministic call, a construct it does not model, a time limit) is not
+/// about whether the text equals itself, so it stays a note and does not change the answer.
+fn identical_source(attempt: EquivalenceResult) -> EquivalenceResult {
+    let mut out = EquivalenceResult::unknown("the two sources are identical");
+    out.status = EquivalenceStatus::Proven;
+    out.proof_method = Some("identical".into());
+    out.assumptions = vec![IDENTICAL_SOURCE_PREMISE.into()];
+    out.diagnostics = attempt.diagnostics;
+    if !attempt.reason.is_empty() {
+        out.diagnostics.push(format!(
+            "the full proof attempt before the identity check ended: {}",
+            attempt.reason
+        ));
+    }
+    out
+}
+
 /// The compilation premise of an identical statement that holds a masked SQLX expression,
 /// worded as the dynamic query identity records it.
 const MASKED_PREMISE: &str =
@@ -614,7 +712,16 @@ pub fn script_routine_calls_match(left: &[Statement], right: &[Statement]) -> bo
 }
 
 /// Prove two scripts (or Dataform SQLX files) equivalent, statement by statement.
+///
+/// Two byte-identical sources are always [`EquivalenceStatus::Proven`]: see
+/// [`IDENTICAL_SOURCE_PREMISE`]. An unknown result always carries an
+/// [`EquivalenceResult::unknown_reason`].
 pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+    let result = prove_statements_inner(left, right, opts);
+    settle(result, left, right, opts.extended_syntax)
+}
+
+fn prove_statements_inner(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let (left, right) = match Input::pair(left, right) {
         Ok(pair) => pair,
         Err(reason) => return EquivalenceResult::unsupported(reason),
@@ -682,6 +789,10 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
         });
         let mut r = statement_pair(a, b, pair_opts.as_ref().unwrap_or(opts), dynamic);
         if !r.proven() {
+            let inner = r
+                .unknown_reason
+                .clone()
+                .unwrap_or_else(|| reason_of(&r, None, "query"));
             if pair_opts.is_some() {
                 r.diagnostics.push(format!(
                     "declared facts of relations that earlier statements write ({}) were not used",
@@ -701,6 +812,7 @@ pub fn prove_statements(left: &str, right: &str, opts: &ProveOptions) -> Equival
             out.conditions = r.conditions;
             out.unsupported = r.unsupported;
             out.timed_out = r.timed_out;
+            out.unknown_reason = Some(inner.within(&format!("statement {}", i + 1)));
             assumptions.extend(r.conditional_assumptions);
             out.conditional_assumptions = crate::util::dedup(assumptions);
             left.restore_equivalence(&mut out);

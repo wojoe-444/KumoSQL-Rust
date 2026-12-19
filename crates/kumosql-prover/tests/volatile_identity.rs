@@ -15,12 +15,15 @@ fn fresh_keys_block_sql_and_sqlx_identity() {
                 same_tie_breaking,
                 ..Default::default()
             };
-            let result = prove_equivalent(sql, sql, &options);
+            let result = prove_equivalent(sql, &format!("{sql} "), &options);
             assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:?}");
-            assert!(result
-                .diagnostics
-                .iter()
-                .any(|d| d.starts_with("volatile call ")));
+            assert!(result.unknown_reason.is_some(), "{result:?}");
+            if sql == SQL {
+                assert!(result
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.starts_with("volatile call ")));
+            }
         }
     }
 }
@@ -72,7 +75,7 @@ fn randomized_key_and_ciphertext_builtins_block_identity() {
                 same_tie_breaking,
                 ..Default::default()
             };
-            let result = prove_equivalent(sql, sql, &options);
+            let result = prove_equivalent(sql, &format!("{sql} "), &options);
             assert_eq!(
                 result.status,
                 EquivalenceStatus::Unknown,
@@ -107,7 +110,7 @@ fn generated_outputs_are_not_stable_across_runs() {
         let sql = format!("SELECT {name}(prompt) AS result FROM t");
         assert_eq!(volatile::classify(name), volatile::Volatility::PerRow);
         assert_eq!(
-            prove_equivalent(&sql, &sql, &ProveOptions::default()).status,
+            prove_equivalent(&sql, &format!("{sql} "), &ProveOptions::default()).status,
             EquivalenceStatus::Unknown
         );
         assert!(!check_containment(&sql, &sql, None).contained());

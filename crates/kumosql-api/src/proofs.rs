@@ -295,6 +295,7 @@ pub(crate) fn prove_with_contracts_and_schema(
             proof_outcome: assessment.outcome,
             admission: admission.summary(),
             semantics: None,
+            unknown_reason: result.unknown_reason.clone(),
             reason: reason(&result).into(),
             details: Some(ProofDetails {
                 limitations: limitations(&result),

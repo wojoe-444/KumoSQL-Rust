@@ -36,7 +36,8 @@
     "assumptions": {"type": "array", "items": {"type": "string"}},
     "reconciliation_sql": {"type": ["string", "null"]},
     "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
-    "unknown": {"type": "array", "items": {"type": "string"}}
+    "unknown": {"type": "array", "items": {"type": "string"}},
+    "unknown_reason": {"$ref": "#/$defs/unknown_reason"}
   },
   "$defs": {
     "derivation_step": {
@@ -87,6 +88,51 @@
         "assumption": {"type": "string"},
         "sql": {"type": "string"},
         "validated_readonly": {"type": "boolean"}
+      }
+    },
+    "unknown_reason": {
+      "type": "object",
+      "description": "Why a pair is neither proven nor refuted: a typed code, where the prover stopped (literals redacted) and the smallest input that would settle it.",
+      "required": ["code", "location", "resolution"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "enum": [
+            "missing_rule",
+            "masked_template",
+            "missing_schema",
+            "missing_declaration",
+            "nondeterministic",
+            "unsupported_syntax",
+            "parse_error",
+            "statement_mismatch",
+            "timeout",
+            "size_limit",
+            "budget",
+            "invalid_request",
+            "backend_unavailable"
+          ]
+        },
+        "location": {
+          "type": "object",
+          "required": ["scope"],
+          "additionalProperties": false,
+          "properties": {
+            "scope": {"type": "string", "minLength": 1},
+            "left_fragment": {"type": "string"},
+            "right_fragment": {"type": "string"}
+          }
+        },
+        "resolution": {
+          "type": "object",
+          "required": ["kind", "detail"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"enum": ["declaration", "schema_column", "compiled_graph", "prover_rule", "raise_limit", "revise_input"]},
+            "detail": {"type": "string", "minLength": 1},
+            "rule_family": {"type": "string"}
+          }
+        }
       }
     }
   }

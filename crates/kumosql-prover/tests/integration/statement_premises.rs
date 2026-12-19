@@ -21,6 +21,13 @@ fn keyed() -> ProveOptions {
     }
 }
 
+/// The same statement, spelled differently. Byte-identical sources are proven by reflexivity
+/// whatever they contain (see `IDENTICAL_SOURCE_PREMISE`), so a gate on a statement is tested on
+/// a respelling: the same tree, a different text.
+fn spaced(sql: &str) -> String {
+    format!("{sql} ")
+}
+
 fn assert_unknown(left: &str, right: &str, opts: &ProveOptions, why: &str) {
     for (l, r) in [(left, right), (right, left)] {
         let result = prove_statements(l, r, opts);
@@ -119,7 +126,7 @@ fn identical_volatile_statements_are_not_proven() {
         "BEGIN DELETE FROM t WHERE RAND() < 0.5; END",
         "EXECUTE IMMEDIATE 'DELETE FROM t WHERE RAND() < 0.5'",
     ] {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -127,7 +134,7 @@ fn identical_volatile_statements_are_not_proven() {
         );
         assert!(result.reason.contains("deterministic"), "{result:#?}");
         let script = format!("SELECT 1 AS one; {sql}");
-        let result = prove_statements(&script, &script, &keyed());
+        let result = prove_statements(&script, &spaced(&script), &keyed());
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -142,7 +149,7 @@ fn identical_volatile_statements_are_not_proven() {
         "TRUNCATE TABLE t",
         "DROP TABLE IF EXISTS d.old",
     ] {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert!(result.proven(), "{sql}: {result:#?}");
         assert!(result.assumptions.is_empty(), "{result:#?}");
     }
@@ -170,14 +177,14 @@ fn an_ordered_limit_in_a_statement_must_pick_a_unique_row() {
     let keyed_pick = "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM t ORDER BY k LIMIT 1)";
     assert_proven(keyed_pick, keyed_pick, &keyed());
     let sql = "UPDATE t SET a = 1 WHERE a IN (SELECT a FROM t ORDER BY k LIMIT 1)";
-    let result = prove_statements(sql, sql, &ProveOptions::default());
+    let result = prove_statements(sql, &spaced(sql), &ProveOptions::default());
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
     assert!(result.reason.contains("deterministic"), "{result:#?}");
     let alike = ProveOptions {
         same_tie_breaking: true,
         ..ProveOptions::default()
     };
-    let result = prove_statements(sql, sql, &alike);
+    let result = prove_statements(sql, &spaced(sql), &alike);
     assert!(result.proven(), "{result:#?}");
     assert!(
         result.assumptions.iter().any(|a| a.contains("LIMIT")),
@@ -201,7 +208,7 @@ fn rows_a_statement_reads_in_order_or_picks_must_not_depend_on_the_run() {
         "INSERT INTO t (k, a) VALUES (1, @@current_job_id)",
         "UPDATE t SET a = (SELECT @@script.job_id) WHERE TRUE",
     ] {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -223,7 +230,7 @@ fn rows_a_statement_reads_in_order_or_picks_must_not_depend_on_the_run() {
         ..keyed()
     };
     let sql = "SET x = ARRAY(SELECT k FROM t ORDER BY a)";
-    let result = prove_statements(sql, sql, &alike);
+    let result = prove_statements(sql, &spaced(sql), &alike);
     assert!(result.proven(), "{result:#?}");
     assert!(
         result.assumptions.iter().any(|a| a.contains("FOR ... IN")),
@@ -245,7 +252,7 @@ fn queries_a_statement_writes_must_be_deterministic() {
         "INSERT INTO u (a) SELECT k FROM t ORDER BY a LIMIT 1",
         "CREATE TABLE d.x AS SELECT k FROM t ORDER BY a LIMIT 1",
     ] {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -258,7 +265,7 @@ fn queries_a_statement_writes_must_be_deterministic() {
         "SELECT k FROM t WHERE a = (SELECT @@row_count)",
         "SELECT ARRAY(SELECT k FROM t)[OFFSET(0)]",
     ] {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -287,7 +294,7 @@ fn queries_a_statement_writes_must_be_deterministic() {
             "array order",
         ),
     ] {
-        let result = prove_statements(sql, sql, &alike);
+        let result = prove_statements(sql, &spaced(sql), &alike);
         assert!(result.proven(), "{result:#?}");
         assert!(
             result
@@ -326,7 +333,7 @@ fn column_defaults_a_statement_writes_must_be_deterministic() {
     // with no assumption.
     let volatile = with_defaults(&[("a", "GENERATE_UUID()")]);
     for sql in omitting {
-        let result = prove_statements(sql, sql, &volatile);
+        let result = prove_statements(sql, &spaced(sql), &volatile);
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -350,7 +357,7 @@ fn column_defaults_a_statement_writes_must_be_deterministic() {
         ),
         ..ProveOptions::default()
     };
-    let result = prove_statements(omitting[0], omitting[0], &json);
+    let result = prove_statements(omitting[0], &spaced(omitting[0]), &json);
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
     // A statement that writes every column reads no default.
     assert_proven(
@@ -362,7 +369,7 @@ fn column_defaults_a_statement_writes_must_be_deterministic() {
     let stable = with_defaults(&[("a", "CAST(CURRENT_DATE() AS STRING)")]);
     let none = with_defaults(&[]);
     for sql in omitting {
-        let result = prove_statements(sql, sql, &stable);
+        let result = prove_statements(sql, &spaced(sql), &stable);
         assert!(result.proven(), "{sql}: {result:#?}");
         assert!(
             result
@@ -371,7 +378,7 @@ fn column_defaults_a_statement_writes_must_be_deterministic() {
                 .any(|a| a.contains("CURRENT_DATE")),
             "{sql}: {result:#?}"
         );
-        let result = prove_statements(sql, sql, &none);
+        let result = prove_statements(sql, &spaced(sql), &none);
         assert!(result.proven(), "{sql}: {result:#?}");
         assert!(
             !result.assumptions.iter().any(|a| a.contains("DEFAULT")),
@@ -380,7 +387,7 @@ fn column_defaults_a_statement_writes_must_be_deterministic() {
     }
     // Unrecorded defaults are a disclosed premise.
     for sql in omitting {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert!(result.proven(), "{sql}: {result:#?}");
         assert!(
             result
@@ -411,7 +418,7 @@ fn views_a_statement_reads_must_be_deterministic() {
     // A view's body runs each time a statement reads it. Each was proven with no assumption,
     // although `v` may be a view whose body calls RAND(): the gate did not read view bodies.
     for sql in reading {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert!(result.proven(), "{sql}: {result:#?}");
         assert!(
             result.assumptions.iter().any(|a| a.contains("views")),
@@ -446,7 +453,7 @@ fn views_a_statement_reads_must_be_deterministic() {
             .iter()
             .map(|s| s.replace(" v", " w").replace("v.", "w.")),
     ) {
-        let result = prove_statements(&sql, &sql, &volatile);
+        let result = prove_statements(&sql, &spaced(&sql), &volatile);
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -459,13 +466,13 @@ fn views_a_statement_reads_must_be_deterministic() {
     }
     let picked =
         with(TableSchema::new(["k", "a"]).with_view_query("SELECT k, a FROM t ORDER BY a LIMIT 1"));
-    let result = prove_statements(reading[1], reading[1], &picked);
+    let result = prove_statements(reading[1], &spaced(reading[1]), &picked);
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
     let unreadable = with(TableSchema::new(["k", "a"]).with_view_query("SELECT FROM WHERE"));
-    let result = prove_statements(reading[1], reading[1], &unreadable);
+    let result = prove_statements(reading[1], &spaced(reading[1]), &unreadable);
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
     let cyclic = with(TableSchema::new(["k", "a"]).with_view_query("SELECT k, a FROM w"));
-    let result = prove_statements(reading[1], reading[1], &cyclic);
+    let result = prove_statements(reading[1], &spaced(reading[1]), &cyclic);
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
     // A deterministic view body, or a recorded table, needs no premise.
     for v in [
@@ -473,7 +480,7 @@ fn views_a_statement_reads_must_be_deterministic() {
         TableSchema::new(["k", "a"]).with_base_table(),
     ] {
         for sql in reading {
-            let result = prove_statements(sql, sql, &with(v.clone()));
+            let result = prove_statements(sql, &spaced(sql), &with(v.clone()));
             assert!(result.proven(), "{sql}: {result:#?}");
             assert!(
                 !result.assumptions.iter().any(|a| a.contains("views")),
@@ -492,11 +499,11 @@ fn views_a_statement_reads_must_be_deterministic() {
         ),
         ..ProveOptions::default()
     };
-    let result = prove_statements(reading[1], reading[1], &json);
+    let result = prove_statements(reading[1], &spaced(reading[1]), &json);
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
     // The relation a DML statement writes is a table: reading it needs no premise.
     let sql = "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM t WHERE a > 0)";
-    let result = prove_statements(sql, sql, &keyed());
+    let result = prove_statements(sql, &spaced(sql), &keyed());
     assert!(result.proven(), "{result:#?}");
     assert!(result.assumptions.is_empty(), "{result:#?}");
 }
@@ -511,7 +518,7 @@ fn table_functions_in_identical_statements_are_not_proven() {
         "DELETE FROM t WHERE k IN (SELECT base.k FROM VECTOR_SEARCH(TABLE t, 'a', TABLE t, top_k => 1))",
         "UPDATE t SET a = 1 WHERE k IN (SELECT k FROM d.tvf(1))",
     ] {
-        let result = prove_statements(sql, sql, &keyed());
+        let result = prove_statements(sql, &spaced(sql), &keyed());
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -535,7 +542,7 @@ fn a_compound_statement_judges_ties_without_facts_its_own_statements_break() {
         format!("WHILE TRUE DO {first}; INSERT INTO t (k, a) VALUES (1, 2); END WHILE"),
         format!("IF TRUE THEN INSERT INTO t (k, a) VALUES (1, 2); {first}; END IF"),
     ] {
-        let result = prove_statements(&sql, &sql, &keyed());
+        let result = prove_statements(&sql, &spaced(&sql), &keyed());
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
@@ -555,7 +562,7 @@ fn a_compound_statement_judges_ties_without_facts_its_own_statements_break() {
     }
     let handler =
         format!("BEGIN INSERT INTO t (k, a) VALUES (1, 2); EXCEPTION WHEN ERROR THEN {first}; END");
-    let result = prove_statements(&handler, &handler, &keyed());
+    let result = prove_statements(&handler, &spaced(&handler), &keyed());
     assert_eq!(result.status, EquivalenceStatus::Unknown, "{result:#?}");
 }
 

@@ -102,6 +102,10 @@ pub enum PremiseKind {
     ExactArithmetic,
     /// [`USING_ASSUMPTION`], [`QUALIFIED_ASSUMPTION`].
     NameResolution,
+    /// [`crate::equivalence::IDENTICAL_SOURCE_PREMISE`]: the two sources are the same text. Holds
+    /// for a rewrite only when the query is deterministic by its own merits: identical text
+    /// does not make two executions agree.
+    IdenticalSource,
     /// A text this module does not recognize. Fails closed.
     Unrecognized,
 }
@@ -491,7 +495,7 @@ struct Registry {
 impl Registry {
     fn new(schema: Option<&ProverSchema>) -> Self {
         let mut texts: HashMap<String, PremiseKind> = HashMap::new();
-        let fixed: [(&str, PremiseKind); 11] = [
+        let fixed: [(&str, PremiseKind); 12] = [
             (ERRORS_ASSUMPTION, PremiseKind::SuccessfulResultsScope),
             (CLOSED_EVALUATION_NOTE, PremiseKind::ClosedEvaluation),
             (NAN_ASSUMPTION, PremiseKind::NoNan),
@@ -512,6 +516,10 @@ impl Registry {
             (crate::exact::ORDER_ASSUMPTION, PremiseKind::ExactArithmetic),
             (USING_ASSUMPTION, PremiseKind::NameResolution),
             (QUALIFIED_ASSUMPTION, PremiseKind::NameResolution),
+            (
+                crate::equivalence::IDENTICAL_SOURCE_PREMISE,
+                PremiseKind::IdenticalSource,
+            ),
         ];
         for (text, kind) in fixed {
             texts.insert(text.to_string(), kind);
@@ -596,6 +604,10 @@ impl Registry {
         let discharge = match kind {
             PremiseKind::DeclaredType => Discharge::Input,
             PremiseKind::Unrecognized => Discharge::External,
+            PremiseKind::IdenticalSource if structure.own_deterministic => Discharge::Proved(
+                "the queries are the same text and deterministic on their own".to_string(),
+            ),
+            PremiseKind::IdenticalSource => Discharge::External,
             _ if structure.same_query => Discharge::Proved(
                 "the queries are the same once grouping parentheses are removed".to_string(),
             ),
@@ -629,6 +641,8 @@ pub(crate) struct Structure {
     /// The two queries parse to the same tree once grouping parentheses are removed, so they
     /// are the same computation: no premise and no tie can tell them apart.
     same_query: bool,
+    /// Both queries are deterministic without crediting `same_query`.
+    own_deterministic: bool,
     order_changed: bool,
     /// No SQL operation of either query can raise an error.
     cannot_fail: bool,
@@ -669,6 +683,9 @@ impl Structure {
     ) -> Self {
         Self {
             same_query,
+            own_deterministic: same_query
+                && crate::smt::nondeterminism(l, schema, false).0.is_empty()
+                && crate::smt::nondeterminism(r, schema, false).0.is_empty(),
             order_changed: l.order_by != r.order_by,
             cannot_fail: query_cannot_fail(l) && query_cannot_fail(r),
             no_float: query_has_no_float(l, schema) && query_has_no_float(r, schema),
