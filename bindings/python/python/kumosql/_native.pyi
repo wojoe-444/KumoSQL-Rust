@@ -127,6 +127,13 @@ def rewrite(sql: str, rules: list[str]) -> tuple[int, str]: ...
 def facts(
     project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
+def assertions(
+    project_dir: _Path,
+    documented_keys: list[str] | None = None,
+    contracts: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def checks(
     contracts: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...

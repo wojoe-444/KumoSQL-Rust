@@ -23,6 +23,7 @@ __all__ = [
     "COMMANDS",
     "KumoSQLError",
     "__version__",
+    "assertions",
     "BUSINESS_CHECKS_REQUEST",
     "business_checks",
     "CUBE_PLAN_REQUEST",
@@ -429,6 +430,32 @@ def facts(
 ) -> dict[str, Any]:
     """Extract local Dataform assertion facts, refusals and a reusable contract manifest."""
     return _document(_native.facts(project_dir, *_schema_args(schema, schema_text)))
+
+
+def assertions(
+    project_dir: StrPath,
+    documented_keys: Sequence[StrPath] = (),
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Report which declared assertions became facts (or why not), whether documented keys have
+    assertions, and how generated checks compare with declared ones (``kumosql assertions``).
+
+    ``documented_keys`` are Markdown (YAML front matter) or YAML files, or folders of them.
+    ``contracts`` is an optional manifest or saved facts report whose facts are expected too.
+    """
+    if isinstance(documented_keys, (str, os.PathLike)):
+        raise TypeError("pass documented_keys as a sequence of paths")
+    return _document(
+        _native.assertions(
+            project_dir,
+            [os.fspath(p) for p in documented_keys],
+            contracts,
+            *_schema_args(schema, schema_text),
+        )
+    )
 
 
 def checks(

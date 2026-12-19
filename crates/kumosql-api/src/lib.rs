@@ -104,6 +104,8 @@ pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
+mod assertions;
+pub use assertions::{assertions, AssertionsOutput};
 mod infer_schema;
 mod repeated_work;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
@@ -199,6 +201,7 @@ pub enum Command {
     MetricProof,
     DuplicateDrift,
     Config,
+    Assertions,
     RepeatedWork,
     Replay,
     Capabilities,
@@ -272,6 +275,7 @@ impl Command {
         Command::MetricProof,
         Command::DuplicateDrift,
         Command::Config,
+        Command::Assertions,
         Command::RepeatedWork,
         Command::Replay,
         Command::Capabilities,
@@ -345,6 +349,7 @@ impl Command {
             Command::MetricProof => "metric-proof",
             Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
+            Command::Assertions => "assertions",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
             Command::Capabilities => "capabilities",
@@ -424,6 +429,7 @@ impl Command {
             Command::MetricProof => "kumosql/metric-proof/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
+            Command::Assertions => "kumosql/assertions/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
@@ -508,6 +514,7 @@ impl Command {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
             }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
+            Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
@@ -1439,6 +1446,12 @@ pub enum Request {
         /// Optional Cargo features the host was built with (for example `lsp`).
         features: Vec<String>,
     },
+    Assertions {
+        project_dir: PathBuf,
+        documented_keys: Vec<PathBuf>,
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
+    },
     /// Derive the columns of undeclared source tables from how the project reads them.
     InferSchema {
         project_dir: PathBuf,
@@ -1879,6 +1892,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ContainmentValues { schema, .. }
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
+        | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
         | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
@@ -2155,6 +2169,20 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::Facts { project_dir, .. } => {
             Output::document(proofs::facts_with_schema(project_dir, schema), pretty)
         }
+        Request::Assertions {
+            project_dir,
+            documented_keys,
+            contracts,
+            ..
+        } => Output::document(
+            assertions::assertions_with_schema(
+                project_dir,
+                documented_keys,
+                contracts.as_deref(),
+                schema,
+            ),
+            pretty,
+        ),
         Request::ProveWithContracts {
             left,
             right,

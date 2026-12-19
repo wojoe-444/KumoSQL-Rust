@@ -180,6 +180,11 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["query-containment", TIED, TIED, "--set", "--same-tie-breaking"],
     ),
     ("facts", lambda: kumosql.facts(PROOFS / "project"), ["facts", PROOFS / "project", "--offline"]),
+    (
+        "assertions",
+        lambda: kumosql.assertions(PROOFS / "project"),
+        ["assertions", PROOFS / "project", "--offline"],
+    ),
     ("checks", lambda: kumosql.checks(FD), ["checks", FD, "--offline"]),
     (
         "business-checks",
@@ -1241,6 +1246,7 @@ def test_json_schema_returns_dicts() -> None:
         "metric-proof",
         "duplicate-drift",
         "config",
+        "assertions",
         "repeated-work",
         "replay",
         "capabilities",
