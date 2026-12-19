@@ -4,7 +4,8 @@
 //! A request names each check with an `id` and a `check` kind: `join_match` and
 //! `disjoint_keys` ([`kumosql_checks::relational`]), `period_overlap`
 //! ([`kumosql_checks::periods`]) and `invoice_reconciliation`
-//! ([`kumosql_checks::reconciliation`]). The answer is one zero-row BigQuery query per check, in
+//! ([`kumosql_checks::reconciliation`]), plus `period_calendar` and `calendar_integrity`
+//! ([`kumosql_checks::calendar`]), which also come with a Dataform assertion. The answer is one zero-row BigQuery query per check, in
 //! request order. Nothing is run: the document says `"executed": false`, and generating a query
 //! is not evidence that it ran or that the rule holds.
 //!
@@ -18,10 +19,11 @@ use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
+use kumosql_checks::calendar::{CalendarIntegrity, PeriodCalendar};
 use kumosql_checks::periods::PeriodOverlap;
 use kumosql_checks::reconciliation::InvoiceReconciliation;
 use kumosql_checks::relational::{DisjointKeysCheck, JoinMatchCheck, RelationalError};
-use kumosql_checks::{CheckOptions, TypedCheckError};
+use kumosql_checks::{BusinessCheckSql, CheckOptions, TypedCheckError};
 use kumosql_facts::FactError;
 use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
@@ -48,11 +50,13 @@ pub const MAX_BUSINESS_CHECKS: usize = 256;
 pub const MAX_CHECK_ID_CHARS: usize = 128;
 
 /// The check kinds, as written in `check`.
-pub const BUSINESS_CHECK_KINDS: [&str; 4] = [
+pub const BUSINESS_CHECK_KINDS: [&str; 6] = [
     "join_match",
     "disjoint_keys",
     "period_overlap",
     "invoice_reconciliation",
+    "period_calendar",
+    "calendar_integrity",
 ];
 
 /// One typed business check, tagged by `check` in JSON.
@@ -67,6 +71,10 @@ pub enum BusinessCheck {
     PeriodOverlap(PeriodOverlap),
     /// Each invoice total equals the sum of its lines, within a tolerance.
     InvoiceReconciliation(InvoiceReconciliation),
+    /// A period column is complete, unduplicated, continuous or fresh against a calendar.
+    PeriodCalendar(PeriodCalendar),
+    /// A calendar table has one row per period and no overlap or hole.
+    CalendarIntegrity(CalendarIntegrity),
 }
 
 impl BusinessCheck {
@@ -77,6 +85,8 @@ impl BusinessCheck {
             BusinessCheck::DisjointKeys(_) => BUSINESS_CHECK_KINDS[1],
             BusinessCheck::PeriodOverlap(_) => BUSINESS_CHECK_KINDS[2],
             BusinessCheck::InvoiceReconciliation(_) => BUSINESS_CHECK_KINDS[3],
+            BusinessCheck::PeriodCalendar(_) => BUSINESS_CHECK_KINDS[4],
+            BusinessCheck::CalendarIntegrity(_) => BUSINESS_CHECK_KINDS[5],
         }
     }
 
@@ -104,7 +114,21 @@ impl BusinessCheck {
                 let script = sql.standalone();
                 Generated::new(sql.kind, sql.description, sql.sql, sql.columns, script)
             }
+            BusinessCheck::PeriodCalendar(c) => {
+                Generated::from_typed(c.violation_sql().map_err(Refusal::Typed)?)
+            }
+            BusinessCheck::CalendarIntegrity(c) => {
+                Generated::from_typed(c.violation_sql().map_err(Refusal::Typed)?)
+            }
         })
+    }
+
+    /// Whether the answer also carries a Dataform assertion for this check.
+    fn has_assertion(&self) -> bool {
+        matches!(
+            self,
+            BusinessCheck::PeriodCalendar(_) | BusinessCheck::CalendarIntegrity(_)
+        )
     }
 }
 
@@ -129,6 +153,18 @@ impl From<PeriodOverlap> for BusinessCheck {
 impl From<InvoiceReconciliation> for BusinessCheck {
     fn from(value: InvoiceReconciliation) -> Self {
         BusinessCheck::InvoiceReconciliation(value)
+    }
+}
+
+impl From<PeriodCalendar> for BusinessCheck {
+    fn from(value: PeriodCalendar) -> Self {
+        BusinessCheck::PeriodCalendar(value)
+    }
+}
+
+impl From<CalendarIntegrity> for BusinessCheck {
+    fn from(value: CalendarIntegrity) -> Self {
+        BusinessCheck::CalendarIntegrity(value)
     }
 }
 
@@ -193,6 +229,34 @@ pub struct GeneratedCheck {
     pub columns: Vec<String>,
     /// The query as a commented script ending in a semicolon.
     pub script: String,
+    /// The check as a Dataform SQLX assertion, for the calendar kinds. Text only: nothing is
+    /// written. Absent when the text cannot be written as SQLX safely (see `assertion_error`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertion: Option<GeneratedAssertion>,
+    /// Why `assertion` is absent for a calendar check. Names the rule broken, never a value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assertion_error: Option<String>,
+}
+
+/// A Dataform assertion file for one generated check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GeneratedAssertion {
+    /// The assertion name: `kumosql_` and the check id with every character other than a
+    /// letter, digit or `_` written as `_`.
+    pub name: String,
+    /// `<name>.sqlx`, conventionally placed in `definitions/assertions/`.
+    pub file_name: String,
+    /// The file contents: a `config` block with `type: "assertion"`, then the query.
+    pub source: String,
+}
+
+/// `kumosql_` and `id` with every character outside `[A-Za-z0-9_]` written as `_`.
+fn assertion_name(id: &str) -> String {
+    let tail: String = id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("kumosql_{tail}")
 }
 
 /// The `kumosql/business-checks/v1` document body.
@@ -213,6 +277,11 @@ struct Generated {
 }
 
 impl Generated {
+    fn from_typed(sql: BusinessCheckSql) -> Self {
+        let script = sql.standalone();
+        Generated::new(sql.kind, sql.description, sql.sql, sql.columns, script)
+    }
+
     fn new(
         kind: String,
         description: String,
@@ -513,6 +582,7 @@ pub fn generate_business_checks(
         )));
     }
     let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::new();
     let mut checks = Vec::with_capacity(request.checks.len());
     for (index, named) in request.checks.iter().enumerate() {
         if !valid_id(&named.id) {
@@ -530,6 +600,32 @@ pub fn generate_business_checks(
             .check
             .generate()
             .map_err(|refusal| at(index, refusal.message()))?;
+        let (mut assertion, mut assertion_error) = (None, None);
+        if named.check.has_assertion() {
+            let name = assertion_name(&named.id);
+            if !names.insert(name.clone()) {
+                return Err(at(
+                    index,
+                    "\"id\" gives the same Dataform assertion name as an earlier check's id",
+                ));
+            }
+            let typed = BusinessCheckSql {
+                kind: generated.kind.clone(),
+                description: generated.description.clone(),
+                sql: generated.sql.clone(),
+                columns: generated.columns.clone(),
+            };
+            match typed.dataform_assertion(&name) {
+                Ok(file) => {
+                    assertion = Some(GeneratedAssertion {
+                        name: file.name,
+                        file_name: file.file_name,
+                        source: file.source,
+                    })
+                }
+                Err(e) => assertion_error = Some(e.to_string()),
+            }
+        }
         checks.push(GeneratedCheck {
             id: named.id.clone(),
             kind: generated.kind,
@@ -537,6 +633,8 @@ pub fn generate_business_checks(
             sql: generated.sql,
             columns: generated.columns,
             script: generated.script,
+            assertion,
+            assertion_error,
         });
     }
     Ok(Envelope::new(

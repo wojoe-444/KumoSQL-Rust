@@ -48,10 +48,14 @@
 //! their line items within a tolerance). They return a [`BusinessCheckSql`] with the same
 //! zero-rows-means-holds contract. See `docs/business-checks.md`.
 //!
+//! [`calendar`] checks a table's period column against an ISO, fiscal or table calendar:
+//! coverage, duplicates, continuity and freshness.
+//!
 //! [`asof`] uses a recorded passing run of the period check to bound an as-of join's matches per
 //! probe row by one. It never concludes coverage (exactly one match).
 
 pub mod asof;
+pub mod calendar;
 mod dataform;
 mod error;
 mod generate;
@@ -64,7 +68,7 @@ mod typed;
 pub use dataform::{dataform_assertion, DataformAssertion};
 pub use error::{CheckError, Unsupported};
 pub use options::{CheckOptions, TableRef};
-pub use typed::{BusinessCheckSql, TypedCheckError};
+pub use typed::{BusinessAssertion, BusinessCheckSql, TypedCheckError};
 
 use generate::{Gen, Mode};
 use kumosql_facts::{Fact, FactId};
