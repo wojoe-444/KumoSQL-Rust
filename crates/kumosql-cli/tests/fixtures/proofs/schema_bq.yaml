@@ -1,0 +1,10 @@
+tableReference:
+  projectId: proj
+  datasetId: sales
+  tableId: t
+schema:
+  fields:
+    - name: a
+      type: INT64
+    - name: b
+      type: INT64

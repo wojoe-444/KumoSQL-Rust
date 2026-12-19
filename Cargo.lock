@@ -1183,6 +1183,7 @@ dependencies = [
  "kumosql-prover",
  "serde",
  "serde_json",
+ "serde_yaml",
  "thiserror 2.0.21",
 ]
 
@@ -1252,6 +1253,17 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "kumosql-lineage"
+version = "0.4.0"
+dependencies = [
+ "kumosql-eval",
+ "kumosql-sql",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
