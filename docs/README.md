@@ -31,6 +31,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |
 | [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |
 | [Data profiling and reconciliation](data-profiling.md) | Measure columns and keys, and compare tables |
+| [Semantic information parity](semantic-parity.md) | Check whether a candidate table can show what a legacy reporting table shows, column by column, with the derivation and reconciliation SQL |
 | [Embedding MCP](mcp-server.md) | Expose bounded project-analysis tools over caller-owned streams |
 | [The `kumosql` command](cli.md) | Print JSON reports on actions, Malloy models, transforms, serving and containment |
 | [Python bindings](python.md) | Get the same reports as Python dicts from the `kumosql` package |

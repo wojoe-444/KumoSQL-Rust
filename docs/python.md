@@ -76,6 +76,7 @@ for result in paths["results"]:
 | `check(sql)` | `kumosql check SQL` |
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |
+| [`parity(legacy, candidate, *, columns=None, legacy_table=None, candidate_table=None, tolerance=None, unique_keys=None, prove=True, schema=None)`](semantic-parity.md) | `kumosql parity LEGACY CANDIDATE [--column NAME]... [--legacy-table NAME] [--candidate-table NAME] [--tolerance NUMBER] [--unique-keys JSON] [--no-prove] [--schema FILE]` |
 | `load_actions(dir, schema=None)` | `kumosql actions <dir> [--schema FILE]` |
 | `lineage(*, compiled_graph, jobs=None, schema=None)` | `kumosql lineage --compiled-graph FILE [--jobs PATH] [--schema FILE]` |
 | `read_malloy(dir, schema=None)` | `kumosql malloy <dir>` |

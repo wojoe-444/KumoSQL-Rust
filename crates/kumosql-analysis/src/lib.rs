@@ -40,6 +40,9 @@
 //!   `run:` statements, stacked and compared with a target table: columns, types, grain,
 //!   additivity, layout and optional proof or synthetic comparison) and [`value_containment`]
 //!   (whether every value of one profiled column appears in another, from saved profiles).
+//! * **Replacing a reporting table**: [`semantic_parity`] (whether a candidate table can show
+//!   everything a legacy table shows through renames, casts, filters, roll-ups and recomputed
+//!   ratios, with the breaks named per column and reconciliation SQL for live data).
 //!
 //! Engineering rules, as everywhere in KumoSQL: unknown is preferred to wrong (every unknown
 //! carries its reason), every generated warehouse query is one read-only SELECT checked by
@@ -67,6 +70,7 @@ pub mod model_reuse;
 pub mod overlap;
 pub mod reconcile;
 pub mod reconcile_rules;
+pub mod semantic_parity;
 pub mod repeated_work;
 pub mod rollups;
 pub mod shared_logic;

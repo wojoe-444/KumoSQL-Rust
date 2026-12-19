@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/parity.schema.json",
+  "title": "kumosql parity",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "verdict", "reason", "legacy_grain", "candidate_grain", "candidate_slice", "columns", "ignored_columns", "breaks", "assumptions", "derivation_sql", "reconciliation_sql", "proof"],
+  "additionalProperties": false,
+  "$defs": {
+    "kind": {"enum": ["lost_grain", "non_additive_measure", "row_scope_shrinkage", "scope_mismatch", "formula_drift", "no_source", "unsupported"]},
+    "grain": {"type": ["array", "null"], "items": {"type": "string"}}
+  },
+  "properties": {
+    "schema": {"const": "kumosql/parity/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "verdict": {"enum": ["parity", "derivable", "broken", "unknown"]},
+    "reason": {"type": "string"},
+    "legacy_grain": {"$ref": "#/$defs/grain"},
+    "candidate_grain": {"$ref": "#/$defs/grain"},
+    "candidate_slice": {
+      "type": ["object", "null"],
+      "required": ["column", "branch", "branches"],
+      "additionalProperties": false,
+      "properties": {
+        "column": {"type": "string"},
+        "branch": {"type": "integer", "minimum": 0},
+        "branches": {"type": "integer", "minimum": 2}
+      }
+    },
+    "columns": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["column", "status", "role", "derivation", "candidate_columns", "kind", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "column": {"type": "string"},
+          "status": {"enum": ["direct", "derived", "broken", "unknown"]},
+          "role": {"enum": ["key", "dimension", "measure"]},
+          "derivation": {"type": ["string", "null"]},
+          "candidate_columns": {"type": "array", "items": {"type": "string"}},
+          "kind": {"oneOf": [{"$ref": "#/$defs/kind"}, {"type": "null"}]},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "ignored_columns": {"type": "array", "items": {"type": "string"}},
+    "breaks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "column", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {"$ref": "#/$defs/kind"},
+          "column": {"type": ["string", "null"]},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "assumptions": {"type": "array", "items": {"type": "string"}},
+    "derivation_sql": {"type": ["string", "null"]},
+    "reconciliation_sql": {"type": ["string", "null"]},
+    "proof": {
+      "type": ["object", "null"],
+      "required": ["status", "method", "assumptions", "timed_out"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {"enum": ["proven", "not_equivalent", "unknown"]},
+        "method": {"type": ["string", "null"]},
+        "assumptions": {"type": "array", "items": {"type": "string"}},
+        "timed_out": {"type": "boolean"}
+      }
+    }
+  }
+}

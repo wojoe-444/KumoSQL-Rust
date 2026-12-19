@@ -50,6 +50,12 @@ Every command below is in the 0.4.0 CLI. The first table lists the commands of t
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 
+### Commands added since 0.4.0
+
+| Command | What it reports |
+| --- | --- |
+| `kumosql parity LEGACY CANDIDATE [--column NAME]... [--schema FILE] [--no-prove]` | Whether the candidate table can show what the legacy table shows: per legacy column `direct`, `derived`, `broken` or `unknown`, the derivation over the candidate, and reconciliation SQL. See [semantic parity](semantic-parity.md). |
+
 For the same tasks in the **Rust library**, see [mining assertions](assertion-facts.md)
 for `facts`, [generating checks](violation-sql.md) for `checks` and
 [proving equivalence](contracts.md#trying-a-proof-with-inline-assumptions) for `prove`.

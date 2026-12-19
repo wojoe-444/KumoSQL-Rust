@@ -221,6 +221,38 @@ enum Cmd {
         #[arg(long)]
         set: bool,
     },
+    /// Can a candidate table show what a legacy table shows? Each column is read directly,
+    /// derived (renames, casts, filters, roll-ups, recomputed ratios) or broken, with
+    /// reconciliation SQL for live data.
+    Parity {
+        /// SQL or SQLX building the legacy table. Use - on either side for stdin.
+        legacy: String,
+        /// SQL or SQLX building the candidate table.
+        candidate: String,
+        /// Only these legacy columns matter. Repeat or separate with commas.
+        #[arg(long = "column", value_delimiter = ',', value_name = "NAME")]
+        columns: Vec<String>,
+        /// The legacy table's name in the reconciliation SQL (default legacy).
+        #[arg(long, value_name = "NAME")]
+        legacy_table: Option<String>,
+        /// The candidate table's name in the derivation SQL (default candidate).
+        #[arg(long, value_name = "NAME")]
+        candidate_table: Option<String>,
+        /// Absolute tolerance for measure columns in the reconciliation SQL.
+        #[arg(long, value_name = "NUMBER")]
+        tolerance: Option<String>,
+        /// JSON object mapping table names to arrays of unique column sets.
+        #[arg(long, value_name = "JSON")]
+        unique_keys: Option<String>,
+        /// Skip the bounded proof of the derivation.
+        #[arg(long)]
+        no_prove: bool,
+        /// Table schema (columns of the base tables) or - for stdin.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     #[command(flatten)]
     Local(local_args::Local),
     /// Extract Dataform assertion facts and a reusable contract manifest.
@@ -395,6 +427,13 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             pair.left == "-" || pair.right == "-",
         ),
         Cmd::Lineage { schema, output, .. } => (schema, output.pretty, false),
+        Cmd::Parity {
+            schema,
+            output,
+            legacy,
+            candidate,
+            ..
+        } => (schema, output.pretty, legacy == "-" || candidate == "-"),
         Cmd::Local(local) => match local.common_mut() {
             Some(common) => (&mut common.schema, common.pretty, false),
             None => return Ok(None),
@@ -688,6 +727,42 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 pair.output.pretty,
             )
         }
+        Cmd::Parity {
+            legacy,
+            candidate,
+            columns,
+            legacy_table,
+            candidate_table,
+            tolerance,
+            unique_keys,
+            no_prove,
+            schema,
+            output,
+        } => {
+            let (legacy, candidate) = inputs(legacy, candidate)?;
+            let unique_keys = unique_keys
+                .as_deref()
+                .map(serde_json::from_str)
+                .transpose()
+                .map_err(|_| bad_args("invalid unique keys"))?
+                .unwrap_or_default();
+            (
+                Request::Parity {
+                    legacy,
+                    candidate,
+                    args: kumosql_cli::ParityArgs {
+                        columns,
+                        legacy_table,
+                        candidate_table,
+                        tolerance,
+                        unique_keys,
+                        no_prove,
+                    },
+                    schema,
+                },
+                output.pretty,
+            )
+        }
         Cmd::Local(local) => local.request(),
         Cmd::Facts {
             project_dir,
@@ -782,6 +857,7 @@ fn main() -> ExitCode {
                         | "check"
                         | "lineage"
                         | "query-containment"
+                        | "parity"
                 )
             ) {
                 "invalid query arguments".to_string()

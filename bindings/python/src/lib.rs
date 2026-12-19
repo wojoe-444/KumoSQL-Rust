@@ -411,6 +411,53 @@ fn query_containment(
     )
 }
 
+/// `kumosql parity`: `(exit_status, json_text)`.
+#[pyfunction]
+#[pyo3(signature = (
+    legacy,
+    candidate,
+    columns=Vec::new(),
+    legacy_table=None,
+    candidate_table=None,
+    tolerance=None,
+    unique_keys=None,
+    prove=true,
+    schema=None,
+    schema_text=None
+))]
+#[allow(clippy::too_many_arguments)]
+fn parity(
+    py: Python<'_>,
+    legacy: String,
+    candidate: String,
+    columns: Vec<String>,
+    legacy_table: Option<String>,
+    candidate_table: Option<String>,
+    tolerance: Option<f64>,
+    unique_keys: Option<std::collections::BTreeMap<String, Vec<Vec<String>>>>,
+    prove: bool,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::Parity {
+            legacy,
+            candidate,
+            args: kumosql_api::ParityArgs {
+                columns,
+                legacy_table,
+                candidate_table,
+                tolerance: tolerance.map(|t| t.to_string()),
+                unique_keys: unique_keys.unwrap_or_default(),
+                no_prove: !prove,
+            },
+            schema,
+        },
+        schema_text,
+    )
+}
+
 /// `kumosql to-sqlx`: `(exit_status, json_text)`. Give exactly one of `path` (a SQL file) and
 /// `sql` (SQL text); both or neither is a `bad_arguments` error document. Nothing is written to
 /// disk: the SQLX files are in the document.
@@ -507,6 +554,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(lineage, m)?)?;
     m.add_function(wrap_pyfunction!(query_containment, m)?)?;
+    m.add_function(wrap_pyfunction!(parity, m)?)?;
     m.add_function(wrap_pyfunction!(json_schema, m)?)?;
     m.add_function(wrap_pyfunction!(command_names, m)?)?;
     Ok(())

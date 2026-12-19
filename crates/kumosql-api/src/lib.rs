@@ -64,6 +64,8 @@ mod lineage;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
 };
+mod parity;
+pub use parity::{parity, ParityArgs};
 mod sql;
 pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
@@ -102,6 +104,7 @@ pub enum Command {
     Check,
     Lineage,
     QueryContainment,
+    Parity,
     Assets,
     ChangeReport,
     McpTools,
@@ -131,6 +134,7 @@ impl Command {
         Command::Check,
         Command::Lineage,
         Command::QueryContainment,
+        Command::Parity,
         Command::Assets,
         Command::ChangeReport,
         Command::McpTools,
@@ -160,6 +164,7 @@ impl Command {
             Command::Check => "check",
             Command::Lineage => "lineage",
             Command::QueryContainment => "query-containment",
+            Command::Parity => "parity",
             Command::Assets => "assets",
             Command::ChangeReport => "change-report",
             Command::McpTools => "mcp-tools",
@@ -195,6 +200,7 @@ impl Command {
             Command::Check => "kumosql/check/v1",
             Command::Lineage => "kumosql/lineage/v1",
             Command::QueryContainment => "kumosql/query-containment/v1",
+            Command::Parity => "kumosql/parity/v1",
             Command::Assets => "kumosql/assets/v1",
             Command::ChangeReport => "kumosql/change-report/v1",
             Command::McpTools => "kumosql/mcp-tools/v1",
@@ -227,6 +233,7 @@ impl Command {
             Command::QueryContainment => {
                 include_str!("../schemas/v1/query-containment.schema.json")
             }
+            Command::Parity => include_str!("../schemas/v1/parity.schema.json"),
             Command::Assets => include_str!("../schemas/v1/assets.schema.json"),
             Command::ChangeReport => include_str!("../schemas/v1/change-report.schema.json"),
             Command::McpTools => include_str!("../schemas/v1/mcp-tools.schema.json"),
@@ -1037,6 +1044,13 @@ pub enum Request {
         set: bool,
         same_tie_breaking: bool,
     },
+    /// Whether the table `candidate` builds can show what the table `legacy` builds shows.
+    Parity {
+        legacy: String,
+        candidate: String,
+        args: ParityArgs,
+        schema: Option<PathBuf>,
+    },
     Assets {
         kind: AssetKind,
         path: PathBuf,
@@ -1177,6 +1191,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
         | Request::ProveWithContracts { schema, .. }
+        | Request::Parity { schema, .. }
         | Request::Checks { schema, .. }
         | Request::ChangeReport { schema, .. }
         | Request::McpCall { schema, .. } => schema.as_deref(),
@@ -1356,6 +1371,12 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             query_containment(narrow, broad, *set, *same_tie_breaking),
             pretty,
         ),
+        Request::Parity {
+            legacy,
+            candidate,
+            args,
+            ..
+        } => Output::document(parity(legacy, candidate, args, schema), pretty),
         Request::Assets { kind, path } => Output::document(scan_assets(*kind, path), pretty),
         Request::ChangeReport { base, head, .. } => {
             Output::document(local::change_report_with_schema(base, head, schema), pretty)

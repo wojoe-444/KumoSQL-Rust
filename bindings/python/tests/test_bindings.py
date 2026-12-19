@@ -632,6 +632,19 @@ def test_inline_queries_without_a_project() -> None:
     assert kumosql.query_containment(MODEL, "SELECT id FROM items")["status"] == "contained"
 
 
+def test_parity_reports_derivations_and_breaks() -> None:
+    legacy = "SELECT region, SUM(sales) AS sales FROM orders GROUP BY region"
+    finer = "SELECT region, channel, SUM(sales) AS sales FROM orders GROUP BY region, channel"
+    doc = kumosql.parity(legacy, finer, prove=False)
+    assert list(doc)[:2] == ["schema", "kumosql_version"]
+    assert doc["schema"] == "kumosql/parity/v1"
+    assert doc["verdict"] == "derivable"
+    assert doc["columns"][1]["derivation"] == "SUM(sales)"
+    lost = kumosql.parity(finer, legacy, columns=["sales"], prove=False)
+    assert lost["verdict"] == "broken"
+    assert lost["breaks"][0]["kind"] == "lost_grain"
+
+
 @pytest.mark.parametrize("compare", [kumosql.prove, kumosql.query_containment])
 def test_same_tie_breaking_is_explicit(compare: Callable[..., dict[str, Any]]) -> None:
     assert compare(TIED, TIED)["status"] == "unknown"
@@ -665,6 +678,7 @@ def test_json_schema_returns_dicts() -> None:
         "check",
         "lineage",
         "query-containment",
+        "parity",
         "assets",
         "change-report",
         "mcp-tools",

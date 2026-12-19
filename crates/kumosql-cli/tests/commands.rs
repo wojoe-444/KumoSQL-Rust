@@ -257,6 +257,46 @@ fn query_comparisons_keep_direction_multiplicity_and_tie_assumptions() {
 }
 
 #[test]
+fn parity_reports_derivations_and_breaks() {
+    let legacy = "SELECT region, SUM(CASE WHEN channel = 'WEB' THEN sales END) AS web_sales \
+                  FROM orders GROUP BY region";
+    let finer = "SELECT region, channel, SUM(sales) AS sales FROM orders GROUP BY region, channel";
+    let doc = checked(&kumosql(&["parity", legacy, finer, "--no-prove"]), "parity");
+    assert_eq!(doc["verdict"], "derivable");
+    assert_eq!(
+        doc["columns"][1]["derivation"],
+        "SUM(CASE WHEN channel = 'WEB' THEN sales END)"
+    );
+    assert!(doc["reconciliation_sql"]
+        .as_str()
+        .unwrap()
+        .contains("FROM `legacy`"));
+    let lost = checked(
+        &kumosql(&["parity", finer, legacy, "--column", "sales", "--no-prove"]),
+        "parity",
+    );
+    assert_eq!(lost["verdict"], "broken");
+    assert_eq!(lost["breaks"][0]["kind"], "lost_grain");
+    assert_eq!(lost["breaks"][0]["column"], "channel");
+    let proved = checked(
+        &kumosql(&[
+            "parity",
+            "SELECT id FROM items",
+            "SELECT id AS id FROM items",
+        ]),
+        "parity",
+    );
+    assert!(proved["proof"].is_object());
+    let bad = kumosql(&["parity", "SELECT 1", "SELECT 'synthetic_private_marker"]);
+    input_error(&bad, "bad_input");
+    assert!(!bad.stdout.contains("synthetic_private_marker"));
+    input_error(
+        &kumosql(&["parity", "SELECT 1", "SELECT 1", "--tolerance", "x"]),
+        "bad_arguments",
+    );
+}
+
+#[test]
 fn query_errors_never_echo_sql() {
     let bad = "SELECT 'synthetic_private_marker";
     for args in [

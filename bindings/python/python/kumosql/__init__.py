@@ -43,6 +43,7 @@ __all__ = [
     "json_schema",
     "lineage",
     "load_actions",
+    "parity",
     "prove",
     "query_containment",
     "read_malloy",
@@ -488,6 +489,47 @@ def query_containment(
     Opt into ``same_tie_breaking`` only if ties break identically on both sides.
     """
     return _document(_native.query_containment(narrow, broad, set, same_tie_breaking))
+
+
+def parity(
+    legacy: str,
+    candidate: str,
+    *,
+    columns: Sequence[str] | None = None,
+    legacy_table: str | None = None,
+    candidate_table: str | None = None,
+    tolerance: float | None = None,
+    unique_keys: Mapping[str, Sequence[Sequence[str]]] | None = None,
+    prove: bool = True,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Whether the candidate table can show what the legacy table shows (``kumosql parity``).
+
+    ``legacy`` and ``candidate`` are the SQL that builds each table from shared base tables.
+    Each legacy column is ``direct``, ``derived`` (renames, casts, filters, roll-ups, recomputed
+    ratios), ``broken`` (with a break ``kind``) or ``unknown``. ``columns`` limits the check to
+    the legacy columns that matter. Returns a ``kumosql/parity/v1`` document with the derivation
+    SQL over the candidate and reconciliation SQL for live data; nothing is run.
+    """
+    keys = (
+        {t: [list(k) for k in ks] for t, ks in unique_keys.items()}
+        if unique_keys is not None
+        else None
+    )
+    return _document(
+        _native.parity(
+            legacy,
+            candidate,
+            list(columns or []),
+            legacy_table,
+            candidate_table,
+            tolerance,
+            keys,
+            prove,
+            *_schema_args(schema, schema_text),
+        )
+    )
 
 
 def to_sqlx(path: StrPath | None = None, *, sql: str | None = None) -> dict[str, Any]:
