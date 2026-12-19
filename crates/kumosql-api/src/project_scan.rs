@@ -409,6 +409,8 @@ mod tests {
                 max_seconds: None,
                 timeout_seconds: None,
                 work_budget: None,
+                max_attempts: None,
+                resume: None,
                 proof_cache: None,
                 include_generated,
                 keep_args: Default::default(),

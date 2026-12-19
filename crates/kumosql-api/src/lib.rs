@@ -1790,6 +1790,12 @@ pub enum Request {
         timeout_seconds: Option<FloatArg>,
         /// A deterministic limit on the rewrite search, in units of prover work.
         work_budget: Option<u64>,
+        /// A deterministic limit on the rewrite search in prover checks, over the whole search
+        /// including a run it resumes.
+        max_attempts: Option<u64>,
+        /// A state file to continue the search from (when it exists) and to write the state the
+        /// search ends in to. The only file the command writes besides a proof cache.
+        resume: Option<PathBuf>,
         /// A folder to remember proofs in across runs. Nothing is cached without one.
         proof_cache: Option<PathBuf>,
         /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default
@@ -2791,6 +2797,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             max_seconds,
             timeout_seconds,
             work_budget,
+            max_attempts,
+            resume,
             proof_cache,
             include_generated,
             keep_args,
@@ -2809,6 +2817,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *timeout_seconds,
                 &parity_analysis::ReduceLimits {
                     work_budget: *work_budget,
+                    max_attempts: *max_attempts,
+                    resume: resume.clone(),
                     proof_cache: proof_cache.clone(),
                     include_generated: *include_generated,
                     keep_args: keep_args.clone(),

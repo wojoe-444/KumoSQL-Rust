@@ -33,8 +33,8 @@ Malloy serving, saved data profiles and assets.
 
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
-no files unless you ask: `prove --record FILE` writes a proof record and `reduce --proof-cache DIR` \
-keeps a cache folder.";
+no files unless you ask: `prove --record FILE` writes a proof record, `reduce --proof-cache DIR` \
+keeps a cache folder and `reduce --resume FILE` writes a search state file.";
 
 const AFTER_HELP: &str = "Each document starts with \"schema\": \"kumosql/<command>/v1\" and \
 \"kumosql_version\". `kumosql schema <command>` prints its JSON Schema.

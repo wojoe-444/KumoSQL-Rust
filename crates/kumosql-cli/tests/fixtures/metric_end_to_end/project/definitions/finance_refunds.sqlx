@@ -1,0 +1,16 @@
+config {
+  type: "table",
+  schema: "core",
+  columns: {
+    refund_rate: "Share of orders that were refunded, by region"
+  }
+}
+
+SELECT
+  region,
+  SAFE_DIVIDE(
+    COUNT(DISTINCT IF(status = 'refunded', order_id, NULL)),
+    COUNT(DISTINCT order_id)
+  ) AS refund_rate
+FROM ${ref("orders")}
+GROUP BY region
