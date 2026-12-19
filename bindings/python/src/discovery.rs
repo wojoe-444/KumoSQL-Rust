@@ -1,0 +1,59 @@
+//! Command discovery and the repeated-work analysis.
+
+use std::path::PathBuf;
+
+use kumosql_api::{CliError, FloatArg, Output, Request};
+use pyo3::prelude::*;
+
+use super::run;
+
+/// The capabilities of this extension module: it is built without optional Cargo features.
+#[pyfunction]
+fn capabilities(py: Python<'_>) -> (i32, String) {
+    run(
+        py,
+        Request::Capabilities {
+            features: Vec::new(),
+        },
+        None,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, min_nodes=12, similarity=0.7, min_readers=3, schema=None, schema_text=None))]
+fn repeated_work(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    min_nodes: usize,
+    similarity: f64,
+    min_readers: usize,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let similarity = match FloatArg::from_f64(similarity) {
+        Ok(value) => value,
+        Err(error) => return error_document(error),
+    };
+    run(
+        py,
+        Request::RepeatedWork {
+            project_dir,
+            min_nodes,
+            similarity,
+            min_readers,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+fn error_document(error: CliError) -> (i32, String) {
+    let output = Output::error(&error, false);
+    (output.exit_code, output.stdout)
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(capabilities, m)?)?;
+    m.add_function(wrap_pyfunction!(repeated_work, m)?)?;
+    Ok(())
+}

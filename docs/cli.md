@@ -49,6 +49,10 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
+| `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
+| `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
+
+Every command with its library function and schema is in the [command map](command-map.md). Scripts can ask a binary what it has with `kumosql capabilities`.
 
 For the same tasks in the **Rust library**, see [mining assertions](assertion-facts.md)
 for `facts`, [generating checks](violation-sql.md) for `checks` and
@@ -304,6 +308,20 @@ Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, f
 ### `kumosql cube-plan [REQUEST]`
 
 Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. Errors name the field by position, never the request's values.
+
+### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N]`
+
+Finds work that repeats across the models of a Dataform project: identical logic, similar logic (Jaccard similarity of at least `--similarity`, default 0.7, for SELECTs of at least `--min-nodes` nodes, default 12) and tables read by at least `--min-readers` models (default 3). Each finding carries `certainty` (`identical_text`, `similar` or `same_source`) so similarity is never mistaken for identity. Detection only: it never says how often something runs or what it costs.
+
+### `kumosql capabilities`
+
+Prints one `kumosql/capabilities/v1` document that lists what this binary has, so scripts need not parse `--help`:
+
+- `features`: the optional Cargo features compiled in (`lsp`).
+- `commands`: every command that prints a report, with its `invocation`, `schema` id and `schema_version`, the `kumosql_api` function (`api_function`) and library module that run it, and the `inputs` it accepts (ids described in `input_formats`).
+- `other_commands`: `schema`, and `lsp` with `available` set from the build.
+
+The list is generated from the registry the commands are built from, and `docs/command-map.md` repeats it in a table that a test keeps equal, so neither can drift. The document is stable across patch releases: a patch release never removes or renames a command, an input format id or a field, and for one feature set only `kumosql_version` differs between releases. `kumosql schema capabilities` prints its schema.
 
 ### `kumosql schema <command>`
 

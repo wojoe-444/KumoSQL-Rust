@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/repeated-work.schema.json",
+  "title": "kumosql repeated-work",
+  "description": "Work that repeats inside one query and across the models of a Dataform project: identical logic, similar logic and tables scanned by many models. Detection only; it never states how often something runs or what it costs.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "opportunities", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/repeated-work/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "opportunities": { "type": "array", "items": { "$ref": "#/$defs/opportunity" } },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "repeat": {
+      "type": "object",
+      "required": ["node", "where"],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "type": "string" },
+        "where": { "type": "string" }
+      }
+    },
+    "opportunity": {
+      "type": "object",
+      "required": ["id", "kind", "certainty", "scope", "title", "occurrences", "models", "tables", "repeats"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "enum": ["identical_logic", "similar_logic", "repeated_scan"] },
+        "certainty": { "enum": ["identical_text", "similar", "same_source"] },
+        "scope": { "enum": ["within_query", "across_assets", "both"] },
+        "title": { "type": "string" },
+        "occurrences": { "type": "integer", "minimum": 0 },
+        "models": { "type": "array", "items": { "type": "string" } },
+        "tables": { "type": "array", "items": { "type": "string" } },
+        "repeats": { "type": "array", "items": { "$ref": "#/$defs/repeat" } },
+        "sql": { "type": "string" }
+      }
+    }
+  }
+}
