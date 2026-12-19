@@ -7,7 +7,9 @@
 //!    the tables every statement reads and writes, and what could not be read;
 //! 2. parents come from declared dependencies, every read table and the tables pre/post
 //!    operations read; a script writing another known table feeds that table;
-//! 3. models are ordered (a cycle never loops: its members come last with a `cycle` diagnostic);
+//! 3. models are ordered (a cycle never loops: its members come together, after what they read,
+//!    each with a `cycle` diagnostic that names its class and edges, see [`crate::cycles`]; models
+//!    that only read a cycle are not on it);
 //! 4. in that order every query is traced ([`crate::lineage`]) against a schema that grows as each
 //!    model's output columns become known, within [`crate::LineageLimits`];
 //! 5. what could not be seen becomes a diagnostic: unknown reads, external tables, unresolved
@@ -664,29 +666,42 @@ pub(crate) fn merge(parts: &[std::sync::Arc<Analysis>]) -> Analysis {
         );
         union(&mut out.missing_tables, missing_tables);
     }
-    out.order = topological_order(&out.upstream, &mut Vec::new());
+    out.order = ordered(&out.upstream).0;
     out.diagnostics
         .sort_by(|a, b| (&a.model, &a.code, &a.message).cmp(&(&b.model, &b.code, &b.message)));
     out
 }
 
-fn topological_order(
-    upstream: &BTreeMap<String, BTreeSet<String>>,
-    diagnostics: &mut Vec<PipelineDiagnostic>,
-) -> Vec<String> {
-    let mut indegree: BTreeMap<&str, usize> = upstream
+/// Models in dependency order, and the cyclic components (see [`crate::cycles`]).
+///
+/// A cycle never loops: its members come together, by name, once everything they read is placed,
+/// and the models that read the cycle come after it. Only the members of a cycle are cyclic; a
+/// model that merely reads one, or is read by one, is ordered like any other. A cycle nothing
+/// else waits on comes after every model outside cycles.
+fn ordered(upstream: &BTreeMap<String, BTreeSet<String>>) -> (Vec<String>, Vec<Vec<String>>) {
+    let components = crate::cycles::cyclic_components(upstream);
+    let mut component_of: BTreeMap<&str, usize> = BTreeMap::new();
+    for (i, members) in components.iter().enumerate() {
+        for m in members {
+            component_of.insert(m.as_str(), i);
+        }
+    }
+    let same_component = |a: &str, b: &str| matches!((component_of.get(a), component_of.get(b)), (Some(x), Some(y)) if x == y);
+    // parents each model waits for; those inside its own component do not count
+    let mut waiting: BTreeMap<&str, usize> = upstream
         .iter()
         .map(|(k, parents)| {
-            (
-                k.as_str(),
-                parents.iter().filter(|p| upstream.contains_key(*p)).count(),
-            )
+            let outside = parents
+                .iter()
+                .filter(|p| upstream.contains_key(*p) && !same_component(p, k))
+                .count();
+            (k.as_str(), outside)
         })
         .collect();
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for (key, parents) in upstream {
         for parent in parents {
-            if upstream.contains_key(parent) {
+            if upstream.contains_key(parent) && !same_component(parent, key) {
                 children
                     .entry(parent.as_str())
                     .or_default()
@@ -694,41 +709,57 @@ fn topological_order(
             }
         }
     }
-    let mut ready: VecDeque<&str> = indegree
+    let mut component_waiting: Vec<usize> = components
         .iter()
-        .filter(|(_, d)| **d == 0)
+        .map(|members| members.iter().map(|m| waiting[m.as_str()]).sum())
+        .collect();
+    let mut ready: VecDeque<&str> = waiting
+        .iter()
+        .filter(|(k, d)| **d == 0 && !component_of.contains_key(**k))
         .map(|(k, _)| *k)
+        .collect();
+    let mut released: BTreeSet<usize> = (0..components.len())
+        .filter(|i| component_waiting[*i] == 0)
         .collect();
     let mut order: Vec<String> = Vec::new();
     let mut placed: BTreeSet<&str> = BTreeSet::new();
-    while let Some(key) = ready.pop_front() {
-        order.push(key.to_string());
-        placed.insert(key);
-        let mut next = children.get(key).cloned().unwrap_or_default();
-        next.sort();
-        for child in next {
-            if let Some(d) = indegree.get_mut(child) {
-                *d = d.saturating_sub(1);
-                if *d == 0 && !placed.contains(child) {
-                    ready.push_back(child);
+    loop {
+        let batch: Vec<&str> = if let Some(key) = ready.pop_front() {
+            vec![key]
+        } else if let Some(first) = released.pop_first() {
+            components[first].iter().map(String::as_str).collect()
+        } else {
+            break;
+        };
+        for key in batch {
+            order.push(key.to_string());
+            placed.insert(key);
+            let mut next = children.get(key).cloned().unwrap_or_default();
+            next.sort();
+            for child in next {
+                if placed.contains(child) {
+                    continue;
+                }
+                if let Some(d) = waiting.get_mut(child) {
+                    *d = d.saturating_sub(1);
+                }
+                match component_of.get(child) {
+                    Some(&c) => {
+                        component_waiting[c] = component_waiting[c].saturating_sub(1);
+                        if component_waiting[c] == 0 {
+                            released.insert(c);
+                        }
+                    }
+                    None => {
+                        if waiting.get(child) == Some(&0) {
+                            ready.push_back(child);
+                        }
+                    }
                 }
             }
         }
     }
-    let cyclic: Vec<String> = upstream
-        .keys()
-        .filter(|k| !placed.contains(k.as_str()))
-        .cloned()
-        .collect();
-    for key in &cyclic {
-        diagnostics.push(PipelineDiagnostic::new(
-            key.clone(),
-            "cycle",
-            "dependency cycle between models",
-        ));
-    }
-    order.extend(cyclic);
-    order
+    (order, components)
 }
 
 fn merge_records(before: &ColumnLineage, after: ColumnLineage) -> ColumnLineage {
@@ -1468,7 +1499,23 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         .collect();
 
     let mut diagnostics = std::mem::take(&mut a.diagnostics);
-    a.order = topological_order(&a.upstream, &mut diagnostics);
+    let (order, cyclic) = ordered(&a.upstream);
+    a.order = order;
+    if !cyclic.is_empty() {
+        let report = crate::cycles::build(pipeline, &a.upstream, &a.statement_reads);
+        for member in cyclic.iter().flatten() {
+            let found = report.for_model(member);
+            let message = match found.first() {
+                Some(cycle) => format!(
+                    "dependency cycle between models ({}: {})",
+                    cycle.class.code(),
+                    crate::cycles::path_text(cycle)
+                ),
+                None => "dependency cycle between models".to_string(),
+            };
+            diagnostics.push(PipelineDiagnostic::new(member.clone(), "cycle", message));
+        }
+    }
     a.diagnostics = diagnostics;
     a.opaque_readers_of = operation_readers;
 

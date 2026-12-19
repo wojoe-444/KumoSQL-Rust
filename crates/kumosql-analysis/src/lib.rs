@@ -62,6 +62,7 @@ pub mod incremental;
 pub mod join_sql;
 pub mod joinorder;
 pub mod key_check;
+pub mod known_differences;
 pub mod malloy_serving;
 pub mod metrics;
 pub mod model_reuse;

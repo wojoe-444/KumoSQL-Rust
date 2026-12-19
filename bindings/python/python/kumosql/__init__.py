@@ -81,6 +81,7 @@ __all__ = [
     "reconcile_sql",
     "fingerprint_sql",
     "key_check_sql",
+    "infer_schema",
     "join_order",
     "incremental",
     "ci_check",
@@ -91,6 +92,7 @@ __all__ = [
     "advisor",
     "metric_definition",
     "metric_diff",
+    "duplicate_drift",
     "transforms",
     "untangle",
 ]
@@ -760,6 +762,9 @@ def semantic_parity(
     as_of: str | None = None,
     key: Sequence[str] = (),
     float_tolerance: str | None = None,
+    known_differences: StrPath | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -773,6 +778,11 @@ def semantic_parity(
     business key; ``float_tolerance`` (``"abs:1e-6"``, ``"rel:1e-6"`` or a bare absolute number,
     needs ``key``) applies to FLOAT64 and NUMERIC columns only. Without them the SQL is
     unchanged.
+
+    ``known_differences`` is a YAML or JSON file of accepted differences (see
+    ``docs/known-differences.md``): a pair that differs only inside its entries is
+    ``known_difference``, with the entry ids under ``known_differences``; ``old_model`` and
+    ``new_model`` name the models the entries' ``models`` are matched against.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -798,6 +808,9 @@ def semantic_parity(
             as_of,
             list(key),
             float_tolerance,
+            known_differences,
+            old_model,
+            new_model,
         )
     )
 
@@ -1164,8 +1177,15 @@ def reconcile_sql(
     schema: Schema | None = None,
     schema_text: str | None = None,
     as_of: str | None = None,
+    known_differences: StrPath | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> dict[str, Any]:
-    """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs)."""
+    """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs).
+
+    ``known_differences`` (a YAML or JSON file of accepted differences) makes the rows its entries
+    account for count as explained; an entry with an expected size gets a check column.
+    """
     if isinstance(keys, str) or isinstance(ignore, str):
         raise TypeError("keys and ignore must be sequences of strings")
     return _document(
@@ -1182,6 +1202,9 @@ def reconcile_sql(
             tolerance,
             *_schema_args(schema, schema_text),
             as_of,
+            known_differences,
+            old_model,
+            new_model,
         )
     )
 
@@ -1511,6 +1534,29 @@ def metric_diff(
     )
 
 
+def duplicate_drift(
+    project_dir: StrPath,
+    *,
+    timeout_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """How the definitions of each table defined by more than one file compare.
+
+    Each group lists every file in load order, the kept file and the rule that picked it, and a class
+    (``identical``, ``equivalent`` or ``drifted``); drifted pairs carry a unified diff. A pair the
+    prover could not decide is drifted with ``proof`` ``unknown``, never equivalent.
+    """
+    return _document(
+        _native.duplicate_drift(
+            project_dir,
+            timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+
 def repeated_work(
     project_dir: StrPath,
     *,
@@ -1529,6 +1575,23 @@ def repeated_work(
             min_readers,
             *_schema_args(schema, schema_text),
         )
+    )
+
+
+def infer_schema(
+    project_dir: StrPath,
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Derive the columns of undeclared source tables from how a project reads them.
+
+    Each list is labeled ``inferred_from_usage`` with a confidence, is never complete, and comes
+    with a read-only SQL check that the columns exist. Tables ``schema`` already lists are not
+    inferred.
+    """
+    return _document(
+        _native.infer_schema(project_dir, *_schema_args(schema, schema_text))
     )
 
 

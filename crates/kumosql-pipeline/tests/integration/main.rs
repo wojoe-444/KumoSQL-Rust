@@ -2,6 +2,7 @@ mod actions_report;
 mod assertion_scope;
 mod compiled_input;
 mod context;
+mod cycles;
 mod dataform_project;
 mod declared_keys;
 mod dml_intermediates;

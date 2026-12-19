@@ -21,6 +21,76 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "cycles": {
+      "description": "Dependency cycles with their edges in order, each edge's origins (file and 1-based line) and a class. Absent when the project has none. Does not affect scores or findings.",
+      "type": "object",
+      "required": [
+        "true_cycles",
+        "benign",
+        "limits"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "true_cycles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cycleDetail"
+          }
+        },
+        "benign": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cycleDetail"
+          }
+        },
+        "capped": {
+          "description": "Components with more cycles than were listed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "component",
+              "listed",
+              "note"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "component": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "listed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "note": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "required": [
+            "max_cycles_per_component",
+            "max_edges_per_cycle"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "max_cycles_per_component": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "max_edges_per_cycle": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
     "resolution": {
       "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
       "type": "object",
@@ -98,6 +168,99 @@
     }
   },
   "$defs": {
+    "cycleDetail": {
+      "type": "object",
+      "required": [
+        "class",
+        "models",
+        "edges",
+        "edge_count",
+        "edges_truncated",
+        "component"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "incremental_self_reference",
+            "assertion_ref",
+            "operations_dependency",
+            "true_cycle"
+          ]
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "edges": {
+          "description": "In order: model depends on depends_on, and the next edge starts there. The last edge returns to the first model.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "model",
+              "depends_on",
+              "origins"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "depends_on": {
+                "type": "string"
+              },
+              "origins": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "kind"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "ref",
+                        "resolve",
+                        "config_dependency",
+                        "pre_operation",
+                        "post_operation",
+                        "incremental_self_reference",
+                        "sql_read"
+                      ]
+                    },
+                    "file": {
+                      "type": "string"
+                    },
+                    "line": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "edge_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "edges_truncated": {
+          "type": "boolean"
+        },
+        "component": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
     "snapshotSource": {
       "description": "Where one side of a comparison was read from.",
       "type": "object",

@@ -413,6 +413,9 @@ struct Project {
     reads_output: Vec<(String, Target, &'static str)>,
     /// `(file, table key)` of each definition a later file of the same table replaced.
     replaced: Vec<(String, String)>,
+    /// The replaced definitions themselves, in the order they were replaced (see
+    /// [`Pipeline::replaced_definitions`]).
+    replaced_models: Vec<Model>,
 }
 
 /// Whether `text` declares `name` itself (`const name`, `let name`, `var name`, `function name`).
@@ -963,11 +966,15 @@ impl Project {
             let earlier = previous.path.clone().unwrap_or_else(|| key.clone());
             if let Some(path) = &previous.path {
                 self.replaced.push((path.clone(), key.clone()));
+                self.replaced_models.push(previous.clone());
             }
+            let kept = model.path.clone().unwrap_or_else(|| key.clone());
             self.diag(
-                model.path.clone().unwrap_or_else(|| key.clone()),
+                kept.clone(),
                 "duplicate_model",
-                format!("defines the same table as {earlier}; the earlier definition was replaced"),
+                format!(
+                    "defines the same table as {earlier}; {kept} was kept because it was loaded later (the last definition of a table wins) and {earlier} was replaced"
+                ),
             );
         }
         self.models.insert(key, model);
@@ -1421,8 +1428,10 @@ fn build(
             },
         },
     );
+    let replaced_models = std::mem::take(&mut project.replaced_models);
     let mut raw = finish(project, options);
     raw.generated_files = generated;
+    raw.replaced_definitions = replaced_models;
     match &options.compiled_graph {
         Some(graph) => crate::compiled_input::overlay(raw, graph, options),
         None => raw,
@@ -1801,7 +1810,7 @@ pub fn load_compiled_graph_value(
                 diagnostics.push(PipelineDiagnostic::new(
                     key.clone(),
                     "duplicate_model",
-                    "defined more than once; the earlier definition was replaced",
+                    "defined more than once in the compiled graph; the last definition listed was kept and the earlier one was replaced",
                 ));
             }
             // Dataform 3.0.71 keeps no assertions block on a compiled table: each uniqueKey and
