@@ -1276,6 +1276,12 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                         format: format.unwrap_or_default(),
                     },
                 },
+                None if model.is_some() || summary || format.is_some() => {
+                    return Err(CliError::new(
+                        ErrorKind::BadArguments,
+                        "--model, --summary and --format need --compiled-graph",
+                    ));
+                }
                 None => Request::Lineage {
                     sql: input(sql.unwrap_or_else(|| "-".into()))?,
                 },

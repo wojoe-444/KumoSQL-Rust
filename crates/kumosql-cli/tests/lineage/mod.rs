@@ -270,7 +270,9 @@ fn edges_stream_as_one_record_per_line() {
         "ndjson",
     ]);
     let records = ndjson_lines(&run, "lineage");
-    assert_eq!(records.len(), 6);
+    // every column of the model: three feed it through stg_orders (which three more feed) and
+    // two of its columns build rpt_daily columns
+    assert_eq!(records.len(), 8);
     assert!(records.iter().all(|r| r["record"] == "edge"));
     let whole = kumosql(&["lineage", "--compiled-graph", &graph, "--format", "ndjson"]);
     assert!(ndjson_lines(&whole, "lineage").len() >= 6);
@@ -307,7 +309,10 @@ fn bad_targets_and_combinations_are_argument_errors() {
         assert_ne!(kumosql(&args).code, 0);
     }
     // a model needs a compiled graph
-    assert_ne!(kumosql(&["lineage", "select 1", "--model", "x"]).code, 0);
+    input_error(
+        &kumosql(&["lineage", "select 1", "--model", "x"]),
+        "bad_arguments",
+    );
 }
 
 #[test]
