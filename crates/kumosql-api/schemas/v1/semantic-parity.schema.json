@@ -24,6 +24,7 @@
   "properties": {
     "schema": {"const": "kumosql/semantic-parity/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "status": {"enum": ["equivalent", "parity_with_assumptions", "broken", "unknown"]},
     "derivation_sql": {"type": ["string", "null"]},
     "derivations": {"type": "array", "items": {"$ref": "#/$defs/derivation_step"}},

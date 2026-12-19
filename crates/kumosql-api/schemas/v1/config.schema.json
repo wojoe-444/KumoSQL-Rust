@@ -1,0 +1,73 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/config.schema.json",
+  "title": "kumosql config",
+  "description": "The settings of a command after the project config file, flags and defaults are combined. Paths are relative to the config file's folder when they come from the file.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "settings"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/config/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": {
+      "description": "The config file used; absent when none was.",
+      "type": "object",
+      "required": ["path", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "settings": {
+      "type": "object",
+      "required": ["project_dir", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "known_differences"],
+      "additionalProperties": false,
+      "properties": {
+        "project_dir": { "type": ["string", "null"] },
+        "compiled": { "type": ["string", "null"] },
+        "schema": { "type": ["string", "null"] },
+        "usage": { "type": "array", "items": { "type": "string" } },
+        "generated_marker": { "type": ["string", "null"] },
+        "tag_groups": {
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        },
+        "protected": {
+          "type": "object",
+          "required": ["schemas", "names"],
+          "additionalProperties": false,
+          "properties": {
+            "schemas": { "type": "array", "items": { "type": "string" } },
+            "names": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "score_weights": {
+          "type": "object",
+          "additionalProperties": { "type": "number", "minimum": 0 }
+        },
+        "known_differences": { "type": ["string", "null"] }
+      }
+    },
+    "origins": {
+      "description": "With --explain: where each setting came from.",
+      "type": "object",
+      "required": ["project_dir", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "known_differences"],
+      "additionalProperties": false,
+      "properties": {
+        "project_dir": { "$ref": "#/$defs/origin" },
+        "compiled": { "$ref": "#/$defs/origin" },
+        "schema": { "$ref": "#/$defs/origin" },
+        "usage": { "$ref": "#/$defs/origin" },
+        "generated_marker": { "$ref": "#/$defs/origin" },
+        "tag_groups": { "$ref": "#/$defs/origin" },
+        "protected": { "$ref": "#/$defs/origin" },
+        "score_weights": { "$ref": "#/$defs/origin" },
+        "known_differences": { "$ref": "#/$defs/origin" }
+      }
+    }
+  },
+  "$defs": {
+    "origin": { "enum": ["file", "flag", "default"] }
+  }
+}

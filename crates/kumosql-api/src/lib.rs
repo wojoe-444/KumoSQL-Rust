@@ -63,6 +63,8 @@ pub use cube_plan::{
     read_cube_plan_json, ContractPolicy, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA,
     MAX_CUBE_PLAN_BYTES,
 };
+mod config;
+pub use config::*;
 mod lineage;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
@@ -72,6 +74,13 @@ pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
 pub use sql::*;
 mod local;
 pub use local::*;
+mod capabilities;
+pub use capabilities::{
+    api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
+    InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
+};
+mod repeated_work;
+pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
 pub use semantic_parity::{extract_workbook_columns, semantic_parity, MAX_STAR_BYTES};
 mod parity_core;
@@ -153,12 +162,15 @@ pub enum Command {
     Minimize,
     Reduce,
     Advisor,
+    Config,
+    RepeatedWork,
+    Capabilities,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 58] = [
+    pub const ALL: [Command; 61] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -216,6 +228,9 @@ impl Command {
         Command::Minimize,
         Command::Reduce,
         Command::Advisor,
+        Command::Config,
+        Command::RepeatedWork,
+        Command::Capabilities,
         Command::Error,
     ];
 
@@ -279,6 +294,9 @@ impl Command {
             Command::Minimize => "minimize",
             Command::Reduce => "reduce",
             Command::Advisor => "advisor",
+            Command::Config => "config",
+            Command::RepeatedWork => "repeated-work",
+            Command::Capabilities => "capabilities",
             Command::Error => "error",
         }
     }
@@ -348,6 +366,9 @@ impl Command {
             Command::Minimize => "kumosql/minimize/v1",
             Command::Reduce => "kumosql/reduce/v1",
             Command::Advisor => "kumosql/advisor/v1",
+            Command::Config => "kumosql/config/v1",
+            Command::RepeatedWork => "kumosql/repeated-work/v1",
+            Command::Capabilities => "kumosql/capabilities/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -416,6 +437,9 @@ impl Command {
             Command::Minimize => include_str!("../schemas/v1/minimize.schema.json"),
             Command::Reduce => include_str!("../schemas/v1/reduce.schema.json"),
             Command::Advisor => include_str!("../schemas/v1/advisor.schema.json"),
+            Command::Config => include_str!("../schemas/v1/config.schema.json"),
+            Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
+            Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -859,10 +883,11 @@ pub fn untangle(
     generated_paths: &[String],
     schema: Option<&Path>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
+    let usage: Vec<&Path> = usage.into_iter().collect();
     untangle_with_schema(
         project_dir,
         compare_dir,
-        usage,
+        &usage,
         generated_tags,
         generated_paths,
         load_schema(schema)?.as_ref(),
@@ -872,26 +897,29 @@ pub fn untangle(
 fn untangle_with_schema(
     project_dir: &Path,
     compare_dir: Option<&Path>,
-    usage: Option<&Path>,
+    usage: &[&Path],
     generated_tags: &[String],
     generated_paths: &[String],
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
-    let loaded_usage = match usage {
-        Some(path) => {
-            require_file(path, "usage file")?;
-            Some(UsageTable::load(path).map_err(|e| {
-                CliError::new(
-                    ErrorKind::BadInput,
-                    format!(
-                        "the usage file {} could not be read: {e}",
-                        display_name(path)
-                    ),
-                )
-            })?)
+    // Several usage exports are one table: their rows are added together.
+    let mut loaded_usage: Option<UsageTable> = None;
+    for path in usage {
+        require_file(path, "usage file")?;
+        let table = UsageTable::load(path).map_err(|e| {
+            CliError::new(
+                ErrorKind::BadInput,
+                format!(
+                    "the usage file {} could not be read: {e}",
+                    display_name(path)
+                ),
+            )
+        })?;
+        match &mut loaded_usage {
+            Some(all) => all.rows.extend(table.rows),
+            None => loaded_usage = Some(table),
         }
-        None => None,
-    };
+    }
     let mut config = UntangleConfig::default();
     config.generated_tags.extend(generated_tags.iter().cloned());
     config
@@ -1151,7 +1179,7 @@ pub enum Request {
     Untangle {
         project_dir: PathBuf,
         compare_dir: Option<PathBuf>,
-        usage: Option<PathBuf>,
+        usage: Vec<PathBuf>,
         generated_tags: Vec<String>,
         generated_paths: Vec<String>,
         schema: Option<PathBuf>,
@@ -1228,6 +1256,18 @@ pub enum Request {
         schema: Option<PathBuf>,
     },
     McpTools,
+    /// List the commands, schemas, input formats and optional features of this build.
+    Capabilities {
+        /// Optional Cargo features the host was built with (for example `lsp`).
+        features: Vec<String>,
+    },
+    RepeatedWork {
+        project_dir: PathBuf,
+        min_nodes: usize,
+        similarity: FloatArg,
+        min_readers: usize,
+        schema: Option<PathBuf>,
+    },
     McpCall {
         project_dir: PathBuf,
         tool: String,
@@ -1436,6 +1476,12 @@ pub enum Request {
         limit: Option<usize>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
+    Config {
+        config: Option<LoadedConfig>,
+        overrides: ConfigOverrides,
+        explain: bool,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1535,6 +1581,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::McpCall { schema, .. }
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
+        | Request::RepeatedWork { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
         | Request::ModelReuse { schema, .. }
@@ -1583,7 +1630,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
+        | Request::Capabilities { .. }
         | Request::McpTools
+        | Request::Config { .. }
         | Request::ToSqlx { .. }
             if text.is_some() =>
         {
@@ -1607,7 +1656,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
         | Request::JoinOrder { .. }
+        | Request::Capabilities { .. }
         | Request::McpTools
+        | Request::Config { .. }
         | Request::ToSqlx { .. }
         | Request::Schema { .. } => None,
     };
@@ -1672,7 +1723,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             untangle_with_schema(
                 project_dir,
                 compare_dir.as_deref(),
-                usage.as_deref(),
+                &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 generated_tags,
                 generated_paths,
                 schema,
@@ -1745,6 +1796,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             Output::document(local::change_report_with_schema(base, head, schema), pretty)
         }
         Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
+        Request::Capabilities { features } => {
+            let features: Vec<&str> = features.iter().map(String::as_str).collect();
+            Output::document(Ok(capabilities(&features)), pretty)
+        }
         Request::McpCall {
             project_dir,
             tool,
@@ -1841,6 +1896,22 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
+            pretty,
+        ),
+        Request::RepeatedWork {
+            project_dir,
+            min_nodes,
+            similarity,
+            min_readers,
+            ..
+        } => Output::document(
+            repeated_work::repeated_work_with_schema(
+                project_dir,
+                *min_nodes,
+                *similarity,
+                *min_readers,
+                schema,
+            ),
             pretty,
         ),
         Request::Overlap {
@@ -2150,6 +2221,11 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::Config {
+            config,
+            overrides,
+            explain,
+        } => Output::document(config_report(config.as_ref(), overrides, *explain), pretty),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {

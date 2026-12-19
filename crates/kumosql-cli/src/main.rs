@@ -1,6 +1,7 @@
 //! `kumosql`: parse the arguments, run the command from the `kumosql_cli` library, print its one
 //! JSON document. Nothing else happens here.
 
+mod config_args;
 mod malloy_args;
 
 use std::io::Write;
@@ -8,9 +9,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind as ClapErrorKind;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
-use kumosql_cli::{run_with_schema_text, CliError, Command, ErrorKind, Output, Request, SqlInput};
+use kumosql_cli::{
+    attach_config_ref, run_with_schema_text, CliError, Command, ConfigOverrides, ErrorKind,
+    LoadedConfig, Output, Request, SqlInput,
+};
 use malloy_args::{bad_args, TextArgs};
 
 mod local_args;
@@ -48,6 +52,17 @@ kumosql/error/v1 document on stdout and one line on stderr; 1 on an internal err
     disable_help_subcommand = true
 )]
 struct Cli {
+    /// Read this config file instead of looking for kumosql.yaml at the repository root.
+    #[arg(
+        long = "config",
+        global = true,
+        value_name = "FILE",
+        conflicts_with = "no_config"
+    )]
+    config_file: Option<PathBuf>,
+    /// Ignore kumosql.yaml.
+    #[arg(long, global = true)]
+    no_config: bool,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -106,9 +121,9 @@ enum Cmd {
         /// Head Dataform project folder to compare against PROJECT_DIR.
         #[arg(long, value_name = "DIR")]
         compare: Option<PathBuf>,
-        /// Usage CSV or JSON file for upstream rollup and orphan/report-chain scoring.
+        /// Usage CSV or JSON file for upstream rollup and orphan/report-chain scoring (repeatable).
         #[arg(long, value_name = "FILE")]
-        usage: Option<PathBuf>,
+        usage: Vec<PathBuf>,
         /// Treat models with this tag as generated (repeatable).
         #[arg(long = "generated-tag", value_name = "TAG")]
         generated_tags: Vec<String>,
@@ -310,8 +325,54 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Find repeated logic and repeated table scans across the models of a Dataform project.
+    RepeatedWork {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Minimum AST node count for a candidate SELECT.
+        #[arg(long, default_value_t = 12)]
+        min_nodes: usize,
+        /// Minimum Jaccard similarity for similar logic (0 to 1).
+        #[arg(long, default_value_t = 0.7)]
+        similarity: f64,
+        /// A table read by at least this many models is a repeated scan (2 or more).
+        #[arg(long, default_value_t = 3)]
+        min_readers: usize,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// List this build's commands, their output schemas, input formats and optional features.
+    Capabilities {
+        #[command(flatten)]
+        output: SqlOutput,
+    },
     #[command(flatten)]
     ParityCore(parity_core_args::ParityCore),
+    /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
+    Config {
+        /// The project folder, overriding project_dir.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: Option<String>,
+        /// Table schema file, overriding schema.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<String>,
+        /// Usage file overriding usage (repeatable).
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<String>,
+        /// Compiled graph file, overriding compiled.
+        #[arg(long, value_name = "FILE")]
+        compiled_graph: Option<String>,
+        /// Show where each setting came from: the file, a flag, or the default.
+        #[arg(long)]
+        explain: bool,
+        /// Run offline (the only mode).
+        #[arg(long)]
+        offline: bool,
+        /// Indent the JSON.
+        #[arg(long)]
+        pretty: bool,
+    },
     /// Print the JSON Schema of a command's output document.
     Schema {
         #[arg(value_enum, value_name = "COMMAND")]
@@ -427,6 +488,7 @@ fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
 fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
+        | Cmd::RepeatedWork { common, .. }
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
@@ -494,6 +556,8 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::ToSqlx { .. }
         | Cmd::BusinessChecks { .. }
         | Cmd::CubePlan { .. }
+        | Cmd::Config { .. }
+        | Cmd::Capabilities { .. }
         | Cmd::Schema { .. } => return Ok(None),
     };
     if schema.as_deref() != Some(std::path::Path::new("-")) {
@@ -512,7 +576,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
 }
 
 /// The request and `--pretty`.
-fn request(command: Cmd) -> Result<(Request, bool), CliError> {
+fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool), CliError> {
     Ok(match command {
         #[cfg(feature = "lsp")]
         Cmd::Lsp => unreachable!("handled before JSON report dispatch"),
@@ -868,9 +932,61 @@ fn request(command: Cmd) -> Result<(Request, bool), CliError> {
                 output.pretty,
             )
         }
+        Cmd::RepeatedWork {
+            project_dir,
+            min_nodes,
+            similarity,
+            min_readers,
+            common,
+        } => (
+            Request::RepeatedWork {
+                project_dir,
+                min_nodes,
+                similarity: kumosql_cli::FloatArg::from_f64(similarity)?,
+                min_readers,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
+        Cmd::Capabilities { output } => (
+            Request::Capabilities {
+                features: compiled_features(),
+            },
+            output.pretty,
+        ),
         Cmd::ParityCore(inner) => inner.request()?,
+        Cmd::Config {
+            project_dir,
+            schema,
+            usage,
+            compiled_graph,
+            explain,
+            pretty,
+            ..
+        } => (
+            Request::Config {
+                config: config.cloned(),
+                overrides: ConfigOverrides {
+                    project_dir,
+                    compiled: compiled_graph,
+                    schema,
+                    usage,
+                },
+                explain,
+            },
+            pretty,
+        ),
         Cmd::Schema { command } => (Request::Schema { command }, false),
     })
+}
+
+/// The optional Cargo features this binary was built with.
+fn compiled_features() -> Vec<String> {
+    let mut features = Vec::new();
+    if cfg!(feature = "lsp") {
+        features.push("lsp".to_string());
+    }
+    features
 }
 
 fn emit(output: &Output) -> ExitCode {
@@ -890,7 +1006,18 @@ fn main() -> ExitCode {
     // A panic message could quote what was being read; the library turns a panic into an
     // `internal` error document instead.
     std::panic::set_hook(Box::new(|_| {}));
-    let mut cli = match Cli::try_parse() {
+    // kumosql.yaml first: its values become the defaults of the arguments.
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let (explicit, no_config) = config_args::scan_flags(&args);
+    let loaded = config_args::load(explicit.as_deref(), no_config);
+    let mut parser = Cli::command();
+    if let Ok(Some(config)) = &loaded {
+        parser = config_args::apply(parser, config);
+    }
+    let parsed = parser
+        .try_get_matches_from(&args)
+        .and_then(|matches| Cli::from_arg_matches(&matches));
+    let mut cli = match parsed {
         Ok(cli) => cli,
         Err(e) => {
             if matches!(
@@ -900,10 +1027,15 @@ fn main() -> ExitCode {
                 let _ = e.print();
                 return ExitCode::SUCCESS;
             }
+            if let Err(error) = &loaded {
+                // A broken config file is the first thing to fix.
+                let pretty = std::env::args_os().any(|a| a == "--pretty");
+                return emit(&Output::error(error, pretty));
+            }
             let pretty = std::env::args_os().any(|a| a == "--pretty");
             let rendered = e.render().to_string();
             // Clap can quote a whole unexpected argument, including a query.
-            let first_arg = std::env::args_os().nth(1);
+            let first_arg = config_args::command_arg(&args);
             let cmd_name = first_arg.as_deref().and_then(|a| a.to_str());
             let message = if matches!(
                 cmd_name,
@@ -983,12 +1115,42 @@ fn main() -> ExitCode {
             _ => ExitCode::FAILURE,
         };
     }
+    let pretty_flag = std::env::args_os().any(|a| a == "--pretty");
+    // A schema or an LSP session reads no project, so the file is not read for them.
+    let uses_config = !matches!(cli.command, Cmd::Schema { .. });
+    let config = match loaded {
+        Ok(config) if uses_config => config,
+        Ok(_) => None,
+        Err(error) if uses_config => return emit(&Output::error(&error, pretty_flag)),
+        Err(_) => None,
+    };
+    if let (
+        Some(config),
+        Cmd::Lineage {
+            sql,
+            compiled_graph,
+            ..
+        },
+    ) = (&config, &mut cli.command)
+    {
+        // Without a query or a graph, the file's compiled graph is the input (pass - to read a
+        // query from stdin instead).
+        if let (None, None, Some(compiled)) = (&sql, &compiled_graph, &config.settings.compiled) {
+            *compiled_graph = Some(config.resolve_path(compiled));
+        }
+    }
     let schema = match stdin_schema(&mut cli.command) {
         Ok(schema) => schema,
         Err(output) => return emit(&output),
     };
-    match request(cli.command) {
-        Ok((request, pretty)) => emit(&run_with_schema_text(&request, pretty, schema.as_deref())),
+    match request(cli.command, config.as_ref()) {
+        Ok((request, pretty)) => {
+            let output = run_with_schema_text(&request, pretty, schema.as_deref());
+            emit(&match &config {
+                Some(config) => attach_config_ref(output, &config.reference, pretty),
+                None => output,
+            })
+        }
         Err(error) => emit(&Output::error(
             &error,
             std::env::args_os().any(|a| a == "--pretty"),
