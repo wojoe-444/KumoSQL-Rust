@@ -103,6 +103,7 @@ pub use capabilities::{
 mod repeated_work;
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
+pub use semantic_parity::ReconcileFlags;
 pub use semantic_parity::{
     extract_workbook_columns, semantic_parity, semantic_parity_with_policy, MAX_STAR_BYTES,
 };
@@ -1444,6 +1445,8 @@ pub enum Request {
         /// With `congruence`: state the shared-choice assumption for unchanged unstable clauses.
         shared_choice: bool,
         admission: AssumptionPolicy,
+        /// `--as-of`, `--key` and `--float-tolerance` for `reconciliation_sql`.
+        reconcile: ReconcileFlags,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -1504,6 +1507,9 @@ pub enum Request {
         float_tolerance: FloatArg,
         float_relative: FloatArg,
         tolerance: Option<String>,
+        /// `--as-of`: read every base table `FOR SYSTEM_TIME AS OF` one timestamp (`auto`, `@as_of` or a
+        /// timestamp).
+        as_of: Option<String>,
         schema: Option<PathBuf>,
     },
     FingerprintSql {
@@ -2062,6 +2068,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             congruence,
             shared_choice,
             admission,
+            reconcile,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -2076,6 +2083,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *congruence,
                 *shared_choice,
                 admission,
+                reconcile,
             ),
             pretty,
         ),
@@ -2206,6 +2214,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             float_tolerance,
             float_relative,
             tolerance,
+            as_of,
             ..
         } => Output::document(
             parity_analysis::reconcile_sql_with_schema(
@@ -2219,6 +2228,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *float_tolerance,
                 *float_relative,
                 tolerance.as_deref(),
+                as_of.as_deref(),
                 schema,
             ),
             pretty,

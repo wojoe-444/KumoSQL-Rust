@@ -181,7 +181,7 @@ fn view_candidates(
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None))]
+#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None, as_of=None))]
 #[allow(clippy::too_many_arguments)]
 fn reconcile_sql(
     py: Python<'_>,
@@ -197,6 +197,7 @@ fn reconcile_sql(
     tolerance: Option<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    as_of: Option<String>,
 ) -> (i32, String) {
     let float_tolerance = match float_arg(float_tolerance) {
         Ok(v) => v,
@@ -220,6 +221,7 @@ fn reconcile_sql(
             float_relative,
             tolerance,
             schema,
+            as_of,
         },
         schema_text,
     )

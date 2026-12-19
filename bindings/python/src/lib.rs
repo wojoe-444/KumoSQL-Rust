@@ -488,7 +488,7 @@ fn prove(
 
 /// `kumosql semantic-parity`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None))]
+#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None, as_of=None, reconcile_key=vec![], float_tolerance=None))]
 #[allow(clippy::too_many_arguments)]
 fn semantic_parity(
     py: Python<'_>,
@@ -505,6 +505,9 @@ fn semantic_parity(
     shared_choice: bool,
     admit: Option<String>,
     data: Option<String>,
+    as_of: Option<String>,
+    reconcile_key: Vec<String>,
+    float_tolerance: Option<String>,
 ) -> (i32, String) {
     let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
         Ok(policy) => policy,
@@ -524,6 +527,11 @@ fn semantic_parity(
             congruence,
             shared_choice,
             admission,
+            reconcile: kumosql_api::ReconcileFlags {
+                as_of,
+                key: reconcile_key,
+                float_tolerance,
+            },
         },
         schema_text,
     )
