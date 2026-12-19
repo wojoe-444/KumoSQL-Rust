@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/cube-plan.schema.json",
+  "title": "kumosql cube-plan",
+  "description": "Shared intermediate cubes for a set of aggregate outputs: what to materialize, which output is rolled up from which cube (with a SQL sketch for each), the planned cost against computing every output from its base tables, and why roll-ups were refused. Nothing was run.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "executed", "search", "cost_model", "naive_cost", "planned_cost", "pinned_cost", "savings", "candidates_considered", "intermediates", "outputs", "existing", "refusals"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/cube-plan/v1"},
+    "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "executed": {"const": false},
+    "search": {"enum": ["exhaustive", "greedy"]},
+    "cost_model": {
+      "type": "object",
+      "required": ["scan_row", "join_row", "write_row", "materialize_fixed", "default_rows", "default_distinct", "default_selectivity"],
+      "additionalProperties": false,
+      "properties": {
+        "scan_row": {"type": "number"},
+        "join_row": {"type": "number"},
+        "write_row": {"type": "number"},
+        "materialize_fixed": {"type": "number"},
+        "default_rows": {"type": "number"},
+        "default_distinct": {"type": "number"},
+        "default_selectivity": {"type": "number"}
+      }
+    },
+    "naive_cost": {"type": "number"},
+    "planned_cost": {"type": "number"},
+    "pinned_cost": {"type": "number"},
+    "savings": {"type": "number"},
+    "candidates_considered": {"type": "integer", "minimum": 0},
+    "intermediates": {"type": "array", "items": {"$ref": "#/$defs/intermediate"}},
+    "outputs": {"type": "array", "items": {"$ref": "#/$defs/output"}},
+    "existing": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "serves"],
+        "additionalProperties": false,
+        "properties": {"id": {"type": "string"}, "serves": {"$ref": "#/$defs/ids"}}
+      }
+    },
+    "refusals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["target", "source", "reason"],
+        "additionalProperties": false,
+        "properties": {"target": {"type": "string"}, "source": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "ids": {"type": "array", "items": {"type": "string"}},
+    "intermediate": {
+      "type": "object",
+      "required": ["kind", "id", "fact", "joins", "group_by", "filters", "measures", "rows", "estimated_rows", "source", "late_joins", "cost", "sql", "serves"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["shared", "pinned"]},
+        "id": {"type": "string"},
+        "table": {"type": "string"},
+        "fact": {"type": "string"},
+        "joins": {"type": "array", "items": {"type": "object"}},
+        "group_by": {"$ref": "#/$defs/ids"},
+        "filters": {"type": "array", "items": {"type": "object"}},
+        "measures": {"type": "array", "items": {"type": "object", "required": ["name", "agg"]}},
+        "rows": {"type": "number"},
+        "estimated_rows": {"type": "number"},
+        "source": {"type": "string"},
+        "late_joins": {"$ref": "#/$defs/ids"},
+        "cost": {"type": "number"},
+        "sql": {"type": "string"},
+        "serves": {"$ref": "#/$defs/ids"}
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id", "source", "late_joins", "estimated_rows", "cost", "naive_cost", "sql", "serves"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "source": {"type": "string"},
+        "late_joins": {"$ref": "#/$defs/ids"},
+        "estimated_rows": {"type": "number"},
+        "cost": {"type": "number"},
+        "naive_cost": {"type": "number"},
+        "sql": {"type": "string"},
+        "serves": {"$ref": "#/$defs/ids"}
+      }
+    }
+  }
+}

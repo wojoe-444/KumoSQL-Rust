@@ -98,16 +98,25 @@ fn load_contracts(path: &Path) -> Result<ContractSet, CliError> {
         )
     };
     let text = read_text(path, "contracts file", (MAX_MANIFEST_BYTES * 4) as u64)?;
-    let mut doc: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
-    let manifest = if doc["schema"] == Command::Facts.schema_id() {
-        doc.get_mut("manifest")
-            .ok_or_else(invalid)?
-            .take()
-            .to_string()
-    } else {
-        text
-    };
-    ContractSet::from_json(&manifest).map_err(|_| invalid())
+    if let Ok(mut doc) = serde_json::from_str::<Value>(&text) {
+        if doc["schema"] == Command::Facts.schema_id() {
+            let manifest = doc
+                .get_mut("manifest")
+                .ok_or_else(invalid)?
+                .take()
+                .to_string();
+            return ContractSet::from_json(&manifest).map_err(|_| invalid());
+        }
+        return ContractSet::from_json(&text).map_err(|_| invalid());
+    }
+    let is_json = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    if is_json {
+        return Err(invalid());
+    }
+    ContractSet::from_yaml(&text).map_err(|_| invalid())
 }
 
 /// Evidence available to the prover is separate from the assumptions of its particular proof.

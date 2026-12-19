@@ -1,7 +1,20 @@
 //! A table schema file with nested records, read offline.
 //!
-//! Two shapes are read. The nested shape maps each table to its BigQuery-style fields, a `RECORD`
-//! (or `STRUCT`) field holding its own `fields`:
+//! Supported shapes (in JSON or YAML):
+//!
+//! - Nested table map: `{ "ds.orders": { "fields": [...] } }`, where each table object may use
+//!   `fields`, `columns`, `schema: { fields: [...] }`, `schema: [...]`, or map straight to its
+//!   field list.
+//! - Wrapper object `{ "tables": { ... } }` (nested table map) or
+//!   `{ "tables": [ { "table"|"table_name"|"name"|"id"|"tableReference": ..., "fields"|"columns"|"schema": [...] } ] }`.
+//! - BigQuery `bq show --format=prettyjson` / Tables API metadata: a single object with
+//!   `tableReference` (`projectId`, `datasetId`, `tableId`) and `schema.fields`, or an array of
+//!   such objects.
+//! - Wrapper object `{ "rows": [...] }` or `{ "columns": [...] }` containing flat
+//!   `INFORMATION_SCHEMA.COLUMNS` row objects.
+//! - `CREATE TABLE` DDL statements.
+//! - Flat [`kumosql_types::SchemaSnapshot`] (`INFORMATION_SCHEMA.COLUMNS` rows as CSV, JSON lines,
+//!   or a JSON array).
 //!
 //! ```text
 //! {
@@ -16,11 +29,10 @@
 //! }
 //! ```
 //!
-//! A field may be a bare name (type unknown), `data_type` is accepted for `type`, and a table may
-//! map straight to its field list. Anything else is read as a [`kumosql_types::SchemaSnapshot`]
-//! (`INFORMATION_SCHEMA.COLUMNS` rows as CSV, JSON lines or a JSON array), one flat field per
-//! column. Table lookups take any spelling (`proj.ds.t`, `ds.t`, `t`, backticks allowed),
-//! case-insensitively, and refuse a bare name two tables share. Nothing is fetched or written.
+//! A field may be a bare name (type unknown), `column_name` and `column` are accepted for `name`,
+//! and `data_type` is accepted for `type`. Table lookups take any spelling (`proj.ds.t`, `ds.t`,
+//! `t`, backticks allowed), case-insensitively, and refuse a bare name two tables share. Nothing
+//! is fetched or written.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -113,8 +125,8 @@ pub struct DdlSchema {
 }
 
 impl SchemaFile {
-    /// Read a schema file: the nested shape when the text is one JSON object of tables, `CREATE
-    /// TABLE` DDL, else an `INFORMATION_SCHEMA.COLUMNS` snapshot.
+    /// Read a schema file (JSON, YAML, `CREATE TABLE` DDL, or `INFORMATION_SCHEMA.COLUMNS`
+    /// snapshot).
     pub fn load(path: impl AsRef<Path>) -> Result<SchemaFile> {
         let path = path.as_ref();
         let name = path
@@ -141,10 +153,15 @@ impl SchemaFile {
     /// Parse schema text (see [`SchemaFile::load`]); `source` names it in errors.
     pub fn parse(text: &str, source: &str) -> Result<SchemaFile> {
         let trimmed = text.trim_start_matches('\u{feff}').trim();
-        if trimmed.starts_with('{') {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-                if is_nested(&map) {
-                    return nested(&map, source);
+        if trimmed.is_empty() {
+            return Err(PipelineError::Invalid(format!(
+                "{source}: the file is empty"
+            )));
+        }
+        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            if let Ok(value) = serde_json::from_str::<Value>(trimmed) {
+                if let Some(schema) = parse_value(&value, source)? {
+                    return Ok(schema);
                 }
             }
         }
@@ -158,28 +175,30 @@ impl SchemaFile {
             None
         };
         match kumosql_types::parse_schema_snapshot(trimmed, None, source, None) {
-            Ok(snapshot) => {
-                let mut tables = BTreeMap::new();
-                for (key, columns) in snapshot.tables() {
-                    let fields = columns
-                        .iter()
-                        .map(|c| SchemaField {
-                            name: c.column.clone(),
-                            field_type: Some(c.data_type.clone()),
-                            mode: None,
-                            fields: Vec::new(),
-                        })
-                        .collect();
-                    tables.insert(key.clone(), fields);
-                }
-                Ok(SchemaFile { tables })
-            }
+            Ok(snapshot) => Ok(snapshot_to_schema_file(snapshot)),
             Err(snapshot_err) => {
                 if let Some(err) = ddl_err {
-                    Err(err)
-                } else {
-                    Err(PipelineError::Invalid(snapshot_err.to_string()))
+                    return Err(err);
                 }
+                match serde_yaml::from_str::<Value>(trimmed) {
+                    Ok(value) => {
+                        if let Some(schema) = parse_value(&value, source)? {
+                            return Ok(schema);
+                        }
+                        if has_extension(source, &["yaml", "yml"]) {
+                            return Err(PipelineError::Invalid(format!(
+                                "{source}: YAML document is not a recognized schema shape"
+                            )));
+                        }
+                    }
+                    Err(yaml_err) if has_extension(source, &["yaml", "yml"]) => {
+                        return Err(PipelineError::Invalid(yaml_error_message(
+                            source, &yaml_err,
+                        )));
+                    }
+                    Err(_) => {}
+                }
+                Err(PipelineError::Invalid(snapshot_err.to_string()))
             }
         }
     }
@@ -461,12 +480,340 @@ pub fn parse_ddl_schema(sql: &str) -> Result<DdlSchema> {
     })
 }
 
-/// Whether a JSON object reads as `{table: {fields: [...]}}` or `{table: [...]}`.
-fn is_nested(map: &serde_json::Map<String, Value>) -> bool {
+fn snapshot_to_schema_file(snapshot: kumosql_types::SchemaSnapshot) -> SchemaFile {
+    let mut tables = BTreeMap::new();
+    for (key, columns) in snapshot.tables() {
+        let fields = columns
+            .iter()
+            .map(|c| SchemaField {
+                name: c.column.clone(),
+                field_type: Some(c.data_type.clone()),
+                mode: None,
+                fields: Vec::new(),
+            })
+            .collect();
+        tables.insert(key.clone(), fields);
+    }
+    SchemaFile { tables }
+}
+
+fn has_extension(source: &str, exts: &[&str]) -> bool {
+    Path::new(source)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| exts.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn yaml_error_message(source: &str, err: &serde_yaml::Error) -> String {
+    let place = match err.location() {
+        Some(loc) => format!(" (line {}, column {})", loc.line(), loc.column()),
+        None => String::new(),
+    };
+    format!("{source}: not valid YAML{place}")
+}
+
+/// Interpret a parsed JSON or YAML value if it matches a structured schema shape.
+/// Returns `Ok(None)` for shapes that should fall through to `INFORMATION_SCHEMA.COLUMNS` parsing.
+fn parse_value(value: &Value, source: &str) -> Result<Option<SchemaFile>> {
+    match value {
+        Value::Object(map) => parse_object(map, source),
+        Value::Array(items) => {
+            if !items.is_empty()
+                && (items
+                    .iter()
+                    .all(|v| v.as_object().is_some_and(is_table_entry))
+                    || items
+                        .iter()
+                        .any(|v| v.as_object().is_some_and(has_table_reference)))
+            {
+                parse_table_array(items, source).map(Some)
+            } else {
+                Ok(None)
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn parse_object(map: &serde_json::Map<String, Value>, source: &str) -> Result<Option<SchemaFile>> {
+    if has_table_reference(map) {
+        let (key, fields) = parse_table_entry(map, source)?;
+        let mut tables = BTreeMap::new();
+        tables.insert(key, fields);
+        return Ok(Some(SchemaFile { tables }));
+    }
+
+    if let Some(tables_val) = map.get("tables") {
+        match tables_val {
+            Value::Array(items) => {
+                let all_entries = !items.is_empty()
+                    && items
+                        .iter()
+                        .all(|v| v.as_object().is_some_and(is_table_entry));
+                let any_table_shape = items
+                    .iter()
+                    .any(|v| v.as_object().is_some_and(looks_like_table_object));
+                if items.is_empty() || all_entries || any_table_shape || !is_nested_map(map) {
+                    return parse_table_array(items, source).map(Some);
+                }
+            }
+            Value::Object(inner) if !is_nested_map(map) => {
+                if inner.is_empty() {
+                    return Ok(Some(SchemaFile::default()));
+                }
+                if is_nested_map(inner) {
+                    return nested(inner, source).map(Some);
+                }
+                return Err(PipelineError::Invalid(format!(
+                    "{source}: table entries under \"tables\" must have a \"fields\", \"columns\", or \"schema\" list"
+                )));
+            }
+            _ => {
+                if !is_nested_map(map) {
+                    return Err(PipelineError::Invalid(format!(
+                        "{source}: \"tables\" must be an object or array"
+                    )));
+                }
+            }
+        }
+    }
+
+    if let Some(Value::Array(items)) = map.get("rows") {
+        let row_like = items
+            .iter()
+            .any(|v| v.as_object().is_some_and(has_snapshot_table_col));
+        if items.is_empty() || row_like || !is_nested_map(map) {
+            return snapshot_from_rows(items, source).map(Some);
+        }
+    }
+
+    if let Some(Value::Array(items)) = map.get("columns") {
+        let empty_wrapper = map.len() == 1 && items.is_empty();
+        let all_rows = !items.is_empty()
+            && items
+                .iter()
+                .all(|v| v.as_object().is_some_and(looks_like_snapshot_row));
+        if empty_wrapper || all_rows || !is_nested_map(map) {
+            return snapshot_from_rows(items, source).map(Some);
+        }
+    }
+
+    if is_nested_map(map) {
+        return nested(map, source).map(Some);
+    }
+
+    Ok(None)
+}
+
+fn snapshot_from_rows(items: &[Value], source: &str) -> Result<SchemaFile> {
+    if items.is_empty() {
+        return Ok(SchemaFile::default());
+    }
+    let json = serde_json::to_string(items)
+        .map_err(|_| PipelineError::Invalid(format!("{source}: cannot read snapshot row list")))?;
+    let snapshot = kumosql_types::parse_schema_snapshot(
+        &json,
+        Some(kumosql_types::SnapshotFormat::Json),
+        source,
+        None,
+    )
+    .map_err(|e| PipelineError::Invalid(e.to_string()))?;
+    Ok(snapshot_to_schema_file(snapshot))
+}
+
+fn has_scalar_alias(map: &serde_json::Map<String, Value>, aliases: &[&str]) -> bool {
+    map.iter().any(|(k, v)| {
+        let lower = k.trim().to_ascii_lowercase();
+        aliases.contains(&lower.as_str()) && !matches!(v, Value::Array(_) | Value::Object(_))
+    })
+}
+
+fn has_snapshot_table_col(map: &serde_json::Map<String, Value>) -> bool {
+    has_scalar_alias(map, &["table_name", "table", "table_id"])
+}
+
+fn looks_like_snapshot_row(map: &serde_json::Map<String, Value>) -> bool {
+    has_snapshot_table_col(map)
+        && has_scalar_alias(map, &["column_name", "column"])
+        && has_scalar_alias(map, &["data_type", "type"])
+}
+
+fn has_table_reference(map: &serde_json::Map<String, Value>) -> bool {
+    map.get("tableReference")
+        .and_then(Value::as_object)
+        .is_some_and(|tr| {
+            !(tr.contains_key("fields") || tr.contains_key("columns") || tr.contains_key("schema"))
+                && (tr.contains_key("tableId")
+                    || tr.contains_key("datasetId")
+                    || tr.contains_key("projectId"))
+        })
+}
+
+fn is_record_field(map: &serde_json::Map<String, Value>) -> bool {
+    map.get("type")
+        .or_else(|| map.get("data_type"))
+        .and_then(Value::as_str)
+        .is_some_and(|t| {
+            let t = t.trim().to_ascii_uppercase();
+            t == "RECORD" || t.starts_with("STRUCT") || t.starts_with("ARRAY")
+        })
+}
+
+fn looks_like_table_object(map: &serde_json::Map<String, Value>) -> bool {
+    has_table_reference(map)
+        || map.contains_key("table")
+        || map.contains_key("table_name")
+        || matches!(map.get("columns"), Some(Value::Array(_)))
+        || matches!(map.get("schema"), Some(Value::Object(_) | Value::Array(_)))
+        || (matches!(map.get("fields"), Some(Value::Array(_)))
+            && (map.contains_key("name") || map.contains_key("id"))
+            && !is_record_field(map))
+}
+
+fn is_table_entry(map: &serde_json::Map<String, Value>) -> bool {
+    if extract_table_field_list(map).is_none() {
+        return false;
+    }
+    if has_table_reference(map) {
+        return table_ref_name(map).is_some();
+    }
+    let has_explicit_table_key = non_empty_str(map, "table").is_some()
+        || non_empty_str(map, "table_name").is_some()
+        || matches!(map.get("columns"), Some(Value::Array(_)))
+        || matches!(map.get("schema"), Some(Value::Object(_) | Value::Array(_)));
+    if !has_explicit_table_key && is_record_field(map) {
+        return false;
+    }
+    table_entry_name(map).is_some()
+}
+
+fn non_empty_str<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+    map.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn table_ref_name(map: &serde_json::Map<String, Value>) -> Option<String> {
+    let tr = map.get("tableReference")?.as_object()?;
+    let table = non_empty_str(tr, "tableId")?;
+    let mut parts = Vec::with_capacity(3);
+    if let Some(project) = non_empty_str(tr, "projectId") {
+        parts.push(project);
+    }
+    if let Some(dataset) = non_empty_str(tr, "datasetId") {
+        parts.push(dataset);
+    }
+    parts.push(table);
+    Some(parts.join("."))
+}
+
+fn table_entry_name(map: &serde_json::Map<String, Value>) -> Option<String> {
+    if map.contains_key("tableReference") {
+        return table_ref_name(map);
+    }
+    let (raw, from_id) = if let Some(s) = non_empty_str(map, "table") {
+        (s.to_string(), false)
+    } else if let Some(s) = non_empty_str(map, "table_name") {
+        (s.to_string(), false)
+    } else if let Some(s) = non_empty_str(map, "name") {
+        (s.to_string(), false)
+    } else {
+        let s = non_empty_str(map, "id")?;
+        // BigQuery Tables API `id` uses `project:dataset.table`.
+        (s.replace(':', "."), true)
+    };
+    if !from_id && !raw.contains('.') {
+        let dataset = non_empty_str(map, "table_schema")
+            .or_else(|| non_empty_str(map, "dataset"))
+            .or_else(|| non_empty_str(map, "dataset_id"))
+            .or_else(|| non_empty_str(map, "schema"));
+        let project = non_empty_str(map, "table_catalog")
+            .or_else(|| non_empty_str(map, "project"))
+            .or_else(|| non_empty_str(map, "project_id"));
+        let mut parts = Vec::with_capacity(3);
+        if let Some(p) = project {
+            parts.push(p);
+        }
+        if let Some(d) = dataset {
+            parts.push(d);
+        }
+        parts.push(&raw);
+        return Some(parts.join("."));
+    }
+    Some(raw)
+}
+
+fn parse_table_array(items: &[Value], source: &str) -> Result<SchemaFile> {
+    let mut tables = BTreeMap::new();
+    for item in items {
+        let map = item.as_object().ok_or_else(|| {
+            PipelineError::Invalid(format!(
+                "{source}: each entry in \"tables\" must be an object"
+            ))
+        })?;
+        let (key, fields) = parse_table_entry(map, source)?;
+        tables.insert(key, fields);
+    }
+    Ok(SchemaFile { tables })
+}
+
+fn parse_table_entry(
+    map: &serde_json::Map<String, Value>,
+    source: &str,
+) -> Result<(String, Vec<SchemaField>)> {
+    let raw_name = if has_table_reference(map) {
+        table_ref_name(map).ok_or_else(|| {
+            PipelineError::Invalid(format!(
+                "{source}: tableReference is missing a non-empty \"tableId\""
+            ))
+        })?
+    } else {
+        table_entry_name(map).ok_or_else(|| {
+            PipelineError::Invalid(format!("{source}: a table entry is missing a table name"))
+        })?
+    };
+    let key = normalize(&raw_name);
+    if key.is_empty() {
+        return Err(PipelineError::Invalid(format!(
+            "{source}: a table entry has an empty table name"
+        )));
+    }
+    let list = extract_table_field_list(map).ok_or_else(|| {
+        PipelineError::Invalid(format!(
+            "{source}: table entry has no \"fields\", \"columns\", or \"schema\" list"
+        ))
+    })?;
+    let fields = field_list(list, source, &key, 0)?;
+    Ok((key, fields))
+}
+
+fn extract_table_field_list(map: &serde_json::Map<String, Value>) -> Option<&[Value]> {
+    if let Some(Value::Array(fields)) = map.get("fields") {
+        return Some(fields);
+    }
+    if let Some(Value::Array(cols)) = map.get("columns") {
+        return Some(cols);
+    }
+    match map.get("schema") {
+        Some(Value::Array(fields)) => Some(fields),
+        Some(Value::Object(schema_obj)) => match schema_obj.get("fields") {
+            Some(Value::Array(fields)) => Some(fields),
+            _ => match schema_obj.get("columns") {
+                Some(Value::Array(cols)) => Some(cols),
+                _ => None,
+            },
+        },
+        _ => None,
+    }
+}
+
+/// Whether an object reads as `{table: {fields|columns|schema: ...}}` or `{table: [...]}`.
+fn is_nested_map(map: &serde_json::Map<String, Value>) -> bool {
     !map.is_empty()
         && map.values().all(|v| match v {
             Value::Array(_) => true,
-            Value::Object(o) => matches!(o.get("fields"), Some(Value::Array(_))),
+            Value::Object(o) => extract_table_field_list(o).is_some(),
             _ => false,
         })
 }
@@ -475,8 +822,8 @@ fn nested(map: &serde_json::Map<String, Value>, source: &str) -> Result<SchemaFi
     let mut tables = BTreeMap::new();
     for (table, value) in map {
         let list = match value {
-            Value::Array(a) => a,
-            Value::Object(o) => o.get("fields").and_then(Value::as_array).expect("checked"),
+            Value::Array(a) => a.as_slice(),
+            Value::Object(o) => extract_table_field_list(o).expect("checked"),
             _ => unreachable!("checked"),
         };
         let fields = field_list(list, source, table, 0)?;
@@ -498,11 +845,14 @@ fn field_list(list: &[Value], source: &str, table: &str, depth: usize) -> Result
                 ..SchemaField::default()
             }),
             Value::Object(o) => {
-                let name = o.get("name").and_then(Value::as_str).ok_or_else(|| {
-                    PipelineError::Invalid(format!(
-                        "{source}: a field of table {table} has no \"name\""
-                    ))
-                })?;
+                let name = non_empty_str(o, "name")
+                    .or_else(|| non_empty_str(o, "column_name"))
+                    .or_else(|| non_empty_str(o, "column"))
+                    .ok_or_else(|| {
+                        PipelineError::Invalid(format!(
+                            "{source}: a field of table {table} has no \"name\", \"column_name\", or \"column\""
+                        ))
+                    })?;
                 let field_type = o
                     .get("type")
                     .or_else(|| o.get("data_type"))
@@ -610,5 +960,274 @@ mod tests {
 
         let via_parse = SchemaFile::parse(ddl, "schema.sql").unwrap();
         assert_eq!(via_parse, parsed.schema);
+    }
+
+    #[test]
+    fn tables_map_wrapper_and_field_aliases() {
+        let text = r#"{
+            "exported_at": "2026-12-01T00:00:00Z",
+            "tables": {
+                "sales.orders": {
+                    "columns": [
+                        {"column_name": "order_id", "data_type": "INT64", "mode": "REQUIRED"},
+                        {"column": "customer", "type": "RECORD", "fields": [
+                            {"name": "id", "type": "INT64"}
+                        ]}
+                    ]
+                },
+                "sales.customers": {
+                    "schema": {
+                        "fields": [
+                            {"name": "id", "type": "INT64"}
+                        ]
+                    }
+                },
+                "sales.events": {
+                    "schema": [
+                        {"column_name": "event_id", "data_type": "STRING"}
+                    ]
+                }
+            }
+        }"#;
+        let schema = SchemaFile::parse(text, "schema_snapshot.json").unwrap();
+        assert_eq!(schema.fields("orders").unwrap().len(), 2);
+        assert_eq!(schema.fields("orders").unwrap()[0].name, "order_id");
+        assert_eq!(
+            schema.fields("orders").unwrap()[0].mode.as_deref(),
+            Some("REQUIRED")
+        );
+        let cid = schema
+            .field_path("orders", &["customer", "id"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(cid.field_type.as_deref(), Some("INT64"));
+        assert_eq!(schema.fields("customers").unwrap()[0].name, "id");
+        assert_eq!(schema.fields("events").unwrap()[0].name, "event_id");
+    }
+
+    #[test]
+    fn tables_array_wrapper_with_multiple_name_and_field_styles() {
+        let text = r#"{
+            "tables": [
+                {
+                    "table": "sales.orders",
+                    "fields": [{"name": "order_id", "type": "INT64"}]
+                },
+                {
+                    "table_schema": "sales",
+                    "table_name": "customers",
+                    "columns": [{"column_name": "customer_id", "data_type": "INT64"}]
+                },
+                {
+                    "name": "sales.items",
+                    "schema": [{"column": "sku", "type": "STRING"}]
+                },
+                {
+                    "id": "proj:sales.payments",
+                    "schema": {"fields": [{"name": "payment_id", "type": "STRING"}]}
+                },
+                {
+                    "tableReference": {"projectId": "proj", "datasetId": "sales", "tableId": "refunds"},
+                    "schema": {"fields": [{"name": "refund_id", "type": "STRING"}]}
+                }
+            ]
+        }"#;
+        let schema = SchemaFile::parse(text, "snapshot.json").unwrap();
+        assert_eq!(schema.resolve("orders"), Some("sales.orders"));
+        assert_eq!(schema.resolve("customers"), Some("sales.customers"));
+        assert_eq!(schema.resolve("items"), Some("sales.items"));
+        assert_eq!(schema.resolve("payments"), Some("proj.sales.payments"));
+        assert_eq!(schema.resolve("refunds"), Some("proj.sales.refunds"));
+    }
+
+    #[test]
+    fn bigquery_table_metadata_single_and_array() {
+        let single = r#"{
+            "kind": "bigquery#table",
+            "etag": "abc",
+            "id": "my-proj:sales.orders",
+            "tableReference": {
+                "projectId": "my-proj",
+                "datasetId": "sales",
+                "tableId": "orders"
+            },
+            "schema": {
+                "fields": [
+                    {"name": "order_id", "type": "INT64", "mode": "REQUIRED"},
+                    {"name": "line_items", "type": "RECORD", "mode": "REPEATED", "fields": [
+                        {"name": "sku", "type": "STRING"},
+                        {"name": "qty", "type": "INT64"}
+                    ]}
+                ]
+            }
+        }"#;
+        let schema = SchemaFile::parse(single, "orders.json").unwrap();
+        assert_eq!(schema.resolve("orders"), Some("my-proj.sales.orders"));
+        let qty = schema
+            .field_path("orders", &["line_items", "qty"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(qty.field_type.as_deref(), Some("INT64"));
+        assert!(schema.fields("orders").unwrap()[1].is_repeated());
+
+        let array = r#"[
+            {
+                "tableReference": {"projectId": "p", "datasetId": "sales", "tableId": "orders"},
+                "schema": {"fields": [{"name": "order_id", "type": "INT64"}]}
+            },
+            {
+                "tableReference": {"projectId": "p", "datasetId": "sales", "tableId": "customers"},
+                "schema": {"fields": [{"name": "customer_id", "type": "INT64"}]}
+            }
+        ]"#;
+        let schema = SchemaFile::parse(array, "tables.json").unwrap();
+        assert_eq!(schema.resolve("orders"), Some("p.sales.orders"));
+        assert_eq!(schema.resolve("customers"), Some("p.sales.customers"));
+    }
+
+    #[test]
+    fn rows_and_columns_snapshot_wrappers() {
+        let rows_json = r#"{
+            "exported_at": "2026-12-01T00:00:00Z",
+            "rows": [
+                {"table_schema": "sales", "table_name": "orders", "column_name": "order_id", "data_type": "INT64"},
+                {"table_schema": "sales", "table_name": "orders", "column_name": "status", "data_type": "STRING"}
+            ]
+        }"#;
+        let schema = SchemaFile::parse(rows_json, "rows.json").unwrap();
+        assert_eq!(schema.fields("orders").unwrap().len(), 2);
+
+        let cols_json = r#"{
+            "columns": [
+                {"table_schema": "sales", "table_name": "customers", "column_name": "id", "data_type": "INT64"}
+            ]
+        }"#;
+        let schema = SchemaFile::parse(cols_json, "cols.json").unwrap();
+        assert_eq!(schema.fields("customers").unwrap()[0].name, "id");
+
+        // Flat single-line JSONL snapshot still works.
+        let jsonl = r#"{"table_schema":"sales","table_name":"orders","column_name":"id","data_type":"INT64"}"#;
+        let schema = SchemaFile::parse(jsonl, "snap.jsonl").unwrap();
+        assert_eq!(schema.fields("orders").unwrap()[0].name, "id");
+    }
+
+    #[test]
+    fn yaml_schema_shapes() {
+        let tables_map_yaml = r#"
+tables:
+  sales.orders:
+    fields:
+      - name: order_id
+        type: INT64
+      - column_name: shipping
+        type: STRUCT
+        fields:
+          - column: city
+            data_type: STRING
+"#;
+        let schema = SchemaFile::parse(tables_map_yaml, "schema.yaml").unwrap();
+        let city = schema
+            .field_path("orders", &["shipping", "city"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(city.field_type.as_deref(), Some("STRING"));
+
+        let bq_yaml = r#"
+tableReference:
+  projectId: proj
+  datasetId: sales
+  tableId: customers
+schema:
+  fields:
+    - name: customer_id
+      type: INT64
+"#;
+        let schema = SchemaFile::parse(bq_yaml, "customers.yml").unwrap();
+        assert_eq!(schema.resolve("customers"), Some("proj.sales.customers"));
+
+        let rows_yaml = r#"
+rows:
+  - table_schema: sales
+    table_name: orders
+    column_name: amount
+    data_type: NUMERIC
+"#;
+        let schema = SchemaFile::parse(rows_yaml, "rows.yaml").unwrap();
+        assert_eq!(
+            schema.fields("orders").unwrap()[0].field_type.as_deref(),
+            Some("NUMERIC")
+        );
+
+        let tables_array_yaml = r#"
+tables:
+  - table_name: sales.orders
+    columns:
+      - column_name: order_id
+        data_type: INT64
+"#;
+        let schema = SchemaFile::parse(tables_array_yaml, "tables.yaml").unwrap();
+        assert_eq!(schema.fields("orders").unwrap()[0].name, "order_id");
+    }
+
+    #[test]
+    fn disambiguates_literal_table_names_and_empty_wrappers() {
+        // Table literally named `tables` with a RECORD column.
+        let t_rec = r#"{"tables": [{"name": "meta", "type": "RECORD", "fields": [{"name": "k", "type": "STRING"}]}]}"#;
+        let schema = SchemaFile::parse(t_rec, "s.json").unwrap();
+        assert!(schema.field_path("tables", &["meta", "k"]).unwrap().is_ok());
+
+        // Table literally named `tables` with `fields` object.
+        let t_obj = r#"{"tables": {"fields": [{"name": "id", "type": "INT64"}]}}"#;
+        let schema = SchemaFile::parse(t_obj, "s.json").unwrap();
+        assert_eq!(schema.fields("tables").unwrap()[0].name, "id");
+
+        // Table literally named `columns` with column objects (not flat snapshot rows).
+        let c_tbl = r#"{"columns": [{"name": "id", "type": "INT64"}]}"#;
+        let schema = SchemaFile::parse(c_tbl, "s.json").unwrap();
+        assert_eq!(schema.fields("columns").unwrap()[0].name, "id");
+
+        for empty in [
+            r#"{"tables": {}}"#,
+            r#"{"tables": []}"#,
+            r#"{"rows": []}"#,
+            r#"{"columns": []}"#,
+        ] {
+            let schema = SchemaFile::parse(empty, "empty.json").unwrap();
+            assert!(schema.is_empty(), "{empty}");
+        }
+    }
+
+    #[test]
+    fn schema_errors_are_clean_and_do_not_leak_values() {
+        let secret = "s3cr3t-schema-999";
+        let cases = [
+            ("", "empty.json"),
+            (
+                r#"{"tableReference":{"projectId":"p","datasetId":"d"},"schema":{"fields":[]}}"#,
+                "bad.json",
+            ),
+            (
+                r#"{"tableReference":{"projectId":"p","datasetId":"d","tableId":"t"}}"#,
+                "bad.json",
+            ),
+            (r#"{"tables":{"orders":{"bad":1}}}"#, "bad.json"),
+            (r#"{"tables":[{"table":"orders"}]}"#, "bad.json"),
+            (
+                r#"{"tables":[{"table":"orders","fields":[{"type":"INT64"}]}]}"#,
+                "bad.json",
+            ),
+            (
+                r#"{"tables":[{"table":"orders","fields":[{"name":"   ","type":"INT64"}]}]}"#,
+                "bad.json",
+            ),
+            (r#"{"tables":"nope"}"#, "bad.json"),
+            ("foo: bar\n", "other.yaml"),
+        ];
+        for (text, source) in cases {
+            assert!(SchemaFile::parse(text, source).is_err(), "{source}: {text}");
+        }
+        let bad_yaml = format!("tables:\n  orders: \"{secret}\" [unclosed");
+        let err = SchemaFile::parse(&bad_yaml, "bad.yaml").unwrap_err();
+        assert!(!err.to_string().contains(secret), "{err}");
     }
 }

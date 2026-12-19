@@ -311,6 +311,18 @@ fn business_checks(py: Python<'_>, request: PathBuf) -> (i32, String) {
     run(py, Request::BusinessChecks { request }, None)
 }
 
+/// `kumosql cube-plan <request>`: `(exit_status, json_text)`.
+#[pyfunction]
+fn cube_plan(py: Python<'_>, request: PathBuf) -> (i32, String) {
+    run(py, Request::CubePlan { request }, None)
+}
+
+/// `kumosql cube-plan -` with the request as JSON text: `(exit_status, json_text)`.
+#[pyfunction]
+fn cube_plan_json(py: Python<'_>, json: String) -> (i32, String) {
+    run(py, Request::CubePlanJson { json }, None)
+}
+
 /// `kumosql business-checks -` with the request as JSON text: `(exit_status, json_text)`.
 #[pyfunction]
 fn business_checks_json(py: Python<'_>, json: String) -> (i32, String) {
@@ -458,6 +470,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add_function(wrap_pyfunction!(business_checks, m)?)?;
     m.add_function(wrap_pyfunction!(business_checks_json, m)?)?;
+    m.add("MAX_CUBE_PLAN_BYTES", kumosql_api::MAX_CUBE_PLAN_BYTES)?;
+    m.add("CUBE_PLAN_REQUEST", kumosql_api::CUBE_PLAN_REQUEST)?;
+    m.add_function(wrap_pyfunction!(cube_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(cube_plan_json, m)?)?;
     m.add_function(wrap_pyfunction!(prove, m)?)?;
     m.add_function(wrap_pyfunction!(check, m)?)?;
     m.add_function(wrap_pyfunction!(lineage, m)?)?;

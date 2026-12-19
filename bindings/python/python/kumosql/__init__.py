@@ -25,6 +25,8 @@ __all__ = [
     "__version__",
     "BUSINESS_CHECKS_REQUEST",
     "business_checks",
+    "CUBE_PLAN_REQUEST",
+    "cube_plan",
     "check",
     "change_report",
     "mcp_call",
@@ -381,7 +383,7 @@ def facts(
 def checks(
     contracts: StrPath, schema: Schema | None = None, *, schema_text: str | None = None
 ) -> dict[str, Any]:
-    """Render violation SQL and Dataform assertions from a manifest or saved facts report."""
+    """Render violation SQL and Dataform assertions from a JSON or YAML manifest or saved facts report."""
     return _document(_native.checks(contracts, *_schema_args(schema, schema_text)))
 
 
@@ -404,6 +406,26 @@ def business_checks(request: StrPath | Mapping[str, Any]) -> dict[str, Any]:
     return _document(_native.business_checks(request))
 
 
+CUBE_PLAN_REQUEST: str = _native.CUBE_PLAN_REQUEST
+"""The ``request`` value of a :func:`cube_plan` request."""
+
+
+def cube_plan(request: StrPath | Mapping[str, Any]) -> dict[str, Any]:
+    """Plan shared intermediate cubes for aggregate outputs over fact and dimension tables.
+
+    ``request`` is a ``kumosql/cube-plan-request/v1`` mapping, or the path of a JSON file holding
+    one. Returns a ``kumosql/cube-plan/v1`` document: the intermediates to materialize, the source
+    and SQL sketch of every output, planned and naive costs, and refused roll-ups with reasons.
+    Nothing is run: ``executed`` is always ``False``.
+    """
+    if isinstance(request, Mapping):
+        text = _json_text(request, _native.MAX_CUBE_PLAN_BYTES, "bad_input")
+        return _document(_native.cube_plan_json(text))
+    if not isinstance(request, (str, os.PathLike)):
+        raise TypeError("pass a request mapping or the path of a request file")
+    return _document(_native.cube_plan(request))
+
+
 def prove(
     left: str,
     right: str,
@@ -413,7 +435,7 @@ def prove(
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
-    """Prove query equivalence under optional assumptions from a manifest or facts report.
+    """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
     Opt in to same_tie_breaking only if ties break identically on both sides.
     Read status together with assumptions, contract_assumptions and excluded_contracts.

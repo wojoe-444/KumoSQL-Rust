@@ -52,6 +52,11 @@ pub use business::{
     BUSINESS_CHECK_KINDS, MAX_BUSINESS_CHECKS, MAX_BUSINESS_CHECKS_BYTES, MAX_CHECK_ID_CHARS,
 };
 mod containment_input;
+mod cube_plan;
+pub use cube_plan::{
+    cube_plan, cube_plan_json, parse_cube_plan_request, plan_cube_request, read_cube_plan_json,
+    CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES,
+};
 mod lineage;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
@@ -100,12 +105,13 @@ pub enum Command {
     Facts,
     Checks,
     BusinessChecks,
+    CubePlan,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 22] = [
+    pub const ALL: [Command; 23] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -127,6 +133,7 @@ impl Command {
         Command::Facts,
         Command::Checks,
         Command::BusinessChecks,
+        Command::CubePlan,
         Command::Error,
     ];
 
@@ -154,6 +161,7 @@ impl Command {
             Command::Facts => "facts",
             Command::Checks => "checks",
             Command::BusinessChecks => "business-checks",
+            Command::CubePlan => "cube-plan",
             Command::Error => "error",
         }
     }
@@ -187,6 +195,7 @@ impl Command {
             Command::Facts => "kumosql/facts/v1",
             Command::Checks => "kumosql/checks/v1",
             Command::BusinessChecks => "kumosql/business-checks/v1",
+            Command::CubePlan => "kumosql/cube-plan/v1",
             Command::Error => "kumosql/error/v1",
         }
     }
@@ -217,6 +226,7 @@ impl Command {
             Command::Facts => include_str!("../schemas/v1/facts.schema.json"),
             Command::Checks => include_str!("../schemas/v1/checks.schema.json"),
             Command::BusinessChecks => include_str!("../schemas/v1/business-checks.schema.json"),
+            Command::CubePlan => include_str!("../schemas/v1/cube-plan.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
     }
@@ -495,7 +505,7 @@ pub fn read_schema_text(reader: impl std::io::Read) -> Result<String, CliError> 
     Ok(text)
 }
 
-/// Load one optional schema from a path or inline DDL, nested JSON or snapshot text.
+/// Load one optional schema from a path or inline DDL, JSON, YAML or column snapshot text.
 pub fn load_schema_input(
     path: Option<&Path>,
     text: Option<&str>,
@@ -514,7 +524,7 @@ pub fn load_schema_input(
         Ok(schema) if !schema.is_empty() => Ok(Some(schema)),
         _ => Err(CliError::new(
             ErrorKind::BadSchemaFile,
-            "expected a nonempty schema as CREATE TABLE DDL, nested JSON or a column snapshot",
+            "expected a nonempty schema as CREATE TABLE DDL, JSON/YAML table metadata, or a column snapshot",
         )),
     }
 }
@@ -959,6 +969,14 @@ pub enum Request {
     BusinessChecksJson {
         json: String,
     },
+    /// Plan shared intermediate cubes for a v1 cube-plan request file.
+    CubePlan {
+        request: PathBuf,
+    },
+    /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
+    CubePlanJson {
+        json: String,
+    },
     /// Print a command's JSON Schema.
     Schema {
         command: Command,
@@ -1072,6 +1090,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Assets { .. }
         | Request::BusinessChecks { .. }
         | Request::BusinessChecksJson { .. }
+        | Request::CubePlan { .. }
+        | Request::CubePlanJson { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
             if text.is_some() =>
@@ -1093,6 +1113,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Assets { .. }
         | Request::BusinessChecks { .. }
         | Request::BusinessChecksJson { .. }
+        | Request::CubePlan { .. }
+        | Request::CubePlanJson { .. }
         | Request::McpTools
         | Request::ToSqlx { .. }
         | Request::Schema { .. } => None,
@@ -1247,6 +1269,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::BusinessChecksJson { json } => {
             Output::document(business_checks_json(json), pretty)
         }
+        Request::CubePlan { request } => Output::document(cube_plan(request), pretty),
+        Request::CubePlanJson { json } => Output::document(cube_plan_json(json), pretty),
         Request::Schema { command } => {
             let mut text = json_schema(*command).replace("\r\n", "\n");
             if !text.ends_with('\n') {
