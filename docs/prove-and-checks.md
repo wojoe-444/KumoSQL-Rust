@@ -60,6 +60,26 @@ Read `reason`, `method`, `limitations`, `assumptions` and `contract_assumptions`
 
 Supplying a manifest selects the contractual policy. Live declarations and assertions are assumptions. KumoSQL grants no trust to claims of enforcement or passing checks. Failed checks, disabled sources and hypotheses cannot justify a proof. A source with an expiry lacks a clock to establish freshness here. The bridge preserves scope and NULL matching. `applied_facts` lists fact IDs supplied to the prover, which can include facts unnecessary for this particular comparison. `excluded_contracts` explains exclusions and ignored claims. A refutation with excluded facts applies only to the premises that reached the prover.
 
+## Prove an edit by congruence
+
+A whole-query proof fails on blockers that have nothing to do with the edit: a `QUALIFY ROW_NUMBER()` over tied rows in one CTE keeps the whole model `unknown` even when the edit rewrites a different CTE. Congruence mode proves the edit where it is made:
+
+1. It aligns the two parse trees and finds the changed subtrees: a CTE body (`with:name`), a derived table that opens a `FROM` clause (`from:alias`), a set-operation branch (`branch:N`), or the query of a block whose own select changed (`body`). A changed projection item, `WHERE` or `GROUP BY` sits in the block that holds it; `changed` names the clauses.
+2. It proves each changed subtree with the same prover as `prove`. The CTEs a subtree reads are opaque tables, so the proof holds whatever they contain, and unchanged deterministic CTEs are spelled out when a proof needs their definition. The subtree must return the same bag with the same output column names in the same positions. A later CTE, `SELECT *`, `UNION`, `USING` or positional read therefore sees the same columns; a swapped-order variant is never proven.
+3. It proves the context outside the changed subtrees is the same tree on both sides and is stable.
+
+`semantic-parity --congruence` runs it and adds a `congruence` object to the report: `applied`, `fallback_reason`, the `subtrees` (path, kind, changed clauses, status, proof method and assumptions each) and `shared_nondeterminism`. The proof method is `proven by congruence`. When the contexts differ anywhere (another CTE list, another join, a changed subtree that is not proven, a CTE that shares a declared table's name, dynamic SQLX), the whole-query proof is used and `fallback_reason` says why. Congruence reads bag comparisons with output names only; ordered or positional-name comparisons use the whole-query proof.
+
+**Nondeterminism.** A changed subtree that is tie-dependent or volatile is refused unless the ordinary prover proves it under its own rules (a unique key that covers the ordering, for example): BigQuery may evaluate each reference to a CTE separately. A context that holds `RAND`, `LIMIT` without `ORDER BY` or another hard blocker is refused. A tie-dependent clause that both sides share unchanged (`ROW_NUMBER()` over tied rows, `ANY_VALUE`) is admitted only when you state the assumption with `--shared-choice`: *the engine makes the same arbitrary choice for identical inputs*. The assumption is listed in `assumptions` and is not one the admission policy recognizes, so no default or authorized policy permits automatic use of such a proof. A relation that holds such a clause and is read more than once refuses congruence. Changing the `ORDER BY` of the tied window changes the clause itself: the subtree is not proven.
+
+Each shared clause is reported under `shared_nondeterminism` as a data-quality finding with its `location`, the `clause`, the output `columns` whose values can change from run to run and a `suggestion` (the window's `ORDER BY` extended until it is a unique key). The finding is reported even when the proof is not made.
+
+```bash
+kumosql semantic-parity "$model" "$edited_model" --congruence --shared-choice --pretty
+```
+
+The Rust entry point is `kumosql_prover::prove_by_congruence(left, right, &CongruenceOptions)`. The refactor and reduction checks take the same option: `ProveModelsOptions::congruence` and `shared_choice` (the refactor check, [`prove_models`](refactor.md)) and `MinimizeOptions::congruence` and `shared_choice` (the reduction check), both off by default. A proof that rests on the shared-choice assumption is reported as proven and never admitted.
+
 ## Reuse Dataform assertions
 
 `facts` reads a local Dataform project. Each `mined` record has a fact ID, source location when available, shape and enabled status. The [assertion miner](assertion-facts.md) reports unsupported claims in `unmined`, including incremental merge keys. Loader gaps appear in `unread`. The `manifest` entries follow the mined records in order. Disabled and indeterminate assertions export as disabled contracts.

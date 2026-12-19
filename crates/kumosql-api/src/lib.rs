@@ -1326,6 +1326,10 @@ pub enum Request {
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
         same_tie_breaking: bool,
+        /// Prove an edit by congruence: the changed subtrees plus an identical context.
+        congruence: bool,
+        /// With `congruence`: state the shared-choice assumption for unchanged unstable clauses.
+        shared_choice: bool,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -1873,6 +1877,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             workbook,
             contracts,
             same_tie_breaking,
+            congruence,
+            shared_choice,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -1884,6 +1890,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 contracts.as_deref(),
                 schema,
                 *same_tie_breaking,
+                *congruence,
+                *shared_choice,
             ),
             pretty,
         ),

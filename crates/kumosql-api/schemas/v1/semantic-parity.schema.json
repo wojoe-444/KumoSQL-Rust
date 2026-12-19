@@ -37,9 +37,49 @@
     "assumptions": {"type": "array", "items": {"type": "string"}},
     "reconciliation_sql": {"type": ["string", "null"]},
     "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
-    "unknown": {"type": "array", "items": {"type": "string"}}
+    "unknown": {"type": "array", "items": {"type": "string"}},
+    "congruence": {"$ref": "#/$defs/congruence"}
   },
   "$defs": {
+    "congruence": {
+      "type": "object",
+      "description": "Present when the congruence mode was requested: the changed subtrees, each proven by the existing prover, and an identical context. When the mode does not apply, the whole-query proof is used and fallback_reason says why.",
+      "required": ["applied", "fallback_reason", "subtrees", "shared_nondeterminism"],
+      "additionalProperties": false,
+      "properties": {
+        "applied": {"type": "boolean"},
+        "fallback_reason": {"type": ["string", "null"]},
+        "subtrees": {"type": "array", "items": {"$ref": "#/$defs/congruence_subtree"}},
+        "shared_nondeterminism": {"type": "array", "items": {"$ref": "#/$defs/unstable_clause"}}
+      }
+    },
+    "congruence_subtree": {
+      "type": "object",
+      "required": ["path", "kind", "changed", "status", "proof_method", "assumptions", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "path": {"type": "string", "description": "Segments from the query: with:name, from:alias, branch:N, body."},
+        "kind": {"enum": ["cte_body", "derived_table", "set_operation_branch", "body"]},
+        "changed": {"type": "array", "items": {"type": "string"}},
+        "status": {"enum": ["proven", "not_proven", "not_attempted"]},
+        "proof_method": {"type": ["string", "null"]},
+        "assumptions": {"type": "array", "items": {"type": "string"}},
+        "reason": {"type": "string"}
+      }
+    },
+    "unstable_clause": {
+      "type": "object",
+      "description": "A tie-dependent clause both queries share unchanged, a data-quality finding.",
+      "required": ["location", "function", "clause", "columns", "suggestion"],
+      "additionalProperties": false,
+      "properties": {
+        "location": {"type": "string"},
+        "function": {"type": "string"},
+        "clause": {"type": "string"},
+        "columns": {"type": "array", "items": {"type": "string"}},
+        "suggestion": {"type": "string"}
+      }
+    },
     "derivation_step": {
       "type": "object",
       "required": ["kind", "column", "source_columns", "expression", "detail"],

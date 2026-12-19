@@ -25,7 +25,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_prover::admission::{assess, decide, AdmissionPolicy, ProofOutcome};
-use kumosql_prover::{prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema};
+use kumosql_prover::{
+    prove_by_congruence, prove_equivalent, CongruenceOptions, EquivalenceStatus, ProveOptions,
+    ProverSchema,
+};
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{data_type_to_sql, expr_to_sql, query_to_sql_compact};
 use serde::{Deserialize, Serialize};
@@ -75,6 +78,14 @@ pub struct ParityRequest {
     pub schema: Option<ProverSchema>,
     /// Whether to assume ties are broken identically on both sides.
     pub same_tie_breaking: bool,
+    /// Prove by congruence when the query pair has a changed subtree and an identical context
+    /// ([`kumosql_prover::prove_by_congruence`]); otherwise the whole-query proof is used, and
+    /// [`ParityReport::congruence`] says why.
+    pub congruence: bool,
+    /// With `congruence`: state the shared-choice assumption
+    /// ([`kumosql_prover::SHARED_CHOICE_ASSUMPTION`]) so an unchanged nondeterministic clause
+    /// does not block the proof.
+    pub shared_choice: bool,
 }
 
 /// Class of BI-expressible derivation transformation used in candidate `V(N)`.
@@ -157,6 +168,80 @@ pub struct ParityReport {
     pub reconciliation_sql: Option<String>,
     pub assumption_sql: Vec<AssumptionCheck>,
     pub unknown: Vec<String>,
+    /// How the congruence mode fared (present only when it was requested).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub congruence: Option<ParityCongruence>,
+}
+
+/// One subtree a congruence proof compared.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParitySubtree {
+    pub path: String,
+    pub kind: String,
+    pub changed: Vec<String>,
+    pub status: String,
+    pub proof_method: Option<String>,
+    pub assumptions: Vec<String>,
+    pub reason: String,
+}
+
+/// An unstable clause both queries share, reported as a data-quality finding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParityUnstableClause {
+    pub location: String,
+    pub function: String,
+    pub clause: String,
+    /// Output columns whose values can change from run to run.
+    pub columns: Vec<String>,
+    /// A deterministic tiebreak.
+    pub suggestion: String,
+}
+
+/// The congruence section of a [`ParityReport`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParityCongruence {
+    /// The proof was reached by congruence (method `proven by congruence`).
+    pub applied: bool,
+    /// Why the whole-query proof was used instead.
+    pub fallback_reason: Option<String>,
+    pub subtrees: Vec<ParitySubtree>,
+    pub shared_nondeterminism: Vec<ParityUnstableClause>,
+}
+
+impl ParityCongruence {
+    fn of(result: &kumosql_prover::CongruenceResult) -> Self {
+        ParityCongruence {
+            applied: result.congruence,
+            fallback_reason: result.fallback_reason.clone(),
+            subtrees: result
+                .subtrees
+                .iter()
+                .map(|s| ParitySubtree {
+                    path: s.path.clone(),
+                    kind: serde_json::to_value(s.kind)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                    changed: s.changed.clone(),
+                    status: s.status.clone(),
+                    proof_method: s.proof_method.clone(),
+                    assumptions: s.assumptions.clone(),
+                    reason: s.reason.clone(),
+                })
+                .collect(),
+            shared_nondeterminism: result
+                .shared_nondeterminism
+                .iter()
+                .map(|f| ParityUnstableClause {
+                    location: f.location.clone(),
+                    function: f.function.clone(),
+                    clause: f.clause.clone(),
+                    columns: f.columns.clone(),
+                    suggestion: f.suggestion.clone(),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl ParityReport {
@@ -175,6 +260,7 @@ impl ParityReport {
             reconciliation_sql: None,
             assumption_sql: Vec::new(),
             unknown: vec![reason.into()],
+            congruence: None,
         }
     }
 }
@@ -728,6 +814,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             reconciliation_sql: recon_sql,
             assumption_sql: ctx.assumption_sql,
             unknown: ctx.unknown,
+            congruence: None,
         };
     }
 
@@ -750,6 +837,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             } else {
                 ctx.unknown
             },
+            congruence: None,
         };
     };
 
@@ -761,7 +849,23 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         same_tie_breaking: request.same_tie_breaking,
         ..ProveOptions::default()
     };
-    let eq_result = prove_equivalent(&inlined_v_sql, &projected_legacy_sql, &prove_options);
+    // Congruence mode proves a changed subtree and an identical context; when it does not apply
+    // its result is the whole-query proof, so the proof below is made once either way.
+    let (eq_result, congruence) = if request.congruence {
+        let c = prove_by_congruence(
+            &inlined_v_sql,
+            &projected_legacy_sql,
+            &CongruenceOptions::new(prove_options.clone())
+                .with_shared_choice(request.shared_choice),
+        );
+        let report = ParityCongruence::of(&c);
+        (c.result, Some(report))
+    } else {
+        (
+            prove_equivalent(&inlined_v_sql, &projected_legacy_sql, &prove_options),
+            None,
+        )
+    };
     let assessment = assess(
         &inlined_v_sql,
         &projected_legacy_sql,
@@ -911,6 +1015,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         reconciliation_sql,
         assumption_sql: ctx.assumption_sql,
         unknown: ctx.unknown,
+        congruence,
     }
 }
 
@@ -3332,6 +3437,8 @@ mod tests {
             column_mask: None,
             schema: None,
             same_tie_breaking: false,
+            congruence: false,
+            shared_choice: false,
         }
     }
 
@@ -3723,6 +3830,8 @@ mod tests {
             column_mask: None,
             schema: Some(schema),
             same_tie_breaking: false,
+            congruence: false,
+            shared_choice: false,
         };
         let report = check_semantic_parity(&r);
         assert_all_generated_sql_readonly(&report);
@@ -3740,5 +3849,80 @@ mod tests {
             .sql
             .contains("GROUP BY customer_id HAVING COUNT(*) > 1"));
         assert!(report.reconciliation_sql.is_some());
+    }
+
+    const LATEST: &str = "latest AS (SELECT account_id, status, updated_at FROM shop.accounts QUALIFY ROW_NUMBER() OVER (PARTITION BY account_id ORDER BY updated_at) = 1)";
+
+    fn account_model(spend_filter: &str) -> String {
+        format!(
+            "WITH {LATEST}, spend AS (SELECT account_id, SUM(amount) AS total FROM shop.orders WHERE {spend_filter} GROUP BY account_id) SELECT latest.account_id, latest.status, spend.total FROM latest LEFT JOIN spend ON spend.account_id = latest.account_id"
+        )
+    }
+
+    fn congruent(legacy: &str, replacement: &str, shared_choice: bool) -> ParityReport {
+        let mut request = req(legacy, single("account_model", replacement));
+        request.congruence = true;
+        request.shared_choice = shared_choice;
+        check_semantic_parity(&request)
+    }
+
+    #[test]
+    fn congruence_proves_a_refactor_beside_an_unchanged_unstable_clause() {
+        let (legacy, edited) = (account_model("amount > 0"), account_model("0 < amount"));
+        // Without the mode, the unchanged window blocks the proof.
+        let plain = check_semantic_parity(&req(&legacy, single("account_model", &edited)));
+        assert_eq!(plain.status, ParityStatus::Unknown, "{plain:#?}");
+        assert!(plain.congruence.is_none());
+
+        let r = congruent(&legacy, &edited, true);
+        assert_eq!(r.status, ParityStatus::ParityWithAssumptions, "{r:#?}");
+        assert_eq!(r.proof_status.as_deref(), Some("proven"));
+        // The shared-choice premise is external: the default policy never admits it.
+        assert_eq!(r.admission_permitted, Some(false));
+        assert!(r
+            .assumptions
+            .iter()
+            .any(|a| a == kumosql_prover::SHARED_CHOICE_ASSUMPTION));
+        let c = r.congruence.as_ref().expect("congruence section");
+        assert!(c.applied, "{c:#?}");
+        assert_eq!(c.subtrees.len(), 1);
+        assert_eq!(c.subtrees[0].path, "with:spend");
+        assert_eq!(c.subtrees[0].status, "proven");
+        assert_eq!(c.shared_nondeterminism.len(), 1);
+        assert_eq!(c.shared_nondeterminism[0].location, "WITH latest");
+        assert_eq!(
+            c.shared_nondeterminism[0].columns,
+            vec!["status".to_string()]
+        );
+    }
+
+    #[test]
+    fn congruence_without_the_shared_choice_falls_back_and_says_why() {
+        let r = congruent(
+            &account_model("amount > 0"),
+            &account_model("0 < amount"),
+            false,
+        );
+        assert_eq!(r.status, ParityStatus::Unknown, "{r:#?}");
+        let c = r.congruence.as_ref().unwrap();
+        assert!(!c.applied);
+        assert!(c
+            .fallback_reason
+            .as_deref()
+            .unwrap()
+            .contains("shared-choice"));
+        // The finding is reported even though the proof is not made.
+        assert_eq!(c.shared_nondeterminism.len(), 1);
+    }
+
+    #[test]
+    fn congruence_does_not_admit_a_changed_tied_window_or_an_unprovable_edit() {
+        let legacy = account_model("amount > 0");
+        let reordered = legacy.replace("ORDER BY updated_at)", "ORDER BY updated_at DESC)");
+        for edited in [reordered, account_model("amount > 1")] {
+            let r = congruent(&legacy, &edited, true);
+            assert_ne!(r.proof_status.as_deref(), Some("proven"), "{r:#?}");
+            assert!(!r.congruence.as_ref().unwrap().applied);
+        }
     }
 }

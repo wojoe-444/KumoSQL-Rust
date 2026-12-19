@@ -277,6 +277,8 @@ pub fn semantic_parity(
     contracts: Option<&Path>,
     schema: Option<&Path>,
     same_tie_breaking: bool,
+    congruence: bool,
+    shared_choice: bool,
 ) -> Result<Envelope<ParityReport>, CliError> {
     let loaded = crate::load_schema(schema)?;
     semantic_parity_with_schema(
@@ -288,6 +290,8 @@ pub fn semantic_parity(
         contracts,
         loaded.as_ref(),
         same_tie_breaking,
+        congruence,
+        shared_choice,
     )
 }
 
@@ -301,6 +305,8 @@ pub(crate) fn semantic_parity_with_schema(
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
     same_tie_breaking: bool,
+    congruence: bool,
+    shared_choice: bool,
 ) -> Result<Envelope<ParityReport>, CliError> {
     let target = match (replacement_sql, star) {
         (Some(sql), None) => ParityTarget::Single {
@@ -364,6 +370,8 @@ pub(crate) fn semantic_parity_with_schema(
         column_mask,
         schema: prover_schema,
         same_tie_breaking,
+        congruence,
+        shared_choice,
     });
     for note in contract_assumptions {
         if !report.assumptions.contains(&note) {

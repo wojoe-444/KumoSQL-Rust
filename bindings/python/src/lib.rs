@@ -442,7 +442,7 @@ fn prove(
 
 /// `kumosql semantic-parity`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false))]
+#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false))]
 #[allow(clippy::too_many_arguments)]
 fn semantic_parity(
     py: Python<'_>,
@@ -455,6 +455,8 @@ fn semantic_parity(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     same_tie_breaking: bool,
+    congruence: bool,
+    shared_choice: bool,
 ) -> (i32, String) {
     run(
         py,
@@ -467,6 +469,8 @@ fn semantic_parity(
             contracts,
             schema,
             same_tie_breaking,
+            congruence,
+            shared_choice,
         },
         schema_text,
     )

@@ -1,4 +1,5 @@
 mod change_reports;
+mod congruence;
 mod costs_and_advisor;
 mod crosswalk_equivalence;
 mod flexible_inputs;

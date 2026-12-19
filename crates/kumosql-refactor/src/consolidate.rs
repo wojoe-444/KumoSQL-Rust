@@ -364,6 +364,7 @@ pub fn consolidate_tables(
         Authority {
             policy: options.admission,
             stable_selection: options.stable_selection,
+            ..Authority::default()
         },
     );
     let (ok, assumptions, why, admission) =
