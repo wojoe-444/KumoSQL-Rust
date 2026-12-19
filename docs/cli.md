@@ -185,6 +185,43 @@ kumosql change-report v1.2.0 ./analytics
 
 **Local side effect.** A revision is read by running the `git` program on this computer, read-only: `git rev-parse` resolves the revision, `git ls-tree` lists the commit and `git cat-file --batch` reads the files. This is a local subprocess, not a network call: nothing is fetched, checked out or written, the index is not refreshed (no `git status`), no lock is taken (`--no-optional-locks`, `GIT_OPTIONAL_LOCKS=0`), no credentials are used or prompted for, and missing objects of a partial clone are not downloaded (`GIT_NO_LAZY_FETCH=1`), so a revision not yet fetched is reported as unreadable. `git` must be on `PATH`; without it a revision is a `not_readable` error and folders work as before. The repository is treated as untrusted input: the listing size, file count and total bytes are capped, and no file contents appear in an error.
 
+## Untangle: groups, axes and noise control
+
+`kumosql untangle` scores a project along six **axes**: `complexity`, `duplication`, `depth` (report-on-report chains and excess DAG depth), `wrappers` (reshape-only models), `filter_drift` (diamonds whose branches filter differently) and `orphans` (unused models, with `--usage`). The output's `axes` lists each axis with its `weight`, its `total`, and every model's `score` and `share` of that total. A finding's penalty is split equally over the models it names. `total_score` is the sum of the weighted axis totals; `score_weights` in [`kumosql.yaml`](config.md) multiplies an axis (default 1), and `components` always stays unweighted.
+
+```sh
+kumosql untangle analytics --group-by tag --group-by folder
+kumosql untangle origin/main --compare HEAD --group-by tag
+kumosql untangle analytics --top 20 --kinds exact_duplicate,repeated_expression --min-nodes 12
+kumosql untangle analytics --suppressions untangle-suppressions.yaml
+```
+
+**Groups (`--group-by`, repeatable).** `tag` (one group per tag), `tag-group` (one group per entry of `tag_groups` in the config: a model is in the group when it has any of the group's tags, compared case-insensitively), `folder` (the first folder below `definitions`; a file directly in `definitions` is `(root)`) and `schema` (the model's target schema). A model without a group is in `(none)`. `groups` has one entry per grouping with `total_models` and `total_score`, and for each group its model count, `score`, `share` of the total, finding count and weighted score per axis. A model with several tags counts fully in each of its tags and once in the totals, so shares of a grouping can add up to more than 1. Every finding carries `groups`: its groups per grouping. With `--compare`, `diff.group_deltas` lists the change of each group (score, models and axes), largest absolute change first; a group on one side only is compared with an empty group.
+
+**Findings: top N.** The findings are ranked by `impact`, `size x copies x readers`: `size` is the AST node count of the duplicated SELECT or expression (1 for findings without a size), `copies` the number of models the finding names and `readers` 1 plus the models downstream of them. By default only the **top 50** are listed. `--top N` changes the limit; `--top 0` or `--all` lists every finding. The listing never changes the scores. `findings_summary` says how many findings there are and where the unlisted ones went, so nothing disappears silently: `total = shown + hidden_by_filters + suppressed + hidden_by_top`, with the same counts per kind in `by_kind`.
+
+**Filters.** `--kinds a,b` lists only those kinds (`exact_duplicate`, `near_duplicate`, `repeated_expression`, `repeated_case_ladder`, `shared_join_shape`, `wrapper_model`, `report_chain`, `diamond_drift`, `excess_depth`, `orphan_model`). `--min-nodes N` hides duplicate and repeated-code findings smaller than N AST nodes; findings without a size (chains, depth, wrappers, drift, orphans, join shapes) are kept. Hidden findings are counted in `hidden_by_filters`.
+
+**Repeated expressions.** One finding per expression: `sites` lists each model and place (`column name`, `WHERE`, ...; never a line number) with a count. A small expression that only occurs inside a larger repeated one, in the same models and places, is part of that finding (`detail` says how many sub-expressions it covers) and is charged once.
+
+**Fingerprints.** Each finding has a `fingerprint` of 16 hex characters: a digest of the finding kind, the normalized SQL it is about (the canonical form the duplicate and expression analyses use: whitespace, keyword case, comments and operand order do not matter) and the model keys. Never a line number or raw text. Reformatting a model keeps the fingerprint; changing what the duplicated code does, or the set of models, changes it. A near-duplicate finding is identified by its models only, so it stays the same while the copies drift.
+
+**Suppressions (`--suppressions FILE`).** A local YAML or JSON file (at most 1 MiB and 10,000 entries) read once, never written:
+
+```yaml
+suppressions:
+  - fingerprint: 0123456789abcdef      # one finding
+    reason: summary mirrored on purpose for two audiences
+    expires: 2027-03-01                # optional ISO date
+  - models: [shop.orders_exec, shop.orders_ops]   # findings that name both models
+    kind: exact_duplicate              # optional: only this kind
+    reason: kept identical by design
+  - glob: "shop.staging_*"             # findings whose models all match (* and ?)
+    reason: staging copies are generated
+```
+
+Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`. Names match case-insensitively on the model key. A suppressed finding is not listed; it is counted in `findings_summary.suppressed`. The scores still include it. `suppressions` in the output lists every entry with its `status`: `applied`, `expired` or `unmatched` (a live entry that matches no finding: probably stale), and `matched_findings`. An entry whose `expires` date is before today is **expired**: it is reported and not applied, so its findings are listed again. It still applies on the day it expires. Today is the system date (UTC); `--today YYYY-MM-DD` fixes it for reproducible runs, and `suppressions.today` records the date used. A malformed file is an input error that names the entry's position, never its contents. The `suppressions` key of `kumosql.yaml` sets the file, relative to the config file; the flag wins.
+
 ## Exit status
 
 | Status | Meaning | stdout | stderr |

@@ -111,8 +111,27 @@ def ordered(value: Any) -> Any:
     return value
 
 
+# Keys whose values describe the run or the build rather than the result: the wall-clock time a
+# command took, and the git commit the extension or binary was built from (a wheel built in a
+# packaging container records none). Their presence and position are still compared.
+VOLATILE_KEYS = frozenset({"seconds", "kumosql_commit"})
+
+
+def without_volatile(value: Any) -> Any:
+    """``value`` with the values of :data:`VOLATILE_KEYS` replaced by a placeholder."""
+    if isinstance(value, dict):
+        return {
+            key: "<volatile>" if key in VOLATILE_KEYS else without_volatile(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [without_volatile(item) for item in value]
+    return value
+
+
 def assert_same_document(actual: dict[str, Any], stdout: bytes) -> None:
-    expected = json.loads(stdout.decode("utf-8"))
+    expected = without_volatile(json.loads(stdout.decode("utf-8")))
+    actual = without_volatile(actual)
     assert actual == expected
     assert ordered(actual) == ordered(expected)
 
@@ -123,6 +142,7 @@ Call = Callable[[], dict[str, Any]]
 
 MODEL = 'config { type: "view" }\nselect id from ${ref("items")} where 1 = 1 and id > 2'
 TIED = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM items"
+TIED_RECASED = "select id, row_number() over (order by score) as rn from items"
 
 CASES: list[tuple[str, Call, list[Any]]] = [
     (
@@ -228,12 +248,14 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         lambda: kumosql.eval_sql(
             "SELECT id, amount * 2 AS doubled FROM shop.orders ORDER BY id",
             tables={
-                "shop.orders": {
-                    "columns": [
-                        {"name": "id", "type": "INT64"},
-                        {"name": "amount", "type": "FLOAT64"},
-                    ],
-                    "rows": [[1, 2.5], [2, 3.0]],
+                "tables": {
+                    "shop.orders": {
+                        "columns": [
+                            {"name": "id", "type": "INT64"},
+                            {"name": "amount", "type": "FLOAT64"},
+                        ],
+                        "rows": [[1, 2.5], [2, 3.0]],
+                    }
                 }
             },
         ),
@@ -379,6 +401,21 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         "untangle-schema",
         lambda: kumosql.untangle(DATAFORM, generated_tags=("gen",), generated_paths=("definitions/gen/",), schema=SCHEMA),
         ["untangle", DATAFORM, "--generated-tag", "gen", "--generated-path", "definitions/gen/", "--schema", SCHEMA],
+    ),
+    (
+        "untangle-groups-and-noise",
+        lambda: kumosql.untangle(
+            DATAFORM,
+            group_by=("tag", "folder"),
+            top=5,
+            min_nodes=1,
+            kinds=("exact_duplicate", "wrapper_model"),
+            today="2026-12-19",
+        ),
+        [
+            "untangle", DATAFORM, "--group-by", "tag", "--group-by", "folder", "--top", "5",
+            "--min-nodes", "1", "--kinds", "exact_duplicate,wrapper_model", "--today", "2026-12-19",
+        ],
     ),
     (
         "semantic-parity-inline",
@@ -1043,8 +1080,10 @@ def test_inline_queries_without_a_project() -> None:
 
 @pytest.mark.parametrize("compare", [kumosql.prove, kumosql.query_containment])
 def test_same_tie_breaking_is_explicit(compare: Callable[..., dict[str, Any]]) -> None:
-    assert compare(TIED, TIED)["status"] == "unknown"
-    result = compare(TIED, TIED, same_tie_breaking=True)
+    # Byte-identical sources are proven by reflexivity under a stated premise, so compare TIED
+    # with the same query written in other letter case: only the tie-breaking premise can prove it.
+    assert compare(TIED, TIED_RECASED)["status"] == "unknown"
+    result = compare(TIED, TIED_RECASED, same_tie_breaking=True)
     assert result["status"] in ("proven", "contained")
     assert any("same way" in note and "window" in note for note in result["assumptions"])
 
@@ -1118,6 +1157,7 @@ def test_json_schema_returns_dicts() -> None:
         "advisor",
         "metric-definition",
         "metric-diff",
+        "config",
         "repeated-work",
         "replay",
         "capabilities",
