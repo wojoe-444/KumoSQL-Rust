@@ -120,6 +120,12 @@ def facts(
 def checks(
     contracts: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
+def replay(
+    record: _Path,
+    contracts: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def business_checks(request: _Path) -> tuple[int, str]: ...
 def business_checks_json(json: str) -> tuple[int, str]: ...
 def cube_plan(
@@ -135,6 +141,8 @@ def prove(
     contracts: _Path | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
+    data: str | None = None,
 ) -> tuple[int, str]: ...
 def semantic_parity(
     legacy_sql: str,
@@ -146,6 +154,10 @@ def semantic_parity(
     schema: _Path | None = None,
     schema_text: str | None = None,
     same_tie_breaking: bool = False,
+    congruence: bool = False,
+    shared_choice: bool = False,
+    admit: str | None = None,
+    data: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...

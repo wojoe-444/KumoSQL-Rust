@@ -73,7 +73,21 @@
     "seconds": { "type": "number" },
     "notes": { "$ref": "#/$defs/strings" },
     "evidence": { "type": "string" },
-    "timed_out": { "type": "boolean" }
+    "timed_out": { "type": "boolean" },
+    "work_budget": { "type": "integer", "minimum": 0 },
+    "work_units": { "type": "integer", "minimum": 0 },
+    "proof_cache": {
+      "type": "object",
+      "required": ["lookups", "hits", "misses", "stored", "hit_rate"],
+      "additionalProperties": false,
+      "properties": {
+        "lookups": { "type": "integer", "minimum": 0 },
+        "hits": { "type": "integer", "minimum": 0 },
+        "misses": { "type": "integer", "minimum": 0 },
+        "stored": { "type": "integer", "minimum": 0 },
+        "hit_rate": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
   },
   "$defs": {
     "strings": { "type": "array", "items": { "type": "string" } },

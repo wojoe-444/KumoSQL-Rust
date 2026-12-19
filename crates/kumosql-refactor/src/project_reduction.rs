@@ -128,8 +128,15 @@ pub struct ProjectReduction {
     pub stopped: String,
     pub seconds: f64,
     pub notes: Vec<String>,
-    /// Some prover call reached [`ReduceOptions::timeout`] and counted as not proved.
+    /// Some prover call reached [`ReduceOptions::timeout`] or [`ReduceOptions::work_budget`] and
+    /// counted as not proved.
     pub timed_out: bool,
+    /// [`ReduceOptions::work_budget`], when one was given.
+    pub work_budget: Option<u64>,
+    /// Units of prover work the search used. Meaningful with a work budget.
+    pub work_units: u64,
+    /// What the proof cache did during this reduction, when one was given.
+    pub proof_cache: Option<kumosql_prover::CacheStats>,
     /// How many actions were resolved from a compiled graph and how many from raw files.
     pub resolution: kumosql_pipeline::InputResolution,
 }
@@ -279,6 +286,16 @@ impl ProjectReduction {
         });
         if self.timed_out {
             out["timed_out"] = json!(true);
+        }
+        if let Some(budget) = self.work_budget {
+            out["work_budget"] = json!(budget);
+            out["work_units"] = json!(self.work_units);
+        }
+        if let Some(cache) = &self.proof_cache {
+            out["proof_cache"] = json!({
+                "lookups": cache.lookups, "hits": cache.hits, "misses": cache.misses,
+                "stored": cache.stored, "hit_rate": cache.hit_rate(),
+            });
         }
         out
     }
@@ -1444,6 +1461,13 @@ pub struct ReduceOptions {
     /// Columns (and keys) of declared sources, as the minimizer takes them.
     pub source_columns: Map<String, Value>,
     pub max_seconds: f64,
+    /// A deterministic limit on the rewrite search, in units of prover work (see
+    /// [`crate::table_minimizer::MinimizeOptions::work_budget`]). With a budget and a
+    /// `max_seconds` the search does not reach, equal inputs give equal output: the same moves,
+    /// the same patch. The final proof of the patch is not budgeted. `None` is no limit.
+    pub work_budget: Option<u64>,
+    /// Remember proofs across runs (see [`kumosql_prover::ProofCache`]).
+    pub proof_cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
     /// Stop each prover call after this long (`None`, the default, is no limit). A call that is
     /// cut short is not a proof: the rewrite or kept output it was meant to prove stays unproved,
     /// and the reduction reports `timed_out`.
@@ -1469,6 +1493,8 @@ impl Default for ReduceOptions {
             new_table_type: "view".into(),
             source_columns: Map::new(),
             max_seconds: 300.0,
+            work_budget: None,
+            proof_cache: None,
             timeout: None,
             progress: None,
             admission: Default::default(),
@@ -1490,6 +1516,7 @@ struct Plan {
     keep_columns: BTreeMap<String, Vec<String>>,
     sources: Map<String, Value>,
     admission: kumosql_prover::admission::AdmissionPolicy,
+    cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
 }
 
 /// The smallest project found that still produces every kept output, as a proved patch. Reads the
@@ -1565,6 +1592,16 @@ fn run_reduction(
     started: Instant,
     in_memory_pipeline: bool,
 ) -> Result<ProjectReduction, ReductionError> {
+    let cache_before = options
+        .proof_cache
+        .as_ref()
+        .map(|cache| cache.stats())
+        .unwrap_or(kumosql_prover::CacheStats {
+            lookups: 0,
+            hits: 0,
+            misses: 0,
+            stored: 0,
+        });
     let plan = plan(project, keep, options)?;
     if let Some(progress) = &options.progress {
         progress(&format!(
@@ -1586,6 +1623,8 @@ fn run_reduction(
             lower_score_only: true,
             timeout: options.timeout,
             max_seconds: Some((options.max_seconds - started.elapsed().as_secs_f64()).max(1.0)),
+            work_budget: options.work_budget,
+            proof_cache: options.proof_cache.clone(),
             progress: options.progress.clone(),
             admission: plan.admission,
             ..MinimizeOptions::default()
@@ -1640,6 +1679,17 @@ fn run_reduction(
             limit.as_millis()
         ));
     }
+    if let (true, Some(budget)) = (result.timed_out, options.work_budget) {
+        result.notes.push(format!(
+            "at least one proof attempt reached the work budget of {budget} units and counted as not proved"
+        ));
+    }
+    result.work_budget = options.work_budget;
+    result.work_units = minimized.as_ref().map_or(0, |m| m.work_units);
+    result.proof_cache = options
+        .proof_cache
+        .as_ref()
+        .map(|cache| cache.stats().since(&cache_before));
     result.seconds = started.elapsed().as_secs_f64();
     Ok(result)
 }
@@ -1796,6 +1846,7 @@ fn plan(
         keep_columns,
         sources: sources_of(project, &options.source_columns),
         admission: options.admission,
+        cache: options.proof_cache.clone(),
     })
 }
 
@@ -1875,6 +1926,7 @@ fn build_with_state(
         result.tried = m.tried;
         result.rejected = m.rejected;
         result.timed_out = m.timed_out_proofs > 0;
+        result.work_units = m.work_units;
     }
     let reasons = removal_reasons(&result.moves);
     let mut removed: Vec<Value> = Vec::new();
@@ -2290,6 +2342,7 @@ fn verify_against_plan(
             .collect(),
         timeout,
         admission: plan.admission,
+        proof_cache: plan.cache.clone(),
         ..MinimizeOptions::default()
     };
     let verdicts = match verify_tables(&plan.tables, after, &plan.protected, &options) {
