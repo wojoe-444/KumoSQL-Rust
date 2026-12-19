@@ -79,6 +79,8 @@ pub use cube_plan::{
 };
 mod config;
 pub use config::*;
+mod git_input;
+pub use git_input::SnapshotSource;
 mod project_scan;
 pub use project_scan::{
     discover_project, discovery_error, find_project, Discovery, IgnoredEntry, IgnoredFolders,
@@ -102,6 +104,7 @@ pub use capabilities::{
 mod repeated_work;
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
+pub use semantic_parity::ReconcileFlags;
 pub use semantic_parity::{
     extract_workbook_columns, semantic_parity, semantic_parity_with_policy, MAX_STAR_BYTES,
 };
@@ -185,6 +188,7 @@ pub enum Command {
     Reduce,
     Advisor,
     MetricDefinition,
+    MetricDiff,
     Config,
     RepeatedWork,
     Replay,
@@ -194,7 +198,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 63] = [
+    pub const ALL: [Command; 64] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -253,6 +257,7 @@ impl Command {
         Command::Reduce,
         Command::Advisor,
         Command::MetricDefinition,
+        Command::MetricDiff,
         Command::Config,
         Command::RepeatedWork,
         Command::Replay,
@@ -321,6 +326,7 @@ impl Command {
             Command::Reduce => "reduce",
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
+            Command::MetricDiff => "metric-diff",
             Command::Config => "config",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
@@ -395,6 +401,7 @@ impl Command {
             Command::Reduce => "kumosql/reduce/v1",
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
+            Command::MetricDiff => "kumosql/metric-diff/v1",
             Command::Config => "kumosql/config/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
@@ -470,6 +477,7 @@ impl Command {
             Command::MetricDefinition => {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
+            Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
@@ -571,6 +579,10 @@ pub struct UntangleOutput {
     pub resolution: InputResolution,
     /// The same for `--compare`; absent without it.
     pub compare_resolution: Option<InputResolution>,
+    /// Where `project_dir` was read from: a folder, or a git revision and its commit.
+    pub snapshot: SnapshotSource,
+    /// The same for `--compare`; absent without it.
+    pub compare_snapshot: Option<SnapshotSource>,
 }
 
 /// `kumosql serve`: the serving report, and what the `--project` loader could not read.
@@ -942,6 +954,7 @@ pub fn untangle(
         None,
         compare_dir,
         None,
+        None,
         &usage,
         generated_tags,
         generated_paths,
@@ -955,6 +968,7 @@ fn untangle_with_schema(
     compiled: Option<&Path>,
     compare_dir: Option<&Path>,
     compare_compiled: Option<&Path>,
+    repo: Option<&Path>,
     usage: &[&Path],
     generated_tags: &[String],
     generated_paths: &[String],
@@ -984,27 +998,38 @@ fn untangle_with_schema(
         .generated_paths
         .extend(generated_paths.iter().cloned());
 
-    let pipeline = load_project_with(project_dir, schema, compiled)?;
+    let anchors = git_input::Anchors::new(
+        repo,
+        &std::iter::once(project_dir)
+            .chain(compare_dir)
+            .collect::<Vec<_>>(),
+    );
+    let base_side = git_input::load_side(project_dir, &anchors, schema, compiled)?;
+    let pipeline = base_side.pipeline;
     let report = score_pipeline(&pipeline, &config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
 
-    let (compare_report, diff, compare_unread, compare_resolution) = match compare_dir {
-        Some(head_dir) => {
-            let head_pipeline = load_project_with(head_dir, schema, compare_compiled)?;
-            let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
-            let delta = diff_untangle(&report, &head_report);
-            let head_unread = read_gaps(&head_pipeline);
-            let head_resolution = head_pipeline.input_resolution();
-            (
-                Some(head_report),
-                Some(delta),
-                head_unread,
-                Some(head_resolution),
-            )
-        }
-        None => (None, None, Vec::new(), None),
-    };
+    let (compare_report, diff, compare_unread, compare_resolution, compare_snapshot) =
+        match compare_dir {
+            Some(head_dir) => {
+                let head_side = git_input::load_side(head_dir, &anchors, schema, compare_compiled)?;
+                let head_source = head_side.source;
+                let head_pipeline = head_side.pipeline;
+                let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
+                let delta = diff_untangle(&report, &head_report);
+                let head_unread = read_gaps(&head_pipeline);
+                let head_resolution = head_pipeline.input_resolution();
+                (
+                    Some(head_report),
+                    Some(delta),
+                    head_unread,
+                    Some(head_resolution),
+                    Some(head_source),
+                )
+            }
+            None => (None, None, Vec::new(), None, None),
+        };
 
     Ok(Envelope::new(
         Command::Untangle,
@@ -1016,6 +1041,8 @@ fn untangle_with_schema(
             compare_unread,
             resolution,
             compare_resolution,
+            snapshot: base_side.source,
+            compare_snapshot,
         },
     ))
 }
@@ -1252,9 +1279,13 @@ pub enum Request {
         project_dir: PathBuf,
         /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
         compiled: Option<PathBuf>,
+        /// The head: a folder or a git revision (see the `git_input` rules in the docs).
         compare_dir: Option<PathBuf>,
         /// A compiled Dataform graph for `compare_dir`.
         compare_compiled: Option<PathBuf>,
+        /// The folder inside the repository that revisions are read from (default: the folder
+        /// side, else the current folder).
+        repo: Option<PathBuf>,
         usage: Vec<PathBuf>,
         generated_tags: Vec<String>,
         generated_paths: Vec<String>,
@@ -1327,12 +1358,17 @@ pub enum Request {
         path: PathBuf,
     },
     ChangeReport {
+        /// A folder or a git revision.
         base: PathBuf,
+        /// A folder or a git revision.
         head: PathBuf,
         /// A compiled Dataform graph for `base` (see [`Request::Actions`]).
         base_compiled: Option<PathBuf>,
         /// A compiled Dataform graph for `head`.
         head_compiled: Option<PathBuf>,
+        /// The folder inside the repository that revisions are read from (default: the folder
+        /// side, else the current folder).
+        repo: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     McpTools,
@@ -1415,6 +1451,8 @@ pub enum Request {
         /// With `congruence`: state the shared-choice assumption for unchanged unstable clauses.
         shared_choice: bool,
         admission: AssumptionPolicy,
+        /// `--as-of`, `--key` and `--float-tolerance` for `reconciliation_sql`.
+        reconcile: ReconcileFlags,
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
@@ -1475,6 +1513,9 @@ pub enum Request {
         float_tolerance: FloatArg,
         float_relative: FloatArg,
         tolerance: Option<String>,
+        /// `--as-of`: read every base table `FOR SYSTEM_TIME AS OF` one timestamp (`auto`, `@as_of` or a
+        /// timestamp).
+        as_of: Option<String>,
         schema: Option<PathBuf>,
     },
     FingerprintSql {
@@ -1586,6 +1627,16 @@ pub enum Request {
         assume_grain: Vec<String>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metric-diff`: how two output columns differ as metrics. `left` and `right` are
+    /// `model.column`; `markdown` prints a table instead of the JSON document.
+    MetricDiff {
+        project_dir: PathBuf,
+        left: String,
+        right: String,
+        assume_grain: Vec<String>,
+        markdown: bool,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -1601,7 +1652,7 @@ pub enum Request {
 /// What to print and how to exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Output {
-    /// One JSON document, `\n`-terminated.
+    /// One JSON document, `\n`-terminated (a Markdown table for `metric-diff --format markdown`).
     pub stdout: String,
     /// One line for an error (no trailing newline), else `None`.
     pub stderr: Option<String>,
@@ -1728,7 +1779,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Minimize { schema, .. }
         | Request::Reduce { schema, .. }
         | Request::Advisor { schema, .. }
-        | Request::MetricDefinition { schema, .. } => schema.as_deref(),
+        | Request::MetricDefinition { schema, .. }
+        | Request::MetricDiff { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -1858,6 +1910,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             compiled,
             compare_dir,
             compare_compiled,
+            repo,
             usage,
             generated_tags,
             generated_paths,
@@ -1868,6 +1921,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 compiled.as_deref(),
                 compare_dir.as_deref(),
                 compare_compiled.as_deref(),
+                repo.as_deref(),
                 &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 generated_tags,
                 generated_paths,
@@ -1942,6 +1996,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             head,
             base_compiled,
             head_compiled,
+            repo,
             ..
         } => Output::document(
             local::change_report_with_schema(
@@ -1949,6 +2004,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 head,
                 base_compiled.as_deref(),
                 head_compiled.as_deref(),
+                repo.as_deref(),
                 schema,
             ),
             pretty,
@@ -2029,6 +2085,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             congruence,
             shared_choice,
             admission,
+            reconcile,
             ..
         } => Output::document(
             semantic_parity::semantic_parity_with_schema(
@@ -2043,6 +2100,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *congruence,
                 *shared_choice,
                 admission,
+                reconcile,
             ),
             pretty,
         ),
@@ -2173,6 +2231,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             float_tolerance,
             float_relative,
             tolerance,
+            as_of,
             ..
         } => Output::document(
             parity_analysis::reconcile_sql_with_schema(
@@ -2186,6 +2245,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *float_tolerance,
                 *float_relative,
                 tolerance.as_deref(),
+                as_of.as_deref(),
                 schema,
             ),
             pretty,
@@ -2419,6 +2479,30 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::MetricDiff {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            markdown,
+            ..
+        } => {
+            let result = parity_analysis::metric_diff_with_schema(
+                project_dir,
+                left,
+                right,
+                assume_grain,
+                schema,
+            );
+            match result {
+                Ok(doc) if *markdown => Output {
+                    stdout: kumosql_analysis::metrics::render_markdown(&doc.report.diff),
+                    stderr: None,
+                    exit_code: EXIT_OK,
+                },
+                other => Output::document(other, pretty),
+            }
+        }
         Request::Config {
             config,
             overrides,

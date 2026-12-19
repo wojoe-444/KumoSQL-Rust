@@ -204,7 +204,10 @@ fn code_and_subject(kind: PremiseKind, text: &str) -> (&'static str, Option<Stri
         PremiseKind::ExactArithmetic => ("exact_arithmetic", None),
         PremiseKind::NameResolution if text == USING_ASSUMPTION => ("using_column_types", None),
         PremiseKind::NameResolution => ("qualified_name_resolution", None),
-        PremiseKind::Unrecognized => ("unclassified", None),
+        PremiseKind::Unrecognized => match crate::shared_templates::assumption_subject(text) {
+            Some(expression) => ("shared_template", Some(expression)),
+            None => ("unclassified", None),
+        },
         PremiseKind::DeclaredType | PremiseKind::DeclaredFact => {
             if text == DECLARED_FACTS_NOTE {
                 ("declared_facts", None)

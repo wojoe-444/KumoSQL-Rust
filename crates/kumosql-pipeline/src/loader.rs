@@ -131,7 +131,8 @@ fn describe_io(error: &std::io::Error) -> &'static str {
     }
 }
 
-fn wanted_file(relative: &str) -> bool {
+/// Whether the loaders read a file of this relative path (a SQL, JS or settings file).
+pub fn wanted_file(relative: &str) -> bool {
     let lower = relative.to_lowercase();
     let name = lower.rsplit('/').next().unwrap_or(&lower);
     ALLOWED_SUFFIXES.iter().any(|s| lower.ends_with(s)) || CONFIG_FILES.contains(&name)
@@ -342,7 +343,15 @@ pub fn load_from_files_with(
 
 /// Load raw file bytes (git objects): unsafe paths are skipped as gaps, not failures.
 pub fn load_from_bytes(files: BTreeMap<String, Vec<u8>>, options: &LoadOptions) -> Pipeline {
-    let mut diagnostics = Vec::new();
+    load_from_bytes_with_gaps(files, Vec::new(), options)
+}
+
+/// [`load_from_bytes`] keeping the `diagnostics` the reader found (entries it skipped).
+pub fn load_from_bytes_with_gaps(
+    files: BTreeMap<String, Vec<u8>>,
+    mut diagnostics: Vec<PipelineDiagnostic>,
+    options: &LoadOptions,
+) -> Pipeline {
     let mut texts = BTreeMap::new();
     for (path, bytes) in files {
         if kumosql_core::paths::validate_relative_project_path(&path).is_err()

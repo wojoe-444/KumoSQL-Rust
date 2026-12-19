@@ -3,10 +3,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use clap::Subcommand;
+use clap::{Subcommand, ValueEnum};
 use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
 use super::{Common, SqlOutput};
+
+/// What `metric-diff` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MetricDiffFormat {
+    Json,
+    Markdown,
+}
 
 fn bad_args(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadArguments, message)
@@ -200,6 +207,11 @@ pub enum ParityAnalysis {
         /// Per-column tolerance spec, e.g. "amount=0.01,rate=0:1e-6".
         #[arg(long)]
         tolerance: Option<String>,
+        /// Read every base table of both sides FOR SYSTEM_TIME AS OF one timestamp: a timestamp,
+        /// auto (CURRENT_TIMESTAMP(), one value per statement) or @as_of (a query parameter you
+        /// bind).
+        #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+        as_of: Option<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -481,6 +493,29 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Explain how two output columns differ as metrics: the aggregate, measure, row scope,
+    /// ratio parts, scale, NULL handling, grain, time window and fan-out, each with its file and
+    /// line on both sides. The result states whether the definitions differ; it does not prove
+    /// the values are equal.
+    MetricDiff {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Column A as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        left: String,
+        /// Column B as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        right: String,
+        /// `json` (default) prints the kumosql/metric-diff/v1 document; `markdown` a table.
+        #[arg(long, value_enum, default_value_t = MetricDiffFormat::Json)]
+        format: MetricDiffFormat,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 impl ParityAnalysis {
@@ -502,7 +537,8 @@ impl ParityAnalysis {
             | Self::Minimize { common, .. }
             | Self::Reduce { common, .. }
             | Self::Advisor { common, .. }
-            | Self::MetricDefinition { common, .. } => Some(common),
+            | Self::MetricDefinition { common, .. }
+            | Self::MetricDiff { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
     }
@@ -528,7 +564,8 @@ impl ParityAnalysis {
             | Self::SharedModels { .. }
             | Self::Reduce { .. }
             | Self::Advisor { .. }
-            | Self::MetricDefinition { .. } => false,
+            | Self::MetricDefinition { .. }
+            | Self::MetricDiff { .. } => false,
         }
     }
 
@@ -689,6 +726,7 @@ impl ParityAnalysis {
                 float_tolerance,
                 float_relative,
                 tolerance,
+                as_of,
                 common,
             } => {
                 if left == "-" && right == "-" {
@@ -716,6 +754,7 @@ impl ParityAnalysis {
                         float_tolerance: FloatArg::from_f64(float_tolerance)?,
                         float_relative: FloatArg::from_f64(float_relative)?,
                         tolerance,
+                        as_of,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -990,6 +1029,24 @@ impl ParityAnalysis {
                     model,
                     column,
                     assume_grain,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::MetricDiff {
+                project_dir,
+                left,
+                right,
+                format,
+                assume_grain,
+                common,
+            } => (
+                Request::MetricDiff {
+                    project_dir,
+                    left,
+                    right,
+                    assume_grain,
+                    markdown: format == MetricDiffFormat::Markdown,
                     schema: common.schema,
                 },
                 common.pretty,

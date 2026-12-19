@@ -90,6 +90,7 @@ __all__ = [
     "reduce",
     "advisor",
     "metric_definition",
+    "metric_diff",
     "transforms",
     "untangle",
 ]
@@ -615,14 +616,21 @@ def change_report(
     schema_text: str | None = None,
     base_compiled: StrPath | None = None,
     head_compiled: StrPath | None = None,
+    repo: StrPath | None = None,
 ) -> dict[str, Any]:
-    """Compare two local Dataform folders, optionally using the same schema for both.
+    """Compare two Dataform project states, optionally using the same schema for both.
 
+    ``base`` and ``head`` are each a folder or a git revision of a local repository
+    (``"origin/main"``, ``"HEAD~2"``, a tag, a commit id; ``"git:<name>"`` forces a revision).
+    A revision is read read-only from the git object store with the ``git`` program: nothing is
+    fetched, checked out or written, and the working tree is ignored. ``repo`` is a folder inside
+    the repository, which is also the project folder inside every revision (default: the folder
+    side, else the current folder). The document records ``snapshots`` (the commit of each side).
     ``base_compiled`` and ``head_compiled`` are ``dataform compile --json`` files of each side.
     """
     return _document(
         _native.change_report(
-            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled
+            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled, repo
         )
     )
 
@@ -638,9 +646,13 @@ def untangle(
     schema_text: str | None = None,
     compiled: StrPath | None = None,
     compare_compiled: StrPath | None = None,
+    repo: StrPath | None = None,
 ) -> dict[str, Any]:
     """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
     (``kumosql untangle``).
+
+    ``project_dir`` and ``compare`` are each a folder or a git revision (see :func:`change_report`);
+    ``repo`` is the folder inside the repository that revisions are read from.
 
     Returns a ``kumosql/untangle/v1`` document.
     """
@@ -658,6 +670,7 @@ def untangle(
             *_schema_args(schema, schema_text),
             compiled,
             compare_compiled,
+            repo,
         )
     )
 
@@ -714,6 +727,9 @@ def semantic_parity(
     shared_choice: bool = False,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
+    key: Sequence[str] = (),
+    float_tolerance: str | None = None,
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -721,6 +737,12 @@ def semantic_parity(
     ``congruence`` proves an edit by its changed subtrees plus an identical context;
     ``shared_choice`` also states that the engine makes the same arbitrary choice for identical
     inputs, so an unchanged tie-dependent clause does not block the proof.
+
+    ``as_of`` (``"auto"``, ``"@as_of"`` or a timestamp) reads every base table of
+    ``reconciliation_sql`` ``FOR SYSTEM_TIME AS OF`` one value; ``key`` joins the two sides on a
+    business key; ``float_tolerance`` (``"abs:1e-6"``, ``"rel:1e-6"`` or a bare absolute number,
+    needs ``key``) applies to FLOAT64 and NUMERIC columns only. Without them the SQL is
+    unchanged.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -743,6 +765,9 @@ def semantic_parity(
             shared_choice,
             admit,
             data,
+            as_of,
+            list(key),
+            float_tolerance,
         )
     )
 
@@ -1108,6 +1133,7 @@ def reconcile_sql(
     tolerance: str | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs)."""
     if isinstance(keys, str) or isinstance(ignore, str):
@@ -1125,6 +1151,7 @@ def reconcile_sql(
             float_relative,
             tolerance,
             *_schema_args(schema, schema_text),
+            as_of,
         )
     )
 
@@ -1416,6 +1443,32 @@ def metric_definition(
             project_dir,
             model,
             column,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_diff(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """How two output columns (``"model.column"``) differ as metrics: typed differences with severity, fragments and locations on both sides.
+
+    ``equal_definitions`` is definitional equality, not a proof that the values are equal.
+    """
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_diff(
+            project_dir,
+            left,
+            right,
             list(assume_grain),
             *_schema_args(schema, schema_text),
         )

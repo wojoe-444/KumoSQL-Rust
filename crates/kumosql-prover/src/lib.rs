@@ -10,6 +10,8 @@
 //!   normalization, derived-table merging, `DISTINCT`/`GROUP BY`/set-operation algebra);
 //! * [`equivalence`]: [`prove_equivalent`], [`prove_statements`] (scripts, SQLX) and
 //!   [`build_bag_verifier_sql`];
+//! * [`reconcile`]: read-only reconciliation SQL ([`build_reconcile_sql`]): a shared snapshot pin, a
+//!   keyed per-column comparison and a numeric tolerance, on top of [`build_bag_verifier_sql`];
 //! * [`logic`]: a three-valued predicate decision procedure (difference constraints, NULLs,
 //!   `IN` lists, opaque atoms) for equivalence, implication and unsatisfiability;
 //! * [`row_conditions`]: scoped row conditions (ranges, enums, guarded nullability) read by
@@ -56,7 +58,7 @@
 //! Symbolic analyses keep distinct references separate and treat `${self()}` as opaque.
 //! They assume each reference resolves consistently in the same Dataform environment.
 //!
-//! Dynamic fragments such as `${when(...)}` can introduce arbitrary SQL. Only identical
+//! Dynamic fragments such as `${when(...)}` can introduce arbitrary SQL. An expression spelled identically in a scalar position on both sides can be read as a shared opaque value with [`prove_equivalent_shared`], which lists it as an assumption (see [`shared_templates`]); anything file dependent is never shared. Only identical
 //! templates passing input checks qualify for an identity proof, with an explicit assumption.
 //! Execution and external solvers require concrete SQL. For other templates compile the model
 //! before requesting those operations. SQL-producing rewrites preserve the original blocks,
@@ -90,10 +92,12 @@ pub mod lift_subqueries;
 pub mod logic;
 #[allow(dead_code)] // Shadow lowering has no production consumers yet.
 mod plan;
+pub mod reconcile;
 pub mod record;
 pub mod row_conditions;
 pub mod schema;
 pub mod search;
+pub mod shared_templates;
 pub mod smt;
 pub mod sqlsolver;
 mod sqlx;
@@ -142,6 +146,10 @@ pub use fd::{DeterminantMatching, FunctionalDependency};
 pub use lift_subqueries::{count_inline_subqueries, lift_subqueries, LiftDiagnostic, LiftResult};
 pub use logic::{Decision, PredicateFacts, RowAxiom, Witness};
 pub use plan::certificate;
+pub use reconcile::{
+    build_reconcile_sql, AsOf, NumericTolerance, PinnedQuery, ReconcileOptions, ReconcileSql,
+    ReconcileSqlError, SnapshotPin, ToleranceMode,
+};
 pub use record::{
     fd_rule_ids, kumosql_commit, rule_id, rule_ids, FactSource, ProofRecord, RecordFact,
     RecordInputs, RecordStatus, KUMOSQL_VERSION, PROOF_RECORD_SCHEMA,
@@ -152,6 +160,7 @@ pub use schema::{
     TableSchema, BINARY_COLLATION_PREMISE, DECLARED_FACTS_NOTE, EXACT_VALUE_PREMISE,
 };
 pub use search::{ColType, Comparison, SearchConfig};
+pub use shared_templates::prove_equivalent_shared;
 pub use smt::{
     prove_equivalent_smt, prove_equivalent_smt_extended, Condition, ConditionKind, Counterexample,
     SmtEquivalenceResult, SmtOptions, SmtStatus,
