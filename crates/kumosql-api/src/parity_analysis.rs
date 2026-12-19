@@ -30,8 +30,12 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
+    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
     MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
+};
+use kumosql_analysis::metrics::{
+    metric_candidates as discover_metric_candidates, MetricCandidateOptions, MetricCandidates,
+    MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
@@ -2169,6 +2173,22 @@ pub struct ReduceOutput {
     /// [`kumosql_pipeline::generated_files`]); left out when no file is marked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generated: Vec<Value>,
+    /// The keep-set used: `{explicit, auto_roots: {no_readers, usage_exports, protected}}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_set: Option<Value>,
+    /// Roots kept only because a usage export or protected pattern names them, and the ones the
+    /// caller allowed to go: `{refused, allowed}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_refusals: Option<Value>,
+    /// Every deletion and fold, grouped by reason, each with its evidence.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deletion_groups: Vec<Value>,
+    /// The usage exports' references and the tables that matched no action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_exports: Option<Value>,
+    /// Planned only: nothing was proved and no patch is offered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
     /// The deterministic work budget the search ran under, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_budget: Option<u64>,
@@ -2193,6 +2213,8 @@ pub struct ReduceLimits {
     /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). Without it a
     /// file whose header marks it as generated is left as written.
     pub include_generated: bool,
+    /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
+    pub keep_args: crate::ReduceKeepArgs,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2273,8 +2295,10 @@ pub(crate) fn reduce_with_schema(
     if !project_dir.is_dir() {
         crate::require_dir(project_dir, "project folder")?;
     }
-    if keep.is_empty() {
-        return Err(bad_args("give at least one --keep output"));
+    if keep.is_empty() && limits.keep_args.keep_file.is_none() {
+        return Err(bad_args(
+            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
+        ));
     }
     if !matches!(new_table_type, "view" | "table") {
         return Err(bad_args("--new-table-type must be 'view' or 'table'"));
@@ -2321,6 +2345,7 @@ pub(crate) fn reduce_with_schema(
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
         include_generated: limits.include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
+        keep_policy: limits.keep_args.policy()?,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2367,6 +2392,14 @@ pub(crate) fn reduce_with_schema(
             proof_cache: json.get_mut("proof_cache").map(Value::take),
             resolution: reduction.resolution,
             generated: reduction.generated,
+            keep_set: json.get_mut("keep_set").map(Value::take),
+            keep_refusals: json.get_mut("keep_refusals").map(Value::take),
+            deletion_groups: json["deletion_groups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            usage_exports: json.get_mut("usage_exports").map(Value::take),
+            preview: json["preview"].as_bool().unwrap_or(false),
         },
     ))
 }
@@ -2653,6 +2686,210 @@ pub(crate) fn metric_diff_with_schema(
         Command::MetricDiff,
         MetricDiffOutput {
             diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================== metric-candidates
+
+/// What `metric-candidates` was asked, before the config file is applied.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MetricCandidateParams {
+    /// Model globs.
+    pub select: Vec<String>,
+    pub tags: Vec<String>,
+    pub folders: Vec<String>,
+    pub candidate_threshold: Option<f64>,
+    pub split_threshold: Option<f64>,
+    /// `word=expansion`.
+    pub abbreviations: Vec<String>,
+    pub compare_within_model: bool,
+    pub assume_grain: Vec<String>,
+    /// The `metrics` section of the config file, if one was used.
+    pub config: Option<crate::MetricsConfig>,
+}
+
+/// The settings a run used, after flags, the config file and the defaults were combined.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricCandidateSettings {
+    pub candidate_threshold: f64,
+    pub split_threshold: f64,
+    /// The abbreviations added to the built-in list.
+    pub abbreviations: BTreeMap<String, String>,
+    pub selection: MetricSelection,
+    pub compare_within_model: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricCandidatesOutput {
+    pub settings: MetricCandidateSettings,
+    #[serde(flatten)]
+    pub candidates: MetricCandidates,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Clusters of output columns that are probably the same metric. A flag beats the config file,
+/// which beats the default.
+pub fn metric_candidates(
+    project_dir: &Path,
+    params: &MetricCandidateParams,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+    metric_candidates_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn metric_candidates_with_schema(
+    project_dir: &Path,
+    params: &MetricCandidateParams,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+    let file = params.config.clone().unwrap_or_default();
+    let abbreviations = if params.abbreviations.is_empty() {
+        file.abbreviations.clone()
+    } else {
+        let mut parsed = BTreeMap::new();
+        for spec in &params.abbreviations {
+            let Some((word, expansion)) = spec.split_once('=') else {
+                return Err(bad_args("--abbreviation expects WORD=EXPANSION"));
+            };
+            parsed.insert(word.trim().to_lowercase(), expansion.trim().to_lowercase());
+        }
+        parsed
+    };
+    let pair_threshold = params
+        .candidate_threshold
+        .or(file.candidate_threshold)
+        .unwrap_or(DEFAULT_PAIR_THRESHOLD);
+    // Unless somebody sets it, the split threshold follows a raised pair threshold.
+    let explicit_split = params.split_threshold.or(file.split_threshold);
+    let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
+    let options = MetricCandidateOptions {
+        selection: MetricSelection {
+            models: params.select.clone(),
+            tags: params.tags.clone(),
+            folders: params.folders.clone(),
+        },
+        pair_threshold,
+        split_threshold,
+        abbreviations: abbreviations.clone(),
+        compare_within_container: params.compare_within_model,
+        definitions: MetricDefinitionOptions {
+            declared_grains: declared,
+        },
+        ..MetricCandidateOptions::default()
+    };
+    options.validate().map_err(bad_args)?;
+    let candidates = discover_metric_candidates(&pipeline, &options);
+    Ok(Envelope::new(
+        Command::MetricCandidates,
+        MetricCandidatesOutput {
+            settings: MetricCandidateSettings {
+                candidate_threshold: pair_threshold,
+                split_threshold,
+                abbreviations,
+                selection: options.selection.clone(),
+                compare_within_model: params.compare_within_model,
+            },
+            candidates,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================== metric-proof
+
+/// The body of a `kumosql/metric-proof/v1` document: the proof and what could not be read of the
+/// project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricProofOutput {
+    #[serde(flatten)]
+    pub proof: kumosql_refactor::metric_proof::MetricProof,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Whether two output columns of a Dataform project hold the same metric. `left` and `right` are
+/// `model.column`. `top` is the number of keys in the gap SQL, `tolerance` (`abs:V`, `rel:V` or a
+/// number) widens "equal" for the gap SQL and `snapshot` pins both sides to one timestamp. No SQL
+/// is run.
+#[allow(clippy::too_many_arguments)]
+pub fn metric_proof(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    top: Option<usize>,
+    tolerance: Option<&str>,
+    snapshot: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricProofOutput>, CliError> {
+    metric_proof_with_schema(
+        project_dir,
+        left,
+        right,
+        assume_grain,
+        top,
+        tolerance,
+        snapshot,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn metric_proof_with_schema(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    top: Option<usize>,
+    tolerance: Option<&str>,
+    snapshot: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricProofOutput>, CliError> {
+    use kumosql_refactor::metric_proof::{
+        prove_metric_pair, MetricProofOptions, DEFAULT_TOP, MAX_TOP,
+    };
+    let mut options = MetricProofOptions::default();
+    if let Some(text) = tolerance {
+        options.gap.tolerance = Some(
+            kumosql_prover::NumericTolerance::parse(text).map_err(|e| bad_args(e.to_string()))?,
+        );
+    }
+    if let Some(text) = snapshot {
+        options.gap.snapshot =
+            Some(kumosql_prover::SnapshotPin::parse(text).map_err(|e| bad_args(e.to_string()))?);
+    }
+    options.gap.top = match top {
+        None => DEFAULT_TOP,
+        Some(0) => return Err(bad_args("--top must be at least 1")),
+        Some(n) if n > MAX_TOP => return Err(bad_args(format!("--top must be at most {MAX_TOP}"))),
+        Some(n) => n,
+    };
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    options.definition = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let (left_key, left_column) = metric_column(&pipeline, "--left", left)?;
+    let (right_key, right_column) = metric_column(&pipeline, "--right", right)?;
+    let proof = prove_metric_pair(
+        &pipeline,
+        &ColumnRef {
+            model: left_key,
+            column: left_column,
+        },
+        &ColumnRef {
+            model: right_key,
+            column: right_column,
+        },
+        &options,
+    );
+    Ok(Envelope::new(
+        Command::MetricProof,
+        MetricProofOutput {
+            proof,
             unread: read_gaps(&pipeline),
         },
     ))

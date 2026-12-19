@@ -304,6 +304,11 @@ impl ColumnMap {
                 name: self.first(name)?,
             }),
             Term::Value { .. } => Ok(t.clone()),
+            Term::Arith { op, left, right } => Ok(Term::Arith {
+                op: *op,
+                left: Box::new(self.term(left)?),
+                right: Box::new(self.term(right)?),
+            }),
         }
     }
 

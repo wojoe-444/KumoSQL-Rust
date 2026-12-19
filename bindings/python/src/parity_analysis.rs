@@ -479,7 +479,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -496,6 +496,12 @@ fn reduce(
     schema_text: Option<String>,
     compiled: Option<PathBuf>,
     include_generated: bool,
+    keep_file: Option<PathBuf>,
+    usage: Option<Vec<PathBuf>>,
+    allow_delete: Option<Vec<String>>,
+    protect_schemas: Option<Vec<String>>,
+    protect_names: Option<Vec<String>>,
+    preview: bool,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -521,6 +527,14 @@ fn reduce(
             work_budget: None,
             proof_cache: None,
             include_generated,
+            keep_args: kumosql_api::ReduceKeepArgs {
+                usage: usage.unwrap_or_default(),
+                keep_file,
+                allow_delete: allow_delete.unwrap_or_default(),
+                protect_schemas: protect_schemas.unwrap_or_default(),
+                protect_names: protect_names.unwrap_or_default(),
+                preview,
+            },
             schema,
         },
         schema_text,
@@ -620,6 +634,81 @@ fn metric_diff(
 }
 
 #[pyfunction]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_candidates(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    select: Vec<String>,
+    tags: Vec<String>,
+    folders: Vec<String>,
+    candidate_threshold: Option<f64>,
+    split_threshold: Option<f64>,
+    abbreviations: Vec<String>,
+    compare_within_model: bool,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let candidate_threshold = match opt_float_arg(candidate_threshold) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let split_threshold = match opt_float_arg(split_threshold) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    run(
+        py,
+        Request::MetricCandidates {
+            project_dir,
+            select,
+            tags,
+            folders,
+            candidate_threshold,
+            split_threshold,
+            abbreviations,
+            compare_within_model,
+            assume_grain,
+            config: None,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), top=None, tolerance=None, snapshot=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_proof(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    left: String,
+    right: String,
+    assume_grain: Vec<String>,
+    top: Option<usize>,
+    tolerance: Option<String>,
+    snapshot: Option<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricProof {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            top,
+            tolerance,
+            snapshot,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None))]
 fn duplicate_drift(
     py: Python<'_>,
@@ -696,6 +785,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
     m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_candidates, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_proof, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
     m.add_function(wrap_pyfunction!(job_lineage_compare, m)?)?;
     Ok(())

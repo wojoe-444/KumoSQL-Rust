@@ -1349,6 +1349,7 @@ fn lower_predicate(p: &Predicate) -> Predicate {
         match t {
             Term::Column { name } => col(name.as_str().to_lowercase()),
             Term::Value { value } => lit(value.clone()),
+            Term::Arith { op, left, right } => Term::arith(*op, lt(left), lt(right)),
         }
     }
     let out = match p {

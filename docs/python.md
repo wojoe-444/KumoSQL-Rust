@@ -96,6 +96,8 @@ The project functions `actions`, `transforms`, `untangle`, `change_report` and `
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` |
 | `infer_schema(project_dir, schema=None)` | `kumosql infer-schema` |
 | `metric_definition(project_dir, ...)` | `kumosql metric-definition` |
+| `metric_candidates(project_dir, ...)` | `kumosql metric-candidates` (no config file: pass thresholds and `abbreviations` directly) |
+| `metric_proof(project_dir, left=..., right=..., top=None, tolerance=None, snapshot=None)` | `kumosql metric-proof` |
 | `metric_diff(project_dir, left=..., right=...)` | `kumosql metric-diff` (JSON only) |
 | `duplicate_drift(project_dir, timeout_seconds=None)` | `kumosql duplicate-drift` |
 | `job_lineage_compare(project_dir, job_lineage, mapping=None, window_start=None, window_end=None, examples=None)` | `kumosql job-lineage-compare` |

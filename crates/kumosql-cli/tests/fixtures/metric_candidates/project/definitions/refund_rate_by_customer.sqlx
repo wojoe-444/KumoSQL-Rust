@@ -1,0 +1,14 @@
+config {
+  type: "table",
+  schema: "core",
+  tags: ["finance"],
+  columns: {
+    refund_rate: "Share of a customer's orders that were refunded"
+  }
+}
+
+SELECT
+  customer_id,
+  SAFE_DIVIDE(COUNTIF(status = 'refunded'), COUNT(*)) AS refund_rate
+FROM ${ref("orders")}
+GROUP BY customer_id
