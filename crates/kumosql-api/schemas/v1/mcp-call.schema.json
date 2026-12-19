@@ -49,6 +49,13 @@
         "answer": { "type": "string" },
         "counts": { "type": "object" },
         "more": { "type": "string" },
+        "truncated": { "description": "Present and true when the answer leaves something out; `cursor` asks for the next part.", "const": true },
+        "cursor": { "description": "Opaque token of the same tool: pass it back as `cursor` for the next page of the main list, or for a larger bound when only other lists were cut.", "type": "string", "minLength": 1 },
+        "references": {
+          "description": "Where to open the source: the action (model) key and its project-relative file, written with forward slashes.",
+          "type": "array",
+          "items": { "type": "object", "required": ["action"], "additionalProperties": false, "properties": { "action": { "type": "string", "minLength": 1 }, "path": { "type": "string", "minLength": 1 } } }
+        },
         "next": { "type": "array", "items": { "type": "string" } },
         "unknown": { "type": "array" }
       }

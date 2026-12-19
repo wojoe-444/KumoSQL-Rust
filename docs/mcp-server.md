@@ -41,6 +41,16 @@ Cleanup and rewriting offer changes only after verification. Omit `rules` to use
 
 `metric_consistency` takes a `table` and a `column` of the loaded project and answers with the cluster of look-alike metrics the column belongs to: its members and readers, the suggested canonical member and the rule that chose it, the ranking inputs, and the differences of every other member against the canonical one. Differences a crosswalk `differs` entry acknowledges are marked `acknowledged` with their explanation; a stale entry is flagged and does not suppress (see [report, acknowledgements and CI](metric-consistency.md#report-acknowledgements-and-ci)). A column that is in no cluster gets an answer that says so; an unknown table or column is an error. The answer is bounded by `max_bytes` like every tool: `pairs_shown` and `more` say what was left out. It reads the project and the saved crosswalk and runs no query.
 
+## Bounded answers
+
+Every tool answers within a hard size bound, enforced in one place for all of them. The bound is `max_bytes`: 2,000 bytes by default, from 1,000 to 20,000. `tools/list` states it in each tool's description and in `_meta["kumosql/response_bytes"]` (`default`, `min`, `max`). Error answers obey it too.
+
+- **Truncation.** An answer that leaves something out says `truncated: true`, names what it showed (`columns_shown: "1-6 of 301"`) and gives a `cursor`. An answer that is whole has neither field.
+- **Cursor.** The cursor is an opaque token. The same question gives the same cursor. Pass it back as `cursor` (instead of `offset`, not with it) with the same other arguments to get the next page of the main list; pages follow a stable order, so following cursors until the answer has none returns every item exactly once. When only secondary lists were cut, the cursor asks for the same page with the larger `max_bytes` that shows them (up to 20,000). A cursor works only for the tool that gave it. Lists are cut item by item, never in the middle of a value.
+- **References.** `references` cite where to open the source: the action key (`action`, for example `core.fct_sales`) and its project-relative `path` with forward slashes. `impact` also gives each affected model's `path`, `find_existing` cites its matches; every tool cites the table its question names. An answer cites at most 10 actions and never inlines a model's SQL.
+
+The questions an agent asks most map to: `impact` (what does this change break), `trace_column` (where does this column come from), `describe_table` (model summary) and `find_existing` (reuse). Change classification and cube suggestions for a query have no tool yet.
+
 ## Add a project
 
 Configure a local project in `kumosql::mcp::Session` and call `Session::start` to build its index. Project tools such as `list_tables` and `clean_query` with `table` require this context. Draft checks and comparisons then resolve references against the loaded project.
