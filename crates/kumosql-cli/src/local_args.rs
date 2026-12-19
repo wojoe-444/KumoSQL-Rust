@@ -6,6 +6,7 @@ use kumosql_cli::{AssetKind, Request, ToolArguments};
 use std::path::PathBuf;
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum Local {
     /// Scan a Tableau workbook or Jupyter notebook, or a folder of them, for table references.
     Assets {
@@ -48,6 +49,8 @@ pub enum Local {
         /// Compiled Dataform graph (dataform compile --json) of HEAD (also --compiled).
         #[arg(long, visible_alias = "compiled", value_name = "FILE")]
         head_compiled: Option<PathBuf>,
+        #[command(flatten)]
+        cost: crate::cost_args::CostArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -117,6 +120,7 @@ impl Local {
                 repo,
                 base_compiled,
                 head_compiled,
+                cost,
                 common,
             } => (
                 Request::ChangeReport {
@@ -126,6 +130,7 @@ impl Local {
                     base_compiled,
                     head_compiled,
                     schema: common.schema,
+                    cost: cost.options(),
                 },
                 common.pretty,
             ),

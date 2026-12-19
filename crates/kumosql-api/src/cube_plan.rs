@@ -15,9 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
+use kumosql_analysis::cost::CostContext;
 use kumosql_analysis::cube_plan::{
-    plan_cubes_with_shortcuts, CubePlan, CubePlanRequest, JoinKey, JoinShortcut,
-    ShortcutKeyMatching, SkippedJoinShortcut,
+    apply_stats, estimate_plan_cost, plan_cubes_with_shortcuts, CubePlan, CubePlanRequest, JoinKey,
+    JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
 };
 use kumosql_contracts::{ContractSet, ProverBridge, ProverFact, Support};
 use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind, SelectionPolicy};
@@ -576,4 +577,56 @@ pub fn cube_plan_with_contracts(
         )
     })?;
     cube_plan_json_with_contracts(&read_cube_plan_json(file)?, contracts, policy)
+}
+
+/// [`plan_cube_request_with_contracts`] with cost inputs: statistics fill the row and distinct
+/// counts the request leaves out (`stats_applied` says which), and the plan carries a
+/// `cost_estimate`. `None` plans exactly as before.
+pub fn plan_cube_request_with_cost(
+    request: &CubePlanRequest,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: Option<&CostContext>,
+) -> Result<Envelope<CubePlan>, CliError> {
+    let Some(ctx) = cost else {
+        return plan_cube_request_with_contracts(request, contracts, policy);
+    };
+    let (filled, applied) = apply_stats(request, ctx);
+    let mut envelope = plan_cube_request_with_contracts(&filled, contracts, policy)?;
+    envelope.report.stats_applied = applied;
+    envelope.report.cost_estimate = Some(estimate_plan_cost(&filled, &envelope.report, ctx));
+    Ok(envelope)
+}
+
+/// `kumosql cube-plan - --stats ...`: plan a v1 JSON request with cost inputs.
+pub fn cube_plan_json_with_options(
+    json: &str,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
+    let context = cost.context()?;
+    plan_cube_request_with_cost(
+        &parse_cube_plan_request(json)?,
+        contracts,
+        policy,
+        context.as_ref(),
+    )
+}
+
+/// `kumosql cube-plan <request> --stats ...`: plan a v1 request file with cost inputs.
+pub fn cube_plan_with_options(
+    request: &Path,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
+    require_file(request, "request file")?;
+    let file = std::fs::File::open(request).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the request file {} cannot be read", display_name(request)),
+        )
+    })?;
+    cube_plan_json_with_options(&read_cube_plan_json(file)?, contracts, policy, cost)
 }
