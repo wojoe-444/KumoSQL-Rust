@@ -416,6 +416,11 @@ impl AssumptionReport {
         self.adjusted.premises.iter().any(dropped)
     }
 
+    /// The proof outcome after the runtime-error caveat is judged: the one `decide` uses.
+    pub fn outcome(&self) -> ProofOutcome {
+        self.adjusted.outcome
+    }
+
     /// The typed assumptions that remain (the dropped caveat is not one of them).
     pub fn assumptions(&self) -> Vec<Assumption> {
         self.adjusted

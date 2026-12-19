@@ -264,3 +264,24 @@ fn a_witness_is_never_admitted_by_a_policy() {
     let all = AssumptionPolicy::parse("universal,execution,data,user", Some("authorize")).unwrap();
     assert!(!r.decide(&all).admission.permitted);
 }
+
+#[test]
+fn guarded_division_keeps_the_runtime_error_caveat() {
+    // On b = 0 the left succeeds and the right raises an error: not admitted as unconditional.
+    let (_result, r) = run(
+        "SELECT IF(b <> 0, a / b, NULL) AS r FROM shop.orders",
+        "SELECT a / b AS r FROM shop.orders",
+    );
+    assert!(
+        !r.error_preservation.preserved,
+        "{:?}",
+        r.error_preservation
+    );
+    assert!(!r.error_caveat_dropped());
+    let d = r.decide(&AssumptionPolicy::default());
+    assert!(!d.rules.iter().any(|x| x == "proof.unconditional"), "{d:?}");
+    assert_ne!(
+        r.outcome(),
+        kumosql_prover::admission::ProofOutcome::Unconditional
+    );
+}

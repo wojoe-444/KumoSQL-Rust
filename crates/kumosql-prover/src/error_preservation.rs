@@ -13,7 +13,11 @@
 //! subquery or a function call. A site is identified by its normalized operands and by its
 //! scope: the FROM clause (including join conditions and derived tables), WHERE, GROUP BY,
 //! HAVING, QUALIFY, windows, `DISTINCT`, `ORDER BY` and `LIMIT` of the SELECT that evaluates it.
-//! The queries preserve errors only when both produce the same multiset of sites.
+//! The queries preserve errors only when, after this normalization, they are structurally
+//! identical (so no guard such as `IF`, `CASE` or `COALESCE`, and no unused column, differs).
+//! A query pair whose only difference is a CTE rename, or a subquery extracted into a CTE or
+//! derived table that is read back column for column, normalizes to the same form. The site
+//! multisets are compared only to explain why two different queries do not preserve errors.
 //!
 //! This is why a filter moved past a division, a cast moved from a filter into a join condition,
 //! or an expression computed on one side only all keep the caveat: the site's scope or count
@@ -132,8 +136,22 @@ pub fn analyze(left: &Query, right: &Query) -> ErrorPreservation {
     }
     ls.sort();
     rs.sort();
-    if ls == rs {
+    if ls.is_empty() && rs.is_empty() {
+        // Neither query has an expression that can fail.
         return ErrorPreservation::yes();
+    }
+    if ls == rs {
+        // The same expressions in the same scopes is not enough: a guard (`IF`, `CASE`,
+        // `COALESCE`) or an unused column can make one side skip an evaluation the other does.
+        // Only structurally identical queries are known to fail on the same inputs.
+        if format!("{l:?}") == format!("{r:?}") {
+            return ErrorPreservation::yes();
+        }
+        return ErrorPreservation::no(
+            "the two queries evaluate the same potentially failing expressions, but their \
+             structure differs, so one may guard, prune or reorder an evaluation the other \
+             performs",
+        );
     }
     let nodes = |s: &[Site]| -> Vec<(String, &'static str)> {
         let mut v: Vec<_> = s.iter().map(|x| (x.node.clone(), x.kind)).collect();
@@ -232,17 +250,136 @@ fn prepare(q: &Query, env: &Env) -> Option<Query> {
         if with.recursive {
             return None;
         }
-        for cte in &with.ctes {
+        for (i, cte) in with.ctes.iter().enumerate() {
             let body = prepare(&cte.query, &env)?;
             let name = lower(&cte.name);
+            if !referenced(q, i, &name) {
+                // An unused CTE is dropped, so it must not hide a failing expression.
+                let mut found = Vec::new();
+                sites(&body, &mut found)?;
+                if !found.is_empty() {
+                    return None;
+                }
+            }
             env.retain(|(n, _)| *n != name);
             env.push((name, body));
         }
+    }
+    if let Some(inner) = collapse_consumer(q, &env) {
+        return inner;
     }
     let mut out = q.clone();
     out.with = None;
     out.body = prepare_set(&q.body, &env)?;
     Some(out)
+}
+
+/// Does the query (the CTEs after number `i`, or its body) read the relation `name`?
+fn referenced(q: &Query, i: usize, name: &str) -> bool {
+    struct Refs<'a> {
+        name: &'a str,
+        hit: bool,
+    }
+    impl Visitor for Refs<'_> {
+        fn visit_table_factor(&mut self, f: &TableFactor) {
+            if let TableFactor::Table { name, .. } = f {
+                if let [only] = name.0.as_slice() {
+                    self.hit |= lower(only) == self.name;
+                }
+            }
+        }
+    }
+    let mut probe = q.clone();
+    if let Some(with) = &mut probe.with {
+        with.ctes.drain(..=i);
+    }
+    let mut v = Refs { name, hit: false };
+    walk_query(&probe, &mut v);
+    v.hit
+}
+
+/// `SELECT <every output column of R, in order, same names> FROM R` with no other clause reads
+/// exactly what `R` yields: the query is `R` itself. This is the one merge that lets a
+/// subquery extracted into a CTE or derived table equal the original.
+fn collapse_consumer(q: &Query, env: &Env) -> Option<Option<Query>> {
+    if !q.order_by.is_empty() || q.limit.is_some() || !q.pipes.is_empty() {
+        return None;
+    }
+    let SetExpr::Select(s) = &q.body else {
+        return None;
+    };
+    if s.distinct
+        || s.select_as.is_some()
+        || s.where_clause.is_some()
+        || s.group_by.is_some()
+        || s.having.is_some()
+        || s.qualify.is_some()
+        || !s.window.is_empty()
+        || s.from.len() != 1
+        || !s.from[0].joins.is_empty()
+    {
+        return None;
+    }
+    let (inner, alias) = match &s.from[0].relation {
+        TableFactor::Table {
+            name,
+            alias,
+            system_time: None,
+            sample: None,
+        } => {
+            let [only] = name.0.as_slice() else {
+                return None;
+            };
+            let key = lower(only);
+            let (_, body) = env.iter().rev().find(|(n, _)| *n == key)?;
+            (body.clone(), alias.clone().unwrap_or_else(|| only.clone()))
+        }
+        TableFactor::Derived {
+            subquery,
+            alias: Some(alias),
+            sample: None,
+        } => (prepare(subquery, env).ok_or(()).ok()?, alias.clone()),
+        _ => return None,
+    };
+    let SetExpr::Select(inner_select) = &inner.body else {
+        return None;
+    };
+    let names: Vec<String> = inner_select
+        .projection
+        .iter()
+        .map(|item| match item {
+            SelectItem::Expr { alias: Some(a), .. } => Some(lower(a)),
+            SelectItem::Expr {
+                expr: Expr::Identifier(i),
+                alias: None,
+            } => Some(lower(i)),
+            SelectItem::Expr {
+                expr: Expr::CompoundIdentifier(p),
+                alias: None,
+            } => p.last().map(lower),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    if names.len() != s.projection.len() {
+        return None;
+    }
+    for (item, want) in s.projection.iter().zip(&names) {
+        let ok = match item {
+            SelectItem::Expr {
+                expr: Expr::Identifier(i),
+                alias: None,
+            } => lower(i) == *want,
+            SelectItem::Expr {
+                expr: Expr::CompoundIdentifier(p),
+                alias: None,
+            } => matches!(p.as_slice(), [q, c] if lower(q) == lower(&alias) && lower(c) == *want),
+            _ => false,
+        };
+        if !ok {
+            return None;
+        }
+    }
+    Some(Some(inner))
 }
 
 fn prepare_set(body: &SetExpr, env: &Env) -> Option<SetExpr> {
@@ -703,6 +840,33 @@ mod tests {
         );
         assert!(!v.preserved);
         assert!(v.reason.contains("different number of times"), "{v:?}");
+    }
+
+    #[test]
+    fn guarded_division_is_not_preserved() {
+        let r = run(
+            "SELECT IF(b <> 0, a / b, NULL) AS r FROM shop.orders",
+            "SELECT a / b AS r FROM shop.orders",
+        );
+        assert!(!r.preserved, "{r:?}");
+    }
+
+    #[test]
+    fn guard_added_above_a_derived_table_is_not_preserved() {
+        let r = run(
+            "SELECT IF(b <> 0, r, NULL) AS v FROM (SELECT a / b AS r, b FROM shop.orders)",
+            "SELECT r AS v FROM (SELECT a / b AS r, b FROM shop.orders)",
+        );
+        assert!(!r.preserved, "{r:?}");
+    }
+
+    #[test]
+    fn unused_cte_with_a_failing_expression_is_not_preserved() {
+        let r = run(
+            "WITH u AS (SELECT a / b AS r FROM shop.orders) SELECT a FROM shop.orders",
+            "SELECT a FROM shop.orders",
+        );
+        assert!(!r.preserved, "{r:?}");
     }
 
     #[test]
