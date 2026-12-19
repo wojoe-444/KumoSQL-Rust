@@ -268,6 +268,12 @@ enum Cmd {
         /// asked. Check it with `kumosql replay`.
         #[arg(long, value_name = "FILE")]
         record: Option<PathBuf>,
+        /// Read every table of the generated assumption checks FOR SYSTEM_TIME AS OF one
+        /// timestamp: a timestamp (2026-01-31 or 2026-01-31 10:00:00 UTC), auto
+        /// (CURRENT_TIMESTAMP(), one value per statement) or @as_of (a query parameter you bind).
+        /// The same option as reconcile-sql: run the checks at the snapshot you reconcile at.
+        #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+        as_of: Option<String>,
     },
     /// Re-check a proof record written by `prove --record`, offline.
     Replay {
@@ -1010,6 +1016,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             record,
+            as_of,
             admission,
         } => {
             let admission = admission.policy()?;
@@ -1023,6 +1030,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     same_tie_breaking: pair.same_tie_breaking,
                     record,
                     admission,
+                    as_of,
                 },
                 pair.output.pretty,
             )

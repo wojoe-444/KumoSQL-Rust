@@ -92,6 +92,11 @@ pub const CHECKS: &[(&str, &str, &str)] = &[
         "Sum the numerator and the denominator at the new grain, then divide: SUM(numerator) / SUM(denominator), not an AVG or SUM of the ratio.",
     ),
     (
+        "join_key_type_mismatch",
+        "join, IN or EXISTS compares columns of different types, or casts one side only",
+        "Give both sides one type: cast both sides to the same type, or fix the column type upstream; a cast on one side only can drop matches with leading zeros or padding.",
+    ),
+    (
         "definition_conflicts",
         "column name is defined differently in several models",
         "Rename the columns that mean something else (revenue_paid), or share one definition; find_existing term=NAME shows how they differ.",
@@ -116,6 +121,8 @@ pub struct ProjectFacts<'a> {
     pub malloy: Vec<(String, crate::malloy::MalloySource)>,
     /// Saved equivalence entries shown on the conflicts they concern.
     pub equivalences: Vec<serde_json::Value>,
+    /// The schema file (`--schema`): where each column type came from, for `join_key_type_mismatch`.
+    pub schema: Option<&'a crate::schema_file::SchemaFile>,
 }
 
 /// One finding.
@@ -128,6 +135,10 @@ pub struct Finding {
     pub line: String,
     /// Other tables it concerns (readers of a disabled model, keys of a declaration).
     pub related: Vec<String>,
+    /// The two sides of a `join_key_type_mismatch` finding, with where each type came from and
+    /// the file and line of the condition.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub join_key: Option<crate::join_types::JoinKeyDetail>,
 }
 
 /// The last two parts of a key.
@@ -161,6 +172,7 @@ pub fn findings_with(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<Findi
     let mut found = static_findings(pipeline);
     found.extend(partition_findings(pipeline, facts));
     found.extend(ratio_findings(pipeline, facts));
+    found.extend(crate::join_types::join_key_findings(pipeline, facts.schema));
     if let Some(profiles) = facts.profiles {
         found.extend(definition_findings(pipeline, profiles, facts));
     }
@@ -186,6 +198,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
                         model.kind
                     ),
                     related: Vec::new(),
+                    join_key: None,
                 });
             }
         }
@@ -223,6 +236,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
                 readers.len()
             ),
             related: readers,
+            join_key: None,
         });
     }
     let mut by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -251,6 +265,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
             table: String::new(),
             line: format!("{name} is declared in {} places ({shown})", keys.len()),
             related: keys,
+            join_key: None,
         });
     }
     for item in &pipeline.diagnostics {
@@ -260,6 +275,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
                 table: String::new(),
                 line: clip(&format!("{} {}", item.model, item.message), 150),
                 related: Vec::new(),
+                join_key: None,
             });
         }
     }
@@ -407,6 +423,7 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 table: key.clone(),
                 line: clip(&line, 150 - suffix.len()) + &suffix,
                 related: vec![issue.table.clone()],
+                join_key: None,
             });
         }
         for (why, kinds) in unchecked {
@@ -421,6 +438,7 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 table: key.clone(),
                 line: clip(&line, 150),
                 related: Vec::new(),
+                join_key: None,
             });
         }
     }
@@ -447,6 +465,7 @@ pub fn ratio_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<Find
             table: f.model,
             line: f.line,
             related: f.related,
+            join_key: None,
         })
         .collect()
 }
@@ -479,6 +498,7 @@ pub fn definition_findings(
                 table: String::new(),
                 line: term.summary(),
                 related: related.into_iter().collect(),
+                join_key: None,
             }
         })
         .collect()

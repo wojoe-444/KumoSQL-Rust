@@ -190,6 +190,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::includes_eval` | | Support module: the safe-subset evaluator of `includes/` helpers, for the loader. |
 | `kumosql_pipeline::incremental_execution` | `incremental` | |
 | `kumosql_pipeline::job_sql` | `lineage` | |
+| `kumosql_pipeline::join_types` | `project-checks` | |
 | `kumosql_pipeline::js_project` | | Support module: reads Dataform JavaScript without running it, for the loader. |
 | `kumosql_pipeline::js_tokens` | | Support module: tokenizer for Dataform config blocks. |
 | `kumosql_pipeline::lineage` | `lineage` | |

@@ -65,6 +65,7 @@
 //! while returned SQL ASTs use content-derived names for uncompiled references.
 
 pub mod admission;
+pub mod assumption_sql;
 pub mod assumptions;
 pub mod cache;
 pub mod canonical;
@@ -115,6 +116,9 @@ pub mod z3;
 pub use admission::{
     assess, decide, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Discharge,
     Observation, Premise, PremiseKind, ProofAssessment, ProofOutcome, UnresolvedCause,
+};
+pub use assumption_sql::{
+    assumption_checks, AssumptionCheck, CheckExpectation, CheckTarget, ContractFactCheck,
 };
 pub use assumptions::{
     assess_assumptions, classify_text, Assumption, AssumptionCategory, AssumptionPolicy,

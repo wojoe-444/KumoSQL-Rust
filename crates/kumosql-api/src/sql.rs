@@ -274,6 +274,11 @@ pub struct ProofOutput<S> {
     /// Each assumption of `assumptions` (and of `contract_assumptions`) typed: category, code,
     /// subject and text, with how it stands for the proof.
     pub assumption_details: Vec<kumosql_prover::Assumption>,
+    /// A read-only check per data assumption (a query that returns no rows, or a zero count, when
+    /// it holds) and a short explanation per execution assumption. Nothing is run. Absent when the
+    /// result rests on neither.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumption_sql: Vec<kumosql_prover::AssumptionCheck>,
     /// Whether both queries fail on the same inputs, and why not when they may not. Absent for
     /// a comparison that does not read queries this way.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,6 +412,7 @@ pub fn query_containment(
                 &listed,
             ),
             admission_rules: Vec::new(),
+            assumption_sql: Vec::new(),
             error_preservation: None,
             assumptions: listed,
             record: None,
