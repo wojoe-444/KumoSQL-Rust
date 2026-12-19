@@ -1379,6 +1379,11 @@ pub struct DynamicSql {
     pub from_variables: bool,
     /// The statement has `USING` or `INTO`: the text is not the whole of what it does.
     pub binds: bool,
+    /// For a statement with `USING` and no `INTO`: the text with each parameter replaced by the
+    /// value bound to it, in parentheses (`?` by the positional values in order, `@name` by the
+    /// value given `AS name`), which is the statement it runs. `None` when a parameter has no
+    /// value, a positional value has no parameter, or the statement has no `USING`.
+    pub bound_sql: Option<String>,
 }
 
 /// A stored procedure with a SQL body.
@@ -2325,6 +2330,194 @@ fn star_of(source: &TableFactor) -> SelectItem {
     }
 }
 
+/// Whether `expr` is a field of row variable `name` (lower case): `name.column`.
+fn is_row_field(expr: &Expr, name: &str) -> bool {
+    matches!(expr, Expr::CompoundIdentifier(parts)
+        if parts.len() > 1 && parts[0].value.eq_ignore_ascii_case(name))
+}
+
+fn query_reads_row(query: &Query, name: &str) -> bool {
+    let mut found = false;
+    query.walk_exprs(|e| found |= is_row_field(e, name));
+    found
+}
+
+fn statement_reads_row(statement: &Statement, name: &str) -> bool {
+    let mut found = false;
+    statement.walk_exprs(|e| found |= is_row_field(e, name));
+    found
+}
+
+/// The name a `FROM` item is read by in its query, lower case.
+fn factor_name(factor: &TableFactor) -> Option<String> {
+    match factor {
+        TableFactor::Table { name, alias, .. } => alias
+            .as_ref()
+            .map(|a| a.value.clone())
+            .or_else(|| name.parts().last().cloned()),
+        TableFactor::Derived { alias, .. }
+        | TableFactor::Unnest { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::NestedJoin { alias, .. } => alias.as_ref().map(|a| a.value.clone()),
+        _ => None,
+    }
+    .map(|n| n.to_lowercase())
+}
+
+/// The `FROM` item that gives a loop's rows the row variable's name: `(rows) AS name`.
+fn row_factor(name: &str, rows: &Query) -> TableWithJoins {
+    TableWithJoins {
+        relation: TableFactor::Derived {
+            subquery: Box::new(rows.clone()),
+            alias: Some(Ident::new(name)),
+            sample: None,
+        },
+        joins: Vec::new(),
+    }
+}
+
+/// Reads `name.column` of each `SELECT` of `body` (the arms of a set operation) from `rows`, the
+/// loop's query, joined to what the `SELECT` reads: run once for each row of `rows`, the `SELECT`
+/// gives the rows it gives joined with them. `false` when a `SELECT` that reads the row variable
+/// selects `*` (it would gain the loop's columns) or names a table of its own by that name.
+fn for_row_body(body: &mut SetExpr, name: &str, rows: &Query) -> bool {
+    match body {
+        SetExpr::Select(select) => {
+            if !query_reads_row(&Query::from_select((**select).clone()), name) {
+                return true;
+            }
+            let shadowed = select.from.iter().any(|t| {
+                factor_name(&t.relation).as_deref() == Some(name)
+                    || t.joins
+                        .iter()
+                        .any(|j| factor_name(&j.relation).as_deref() == Some(name))
+            });
+            let star = select
+                .projection
+                .iter()
+                .any(|item| matches!(item, SelectItem::Wildcard(_)));
+            if shadowed || star {
+                return false;
+            }
+            select.from.push(row_factor(name, rows));
+            true
+        }
+        SetExpr::Query(query) => for_row_query(query, name, rows),
+        SetExpr::SetOperation { left, right, .. } => {
+            for_row_body(left, name, rows) && for_row_body(right, name, rows)
+        }
+        SetExpr::From(_) => false,
+    }
+}
+
+/// `query`, run once for each row of `rows` (a `FOR name IN (rows)` loop around it), as one query
+/// over those rows (see [`for_row_body`]). `false` when it cannot be read that way: a `WITH`
+/// query or the `ORDER BY` / `LIMIT` of the whole reads the row variable, or a pipe query.
+fn for_row_query(query: &mut Query, name: &str, rows: &Query) -> bool {
+    if !query_reads_row(query, name) {
+        return true;
+    }
+    if query.is_pipe() {
+        return false;
+    }
+    if let Some(with) = &query.with {
+        if with
+            .ctes
+            .iter()
+            .any(|cte| query_reads_row(&cte.query, name))
+        {
+            return false;
+        }
+    }
+    let tail = Query {
+        with: None,
+        body: SetExpr::Select(Box::new(Select::new(Vec::new()))),
+        order_by: query.order_by.clone(),
+        limit: query.limit.clone(),
+        pipes: Vec::new(),
+    };
+    !query_reads_row(&tail, name) && for_row_body(&mut query.body, name, rows)
+}
+
+/// `statement`, the body of a `FOR name IN (rows) DO ... END FOR` loop, which runs once for each
+/// row of `rows` with that row as `name`, read as one statement over the rows: an `INSERT ...
+/// VALUES (name.a, ...)` as `INSERT ... SELECT name.a, ... FROM (rows) AS name`, a query (of an
+/// `INSERT`, `CREATE TABLE ... AS`, a `SELECT`) with `(rows) AS name` joined to each `SELECT`
+/// that reads it, an `UPDATE` with it added to its `FROM`, and a `DELETE` of the rows some loop
+/// row matches. `None` for any other statement, or a shape that cannot be read that way.
+fn for_row_statement(statement: &Statement, name: &str, rows: &Query) -> Option<Statement> {
+    let mut out = statement.clone();
+    match &mut out {
+        Statement::Insert(insert) => match &mut insert.source {
+            InsertSource::Values(values) => {
+                if values.is_empty() || values.iter().flatten().any(|e| matches!(e, Expr::Default))
+                {
+                    return None;
+                }
+                let selects = values
+                    .iter()
+                    .map(|row| {
+                        let mut select = Select::new(
+                            row.iter()
+                                .map(|e| SelectItem::expr(e.clone(), None))
+                                .collect(),
+                        );
+                        select.from.push(row_factor(name, rows));
+                        Query::from_select(select)
+                    })
+                    .collect();
+                insert.source = InsertSource::Query(Box::new(union_all(selects, false)?));
+            }
+            InsertSource::Query(query) => {
+                if !for_row_query(query, name, rows) {
+                    return None;
+                }
+            }
+        },
+        Statement::Query(query) => {
+            if !for_row_query(query, name, rows) {
+                return None;
+            }
+        }
+        Statement::CreateTable(create) => {
+            let query = create.query.as_mut()?;
+            if !for_row_query(query, name, rows) {
+                return None;
+            }
+        }
+        Statement::Update(update) => {
+            let target = update
+                .alias
+                .as_ref()
+                .map(|a| a.value.to_lowercase())
+                .or_else(|| update.table.parts().last().map(|n| n.to_lowercase()));
+            let shadowed = target.as_deref() == Some(name)
+                || update.from.iter().any(|t| {
+                    factor_name(&t.relation).as_deref() == Some(name)
+                        || t.joins
+                            .iter()
+                            .any(|j| factor_name(&j.relation).as_deref() == Some(name))
+                });
+            if shadowed {
+                return None;
+            }
+            update.from.push(row_factor(name, rows));
+        }
+        Statement::Delete(delete) => {
+            let condition = delete.selection.take()?;
+            let mut select = Select::new(vec![SelectItem::expr(
+                Expr::Literal(Literal::Int("1".into())),
+                None,
+            )]);
+            select.from.push(row_factor(name, rows));
+            select.where_clause = Some(condition);
+            delete.selection = Some(Expr::Exists(Box::new(Query::from_select(select))));
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// `INSERT INTO t (a, b) VALUES (...), (...)` as `SELECT ... AS a, ... AS b UNION ALL ...`;
 /// `None` without a column list or with `DEFAULT`.
 pub fn insert_values_query(insert: &Insert) -> Option<Query> {
@@ -2605,6 +2798,78 @@ fn split_arguments(text: &str) -> Vec<String> {
     args
 }
 
+/// `sql` with each query parameter replaced by the `USING` value bound to it, in parentheses:
+/// `?` by the positional values in order, `@name` by the value given `AS name` (or by a bare
+/// variable of that name). `None` when a parameter has no value, the positional values and `?`
+/// do not pair up one to one, or both kinds of parameter are used. Strings, comments and
+/// `@@system` variables are left as they are.
+pub fn bind_parameters(sql: &str, using: &[String]) -> Option<String> {
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    let named_re =
+        NAMED.get_or_init(|| Regex::new(r"(?is)^(.*?)\s+AS\s+`?(\w+)`?\s*$").expect("valid regex"));
+    let mut positional: Vec<String> = Vec::new();
+    let mut named: IndexMap<String, String> = IndexMap::new();
+    for argument in using.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        match named_re.captures(argument) {
+            Some(c) => {
+                named.insert(c[2].to_lowercase(), c[1].trim().to_string());
+            }
+            None => positional.push(argument.to_string()),
+        }
+    }
+    let toks = lex(sql);
+    // (start, end, value)
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
+    let mut next = 0usize;
+    let mut kinds = (false, false);
+    for (i, t) in toks.iter().enumerate() {
+        if t.kind != TokKind::Punct {
+            continue;
+        }
+        if t.text == "?" {
+            kinds.0 = true;
+            let value = positional.get(next)?;
+            next += 1;
+            spans.push((t.start, t.end, value.clone()));
+        } else if t.text == "@" {
+            let after_at = i > 0 && toks[i - 1].text == "@" && toks[i - 1].end == t.start;
+            let Some(word) = toks
+                .get(i + 1)
+                .filter(|w| w.start == t.end && matches!(w.kind, TokKind::Word | TokKind::Quoted))
+            else {
+                continue;
+            };
+            if after_at {
+                continue; // `@@system_variable`
+            }
+            kinds.1 = true;
+            let name = word.text.trim_matches('`').to_lowercase();
+            let value = match named.get(&name) {
+                Some(value) => value.clone(),
+                None => positional
+                    .iter()
+                    .find(|p| p.trim_matches('`').eq_ignore_ascii_case(&name))?
+                    .clone(),
+            };
+            spans.push((t.start, word.end, value));
+        }
+    }
+    if kinds.0 && (kinds.1 || next != positional.len() || !named.is_empty()) {
+        return None;
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut at = 0;
+    for (start, end, value) in spans {
+        out.push_str(&sql[at..start]);
+        out.push('(');
+        out.push_str(&value);
+        out.push(')');
+        at = end;
+    }
+    out.push_str(&sql[at..]);
+    Some(out)
+}
+
 // ------------------------------------------------------------------------ the run
 
 #[derive(Debug, Clone)]
@@ -2681,6 +2946,9 @@ struct Run {
     default_dataset: String,
     default_project: String,
     loops: usize,
+    /// The enclosing `FOR` loops, innermost last: each row variable (lower case) with the query
+    /// its rows come from (itself read with the loops around it, see [`for_row_query`]).
+    loop_rows: Vec<(String, Query)>,
     tvf_counter: usize,
     /// Where the statement being read sits in the script text.
     span: (usize, usize),
@@ -2725,6 +2993,7 @@ impl Run {
             default_dataset: String::new(),
             default_project: String::new(),
             loops: 0,
+            loop_rows: Vec::new(),
             tvf_counter: 0,
             span: (0, 0),
             uncertain: 0,
@@ -2787,7 +3056,15 @@ impl Run {
         let line = self.line_of(text, node.start);
         if node.kind == NodeKind::Stmt {
             self.span = (node.start, node.end);
-            self.statement(&node.header, line, conditional, top_level);
+            // a statement of a FOR loop's body that reads the loop's row variable, as one
+            // statement that reads the loop's query
+            let read = self.with_loop_rows(&node.header);
+            self.statement(
+                read.as_deref().unwrap_or(&node.header),
+                line,
+                conditional,
+                top_level,
+            );
             return;
         }
         if node.kind == NodeKind::Procedure {
@@ -2856,10 +3133,22 @@ impl Run {
             guard.extend(sources);
         }
         let mut hidden: IndexMap<String, Option<Variable>> = IndexMap::new();
+        let mut row_bound = false;
         if node.kind == NodeKind::For {
             let key = node.name.to_lowercase();
             hidden.insert(key.clone(), self.variables.get(&key).cloned());
             guard.extend(self.bind_loop_variable(node, line));
+            if let Some(Statement::Query(query)) = parse_one(&node.query) {
+                let mut query = *query;
+                if self
+                    .loop_rows
+                    .iter()
+                    .all(|(outer, rows)| for_row_query(&mut query, outer, rows))
+                {
+                    self.loop_rows.push((key, query));
+                    row_bound = true;
+                }
+            }
         }
         self.note_reads(&guard);
         self.control.push(guard);
@@ -2913,6 +3202,9 @@ impl Run {
         }
         if looping {
             self.uncertain -= 1;
+        }
+        if row_bound {
+            self.loop_rows.pop();
         }
         self.control.pop();
         let hidden = self.scopes.pop().unwrap_or_default();
@@ -3112,6 +3404,36 @@ impl Run {
     }
 
     // -- variables
+
+    /// `text`, a statement inside `FOR` loops, read as one statement over every row of the loops
+    /// whose row variables it reads (see [`for_row_statement`]); `None` when it reads none of them
+    /// or cannot be read that way (it is then read as written).
+    fn with_loop_rows(&self, text: &str) -> Option<String> {
+        if self.loop_rows.is_empty() {
+            return None;
+        }
+        let toks = lex(text);
+        let names_row = |name: &str| {
+            toks.windows(2).any(|w| {
+                matches!(w[0].kind, TokKind::Word | TokKind::Quoted)
+                    && w[0].text.trim_matches('`').eq_ignore_ascii_case(name)
+                    && w[1].text == "."
+            })
+        };
+        if !self.loop_rows.iter().any(|(name, _)| names_row(name)) {
+            return None;
+        }
+        let mut statement = parse_one(text)?;
+        let mut changed = false;
+        for (name, rows) in self.loop_rows.iter().rev() {
+            if !statement_reads_row(&statement, name) {
+                continue;
+            }
+            statement = for_row_statement(&statement, name, rows)?;
+            changed = true;
+        }
+        changed.then(|| to_sql_compact(&statement))
+    }
 
     fn bind_loop_variable(&mut self, node: &ScriptNode, line: usize) -> Tables {
         let (sources, ok) = self.value_sources(&node.query);
@@ -4937,6 +5259,10 @@ impl Run {
                 sql: inner.clone(),
                 from_variables,
                 binds: !clauses.is_empty(),
+                bound_sql: match (clauses.get("USING"), clauses.contains_key("INTO")) {
+                    (Some(using), false) => bind_parameters(&inner, &split_arguments(using)),
+                    _ => None,
+                },
             });
         }
         // USING binds values to the text's @name and ? parameters

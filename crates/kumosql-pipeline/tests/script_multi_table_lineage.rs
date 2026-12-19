@@ -972,7 +972,6 @@ SELECT id, amount FROM a;";
 // ------------------------------------------------------------------ values through variables and loops
 
 #[test]
-#[ignore = "known gap: EXECUTE IMMEDIATE ... USING is not inlined (bound parameters are not substituted)"]
 fn execute_immediate_with_using_parameters() {
     let text = "DECLARE since INT64 DEFAULT 10;
 CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
@@ -983,13 +982,90 @@ DROP TABLE a;";
 }
 
 #[test]
-#[ignore = "known gap: FOR row variables in INSERT ... VALUES are not traced to the loop query"]
+fn execute_immediate_with_named_using_parameters_as_values() {
+    let text =
+        "DECLARE q STRING DEFAULT 'INSERT INTO `proj.s.t` (id, amount) VALUES (@id, @amount)';
+DECLARE grand NUMERIC;
+SET grand = (SELECT SUM(total) FROM `proj.raw.src`);
+EXECUTE IMMEDIATE q USING 1 AS id, grand AS amount;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn execute_immediate_with_using_values_that_do_not_fit_is_a_gap() {
+    // two parameters, one value: the statement is not read, and the table's writer is a gap
+    let text = "CREATE TEMP TABLE a AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+EXECUTE IMMEDIATE \"INSERT INTO `proj.s.t` (id, amount) SELECT id, amount FROM a WHERE id > ? AND id < ?\" USING 10;
+DROP TABLE a;";
+    let p = pipeline(script(text));
+    let trace = p.trace_column_with(&ColumnRef::new("proj.s.t", "amount"), &options());
+    assert!(!trace.complete(), "{:?}", trace.sources);
+    let writers = p.table_writers("proj.s.t").expect("an untraced writer");
+    assert!(
+        writers
+            .untraced
+            .iter()
+            .any(|u| u.reason == WriterGap::DynamicSql),
+        "{:?}",
+        writers.untraced
+    );
+    assert!(p
+        .diagnostics
+        .iter()
+        .all(|d| !d.message.contains("SELECT id, amount")));
+}
+
+#[test]
 fn for_loop_row_values_inserted() {
     let text = "FOR r IN (SELECT oid, total FROM `proj.raw.src`) DO
   INSERT INTO `proj.s.t` (id, amount) VALUES (r.oid, r.total);
 END FOR;";
     let p = pipeline(script(text));
     assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn for_loop_row_values_selected_with_other_tables() {
+    let text = "FOR r IN (SELECT cid, name FROM `proj.raw.cust`) DO
+  INSERT INTO `proj.s.t` (id, amount, name) SELECT oid, total, r.name FROM `proj.raw.src` WHERE cust = r.cid;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+    assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+}
+
+#[test]
+fn for_loop_row_values_set_by_update() {
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, CAST(NULL AS STRING) AS name FROM `proj.raw.src`;
+FOR r IN (SELECT cid, name FROM `proj.raw.cust`) DO
+  UPDATE `proj.s.t` SET name = r.name WHERE id = r.cid;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "name", &[CUST_NAME]);
+}
+
+#[test]
+fn nested_for_loops_read_the_outer_row_in_the_inner_query() {
+    let text = "FOR c IN (SELECT cid FROM `proj.raw.cust`) DO
+  FOR r IN (SELECT oid, total FROM `proj.raw.src` WHERE cust = c.cid) DO
+    INSERT INTO `proj.s.t` (id, amount) VALUES (r.oid, r.total);
+  END FOR;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL]);
+}
+
+#[test]
+fn for_loop_row_values_set_by_merge() {
+    // the MERGE is read as the fills it equals, and those over the loop's rows
+    let text = "CREATE OR REPLACE TABLE `proj.s.t` AS SELECT oid AS id, total AS amount FROM `proj.raw.src`;
+FOR r IN (SELECT cid, name FROM `proj.raw.cust`) DO
+  MERGE `proj.s.t` t USING `proj.raw.src` s ON t.id = s.oid
+  WHEN MATCHED THEN UPDATE SET amount = r.name;
+END FOR;";
+    let p = pipeline(script(text));
+    assert_traces(&p, "proj.s.t", "amount", &[SRC_TOTAL, CUST_NAME]);
 }
 
 #[test]
