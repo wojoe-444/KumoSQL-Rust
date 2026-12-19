@@ -83,6 +83,7 @@ schema` name is the first column.
 | `advisor` | `kumosql advisor` | `kumosql_api::advisor` | `kumosql_refactor::advisor` | `kumosql/advisor/v1` |
 | `metric-definition` | `kumosql metric-definition` | `kumosql_api::metric_definition` | `kumosql_analysis::metrics` | `kumosql/metric-definition/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
+| `metric-proof` | `kumosql metric-proof` | `kumosql_api::metric_proof` | `kumosql_refactor::metric_proof` | `kumosql/metric-proof/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
@@ -220,6 +221,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::incremental_fit` | `advisor` | |
 | `kumosql_refactor::live_insights` | | Application view over a loaded project and its job history; the analyses under it have commands (`change-report`, `repeated-work`, `advisor`). |
 | `kumosql_refactor::materialization` | `advisor` | |
+| `kumosql_refactor::metric_proof` | `metric-proof` | |
 | `kumosql_refactor::minimizer_identity` | `minimize` | |
 | `kumosql_refactor::observed_usage` | | Support module: usage facts for application views. |
 | `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |

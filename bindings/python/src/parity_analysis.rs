@@ -609,6 +609,37 @@ fn metric_diff(
     )
 }
 
+#[pyfunction]
+#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), top=None, tolerance=None, snapshot=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_proof(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    left: String,
+    right: String,
+    assume_grain: Vec<String>,
+    top: Option<usize>,
+    tolerance: Option<String>,
+    snapshot: Option<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricProof {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            top,
+            tolerance,
+            snapshot,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -633,5 +664,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
     m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_proof, m)?)?;
     Ok(())
 }

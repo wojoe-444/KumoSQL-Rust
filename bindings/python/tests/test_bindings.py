@@ -45,6 +45,7 @@ REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").str
 PARITY = FIXTURES / "parity_analysis"
 METRICS = FIXTURES / "metrics"
 METRIC_DIFF = FIXTURES / "metric_diff"
+METRIC_PROOF = FIXTURES / "metric_proof"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
 PARITY_WORKLOAD = PARITY / "workload.json"
@@ -719,6 +720,31 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             METRIC_DIFF / "schema.json",
         ],
     ),
+    (
+        "metric-proof",
+        lambda: kumosql.metric_proof(
+            METRIC_PROOF / "project",
+            left="units_all.units",
+            right="units_paid.units",
+            top=3,
+            tolerance="abs:0.5",
+            schema=METRIC_PROOF / "schema.json",
+        ),
+        [
+            "metric-proof",
+            METRIC_PROOF / "project",
+            "--left",
+            "units_all.units",
+            "--right",
+            "units_paid.units",
+            "--top",
+            "3",
+            "--tolerance",
+            "abs:0.5",
+            "--schema",
+            METRIC_PROOF / "schema.json",
+        ],
+    ),
 ]
 
 
@@ -833,7 +859,7 @@ ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
         "bad_arguments",
         lambda: kumosql.containment(PROFILES, "nope.x", "regions.code"),
         ["containment", PROFILES, "nope.x", "regions.code"],
-    ),
+]
 ]
 
 
@@ -1118,6 +1144,7 @@ def test_json_schema_returns_dicts() -> None:
         "advisor",
         "metric-definition",
         "metric-diff",
+        "metric-proof",
         "repeated-work",
         "replay",
         "capabilities",

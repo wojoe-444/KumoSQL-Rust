@@ -188,6 +188,7 @@ pub enum Command {
     Advisor,
     MetricDefinition,
     MetricDiff,
+    MetricProof,
     Config,
     RepeatedWork,
     Replay,
@@ -197,7 +198,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 64] = [
+    pub const ALL: [Command; 65] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -257,6 +258,7 @@ impl Command {
         Command::Advisor,
         Command::MetricDefinition,
         Command::MetricDiff,
+        Command::MetricProof,
         Command::Config,
         Command::RepeatedWork,
         Command::Replay,
@@ -326,6 +328,7 @@ impl Command {
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
+            Command::MetricProof => "metric-proof",
             Command::Config => "config",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
@@ -401,6 +404,7 @@ impl Command {
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
+            Command::MetricProof => "kumosql/metric-proof/v1",
             Command::Config => "kumosql/config/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
@@ -477,6 +481,7 @@ impl Command {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
             Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
+            Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
@@ -1636,6 +1641,20 @@ pub enum Request {
         markdown: bool,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metric-proof`: whether two output columns hold the same metric, proven under
+    /// listed facts or refuted with source rows, with the SQL that sizes the gap (never run).
+    /// `left` and `right` are `model.column`; `tolerance` is `abs:V`, `rel:V` or a number;
+    /// `snapshot` pins both sides to one timestamp.
+    MetricProof {
+        project_dir: PathBuf,
+        left: String,
+        right: String,
+        assume_grain: Vec<String>,
+        top: Option<usize>,
+        tolerance: Option<String>,
+        snapshot: Option<String>,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -1779,7 +1798,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Reduce { schema, .. }
         | Request::Advisor { schema, .. }
         | Request::MetricDefinition { schema, .. }
-        | Request::MetricDiff { schema, .. } => schema.as_deref(),
+        | Request::MetricDiff { schema, .. }
+        | Request::MetricProof { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2502,6 +2522,28 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 other => Output::document(other, pretty),
             }
         }
+        Request::MetricProof {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            top,
+            tolerance,
+            snapshot,
+            ..
+        } => Output::document(
+            parity_analysis::metric_proof_with_schema(
+                project_dir,
+                left,
+                right,
+                assume_grain,
+                *top,
+                tolerance.as_deref(),
+                snapshot.as_deref(),
+                schema,
+            ),
+            pretty,
+        ),
         Request::Config {
             config,
             overrides,

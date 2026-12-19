@@ -47,6 +47,7 @@ pub mod scopes;
 pub mod tags;
 
 pub mod consolidate;
+pub mod metric_proof;
 pub mod minimizer_identity;
 pub mod pipeline_equivalence;
 pub mod project_reduction;
