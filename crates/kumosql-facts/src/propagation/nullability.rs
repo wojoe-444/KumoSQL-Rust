@@ -19,7 +19,8 @@ pub(crate) fn non_null_when_true(p: &Predicate) -> BTreeSet<Column> {
 fn column_of(t: &Term) -> Option<&Column> {
     match t {
         Term::Column { name } => Some(name),
-        Term::Value { .. } => None,
+        // A sum is read as nothing: fewer columns are proved non-NULL, never more.
+        Term::Value { .. } | Term::Arith { .. } => None,
     }
 }
 

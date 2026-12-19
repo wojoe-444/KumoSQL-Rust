@@ -23,11 +23,10 @@ pub fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
     let mut attempt = 0;
     let (temporary, mut file) = loop {
         let candidate = parent.join(format!(".{name}.{:016x}.tmp", rng.gen::<u64>()));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        match kumosql_core::fs_paths::open_with(
+            OpenOptions::new().write(true).create_new(true),
+            &candidate,
+        ) {
             Ok(file) => break (candidate, file),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
                 attempt += 1;
@@ -39,13 +38,13 @@ pub fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         drop(file);
-        if let Ok(meta) = fs::metadata(target) {
-            let _ = fs::set_permissions(&temporary, meta.permissions());
+        if let Ok(meta) = kumosql_core::fs_paths::metadata(target) {
+            let _ = kumosql_core::fs_paths::set_permissions(&temporary, meta.permissions());
         }
-        fs::rename(&temporary, target)
+        kumosql_core::fs_paths::rename(&temporary, target)
     })();
     if written.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = kumosql_core::fs_paths::remove_file(&temporary);
     }
     written
 }

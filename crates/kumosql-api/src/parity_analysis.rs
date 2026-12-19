@@ -30,7 +30,7 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
+    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
     MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
 };
 use kumosql_analysis::metrics::{
@@ -110,7 +110,7 @@ fn bad_input(message: impl Into<String>) -> CliError {
 
 fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
     require_file(path, role)?;
-    let meta = std::fs::metadata(path).map_err(|_| {
+    let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the {role} {} could not be read", display_name(path)),
@@ -122,7 +122,7 @@ fn read_utf8_file(path: &Path, role: &str) -> Result<String, CliError> {
             display_name(path)
         )));
     }
-    let bytes = std::fs::read(path).map_err(|_| {
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotReadable,
             format!("the {role} {} could not be read", display_name(path)),
@@ -1533,7 +1533,7 @@ pub fn join_order(
     let loaded_stats = match (stats, stats_json) {
         (Some(path), None) => {
             require_file(path, "stats file")?;
-            let meta = std::fs::metadata(path).map_err(|_| {
+            let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
                 CliError::new(
                     ErrorKind::NotReadable,
                     format!("the stats file {} could not be read", display_name(path)),
@@ -1901,7 +1901,7 @@ pub(crate) fn consolidate_with_schema(
 /// Read a convention file (YAML, up to 256 KiB). The error names the file, never its text.
 fn load_conventions(path: &Path) -> Result<kumosql_pipeline::conventions::Conventions, CliError> {
     let name = display_name(path);
-    let bytes = std::fs::read(path).map_err(|_| {
+    let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
         CliError::new(
             ErrorKind::NotFound,
             format!("the convention file {name} cannot be read"),
@@ -2193,6 +2193,22 @@ pub struct ReduceOutput {
     /// [`kumosql_pipeline::generated_files`]); left out when no file is marked.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generated: Vec<Value>,
+    /// The keep-set used: `{explicit, auto_roots: {no_readers, usage_exports, protected}}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_set: Option<Value>,
+    /// Roots kept only because a usage export or protected pattern names them, and the ones the
+    /// caller allowed to go: `{refused, allowed}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_refusals: Option<Value>,
+    /// Every deletion and fold, grouped by reason, each with its evidence.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deletion_groups: Vec<Value>,
+    /// The usage exports' references and the tables that matched no action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage_exports: Option<Value>,
+    /// Planned only: nothing was proved and no patch is offered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub preview: bool,
     /// The deterministic work budget the search ran under, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work_budget: Option<u64>,
@@ -2217,6 +2233,8 @@ pub struct ReduceLimits {
     /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). Without it a
     /// file whose header marks it as generated is left as written.
     pub include_generated: bool,
+    /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
+    pub keep_args: crate::ReduceKeepArgs,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2297,8 +2315,10 @@ pub(crate) fn reduce_with_schema(
     if !project_dir.is_dir() {
         crate::require_dir(project_dir, "project folder")?;
     }
-    if keep.is_empty() {
-        return Err(bad_args("give at least one --keep output"));
+    if keep.is_empty() && limits.keep_args.keep_file.is_none() {
+        return Err(bad_args(
+            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
+        ));
     }
     if !matches!(new_table_type, "view" | "table") {
         return Err(bad_args("--new-table-type must be 'view' or 'table'"));
@@ -2345,6 +2365,7 @@ pub(crate) fn reduce_with_schema(
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
         include_generated: limits.include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
+        keep_policy: limits.keep_args.policy()?,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2391,6 +2412,14 @@ pub(crate) fn reduce_with_schema(
             proof_cache: json.get_mut("proof_cache").map(Value::take),
             resolution: reduction.resolution,
             generated: reduction.generated,
+            keep_set: json.get_mut("keep_set").map(Value::take),
+            keep_refusals: json.get_mut("keep_refusals").map(Value::take),
+            deletion_groups: json["deletion_groups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            usage_exports: json.get_mut("usage_exports").map(Value::take),
+            preview: json["preview"].as_bool().unwrap_or(false),
         },
     ))
 }
@@ -2785,6 +2814,102 @@ pub(crate) fn metric_candidates_with_schema(
                 compare_within_model: params.compare_within_model,
             },
             candidates,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ================================================================== metric-proof
+
+/// The body of a `kumosql/metric-proof/v1` document: the proof and what could not be read of the
+/// project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricProofOutput {
+    #[serde(flatten)]
+    pub proof: kumosql_refactor::metric_proof::MetricProof,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Whether two output columns of a Dataform project hold the same metric. `left` and `right` are
+/// `model.column`. `top` is the number of keys in the gap SQL, `tolerance` (`abs:V`, `rel:V` or a
+/// number) widens "equal" for the gap SQL and `snapshot` pins both sides to one timestamp. No SQL
+/// is run.
+#[allow(clippy::too_many_arguments)]
+pub fn metric_proof(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    top: Option<usize>,
+    tolerance: Option<&str>,
+    snapshot: Option<&str>,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricProofOutput>, CliError> {
+    metric_proof_with_schema(
+        project_dir,
+        left,
+        right,
+        assume_grain,
+        top,
+        tolerance,
+        snapshot,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn metric_proof_with_schema(
+    project_dir: &Path,
+    left: &str,
+    right: &str,
+    assume_grain: &[String],
+    top: Option<usize>,
+    tolerance: Option<&str>,
+    snapshot: Option<&str>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricProofOutput>, CliError> {
+    use kumosql_refactor::metric_proof::{
+        prove_metric_pair, MetricProofOptions, DEFAULT_TOP, MAX_TOP,
+    };
+    let mut options = MetricProofOptions::default();
+    if let Some(text) = tolerance {
+        options.gap.tolerance = Some(
+            kumosql_prover::NumericTolerance::parse(text).map_err(|e| bad_args(e.to_string()))?,
+        );
+    }
+    if let Some(text) = snapshot {
+        options.gap.snapshot =
+            Some(kumosql_prover::SnapshotPin::parse(text).map_err(|e| bad_args(e.to_string()))?);
+    }
+    options.gap.top = match top {
+        None => DEFAULT_TOP,
+        Some(0) => return Err(bad_args("--top must be at least 1")),
+        Some(n) if n > MAX_TOP => return Err(bad_args(format!("--top must be at most {MAX_TOP}"))),
+        Some(n) => n,
+    };
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
+    options.definition = MetricDefinitionOptions {
+        declared_grains: declared,
+    };
+    let (left_key, left_column) = metric_column(&pipeline, "--left", left)?;
+    let (right_key, right_column) = metric_column(&pipeline, "--right", right)?;
+    let proof = prove_metric_pair(
+        &pipeline,
+        &ColumnRef {
+            model: left_key,
+            column: left_column,
+        },
+        &ColumnRef {
+            model: right_key,
+            column: right_column,
+        },
+        &options,
+    );
+    Ok(Envelope::new(
+        Command::MetricProof,
+        MetricProofOutput {
+            proof,
             unread: read_gaps(&pipeline),
         },
     ))

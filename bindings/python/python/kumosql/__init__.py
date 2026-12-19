@@ -23,6 +23,7 @@ __all__ = [
     "COMMANDS",
     "KumoSQLError",
     "__version__",
+    "assertions",
     "BUSINESS_CHECKS_REQUEST",
     "business_checks",
     "CUBE_PLAN_REQUEST",
@@ -93,6 +94,7 @@ __all__ = [
     "metric_definition",
     "metric_diff",
     "metric_candidates",
+    "metric_proof",
     "duplicate_drift",
     "transforms",
     "untangle",
@@ -428,6 +430,32 @@ def facts(
 ) -> dict[str, Any]:
     """Extract local Dataform assertion facts, refusals and a reusable contract manifest."""
     return _document(_native.facts(project_dir, *_schema_args(schema, schema_text)))
+
+
+def assertions(
+    project_dir: StrPath,
+    documented_keys: Sequence[StrPath] = (),
+    contracts: StrPath | None = None,
+    schema: Schema | None = None,
+    *,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Report which declared assertions became facts (or why not), whether documented keys have
+    assertions, and how generated checks compare with declared ones (``kumosql assertions``).
+
+    ``documented_keys`` are Markdown (YAML front matter) or YAML files, or folders of them.
+    ``contracts`` is an optional manifest or saved facts report whose facts are expected too.
+    """
+    if isinstance(documented_keys, (str, os.PathLike)):
+        raise TypeError("pass documented_keys as a sequence of paths")
+    return _document(
+        _native.assertions(
+            project_dir,
+            [os.fspath(p) for p in documented_keys],
+            contracts,
+            *_schema_args(schema, schema_text),
+        )
+    )
 
 
 def checks(
@@ -1441,15 +1469,36 @@ def reduce(
     schema_text: str | None = None,
     compiled: StrPath | None = None,
     include_generated: bool = False,
+    keep_file: StrPath | None = None,
+    usage: Sequence[StrPath] | None = None,
+    allow_delete: Sequence[str] | None = None,
+    protect_schemas: Sequence[str] | None = None,
+    protect_names: Sequence[str] | None = None,
+    preview: bool = False,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
     ``compiled`` is a ``dataform compile --json`` file; patches still edit the original ``.sqlx``.
     A file whose header marks it as generated is left as written unless ``include_generated``
     is true.
+
+    ``keep`` may contain ``"auto"``: it keeps every action that only assertions read (or nothing
+    reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
+    ``kumosql assets`` report) and every action matching ``protect_schemas`` or ``protect_names``
+    globs stays, unless ``allow_delete`` names it. ``keep_file`` reuses the ``keep_set`` of an
+    earlier result. With ``preview`` nothing is proved or patched: the result lists every planned
+    deletion and fold, grouped by reason, with its evidence.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    for name, value in (
+        ("usage", usage),
+        ("allow_delete", allow_delete),
+        ("protect_schemas", protect_schemas),
+        ("protect_names", protect_names),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
     return _document(
         _native.reduce(
             project_dir,
@@ -1464,6 +1513,12 @@ def reduce(
             *_schema_args(schema, schema_text),
             compiled,
             bool(include_generated),
+            keep_file,
+            None if usage is None else list(usage),
+            None if allow_delete is None else list(allow_delete),
+            None if protect_schemas is None else list(protect_schemas),
+            None if protect_names is None else list(protect_names),
+            bool(preview),
         )
     )
 
@@ -1584,6 +1639,42 @@ def metric_candidates(
             specs,
             compare_within_model,
             list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_proof(
+    project_dir: StrPath,
+    *,
+    left: str,
+    right: str,
+    assume_grain: Sequence[str] = (),
+    top: int | None = None,
+    tolerance: str | None = None,
+    snapshot: str | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Whether two output columns (``"model.column"``) hold the same metric.
+
+    ``verdict["status"]`` is ``"equivalent"`` (proven under the listed facts and assumptions),
+    ``"different"`` (a verified counterexample is in ``counterexample``) or ``"unknown"`` (not
+    proven and no counterexample found: this is not "equal"). ``gap_sql`` and the attribution
+    queries are read-only SQL for you to run; KumoSQL never runs them. ``tolerance`` is
+    ``abs:V``, ``rel:V`` or a number; ``snapshot`` pins both tables to one RFC 3339 timestamp.
+    """
+    if isinstance(assume_grain, str):
+        raise TypeError("assume_grain must be a sequence of strings")
+    return _document(
+        _native.metric_proof(
+            project_dir,
+            left,
+            right,
+            list(assume_grain),
+            top,
+            tolerance,
+            snapshot,
             *_schema_args(schema, schema_text),
         )
     )

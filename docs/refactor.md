@@ -46,6 +46,8 @@ Use `kumosql::refactor::project_reduction::reduce_project` with `ReduceOptions` 
 
 A file whose header marks it as generated from a spec (see [generated files](config.md#generated-files)) is left as written by `reduce_project` and refused by `consolidate_tables`: the next generation run would overwrite the edit. Set `ReduceOptions::include_generated` or `ConsolidateOptions::include_generated` (CLI `--include-generated`, Python `include_generated=True`) to allow it. `ReduceOptions::generated_marker` overrides the default marker. The reduction lists each generated file in `ProjectReduction::generated` and names its spec in the `removed` and `fixed` entries.
 
+Set `ReduceOptions::keep_policy` (`project_reduction::keep_set::KeepPolicy`) to protect and preview. `usage` lists the tables usage exports name (`UsageRef { table, source }`), `protect_schemas` and `protect_names` hold globs, `allow_delete` names actions that may go anyway, `keep_file` carries a saved `KeepSet`, and `preview` plans without proving. Put `"auto"` in the keep list to also keep every action that only assertions read, or nothing reads. Every root (a usage-export table, a protected match, an `auto` pick) stays in the project as written: it is never deleted, rewritten away or folded. `ProjectReduction::to_json` adds `keep_set` (`{explicit, auto_roots: {no_readers, usage_exports, protected}}`, readable back with `KeepSet::from_json`), `keep_refusals`, `deletion_groups` (every deletion and fold by reason, with its evidence) and `preview`. See [the CLI guide](cli.md#reduce-the-keep-set-and-the-preview).
+
 Set `ReduceOptions::compiled_graph` to a parsed `dataform compile --json` value to take dependencies and declarations from the compiled graph. The edits still apply to the original `.sqlx` text, so `${...}` expressions and `js` blocks keep their bytes. `ProjectReduction::resolution` counts actions taken from the graph and from raw SQLX.
 
 ### Congruence
@@ -91,6 +93,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Each SQLX pair supplies a unique file stem and the original source text. Patch paths are virtual `definitions/<name>.sqlx` paths. A SQLX config can override the target name used by `ref()` and the list of outputs to keep. Use the same minimum node count for discovery and extraction. Without a default dataset, a generated name such as `paid_shared` avoids colliding with the local `paid` CTE. Inspect the patch's `files`, `checks`, and `diagnostics` before using the edits.
 
 To compare complexity, `project_reduction::project_score_sql` accepts SQL strings and `project_score_sqlx` accepts named SQLX pairs. The SQLX score counts rendered queries and excludes declarations. Only an explicit call to `ProjectReduction::apply` writes changes to disk.
+
+### Long paths on Windows
+
+Project folders nested below long directory names can pass Windows' 260-character limit. Reading a project and `ProjectReduction::apply` (read, write, delete, folder creation), shared-model extraction, `--write` and `--out` file options, and the caches use the extended-length path form (`\\?\`) on Windows; other platforms are unaffected. `kumosql_core::fs_paths` holds the wrappers (`read_to_string`, `write`, `create_dir_all`, `remove_file`, `rename`, `read_dir`, ...) and `display_path`, which removes the `\\?\` and `\\?\UNC\` prefixes. Error messages show the path as the caller gave it, never the `\\?\` form. The same files are touched as before; only the spelling of the path handed to the operating system changes. Windows CI covers a project whose deepest file is over 260 characters.
 
 ## Shared models: conventions, reuse and materialization
 

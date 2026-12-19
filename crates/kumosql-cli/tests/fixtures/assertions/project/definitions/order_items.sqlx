@@ -1,0 +1,8 @@
+config {
+  type: "table",
+  assertions: {
+    uniqueKey: ["order_id", "line_no"],
+    nonNull: ["order_id"],
+  },
+}
+SELECT 1 AS order_id, 1 AS line_no

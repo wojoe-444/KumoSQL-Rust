@@ -21,6 +21,7 @@
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
 mod proofs;
+pub use kumosql_pipeline::fs_paths;
 pub use kumosql_prover::AssumptionPolicy;
 pub use proofs::{
     checks, facts, prove_recording, prove_with_contracts, prove_with_policy, replay, Check,
@@ -104,6 +105,8 @@ pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
+mod assertions;
+pub use assertions::{assertions, AssertionsOutput};
 mod infer_schema;
 mod repeated_work;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
@@ -116,7 +119,9 @@ pub use semantic_parity::{
 mod parity_core;
 pub use parity_core::*;
 mod parity_analysis;
+mod reduce_keep;
 pub use parity_analysis::*;
+pub use reduce_keep::ReduceKeepArgs;
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -196,8 +201,10 @@ pub enum Command {
     MetricDefinition,
     MetricDiff,
     MetricCandidates,
+    MetricProof,
     DuplicateDrift,
     Config,
+    Assertions,
     RepeatedWork,
     Replay,
     Capabilities,
@@ -206,7 +213,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 67] = [
+    pub const ALL: [Command; 69] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -268,8 +275,10 @@ impl Command {
         Command::MetricDefinition,
         Command::MetricDiff,
         Command::MetricCandidates,
+        Command::MetricProof,
         Command::DuplicateDrift,
         Command::Config,
+        Command::Assertions,
         Command::RepeatedWork,
         Command::Replay,
         Command::Capabilities,
@@ -340,8 +349,10 @@ impl Command {
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
             Command::MetricCandidates => "metric-candidates",
+            Command::MetricProof => "metric-proof",
             Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
+            Command::Assertions => "assertions",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
             Command::Capabilities => "capabilities",
@@ -418,8 +429,10 @@ impl Command {
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
             Command::MetricCandidates => "kumosql/metric-candidates/v1",
+            Command::MetricProof => "kumosql/metric-proof/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
+            Command::Assertions => "kumosql/assertions/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
@@ -499,10 +512,12 @@ impl Command {
             Command::MetricCandidates => {
                 include_str!("../schemas/v1/metric-candidates.schema.json")
             }
+            Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
             }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
+            Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
@@ -1253,7 +1268,7 @@ pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
     let (text, what) = match input {
         SqlInput::File(path) => {
             require_file(path, "SQL file")?;
-            let bytes = std::fs::read(path).map_err(|_| {
+            let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
                 CliError::new(
                     ErrorKind::NotReadable,
                     format!("the SQL file {} could not be read", display_name(path)),
@@ -1433,6 +1448,12 @@ pub enum Request {
     Capabilities {
         /// Optional Cargo features the host was built with (for example `lsp`).
         features: Vec<String>,
+    },
+    Assertions {
+        project_dir: PathBuf,
+        documented_keys: Vec<PathBuf>,
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
     },
     /// Derive the columns of undeclared source tables from how the project reads them.
     InferSchema {
@@ -1688,6 +1709,8 @@ pub enum Request {
         /// Allow edits to generated files (see [`kumosql_pipeline::generated_files`]). By default
         /// they are left as written and findings name their spec.
         include_generated: bool,
+        /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
+        keep_args: ReduceKeepArgs,
         schema: Option<PathBuf>,
     },
     Advisor {
@@ -1733,6 +1756,20 @@ pub enum Request {
         assume_grain: Vec<String>,
         /// The loaded config file, for its `metrics` section.
         config: Option<LoadedConfig>,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql metric-proof`: whether two output columns hold the same metric, proven under
+    /// listed facts or refuted with source rows, with the SQL that sizes the gap (never run).
+    /// `left` and `right` are `model.column`; `tolerance` is `abs:V`, `rel:V` or a number;
+    /// `snapshot` pins both sides to one timestamp.
+    MetricProof {
+        project_dir: PathBuf,
+        left: String,
+        right: String,
+        assume_grain: Vec<String>,
+        top: Option<usize>,
+        tolerance: Option<String>,
+        snapshot: Option<String>,
         schema: Option<PathBuf>,
     },
     /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
@@ -1862,6 +1899,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::ContainmentValues { schema, .. }
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
+        | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
         | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
@@ -1889,6 +1927,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricDefinition { schema, .. }
         | Request::MetricDiff { schema, .. }
         | Request::MetricCandidates { schema, .. }
+        | Request::MetricProof { schema, .. }
         | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
@@ -2137,6 +2176,20 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::Facts { project_dir, .. } => {
             Output::document(proofs::facts_with_schema(project_dir, schema), pretty)
         }
+        Request::Assertions {
+            project_dir,
+            documented_keys,
+            contracts,
+            ..
+        } => Output::document(
+            assertions::assertions_with_schema(
+                project_dir,
+                documented_keys,
+                contracts.as_deref(),
+                schema,
+            ),
+            pretty,
+        ),
         Request::ProveWithContracts {
             left,
             right,
@@ -2554,6 +2607,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             work_budget,
             proof_cache,
             include_generated,
+            keep_args,
             ..
         } => Output::document(
             parity_analysis::reduce_with_schema(
@@ -2571,6 +2625,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
                     include_generated: *include_generated,
+                    keep_args: keep_args.clone(),
                 },
                 schema,
             ),
@@ -2664,6 +2719,28 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     assume_grain: assume_grain.clone(),
                     config: config.as_ref().map(|c| c.settings.metrics.clone()),
                 },
+                schema,
+            ),
+            pretty,
+        ),
+        Request::MetricProof {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            top,
+            tolerance,
+            snapshot,
+            ..
+        } => Output::document(
+            parity_analysis::metric_proof_with_schema(
+                project_dir,
+                left,
+                right,
+                assume_grain,
+                *top,
+                tolerance.as_deref(),
+                snapshot.as_deref(),
                 schema,
             ),
             pretty,

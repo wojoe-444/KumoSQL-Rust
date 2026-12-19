@@ -4,16 +4,16 @@
 
 ## Install
 
-### Published CLI 0.4.1
+### Published CLI 0.4.2
 
 With Rust 1.90 or newer, install the offline JSON CLI from crates.io.
 
 ```sh
-cargo install kumosql-cli --version '=0.4.1' --locked
+cargo install kumosql-cli --version '=0.4.2' --locked
 kumosql --help
 ```
 
-Every command below is in the 0.4.1 CLI. The first table lists the commands of the original 0.3.0 CLI, plus `to-sqlx` from 0.3.5. A build with the optional `lsp` feature also adds `kumosql lsp`; see the [language server](language-server.md).
+Every command below is in the 0.4.2 CLI. The first table lists the commands of the original 0.3.0 CLI, plus `to-sqlx` from 0.3.5. A build with the optional `lsp` feature also adds `kumosql lsp`; see the [language server](language-server.md).
 
 | Command | What it reports |
 | --- | --- |
@@ -52,11 +52,56 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql metric-candidates <project-dir>` | [Candidate discovery](metric-consistency.md#candidate-discovery): clusters of output columns that are probably the same metric, from names, descriptions, definitions and readers, with each pair's signal breakdown and evidence. Not a claim of equality |
+| `kumosql metric-proof <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance X] [--snapshot TS]` | Whether two output columns hold the same metric: `equivalent` (proven under the listed facts), `different` (source rows on which the two values differ) or `unknown` (not proven; not "equal"), with SQL that sizes the gap and one query per difference. The SQL is printed, never run. See [prove, counterexample and gap SQL](metric-consistency.md#prove-counterexample-and-gap-sql) |
 | `kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN` | A [logic diff](metric-consistency.md#logic-diff) of two output columns: typed differences (aggregate, measure, row scope, ratio parts, scale, NULL handling, grain, time window, fan-out) with severity, file and line on both sides, as JSON or a Markdown table |
+| `kumosql assertions <project-dir> [--documented-keys PATH]... [--contracts FILE]` | [Every declared assertion](assertion-audit.md): the facts it gave or a reason code, each documented key with its assertion status, and expected checks against declared ones as matched, missing, extra or weaker |
 | `kumosql duplicate-drift <project-dir> [--timeout-seconds N]` | For each table that more than one file defines: every file in load order, the kept file and the rule that picked it, and a class (`identical`, `equivalent` or `drifted`) with a unified diff for the drifted ones, plus a count of groups by class. See [duplicate definitions](pipeline-analysis.md#duplicate-definitions) |
 | `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
+
+### Analysis, verification and refactor commands
+
+`untangle` and `semantic-parity` arrived in 0.4.1; the others are new in 0.4.2. These commands expose more of the library's offline operations. Run `kumosql <command> --help` for every flag. The refactor commands are dry runs: they report proposals with `"applied": false` and write no files.
+
+| Command | What it reports |
+| --- | --- |
+| `kumosql eval [SQL]` | GoogleSQL or static SQLX evaluated in memory over JSON table rows (`--tables-json`) |
+| `kumosql sql-complexity [SQL]` | A structural complexity score and its breakdown for SQL or SQLX |
+| `kumosql sql-validate [SQL]` | Whether SQL is a single read-only `SELECT` statement |
+| `kumosql sql-script [SQL]` | GoogleSQL script statements split and classified, without echoing the SQL text |
+| `kumosql translate-duckdb [SQL]` | GoogleSQL or static SQLX translated to DuckDB SQL offline (DuckDB is never run) |
+| `kumosql ties [SQL]` | Tie-dependent operations in a query |
+| `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys |
+| `kumosql semantic-parity <legacy-sql> [replacement-sql]` | Whether a replacement query or star specification keeps the information of a legacy query, optionally masked to the columns consumers read |
+| `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
+| `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
+| `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
+| `kumosql impact <project-dir> --table TABLE` | The downstream blast radius of a table or column change |
+| `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
+| `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch` |
+| `kumosql column-docs <project-dir>` | Column documentation and its coverage |
+| `kumosql coverage <project-dir>` | Pipeline coverage metrics and optional release-gate thresholds |
+| `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project |
+| `kumosql table-profile [project-dir]` | Every model, or one SQL query, profiled with roles and source grains |
+| `kumosql duplicates <project-dir>` | Exact canonical duplicates and near-duplicate clusters |
+| `kumosql overlap <project-dir>` | Overlap between a model or SQL query and the project's models |
+| `kumosql rollups <project-dir>` | Finer-grain source tables and whether a target model or query can be derived from them |
+| `kumosql model-reuse <query> <model>` | An unconditionally proven rewrite of a query over an existing model, when one exists |
+| `kumosql view-candidates [project-dir]` | Shared join shapes across a project or a JSON SQL workload |
+| `kumosql join-order <sql> --stats FILE` | An offline join order from a query and a JSON or gzip-JSON statistics file |
+| `kumosql incremental [project-dir]` | Incremental models in a project, or one SQLX model, analyzed offline |
+| `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run) |
+| `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run) |
+| `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
+| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle; see [untangle](#untangle-groups-axes-and-noise-control) |
+| `kumosql ci-check <base> <head>` | A conservative CI conclusion comparing two local Dataform snapshots |
+| `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor |
+| `kumosql consolidate <project-dir> --table TABLE --target TARGET` | A dry-run proposal folding tables into a target (writes no files) |
+| `kumosql shared-models <project-dir>` | Dry-run repeated-CTE detection and shared-model proposals (writes no files) |
+| `kumosql minimize <tables-json> --protect NAMES` | Dry-run minimization over a JSON map of `{name: sql}` (writes no files) |
+| `kumosql reduce <project-dir> --keep NAMES` | A dry-run project reduction proposal (writes no files) |
+| `kumosql config [project-dir]` | The settings of `kumosql.yaml` after flags are applied; `--explain` shows where each came from. See [project config](#project-config) |
 
 Every command with its library function and schema is in the [command map](command-map.md). Scripts can ask a binary what it has with `kumosql capabilities`.
 
@@ -120,7 +165,7 @@ Every report says how many actions came from each side in a `resolution` object 
 
 Without a graph, the loader evaluates a safe subset of `includes/*.js` itself. See [pipeline analysis](pipeline-analysis.md#includes-helpers-without-a-compiled-graph).
 
-`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call` and `facts` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
+`--schema` is used by `malloy resolve` (record paths such as `customer.address.city`), `transforms`, `lineage --compiled-graph`, `change-report`, `mcp call`, `facts` and `assertions` (declared tables), `serve` (column types of base tables and the target) and `prove` (column names and types). `actions`, `malloy`, `containment` and `checks` accept and validate it. A missing or unreadable schema file is an input error there too, but it does not change the report. Asset scans and `mcp tools` take only `--pretty` and `--offline`.
 
 ## Project config
 
@@ -131,7 +176,7 @@ An optional `kumosql.yaml` at the repository root supplies the project folder, s
 Analysis reports and errors start with the same two keys:
 
 ```json
-{"schema":"kumosql/actions/v1","kumosql_version":"0.4.1", ...the report's fields... }
+{"schema":"kumosql/actions/v1","kumosql_version":"0.4.2", ...the report's fields... }
 ```
 
 `schema` identifies the document type and its version as `kumosql/<command>/v1` (use `malloy-resolve` for `malloy resolve` and `error` for errors). `kumosql_version` is the version of the binary that wrote the document. `kumosql schema <command>` prints the JSON Schema (draft 2020-12) for each type, without the report envelope. The schemas are also kept in [`crates/kumosql-api/schemas/v1`](../crates/kumosql-api/schemas/v1).
@@ -239,7 +284,7 @@ Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`.
 | `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line |
 
 ```json
-{"schema":"kumosql/error/v1","kumosql_version":"0.4.1","error":{"kind":"not_found","message":"the project folder my_project does not exist"}}
+{"schema":"kumosql/error/v1","kumosql_version":"0.4.2","error":{"kind":"not_found","message":"the project folder my_project does not exist"}}
 ```
 
 `error.kind` is one of `not_found`, `not_readable`, `bad_schema_file`, `bad_input`, `bad_arguments`, or `internal`. Messages refer to files by name only. They never include file contents or SQL. `--help` and `--version` print plain text and exit with status 0.
@@ -267,7 +312,7 @@ kumosql actions my_dataform_project
 ```
 
 ```json
-{"schema":"kumosql/actions/v1","kumosql_version":"0.4.1","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
+{"schema":"kumosql/actions/v1","kumosql_version":"0.4.2","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
 
 #### Generated files
@@ -281,6 +326,21 @@ A file whose header carries the generated-file marker (default `-- Generated fro
 `spec` is the path the marker names, relative to the project root with forward slashes. It is recorded, never opened. `action` is the key of the action the file defines. `reasons` says why the file is not a live, configured action, as one or more of `no_config_block`, `disabled_action`, `name_collision`, `spec_outside_project`, `spec_not_named`, `unreadable_file`, `outside_definitions`, `in_nested_project` and `defines_no_action`. A file with no `action` always has at least one reason. A spec outside the project (absolute, or climbing out with `..`) gives `spec_outside_project`, `spec: null`, and the path is not echoed.
 
 `reduce` leaves a generated file as written: it is never rewritten, deleted or folded away, and everything it reads stays. `consolidate` refuses a generated target or member. Both name the spec. Pass `--include-generated` to allow the edit. The `reduce` document gets a `generated` array with each generated file and whether the patch edits it (`edited`), and its `removed` and `fixed` entries for a generated file carry `generated_from` with the spec.
+
+### Reduce: the keep-set and the preview
+
+`reduce` deletes or folds every action the kept outputs do not need, so what it keeps decides what disappears. Besides `--keep NAME` (repeatable) it builds the keep-set from these inputs, and writes the set it used to the output:
+
+- `--keep auto` keeps every action that no other action reads. A reader that is an assertion does not count: a table that only assertions read is still an output. A JavaScript file that mentions the table counts as a reader.
+- `--usage FILE` (repeatable; also the `usage` config key) takes the tables a usage export names: the CSV or JSON files `untangle --usage` reads, or a `kumosql assets` report (its `references`). Every action a table name matches is a root. A name that fits several actions (`orders` against `shop.orders` and `ops.orders`) keeps all of them. Names that match no action are listed in `usage_exports.unmatched`.
+- `--protect-schema GLOB` and `--protect-name GLOB` (repeatable; also `protected` in the config file) make every action whose schema or name matches a root.
+- `--keep-file FILE` reads a keep-set saved from an earlier run: the `keep_set` member of a reduce document, or the whole document. Its entries are used as given, not recomputed.
+
+A root is never deleted, rewritten away or folded into another action. If only a usage export or a protected pattern keeps an action, `keep_refusals.refused` lists it with the evidence and the flag that would release it. `--allow-delete ACTION` (repeatable) lets one such action go; it is then listed under `keep_refusals.allowed`, and still shows `in_usage_export: true` in its deletion entry. A name given to `--keep` is never released by `--allow-delete`.
+
+The output has `keep_set`: `{explicit, auto_roots: {no_readers, usage_exports, protected}}`. Save that member to a file and pass it back with `--keep-file` to repeat the run with the same roots, or edit it first.
+
+`--preview` plans only: it proves nothing, offers no patch and sets `verified: false` and `preview: true`. `deletion_groups` lists every deletion and fold by reason, each with its evidence: `no_readers` (nothing reads it), `only_assertion_readers`, `unneeded_by_kept_outputs` (read only by actions that also go), `folded` (merged into another action, found by the rewrite search, so planned rather than proved), `assertion_dropped` and `declaration_unused`. Each item gives its readers and whether a usage export names it. Add `--no-rewrite` to skip the rewrite search: the preview is then instant and lists deletions only. `deletion_groups` is also in a normal run's output.
 
 ### Malloy from text or stdin
 
@@ -306,7 +366,7 @@ Each buffer and the target SQL may contain up to 1,000,000 UTF-8 bytes. Supply u
 Reads every `.malloy` file under the folder. Imports are followed only to files inside that folder. Each source lists its table or SQL query, the source it extends, and its dimensions, measures, joins, and filters, including inherited ones (`inherited_from` names the source that defines each one).
 
 ```json
-{"schema":"kumosql/malloy/v1","kumosql_version":"0.4.1","sources":[{"name":"orders","file":"orders.malloy","table":"proj.raw.orders","sql":false,"extends":null,"primary_key":"id","dimensions":[{"name":"region_name","expression":"regions.name","line":6,"file":"orders.malloy","inherited_from":null}],"measures":[...],"joins":[{"alias":"regions","target":"regions","target_type":"source","target_file":"shared/base.malloy","kind":"one","on_columns":["region_id"],"inherited_from":null}],"filters":[],"views":[],"sql_columns":null,"sql_columns_unknown":null,"unknown":[]}],"files":["dangling.malloy","orders.malloy","shared/base.malloy"],"unknown":[{"file":"dangling.malloy","what":"import \"not_here.malloy\"","reason":"the imported file is not among the files read; sources it defines are unknown"}]}
+{"schema":"kumosql/malloy/v1","kumosql_version":"0.4.2","sources":[{"name":"orders","file":"orders.malloy","table":"proj.raw.orders","sql":false,"extends":null,"primary_key":"id","dimensions":[{"name":"region_name","expression":"regions.name","line":6,"file":"orders.malloy","inherited_from":null}],"measures":[...],"joins":[{"alias":"regions","target":"regions","target_type":"source","target_file":"shared/base.malloy","kind":"one","on_columns":["region_id"],"inherited_from":null}],"filters":[],"views":[],"sql_columns":null,"sql_columns_unknown":null,"unknown":[]}],"files":["dangling.malloy","orders.malloy","shared/base.malloy"],"unknown":[{"file":"dangling.malloy","what":"import \"not_here.malloy\"","reason":"the imported file is not among the files read; sources it defines are unknown"}]}
 ```
 
 ### `kumosql malloy resolve <models-dir> <source> <path>...`
@@ -318,7 +378,7 @@ kumosql malloy resolve models orders regions.region_label customer.zip --schema 
 ```
 
 ```json
-{"schema":"kumosql/malloy-resolve/v1","kumosql_version":"0.4.1","source":"orders","results":[{"path":"regions.region_label","status":"ok","reason":null,"detail":null,"resolved_to":{"source":"regions","file":"shared/base.malloy","table":"proj.raw.regions","field":"region_label","kind":"dimension"}},{"path":"customer.zip","status":"missing","reason":"no_such_field","detail":"customer of source orders (table proj.raw.orders) has no field zip","resolved_to":null}],"unknown":[]}
+{"schema":"kumosql/malloy-resolve/v1","kumosql_version":"0.4.2","source":"orders","results":[{"path":"regions.region_label","status":"ok","reason":null,"detail":null,"resolved_to":{"source":"regions","file":"shared/base.malloy","table":"proj.raw.regions","field":"region_label","kind":"dimension"}},{"path":"customer.zip","status":"missing","reason":"no_such_field","detail":"customer of source orders (table proj.raw.orders) has no field zip","resolved_to":null}],"unknown":[]}
 ```
 
 ### `kumosql lineage --compiled-graph FILE [--jobs PATH]`
@@ -347,7 +407,7 @@ Check the top-level `complete` flag for compilation errors or gaps that block li
 For each table built by a query, sorts every output column into a transform class: `passthrough`, `rename`, `cast`, `unpivot`, `unnest`, `pivot`, `lookup_label`, `aggregate`, `window`, `derived_expression`, `literal`, or `unknown`. The report also gives the `reshape_only` verdict, the row filters, and the input tables. `unknown` lists any `--table` names that could not be summarized. `unread` lists project files that could not be read.
 
 ```json
-{"schema":"kumosql/transforms/v1","kumosql_version":"0.4.1","tables":[{"table":"proj.staging.stg_orders","name":"stg_orders","schema":"staging","file":"definitions/staging/stg_orders.sqlx","columns":[{"column":"order_id","class":"rename","sources":[{"table":"proj.raw.orders","column":"id"}],"expression":"id","reason":null},{"column":"amount","class":"cast","sources":[{"table":"proj.raw.orders","column":"amount"}],"expression":"CAST(amount AS NUMERIC)","reason":null},...],"reshape_only":true,"breaking_columns":[],"row_filters":{"filters_rows":true,"conditions":[{"kind":"where","condition":"status != 'test'","scope":"main","incremental_only":false}],"complete":true},"inputs":{"data_inputs":["proj.raw.orders"],"label_lookups":[]},"unknown":[]}],"unknown":[],"unread":[]}
+{"schema":"kumosql/transforms/v1","kumosql_version":"0.4.2","tables":[{"table":"proj.staging.stg_orders","name":"stg_orders","schema":"staging","file":"definitions/staging/stg_orders.sqlx","columns":[{"column":"order_id","class":"rename","sources":[{"table":"proj.raw.orders","column":"id"}],"expression":"id","reason":null},{"column":"amount","class":"cast","sources":[{"table":"proj.raw.orders","column":"amount"}],"expression":"CAST(amount AS NUMERIC)","reason":null},...],"reshape_only":true,"breaking_columns":[],"row_filters":{"filters_rows":true,"conditions":[{"kind":"where","condition":"status != 'test'","scope":"main","incremental_only":false}],"complete":true},"inputs":{"data_inputs":["proj.raw.orders"],"label_lookups":[]},"unknown":[]}],"unknown":[],"unread":[]}
 ```
 
 ### `kumosql serve <run-file> --target <TABLE> [--project <dir>] [--equivalence] [--synthetic]`
@@ -359,7 +419,7 @@ kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 ```
 
 ```json
-{"schema":"kumosql/serve/v1","kumosql_version":"0.4.1","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
+{"schema":"kumosql/serve/v1","kumosql_version":"0.4.2","target":"proj.core.summary","target_model":null,"runs":[{"index":0,"source":"orders","line":3,"status":"compiled","reason":null,"compiled_sql":"SELECT ...","output_columns":[{"name":"region_name","type":"STRING","kind":"dimension","additivity":null},{"name":"revenue","type":"FLOAT64","kind":"measure","additivity":"additive"}],"outputs_complete":true,"group_by":["region_name"]}],"stacked_sql":"(...)","columns":{"target_columns":["region_name","revenue","order_count"],"missing_in_target":[],"missing_in_runs":[],"type_mismatches":[],"per_column":[...]},"grain":{"runs":[{"index":0,"keys":["region_name"]}],"union_keys":["region_name"],"target":null,"target_status":"unknown","target_reason":"no target SQL to read a grain from"},"layout":[],"equivalence":null,"assumptions":["join_one `regions` matches at most one row of proj.raw.regions per row, as Malloy assumes"],"unknown":[],"unread":[]}
 ```
 
 ### `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>`
@@ -367,7 +427,7 @@ kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json
 Answers from saved data profiles: either one JSON file (a single profile, a list, or `{"profiles": [...]}`) or a folder of them. The result is `contained`, `not_contained`, or `unknown`, with a reason. Only a complete value set can prove containment, and only a complete value set for B can disprove it.
 
 ```json
-{"schema":"kumosql/containment/v1","kumosql_version":"0.4.1","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
+{"schema":"kumosql/containment/v1","kumosql_version":"0.4.2","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
 
 ### `kumosql to-sqlx [<sql-file>]`
@@ -453,6 +513,10 @@ Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for std
 ### `kumosql config [--explain]`
 
 The resolved settings of `kumosql.yaml` after flags are applied, as `kumosql/config/v1`; `--explain` adds each setting's origin (`file`, `flag` or `default`). See [config.md](config.md).
+
+### `kumosql assertions <project-dir> [--documented-keys PATH]... [--contracts FILE]`
+
+Reads the Dataform project and reports what became of each assertion it declares, whether the table keys written in documentation have assertions, and how the checks KumoSQL would generate compare with the declared ones. `--documented-keys` names Markdown files (with YAML front matter) or YAML files holding a `keys` mapping, or folders of them, and may repeat; without it the `documented_keys` list of `kumosql.yaml` is used. `--contracts` adds the enabled unique, not-null and row-predicate facts of a contract manifest as expected checks. Only local files are read and nothing is written. See [assertion audit](assertion-audit.md) for the formats, the reason codes and what `weaker` means.
 
 ### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N]`
 

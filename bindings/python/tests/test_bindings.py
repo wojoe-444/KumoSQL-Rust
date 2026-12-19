@@ -46,6 +46,7 @@ PARITY = FIXTURES / "parity_analysis"
 METRICS = FIXTURES / "metrics"
 METRIC_DIFF = FIXTURES / "metric_diff"
 METRIC_CANDIDATES = FIXTURES / "metric_candidates"
+METRIC_PROOF = FIXTURES / "metric_proof"
 DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
@@ -179,6 +180,11 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["query-containment", TIED, TIED, "--set", "--same-tie-breaking"],
     ),
     ("facts", lambda: kumosql.facts(PROOFS / "project"), ["facts", PROOFS / "project", "--offline"]),
+    (
+        "assertions",
+        lambda: kumosql.assertions(PROOFS / "project"),
+        ["assertions", PROOFS / "project", "--offline"],
+    ),
     ("checks", lambda: kumosql.checks(FD), ["checks", FD, "--offline"]),
     (
         "business-checks",
@@ -777,7 +783,8 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "--schema",
             METRIC_DIFF / "schema.json",
         ],
-    ),    (
+    ),
+    (
         "metric-candidates",
         lambda: kumosql.metric_candidates(
             METRIC_CANDIDATES / "project",
@@ -785,7 +792,42 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             candidate_threshold=0.4,
             schema=METRIC_CANDIDATES / "schema.json",
         ),
-
+        [
+            "metric-candidates",
+            METRIC_CANDIDATES / "project",
+            "--abbreviation",
+            "rev=revenue",
+            "--candidate-threshold",
+            "0.4",
+            "--schema",
+            METRIC_CANDIDATES / "schema.json",
+        ],
+    ),
+    (
+        "metric-proof",
+        lambda: kumosql.metric_proof(
+            METRIC_PROOF / "project",
+            left="units_all.units",
+            right="units_paid.units",
+            top=3,
+            tolerance="abs:0.5",
+            schema=METRIC_PROOF / "schema.json",
+        ),
+        [
+            "metric-proof",
+            METRIC_PROOF / "project",
+            "--left",
+            "units_all.units",
+            "--right",
+            "units_paid.units",
+            "--top",
+            "3",
+            "--tolerance",
+            "abs:0.5",
+            "--schema",
+            METRIC_PROOF / "schema.json",
+        ],
+    ),
     (
         "duplicate-drift",
         lambda: kumosql.duplicate_drift(
@@ -1202,8 +1244,10 @@ def test_json_schema_returns_dicts() -> None:
         "metric-definition",
         "metric-diff",
         "metric-candidates",
+        "metric-proof",
         "duplicate-drift",
         "config",
+        "assertions",
         "repeated-work",
         "replay",
         "capabilities",

@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/assertions.schema.json",
+  "title": "kumosql assertions",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "summary", "assertions", "documented_keys", "round_trip", "docs"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/assertions/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "summary": {
+      "type": "object",
+      "required": ["assertions", "mined", "partly_mined", "unmined", "not_running", "reasons", "documented_keys", "round_trip"],
+      "additionalProperties": false,
+      "properties": {
+        "assertions": { "type": "integer", "minimum": 0 },
+        "mined": { "type": "integer", "minimum": 0 },
+        "partly_mined": { "type": "integer", "minimum": 0 },
+        "unmined": { "type": "integer", "minimum": 0 },
+        "not_running": { "description": "Assertions that are disabled or possibly disabled.", "type": "integer", "minimum": 0 },
+        "reasons": { "description": "Occurrences of each reason code.", "type": "object", "propertyNames": { "$ref": "#/$defs/reasonCode" }, "additionalProperties": { "type": "integer", "minimum": 1 } },
+        "documented_keys": { "description": "Documented keys by status.", "type": "object", "propertyNames": { "$ref": "#/$defs/keyStatus" }, "additionalProperties": { "type": "integer", "minimum": 1 } },
+        "round_trip": { "$ref": "#/$defs/counts" }
+      }
+    },
+    "assertions": { "type": "array", "items": { "$ref": "#/$defs/entry" } },
+    "documented_keys": { "type": "array", "items": { "$ref": "#/$defs/documentedKey" } },
+    "round_trip": {
+      "type": "object",
+      "required": ["counts", "items", "contracts_not_compared"],
+      "additionalProperties": false,
+      "properties": {
+        "counts": { "$ref": "#/$defs/counts" },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/diffItem" } },
+        "contracts_not_compared": { "description": "Contracts left out: disabled ones and facts of a kind the comparison does not cover.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "docs": {
+      "type": "object",
+      "required": ["files", "files_with_keys", "problems"],
+      "additionalProperties": false,
+      "properties": {
+        "files": { "type": "integer", "minimum": 0 },
+        "files_with_keys": { "type": "integer", "minimum": 0 },
+        "problems": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["doc", "problem"],
+            "additionalProperties": false,
+            "properties": { "doc": { "type": "string" }, "problem": { "type": "string" } }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "reasonCode": {
+      "enum": [
+        "unsupported_shape",
+        "computed_row_condition",
+        "disabled",
+        "disabled_computed",
+        "ambiguous_scope",
+        "unresolved_expression",
+        "unreadable_config",
+        "not_checked",
+        "invalid_assertion",
+        "unparsable_sql"
+      ]
+    },
+    "keyStatus": { "enum": ["declared", "missing_unique", "missing_non_null", "model_not_found"] },
+    "counts": {
+      "type": "object",
+      "required": ["matched", "missing", "extra", "weaker"],
+      "additionalProperties": false,
+      "properties": {
+        "matched": { "type": "integer", "minimum": 0 },
+        "missing": { "type": "integer", "minimum": 0 },
+        "extra": { "type": "integer", "minimum": 0 },
+        "weaker": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["model", "source", "kind", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "source": { "enum": ["inline_claim", "standalone_assertion", "generated_assertion"] },
+        "kind": { "enum": ["non_null", "unique_key", "row_condition", "config_block", "merge_key", "assertion_sql"] },
+        "config_key": { "type": "string" },
+        "path": { "type": "string" },
+        "span": { "type": "object" },
+        "columns": { "type": "array", "items": { "type": "string" } },
+        "status": { "enum": ["mined", "partly_mined", "unmined"] },
+        "facts": { "type": "array", "items": { "type": "string", "pattern": "^fact1:[0-9a-f]{32}$" } },
+        "reasons": {
+          "description": "Why it was not (fully) mined, and whether it is disabled. Absent only for an enabled assertion mined in full.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code", "detail"],
+            "additionalProperties": false,
+            "properties": {
+              "code": { "$ref": "#/$defs/reasonCode" },
+              "unmined": { "description": "The miner's finer code.", "type": "string" },
+              "detail": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "documentedKey": {
+      "type": "object",
+      "required": ["table", "columns", "doc", "status"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "columns": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "doc": { "type": "string" },
+        "status": { "$ref": "#/$defs/keyStatus" },
+        "model": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "diffItem": {
+      "type": "object",
+      "required": ["status", "relation", "kind", "fact"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["matched", "missing", "extra", "weaker"] },
+        "relation": { "type": "string" },
+        "kind": { "enum": ["unique", "not_null", "row_predicate"] },
+        "expected": { "type": "string" },
+        "expected_from": {
+          "type": "object",
+          "required": ["from"],
+          "properties": {
+            "from": { "enum": ["documented_key", "contract"] },
+            "doc": { "type": "string" },
+            "label": { "type": "string" }
+          },
+          "additionalProperties": false
+        },
+        "declared": { "type": "string" },
+        "fact": { "description": "The id of the expected fact (for extra: of the declared one).", "type": "string", "pattern": "^fact1:[0-9a-f]{32}$" },
+        "note": { "type": "string" }
+      }
+    }
+  }
+}

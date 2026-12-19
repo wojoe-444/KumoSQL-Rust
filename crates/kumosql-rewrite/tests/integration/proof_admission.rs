@@ -764,6 +764,13 @@ const AUDITED: &[(&str, &str, usize)] = &[
         5,
     ),
     ("kumosql-api/src/proofs.rs", "EquivalenceStatus::Proven", 1),
+    // Reports the prover verdict of a metric pair as `equivalent` (with the facts it used); it
+    // applies no change.
+    (
+        "kumosql-refactor/src/metric_proof/mod.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
 ];
 
 const PATTERNS: &[&str] = &[

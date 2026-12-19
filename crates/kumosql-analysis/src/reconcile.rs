@@ -381,7 +381,7 @@ impl<'a> InputSpec<'a> {
                 if !name.to_ascii_lowercase().ends_with(".sql") {
                     return Err(invalid(format!("{flag} needs a .sql file")));
                 }
-                let body = std::fs::read_to_string(path).map_err(|e| {
+                let body = kumosql_core::fs_paths::read_to_string(path).map_err(|e| {
                     invalid(format!("{flag}: the SQL file {name} cannot be read ({e})"))
                 })?;
                 Ok(Input {
@@ -844,7 +844,7 @@ pub fn load_crosswalk_spec(
             "--map takes a .yml, .yaml or .json crosswalk file, or `saved`",
         ));
     }
-    let raw = std::fs::read_to_string(path)
+    let raw = kumosql_core::fs_paths::read_to_string(path)
         .map_err(|e| invalid(format!("the crosswalk {text} cannot be read ({e})")))?;
     let raw = raw.trim_start_matches('\u{feff}');
     let file_name = path

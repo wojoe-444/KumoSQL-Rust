@@ -110,7 +110,7 @@ pub fn choose_dir(requested: Option<&Path>, project: Option<&Path>) -> Option<Pa
     }
     crate::log(&format!(
         "the cache folder {} is inside the project; the server never writes there, so the system temporary folder is used",
-        wanted.display()
+        kumosql_core::fs_paths::display_path(&wanted)
     ));
     let fallback = std::env::temp_dir().join("kumosql-mcp-cache");
     if is_inside(&fallback, project) {
@@ -140,7 +140,7 @@ pub struct FileState {
 
 /// Size and modification time of a file (no read).
 pub fn stat(path: &Path) -> Option<(u64, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
+    let meta = kumosql_core::fs_paths::metadata(path).ok()?;
     let modified = meta
         .modified()
         .ok()
@@ -151,7 +151,7 @@ pub fn stat(path: &Path) -> Option<(u64, u64)> {
 }
 
 fn hash_file(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = kumosql_core::fs_paths::open_file(path).ok()?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 65536];
     loop {
@@ -184,7 +184,7 @@ pub fn watched_files(
             if skip.iter().any(|s| is_inside(&dir, s)) {
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            let Ok(entries) = kumosql_core::fs_paths::read_dir(&dir) else {
                 continue;
             };
             let mut entries: Vec<_> = entries.flatten().collect();
@@ -237,7 +237,7 @@ pub fn watched_files(
             continue;
         }
         while let Some(dir) = stack.pop() {
-            let Ok(entries) = std::fs::read_dir(&dir) else {
+            let Ok(entries) = kumosql_core::fs_paths::read_dir(&dir) else {
                 continue;
             };
             for entry in entries.flatten() {
@@ -346,7 +346,7 @@ pub struct SavedIndex {
 
 /// Read a saved index; anything unreadable, of another format or version is `None`.
 pub fn read(path: &Path) -> Option<SavedIndex> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = kumosql_core::fs_paths::read_to_string(path).ok()?;
     let saved: SavedIndex = serde_json::from_str(&text).ok()?;
     (saved.format == FORMAT && saved.kumosql == kumosql_core::VERSION).then_some(saved)
 }
@@ -357,10 +357,10 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 /// make sure the folder has a `.gitignore` of `*`.
 pub fn write(path: &Path, saved: &SavedIndex) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(dir)?;
+    kumosql_core::fs_paths::create_dir_all(dir)?;
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
-        std::fs::write(&ignore, "*\n")?;
+        kumosql_core::fs_paths::write(&ignore, "*\n")?;
     }
     let text = serde_json::to_string(saved).map_err(std::io::Error::other)?;
     let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -369,11 +369,11 @@ pub fn write(path: &Path, saved: &SavedIndex) -> std::io::Result<()> {
         path.file_name().and_then(|n| n.to_str()).unwrap_or("index"),
         std::process::id()
     ));
-    std::fs::write(&temp, text)?;
-    match std::fs::rename(&temp, path) {
+    kumosql_core::fs_paths::write(&temp, text)?;
+    match kumosql_core::fs_paths::rename(&temp, path) {
         Ok(()) => Ok(()),
         Err(error) => {
-            let _ = std::fs::remove_file(&temp);
+            let _ = kumosql_core::fs_paths::remove_file(&temp);
             Err(error)
         }
     }
@@ -395,7 +395,11 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let inside = project.path().join("cache");
         let chosen = choose_dir(Some(&inside), Some(project.path())).unwrap();
-        assert!(!is_inside(&chosen, project.path()), "{}", chosen.display());
+        assert!(
+            !is_inside(&chosen, project.path()),
+            "{}",
+            kumosql_core::fs_paths::display_path(&chosen)
+        );
         let outside = tempfile::tempdir().unwrap();
         assert_eq!(
             choose_dir(Some(outside.path()), Some(project.path())).unwrap(),
@@ -431,11 +435,11 @@ mod tests {
         };
         write(&path, &saved).unwrap();
         assert_eq!(
-            std::fs::read_to_string(dir.path().join("x/.gitignore")).unwrap(),
+            kumosql_core::fs_paths::read_to_string(dir.path().join("x/.gitignore")).unwrap(),
             "*\n"
         );
         assert_eq!(read(&path).unwrap().fingerprint, "f");
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path().join("x"))
+        let leftovers: Vec<_> = kumosql_core::fs_paths::read_dir(dir.path().join("x"))
             .unwrap()
             .flatten()
             .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))

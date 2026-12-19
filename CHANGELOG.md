@@ -1,12 +1,58 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
 
-### New
+### Soundness fixes
+
+- The prover no longer proves four kinds of non-equivalent pairs. A nested `INTERSECT` is never flattened, because its operands compare in their own supertype. An `ORDER BY`, `QUALIFY` or named window holding an aggregate keeps the grand total and is never read as empty. The SQLSolver backend refuses `FLOAT64`, `NUMERIC` and `BIGNUMERIC` values, which its integer arithmetic cannot decide.
+- Statements that read a view (`DELETE … IN (SELECT … FROM v)`, `UPDATE … FROM v`, `MERGE … USING v`, `INSERT … SELECT … FROM v`) now check the view's body for nondeterminism. Before, a view calling `RAND()` was proven with no assumption.
+
+### New commands and inputs
+
+- **Command parity.** 34 more offline library operations are CLI commands, `kumosql-api` requests and Python functions, each with a strict JSON schema: SQL (`sql-complexity`, `sql-validate`, `sql-script`, `translate-duckdb`), the evaluator (`eval`), facts, contracts and the prover (`facts-propagate`, `contracts-admit`, `simplify-fd`, `ties`), pipeline and lineage (`pipeline-graph`, `impact`, `schema-change`, `project-checks`, `column-docs`, `coverage`, `warehouse-lineage`), analysis (`table-profile`, `duplicates`, `overlap`, `rollups`, `model-reuse`, `view-candidates`, `reconcile-sql`, `fingerprint-sql`, `key-check-sql`, `join-order`, `incremental`, `repeated-work`) and dry-run refactors (`ci-check`, `consolidate`, `shared-models`, `minimize`, `reduce`, `advisor`, which write no files).
+- **Capabilities.** `kumosql capabilities` (`kumosql/capabilities/v1`) lists every command with its schema, `kumosql_api` function, library module, input formats and the optional features compiled in. See the [command map](docs/command-map.md).
+- **Project config file.** A `kumosql.yaml` supplies argument defaults, so commands run with no arguments. Use `--config FILE` or `--no-config`, and run `kumosql config [--explain]` to see where each setting came from. A report that used a config file records its path and hash. See [configuration](docs/config.md).
+- **Compiled Dataform input.** `--compiled FILE` on the project commands takes each action's resolved query and dependencies from the compiled graph, and each report counts what came from it.
+- **Repository roots.** Every project command accepts a repository root and finds the Dataform project below it. Several candidates are an input error that lists them. Unreadable paths are named.
+- **Git refs.** `change-report` and `untangle --compare` take a folder or a git revision for each side (`--base origin/main --head HEAD`), read through a local, read-only `git` subprocess.
+- **Inferred source schemas.** `kumosql infer-schema` derives the columns a project reads from tables that no model writes and no schema lists. Column lists are labeled `declared`, `snapshot` or `inferred_from_usage`, and `SELECT *` over an undeclared source is handled.
+
+### Verdicts and proofs
+
+- **Typed unknown reasons.** Every unknown, unproven or incomplete result carries an `unknown_reason`: a closed code, where it happened (literals masked), and what would resolve it.
+- **Assumption policy.** Each assumption has a category (universal, execution, data, user) and a stable code. `AssumptionPolicy` and `--admit … --data refuse|authorize|require_check_sql` choose what is admitted, and `admission_rules` names the deciding rule. A new conservative analysis checks that errors are preserved.
+- **Check SQL for assumptions.** Every `data` assumption gets read-only check SQL, and every `execution` assumption gets an explanation.
+- **Known differences.** A YAML or JSON file of accepted differences (`semantic-parity --known-differences FILE`, or the `known_differences` key in `kumosql.yaml`) reports documented gaps as `known_difference` and still fails on anything else. See [known differences](docs/known-differences.md).
+- **Proof records and replay.** `prove` reports carry a `kumosql/proof-record/v1` record. `prove --record FILE` also writes the inputs, and `kumosql replay RECORD` re-proves offline, reporting `still_holds` or `invalidated` with a reason. `reduce --work-budget` uses deterministic prover work units. See [proof records](docs/proof-records.md).
+- **Proof by congruence.** An edit is proven by aligning both queries, proving each changed subtree (a CTE body, derived table, set-operation branch or block) and requiring identical context. Blockers such as `RAND()` fall back to a whole-query proof, and the result says why.
+- **Shared template expressions.** `${…}` expressions spelled the same on both sides are treated as one opaque deterministic value, under a stated assumption that the strict default refuses.
+- **More prover rules.** Filters on grouping keys move below an aggregate, and grouping keys pinned by an equality to a literal are dropped. `BY NAME` and `CORRESPONDING` set operations, `GROUP BY ALL` and other modern GoogleSQL reporting shapes are proven, or refused with a precise reason.
+
+### Analysis and checks
 
 - **Metric definitions.** `kumosql_analysis::metrics::metric_definition` and `kumosql metric-definition` (`kumosql/metric-definition/v1`) state each output column in one canonical form: aggregate, measure, conditional, ratio with its zero-denominator behavior, exact scale and rounding, row scope in conjunctive normal form, time window, grain, fan-out risks, null handling and source locations. Equivalent spellings agree, differences stay visible, and anything that cannot be resolved is listed with a reason. See [metric consistency](docs/metric-consistency.md).
 - **Metric candidates.** `kumosql_analysis::metrics::metric_candidates` and `kumosql metric-candidates` (`kumosql/metric-candidates/v1`) find output columns that are probably the same metric. Pairs are scored from names (abbreviations, stemming, one `percent`/`rate`/`ratio` family, generic words weighing little), descriptions, metric definitions and readers, and every pair reports each signal's contribution and evidence. Pass-through copies are excluded and listed with their origin, name-only matches are labeled and ranked last, and blocking keeps the comparison far below all pairs. Abbreviations and thresholds come from options, flags or the new `metrics` section of `kumosql.yaml`; `cluster_metrics` accepts metrics from other sources. A candidate is not a claim of equality. See [candidate discovery](docs/metric-consistency.md#candidate-discovery).
 - **Metric logic diff.** `kumosql_analysis::metrics::diff_metrics` and `kumosql metric-diff <project> --left MODEL.COLUMN --right MODEL.COLUMN [--format json|markdown]` (`kumosql/metric-diff/v1`) explain how two metric definitions differ: distinct against rows, aggregate function, measure expression, extra, missing or conflicting row conditions (compared by the prover's implication, not by text), ratio numerator and denominator, zero-denominator behavior, scale and rounding, `NULL` handling, grain with its roll-up relation, time window and fan-out. Each difference carries a severity, the fragments on both sides with file and line, and a one-sentence explanation; undecided pairs are reported with relation `unknown`, never as equal. See [metric consistency](docs/metric-consistency.md#logic-diff).
+- **Metric proof.** `kumosql_refactor::metric_proof::prove_metric_pair` and `kumosql metric-proof <project> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance X] [--snapshot TS]` (`kumosql/metric-proof/v1`) decide whether two output columns hold the same metric: `equivalent` is proven under the listed project facts and assumptions, `different` carries source rows (within the declared constraints) on which both values were evaluated and differ, and `unknown` is never reported as equal. The document also names the shared grain (a finer side rolls up when its value is additive), the differences that project facts make vacuous, read-only SQL that sizes the gap over the real tables (`--top`, `--tolerance`, `--snapshot`) and one query per difference that turns it off alone. All SQL is validated as read-only and never executed. The counterexample search of `kumosql-prover` now also draws the accepted values of declared row conditions. See [metric consistency](docs/metric-consistency.md#prove-counterexample-and-gap-sql).
+- **Reconciliation SQL.** `build_reconcile_sql` pins a snapshot (`--as-of`), joins on the business key with one row per key and side, and supports numeric tolerance. Default options give the previous output byte for byte.
+- **Untangle.** Scores are split into six axes (`complexity`, `duplication`, `depth`, `wrappers`, `filter_drift`, `orphans`), with `score_weights` and `--group-by tag|tag-group|folder|schema`. Noise is controlled with a ranked top-N, allowlists and suppressions. Cycle diagnostics list each edge with its origin and class. Diamond filter drift is compared by meaning with the prover, and only evaluated example rows are reported.
+- **Duplicate definitions.** `kumosql duplicate-drift` compares every replaced definition of a table with the one kept. The `duplicate_model` diagnostic now says which file won and why.
+- **Generated files.** The `generated_marker` setting in `kumosql.yaml` takes effect. Generated files are recorded and left alone by refactors, and the reports explain why a path did not match a model.
+- **Assertion audit.** `kumosql assertions` (`kumosql/assertions/v1`, `kumosql_analysis::assertion_audit`) gives every declared assertion a status (`mined`, `partly_mined` or `unmined`) with typed reasons. It lints documented keys from Markdown front matter or YAML (`--documented-keys`, or `documented_keys` in `kumosql.yaml`) and round-trips generated checks against the declared ones. Computed `rowConditions` now include `+` and `-` over columns and `INT64` literals. See [assertion audit](docs/assertion-audit.md).
+- **Automatic keep-set for reduction.** `reduce --keep auto` keeps models that nothing but assertions reads, plus those named in usage exports (`--usage`, or a `kumosql assets` report) and protected patterns (`--protect-schema`, `--protect-name`, or `protected` in `kumosql.yaml`). The report groups deletions with their evidence. `--allow-delete` approves single deletions, `--keep-file` reuses a keep-set, and `--preview` plans without verifying or writing patches. Python `reduce` takes the same options. See [refactor](docs/refactor.md).
+- **Calendar checks.** `business-checks` adds `period_calendar` rules: coverage, duplicates, continuity and freshness over ISO weeks, fiscal calendars and more.
+- **Join-key type mismatches.** `project-checks` adds `join_key_type_mismatch`, which flags type mismatches, implicit coercions and one-sided casts in join keys from a schema snapshot.
+
+### Behavior changes
+
+- `cycle` diagnostics mark only the models in a cycle. Models that read a cycle are ordered after it rather than flagged.
+- `diamond_drift` is one finding per model and shared ancestor, with a `drift` object, and equivalent filters are no longer reported.
+- `untangle --usage` is repeatable.
+- The `warehouse-lineage` schema's `chain_step` now matches its output: `sources` is required, and `expression`, `reason` and `filters_unknown` are allowed.
+
+### Fixes
+
+- The Windows CLI no longer overflows its stack while building the argument parser. It now runs on a thread with a larger stack.
 
 ## 0.4.1
 

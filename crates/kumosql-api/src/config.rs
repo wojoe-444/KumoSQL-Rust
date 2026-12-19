@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 13] = [
+pub const KEYS: [&str; 14] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -41,6 +41,7 @@ pub const KEYS: [&str; 13] = [
     "score_weights",
     "suppressions",
     "known_differences",
+    "documented_keys",
     "metrics",
     "conventions",
 ];
@@ -118,6 +119,9 @@ pub struct ProjectConfig {
     /// A local file of accepted differences.
     #[serde(default)]
     pub known_differences: Option<String>,
+    /// Files or folders of documentation holding documented table keys (`assertions`).
+    #[serde(default)]
+    pub documented_keys: Vec<String>,
     /// Settings of the metric commands.
     #[serde(default)]
     pub metrics: MetricsConfig,
@@ -220,7 +224,7 @@ impl LoadedConfig {
     /// Read the config file `path` (a path given by the caller).
     pub fn load_file(path: &Path) -> Result<LoadedConfig, CliError> {
         let name = crate::display_name(path);
-        let meta = std::fs::metadata(path).map_err(|_| {
+        let meta = kumosql_pipeline::fs_paths::metadata(path).map_err(|_| {
             CliError::new(
                 ErrorKind::NotFound,
                 format!("the config file {name} does not exist"),
@@ -232,7 +236,7 @@ impl LoadedConfig {
                 format!("the config file {name} is not a readable file of up to 1 MiB"),
             ));
         }
-        let text = std::fs::read_to_string(path).map_err(|_| {
+        let text = kumosql_pipeline::fs_paths::read_to_string(path).map_err(|_| {
             CliError::new(
                 ErrorKind::NotReadable,
                 format!("cannot read the config file {name} as UTF-8"),
@@ -386,6 +390,10 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
         "known_differences",
         file_or_default(from_file.known_differences.is_some()),
     );
+    origins.insert(
+        "documented_keys",
+        file_or_default(!from_file.documented_keys.is_empty()),
+    );
     origins.insert("metrics", file_or_default(!from_file.metrics.is_default()));
     origins.insert(
         "conventions",
@@ -486,6 +494,7 @@ tag_groups: { reporting: [TAG_A, TAG_B] }
 protected: { schemas: [\"reporting_*\"], names: [\"fct_*\"] }
 score_weights: { complexity: 1, duplication: 2.5, depth: 1 }
 known_differences: docs/known_differences.yaml
+documented_keys: [docs/tables, docs/keys.md]
 metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6 }
 ";
 
@@ -499,6 +508,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         let s = &loaded.settings;
         assert_eq!(s.project_dir.as_deref(), Some("."));
         assert_eq!(s.usage.len(), 2);
+        assert_eq!(s.documented_keys, ["docs/tables", "docs/keys.md"]);
         assert_eq!(s.tag_groups["reporting"], ["TAG_A", "TAG_B"]);
         assert_eq!(s.protected.names, ["fct_*"]);
         assert_eq!(s.score_weights["duplication"], 2.5);

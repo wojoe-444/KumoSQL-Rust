@@ -433,9 +433,32 @@ pub enum ParityAnalysis {
         /// the original `.sqlx` text.
         #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
         compiled: Option<PathBuf>,
-        /// Output model to keep (repeatable).
-        #[arg(long = "keep", required = true)]
+        /// Output model to keep (repeatable). `auto` also keeps every action that no action
+        /// reads (an assertion does not count as a reader). Give this or `--keep-file`.
+        #[arg(long = "keep", required_unless_present = "keep_file")]
         keep: Vec<String>,
+        /// A keep-set saved from an earlier run (its `keep_set` member, or the whole reduce
+        /// document), used as given.
+        #[arg(long, value_name = "FILE")]
+        keep_file: Option<PathBuf>,
+        /// A usage export (CSV or JSON as `untangle --usage` reads it, or a `kumosql assets`
+        /// report; repeatable, also the `usage` config key). Every table it names stays: it is
+        /// never deleted or folded away unless `--allow-delete` says so.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// Delete this action although a usage export or protected pattern names it (repeatable).
+        #[arg(long, value_name = "ACTION")]
+        allow_delete: Vec<String>,
+        /// Schema name glob whose actions stay (repeatable, also config `protected.schemas`).
+        #[arg(long = "protect-schema", value_name = "GLOB")]
+        protect_schemas: Vec<String>,
+        /// Table or action name glob that stays (repeatable, also config `protected.names`).
+        #[arg(long = "protect-name", value_name = "GLOB")]
+        protect_names: Vec<String>,
+        /// Plan only: list every deletion and fold with its reason and evidence; prove and patch
+        /// nothing. Add --no-rewrite to skip the rewrite search and plan deletions only.
+        #[arg(long)]
+        preview: bool,
         /// Keep assertions over surviving tables.
         #[arg(long)]
         keep_assertions: bool,
@@ -577,6 +600,35 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Prove two output columns hold the same metric, or show source rows on which they differ
+    /// and the SQL that sizes the gap. `equivalent` means proven under the listed facts;
+    /// `unknown` is not "equal". The SQL is printed, never run.
+    MetricProof {
+        /// Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        /// Column A as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        left: String,
+        /// Column B as MODEL.COLUMN.
+        #[arg(long, value_name = "MODEL.COLUMN")]
+        right: String,
+        /// How many keys the gap SQL lists (default 10).
+        #[arg(long, value_name = "N")]
+        top: Option<usize>,
+        /// Values within this distance count as equal in the gap SQL: abs:VALUE, rel:VALUE or a
+        /// bare number (absolute).
+        #[arg(long, value_name = "abs:V|rel:V|V")]
+        tolerance: Option<String>,
+        /// Read both tables as of one timestamp (RFC 3339) in the gap SQL.
+        #[arg(long, value_name = "TIMESTAMP")]
+        snapshot: Option<String>,
+        /// Assumed table grain as TABLE=col1,col2 (repeatable).
+        #[arg(long = "assume-grain", value_name = "SPEC")]
+        assume_grain: Vec<String>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Compare the definitions of each table that more than one file defines: the kept file and the
     /// rule that picked it, a class (identical, equivalent or drifted) and, for drifted, a diff
     /// (never writes files).
@@ -614,6 +666,7 @@ impl ParityAnalysis {
             | Self::MetricDefinition { common, .. }
             | Self::MetricDiff { common, .. }
             | Self::MetricCandidates { common, .. }
+            | Self::MetricProof { common, .. }
             | Self::DuplicateDrift { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -643,6 +696,7 @@ impl ParityAnalysis {
             | Self::MetricDefinition { .. }
             | Self::MetricDiff { .. }
             | Self::MetricCandidates { .. }
+            | Self::MetricProof { .. }
             | Self::DuplicateDrift { .. } => false,
         }
     }
@@ -1065,6 +1119,12 @@ impl ParityAnalysis {
                 work_budget,
                 proof_cache,
                 include_generated,
+                keep_file,
+                usage,
+                allow_delete,
+                protect_schemas,
+                protect_names,
+                preview,
                 common,
             } => (
                 Request::Reduce {
@@ -1081,6 +1141,14 @@ impl ParityAnalysis {
                     work_budget,
                     proof_cache,
                     include_generated,
+                    keep_args: kumosql_api::ReduceKeepArgs {
+                        usage,
+                        keep_file,
+                        allow_delete,
+                        protect_schemas,
+                        protect_names,
+                        preview,
+                    },
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1165,6 +1233,28 @@ impl ParityAnalysis {
                     assume_grain,
                     // The loaded config file is added by the caller.
                     config: None,
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::MetricProof {
+                project_dir,
+                left,
+                right,
+                top,
+                tolerance,
+                snapshot,
+                assume_grain,
+                common,
+            } => (
+                Request::MetricProof {
+                    project_dir,
+                    left,
+                    right,
+                    assume_grain,
+                    top,
+                    tolerance,
+                    snapshot,
                     schema: common.schema,
                 },
                 common.pretty,

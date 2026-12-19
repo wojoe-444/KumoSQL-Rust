@@ -127,6 +127,13 @@ def rewrite(sql: str, rules: list[str]) -> tuple[int, str]: ...
 def facts(
     project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
+def assertions(
+    project_dir: _Path,
+    documented_keys: list[str] | None = None,
+    contracts: _Path | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def checks(
     contracts: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...
@@ -443,6 +450,12 @@ def reduce(
     schema_text: str | None = None,
     compiled: _Path | None = None,
     include_generated: bool = False,
+    keep_file: _Path | None = None,
+    usage: list[_Path] | None = None,
+    allow_delete: list[str] | None = None,
+    protect_schemas: list[str] | None = None,
+    protect_names: list[str] | None = None,
+    preview: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -487,6 +500,17 @@ def metric_candidates(
     abbreviations: list[str] = ...,
     compare_within_model: bool = False,
     assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def metric_proof(
+    project_dir: _Path,
+    left: str,
+    right: str,
+    assume_grain: list[str] = ...,
+    top: int | None = None,
+    tolerance: str | None = None,
+    snapshot: str | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

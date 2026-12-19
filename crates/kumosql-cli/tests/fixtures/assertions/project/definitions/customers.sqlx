@@ -1,0 +1,7 @@
+config {
+  type: "table",
+  assertions: {
+    nonNull: ["customer_id"],
+  },
+}
+SELECT 1 AS customer_id
