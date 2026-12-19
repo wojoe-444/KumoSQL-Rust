@@ -328,8 +328,8 @@ pub fn run() -> Result<()> {
     let gate = function(
         &smt,
         "",
-        "nondeterminism_with_keys",
-        &text(quote!(fn nondeterminism_with_keys(
+        "legacy_nondeterminism_with_keys",
+        &text(quote!(fn legacy_nondeterminism_with_keys(
             q: &Query,
             schema: Option<&ProverSchema>,
             same_tie_breaking: bool,

@@ -4,7 +4,9 @@
     {"source": "crates/kumosql-prover/src/closed_kernel.rs",
      "output": "experiments/sql-foundations/kernel/ClosedKernel.lean"},
     {"source": "crates/kumosql-prover/src/closed_lower.rs",
-     "output": "experiments/sql-foundations/kernel/ClosedLower.lean"}
+     "output": "experiments/sql-foundations/kernel/ClosedLower.lean"},
+    {"source": "crates/kumosql-prover/src/gate_kernel.rs",
+     "output": "experiments/sql-foundations/kernel/GateKernel.lean"}
   ],
   "reads": ["crates/kumosql-sql/src/ast.rs"],
   "prelude": "experiments/sql-foundations/kernel/KernelPrelude.lean",
