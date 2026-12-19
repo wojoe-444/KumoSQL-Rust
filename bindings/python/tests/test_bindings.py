@@ -1148,6 +1148,7 @@ def test_json_schema_returns_dicts() -> None:
         "reconcile-sql",
         "fingerprint-sql",
         "key-check-sql",
+        "infer-schema",
         "join-order",
         "incremental",
         "ci-check",
