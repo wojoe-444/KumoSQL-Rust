@@ -110,10 +110,84 @@ Building from a table or cube of `R` rows costs `scan_row * R`, plus `join_row *
 - `outputs`: in request order, each with `source`, `late_joins`, `cost`, `naive_cost`, `sql` and what it `serves`.
 - `existing`: each existing cube and what reads it.
 - `stats_applied` and `cost_estimate`: present only with cost inputs (see above).
+- `semantic`: present only with `--outputs`; the share of the spec's measures planned and a typed reason for each that was not (see [semantic inputs](#semantic-inputs-malloy-models-and-output-specs)).
 - `distinct_options`: present when an output counts distinct values: the bridge and the sketch of each (see above).
 - `refusals`: for each output and pinned cube, every cube of the plan on the same fact table it could not be computed from, with the reason (and a `code` for distinct counts).
 
 Grain columns are named `<table>__<column>` in every cube and sketch; measures keep their names. Shared cubes are named `shared_1`, `shared_2`, ... and their measures after the aggregate and column (`sum_sales__amount`, with `_f1` for a measure filter set).
+
+## Semantic inputs: Malloy models and output specs
+
+Measures are often defined in a semantic layer, not in a hand-written request. `kumosql cube-plan --outputs SPEC --model DIR` reads the Malloy sources in `DIR` (the same reader as `kumosql malloy`, imports followed) and a short **output spec** naming the outputs a report needs, and turns them into cubes. With a request file as well (`cube-plan REQUEST --outputs SPEC --model DIR`), the request's own outputs, pinned and existing cubes, tables and cost model are planned together with the spec's; the request's table declarations win.
+
+```yaml
+spec: kumosql/output-spec/v1
+tables:                      # optional; a key replaces the source's primary_key
+  - {source: orders, rows: 5000000}
+outputs:
+  - id: sales_by_region
+    source: orders           # the base: every path and measure starts here
+    group_by: [customers.regions.region_name, placed_on]
+    where:                   # row filters on paths from the source
+      - {column: customers.segment, op: "=", value: retail}
+    measures:
+      - revenue                                   # a measure of the source
+      - avg_order                                 # revenue / order_count in the model
+      - {name: big_orders, expression: "count() { where: amount > 100 }"}
+```
+
+The format ([schema](../crates/kumosql-api/schemas/v1/requests/output-spec.schema.json), YAML or JSON, at most 1 MiB, unknown fields rejected) and a runnable example ([spec](examples/cube-plan-output-spec.yaml), [model](examples/cube-plan-model/shop.malloy)):
+
+- **`outputs[].source`**, **`group_by`**, **`where`**, **`measures`**: a measure is the name of a measure of the source (or `join.measure` of a `join_many` source), or `{name, expression}` in Malloy's measure syntax. `where` filters have the shape of a cube-plan filter, with a path as `column`.
+- **`families`** with **`merge`**: instead of `source`, `group_by`, `where` and `measures`, an output may list families (`name`, `source`, `group_by`, `where`, `measures`) combined by `merge: full_outer` (one row per key of any family, the measures side by side; `keys` names the shared grain columns and every family lists their paths in `group_by` in the same order) or `merge: stack` (one family's rows after the other's; `group_by` lists align by position). Each family is planned as its own cube, so each has one row per key and a full outer merge repeats no row. Measure names must be unique across the families of a `full_outer` merge.
+- **`tables`**: `rows`, `key` and `distinct` for the table of a Malloy source, by source name.
+
+### What a measure maps to
+
+An expression is read into **aggregate atoms** (`amount.sum()`, `count()`, `count(customer_id)`, `sum(x)`, `items.qty.sum()`, each with an optional `{ where: ... }`) combined with `+ - * /`, numbers, other measures of the source and `pick`. Each atom becomes one cube measure on its **base fact** (`SUM`, `COUNT`, `MIN`, `MAX`, `AVG` or `COUNT DISTINCT`, so every roll-up rule above applies); the arithmetic is evaluated after aggregation, at the output's grain, from the rolled-up components. For every covered measure the `semantic` section reports its `base_fact`, `grain`, `additivity` class (`additive`, `min_max`, `decomposable`, `distinct`, `ratio`, `conditional`, `derived`), the `formula` and the `components`, each with the cube-plan output that computes it.
+
+- **Ratios** (`revenue / order_count`) are planned as a numerator and a denominator, each rolled up on its own (`SUM / SUM`); `numerator` and `denominator` name their components. A ratio is never an average of ratios, and an aggregate of a ratio measure (`avg_order.avg()`) is refused with `average_of_ratio`. The division is the quotient of two rolled-up numbers; a zero denominator follows the warehouse's division rule.
+- **`pick`** (`pick revenue when region = 'a' else 0`) is a function of the group when its conditions read only the output's `group_by` paths, so it is applied after aggregation. A condition on anything else is refused with `pick_condition_not_on_grain`. The formula in the report shows literals as `?`.
+- **Sums across joined sources** (`items.qty.sum()` through a `join_many`) form a family whose fact is the joined source, joined back to the base on the base's key, so a base attribute can group it. The base's own groups are the rows of the result (the **spine** when the base is a dimension such as one row per entity and day): the base is planned as its own cube (a `row_count` measure when it has none) and the joined families are left-joined onto it (`merges`, kind `left_from_base`, NULL where a family has no row). The join columns must be a declared key of the base (`primary_key` or a `key` in `tables`), else `reverse_key_unknown`. An aggregate through a `join_one` (`customers.score.sum()`) is refused (`aggregate_across_one_join`): its value depends on Malloy's symmetric-aggregate rules, which the planner does not reproduce.
+- **Filters** (`amount.sum() { where: tier = 'gold' }`, `where:` of a source, `where` of an output) are comparisons of a path with a literal (`= != < <= > >=`, `= null`, `!= null`) joined by `and`; anything else is `filter_not_representable`.
+
+### Join plans and fan-out checks
+
+A `group_by`, `where` or measure-filter path such as `customers.regions.region_name` walks the joins of the base source. Every hop must be a `join_one` (many-to-one) whose `on` condition is a conjunction of column equalities, or `with column` (paired with the joined source's `primary_key`). A hop that can repeat fact rows is refused, never treated as many-to-one: `join_fans_out` for `join_many`, `cross_join` for `join_cross`, `join_kind_unknown` otherwise; an unreadable condition is `join_condition_unreadable`, a joined source that is filtered or built from SQL is `joined_source_filtered` or `source_not_a_table`. The `join_plans` of the `semantic` section list each cube's dimensions with the checked steps (`from`, `alias`, `to`, the `on` columns, `fan_out: false`) and an `evidence` for the many-to-one claim: `declared_key` (the join columns are the joined source's `primary_key`, or a `key` of the spec), `with_primary_key`, `join_one_declaration` (the model declares `join_one`, as Malloy trusts it, but no key backs it up; the cube's table gets no key, so fewer roll-ups are proved) or `base_key_declared` (the way back from a `join_many` family to its base).
+
+A chain of two or more hops is planned as one **virtual dimension** named `a>b` (table names, joined with `>`), keyed by the first hop's key; its `definition` is the left-joined chain, which the SQL sketches of the cubes name rather than expand. Malloy joins are left joins, so cubes join dimensions with `kind: left`.
+
+### Coverage
+
+`semantic.share_covered` is `measures_covered / measures_total` over every measure of the spec; `measures` lists each one with `covered` and, when it is not, a `reason` of `code` and `detail`. The detail names sources, aliases, columns and measures, never a value. The codes:
+
+| Code | The measure is not planned because |
+| --- | --- |
+| `unknown_source`, `ambiguous_source`, `source_not_a_table` | the source is not in the model, is defined twice, or reads no single table (SQL source) |
+| `unknown_measure`, `cyclic_measure`, `expression_unreadable`, `unsupported_function`, `unsupported_expression`, `bare_column_in_measure` | the expression is not a measure of the source, uses itself, cannot be read, or uses a function, string or construct the planner does not read |
+| `computed_argument`, `computed_dimension`, `not_a_dimension` | an aggregate argument or a group-by or filter path is an expression, a join, a measure or a view |
+| `unknown_join`, `join_fans_out`, `cross_join`, `join_kind_unknown`, `join_condition_unreadable`, `join_key_computed`, `join_key_unknown`, `join_target_unknown`, `joined_source_filtered` | a join cannot be shown to be many-to-one (see above) |
+| `aggregate_across_one_join`, `nested_aggregate_path`, `reverse_key_unknown` | an aggregate of a joined source's field cannot be joined back soundly |
+| `average_of_ratio`, `aggregate_of_measure` | an aggregate of a measure (a ratio, or another measure) |
+| `filter_not_representable`, `pick_condition_not_on_grain` | a filter or `pick` condition cannot be expressed on the grain |
+| `label_collision`, `merge_keys_mismatch`, `duplicate_measure_name` | two tables would take one name in a cube, the families of a merge disagree with `keys`, or a measure name repeats |
+
+An output with no covered measure plans no cube; a spec with nothing plannable (and no request) returns an empty plan whose `semantic` section carries the reasons.
+
+Malloy `view:` bodies and `run:` queries are not read (only their names are known to the reader): the spec lists the grouping and measures instead. Dimensions that are expressions (`upper(code)`) and measures over expressions (`(price * qty).sum()`) are uncovered with a reason. The model folder and spec are read, nothing else is touched.
+
+```rust
+use kumosql_analysis::cube_semantic::{parse_output_spec, translate_output_spec};
+use kumosql_pipeline::malloy_model::read_malloy_dir;
+
+let model = read_malloy_dir(std::path::Path::new("models"));
+let spec = parse_output_spec(&text)?;
+let translation = translate_output_spec(&model, &spec)?;
+// translation.outputs and translation.tables go into a CubePlanRequest;
+// translation.report is the `semantic` section.
+```
+
+`kumosql_api::cube_plan_outputs_with_options` runs the whole flow on files; `cube_plan_outputs_text` takes the spec text and a model in hand.
 
 ## Rust
 

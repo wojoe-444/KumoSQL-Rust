@@ -56,6 +56,7 @@ pub mod audit_columns;
 pub mod cost;
 pub mod crosswalk;
 pub mod cube_plan;
+pub mod cube_semantic;
 pub mod data_profile;
 pub mod duckdb_executor;
 pub mod duplicates;

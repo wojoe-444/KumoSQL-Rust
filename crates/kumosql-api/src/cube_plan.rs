@@ -20,11 +20,14 @@ use kumosql_analysis::cube_plan::{
     apply_stats, estimate_plan_cost, plan_cubes_with_shortcuts, CubePlan, CubePlanRequest, JoinKey,
     JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
 };
+use kumosql_analysis::cube_semantic::{
+    parse_output_spec, translate_output_spec, MAX_OUTPUT_SPEC_BYTES,
+};
 use kumosql_contracts::{ContractSet, ProverBridge, ProverFact, Support};
 use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind, SelectionPolicy};
 
 use crate::proofs::load_contracts;
-use crate::{display_name, require_file, CliError, Command, Envelope, ErrorKind};
+use crate::{display_name, require_dir, require_file, CliError, Command, Envelope, ErrorKind};
 
 pub use kumosql_analysis::cube_plan::CUBE_PLAN_REQUEST;
 
@@ -629,4 +632,95 @@ pub fn cube_plan_with_options(
         )
     })?;
     cube_plan_json_with_options(&read_cube_plan_json(file)?, contracts, policy, cost)
+}
+
+/// The JSON Schema (draft 2020-12) of a `kumosql/output-spec/v1` document, as shipped in
+/// `schemas/v1/requests/output-spec.schema.json`.
+pub const OUTPUT_SPEC_SCHEMA: &str = include_str!("../schemas/v1/requests/output-spec.schema.json");
+
+/// Plan the outputs of an output spec over a Malloy model.
+///
+/// `outputs` is a `kumosql/output-spec/v1` YAML or JSON file and `model` the folder of `.malloy`
+/// files its sources come from. `request` is an optional `kumosql/cube-plan-request/v1` file whose
+/// own outputs, pinned and existing cubes, tables, cost model and shortcuts are planned together
+/// with the spec's; its tables win over the ones the model implies. The plan carries a
+/// `semantic` section: the share of the spec's measures planned, and a typed reason for each one
+/// that was not. Reads files only; nothing is run or written.
+pub fn cube_plan_outputs_with_options(
+    request: Option<&Path>,
+    outputs: &Path,
+    model: Option<&Path>,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
+    let Some(model_dir) = model else {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "an output spec needs --model, the folder of .malloy files its sources come from",
+        ));
+    };
+    require_file(outputs, "output spec file")?;
+    require_dir(model_dir, "models folder")?;
+    let file = kumosql_pipeline::fs_paths::open_file(outputs).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("the output spec {} cannot be read", display_name(outputs)),
+        )
+    })?;
+    let mut text = String::new();
+    file.take(MAX_OUTPUT_SPEC_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| bad_input("expected a UTF-8 output spec"))?;
+    let base = match request {
+        Some(path) => {
+            require_file(path, "request file")?;
+            let file = kumosql_pipeline::fs_paths::open_file(path).map_err(|_| {
+                CliError::new(
+                    ErrorKind::NotReadable,
+                    format!("the request file {} cannot be read", display_name(path)),
+                )
+            })?;
+            Some(parse_cube_plan_request(&read_cube_plan_json(file)?)?)
+        }
+        None => None,
+    };
+    let model = kumosql_pipeline::malloy_model::read_malloy_dir(model_dir);
+    cube_plan_outputs_text(&text, &model, base, contracts, policy, cost)
+}
+
+/// [`cube_plan_outputs_with_options`] on texts and a model in hand.
+pub fn cube_plan_outputs_text(
+    spec: &str,
+    model: &kumosql_pipeline::malloy_model::MalloyModel,
+    base: Option<CubePlanRequest>,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
+    let spec = parse_output_spec(spec).map_err(|e| bad_input(e.0))?;
+    let translation = translate_output_spec(model, &spec).map_err(|e| bad_input(e.0))?;
+    let mut request = match base {
+        Some(r) => r,
+        None => serde_json::from_value(serde_json::json!({
+            "request": CUBE_PLAN_REQUEST,
+            "outputs": [],
+        }))
+        .map_err(|_| CliError::new(ErrorKind::Internal, "the empty request is invalid"))?,
+    };
+    let known: BTreeSet<String> = request.tables.iter().map(|t| t.name.clone()).collect();
+    request.tables.extend(
+        translation
+            .tables
+            .into_iter()
+            .filter(|t| !known.contains(&t.name)),
+    );
+    request.outputs.extend(translation.outputs);
+    let mut envelope = if request.outputs.is_empty() {
+        Envelope::new(Command::CubePlan, CubePlan::empty(request.cost.clone()))
+    } else {
+        plan_cube_request_with_cost(&request, contracts, policy, cost.context()?.as_ref())?
+    };
+    envelope.report.semantic = Some(translation.report);
+    Ok(envelope)
 }
