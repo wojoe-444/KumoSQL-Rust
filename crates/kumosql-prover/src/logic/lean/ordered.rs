@@ -18,7 +18,11 @@ fn formulas() {
         for neg in [false, true] {
             let prefix = if neg { "NOT " } else { "" };
             let expr = parse_expr(&format!("{prefix}(x {operator} y)")).unwrap();
-            let facts = PredicateFacts::default();
+            // Declared FLOAT64 columns, as in the table below: neither is a STRUCT.
+            let mut facts = PredicateFacts::default();
+            for column in ["x", "y"] {
+                facts.types.insert(column.into(), "FLOAT64".into());
+            }
             let mut solver = Solver::new(&facts);
             let (t, f) = solver.pred(&expr);
             assert!(solver.problem.is_none() && solver.axioms.is_empty());

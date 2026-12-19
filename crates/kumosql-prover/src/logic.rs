@@ -10,13 +10,17 @@
 //!   booleans, dates);
 //! * pair-local comparisons when coercion or collation may change the ordering.
 //!   These preserve NULL guards and negation but do not imply transitivity across pairs;
+//! * `a = b` being NULL although neither term is: two terms of unknown type may be STRUCTs,
+//!   and "if all non-NULL field values are equal, the comparison returns NULL" (BigQuery,
+//!   comparison operators). A term of known type is not a STRUCT;
 //! * a boolean term being TRUE;
 //! * opaque predicates (`LIKE`, subqueries, calls the procedure does not read), TRUE or FALSE
 //!   but never both.
 //!
 //! Satisfiability is decided by a DPLL search over the atoms with a theory check at every node:
 //! difference constraints over the rationals (Floyd–Warshall with strictness, integer tightening
-//! for declared INT64 columns) plus disequalities, which over a dense order fail only when the
+//! for declared INT64 and DATE columns and for booleans; a term compared with DATE literals may
+//! be a DATETIME, to which DATE coerces) plus disequalities, which over a dense order fail only when the
 //! constraints force equality. Rationals relax the real domains, so an
 //! UNSAT answer is a proof; a SAT answer is only a candidate counterexample and is reported with
 //! its model, never as a refutation by itself.
@@ -364,6 +368,8 @@ enum Atom {
     EnumLabel(usize, String),
     Cmp(Lin, Op, Lin),
     PairLe(Lin, Lin),
+    /// `a = b` is NULL for two non-NULL terms (STRUCTs with NULL fields); smaller id first.
+    NullEq(usize, usize),
     Unordered(usize),
     BoolTrue(usize),
     Opaque(String, bool),
@@ -643,7 +649,25 @@ impl<'f> Solver<'f> {
         or(cases)
     }
 
-    fn comparison(&mut self, a: &Lin, op: Op, b: &Lin) -> F {
+    /// `(c, n)`: for non-NULL operands the comparison is NULL where `n` holds, and otherwise TRUE
+    /// exactly where `c` holds.
+    fn comparison(&mut self, a: &Lin, op: Op, b: &Lin) -> (F, F) {
+        let cmp = self.ordered(a, op, b);
+        // Only equality is defined on STRUCTs, and only plain terms can hold them.
+        let null = match (op, a, b) {
+            (Op::Eq, Lin::Var(i, ..), Lin::Var(j, ..))
+                if !matches!(cmp, F::True | F::False)
+                    && !self.not_struct(*i)
+                    && !self.not_struct(*j) =>
+            {
+                self.atom(Atom::NullEq(*i.min(j), *i.max(j)))
+            }
+            _ => F::False,
+        };
+        (cmp, null)
+    }
+
+    fn ordered(&mut self, a: &Lin, op: Op, b: &Lin) -> F {
         // Distinct lowercase ASCII words remain distinct under both binary and
         // und:ci equality. This gives row-condition enums no ordering facts.
         if op == Op::Eq && !self.facts.row_axioms.is_empty() {
@@ -713,15 +737,18 @@ impl<'f> Solver<'f> {
                     self.set_sort(la, sort);
                     self.set_sort(lb, sort);
                 }
-                let cmp = match op {
+                let (cmp, null) = match op {
                     BinaryOperator::Eq => self.comparison(la, Op::Eq, lb),
-                    BinaryOperator::NotEq => not(self.comparison(la, Op::Eq, lb)),
+                    BinaryOperator::NotEq => {
+                        let (eq, null) = self.comparison(la, Op::Eq, lb);
+                        (not(eq), null)
+                    }
                     BinaryOperator::Lt => self.comparison(la, Op::Lt, lb),
                     BinaryOperator::LtEq => self.comparison(la, Op::Le, lb),
                     BinaryOperator::Gt => self.comparison(lb, Op::Lt, la),
                     _ => self.comparison(lb, Op::Le, la),
                 };
-                let guard = and(vec![ga.clone(), gb.clone()]);
+                let guard = and(vec![ga.clone(), gb.clone(), not(null)]);
                 t.push(and(vec![guard.clone(), cmp.clone()]));
                 f.push(and(vec![guard, not(cmp)]));
             }
@@ -1071,10 +1098,30 @@ impl<'f> Solver<'f> {
         }
     }
 
+    /// A term that is compared as a number, string, boolean or date, or has a declared type other
+    /// than `STRUCT`, is not a STRUCT.
+    fn not_struct(&self, id: usize) -> bool {
+        let term = &self.terms[id];
+        term.sort != Sort::Unknown
+            || self.exact(id)
+            || self
+                .facts
+                .types
+                .get(&term.key)
+                .is_some_and(|t| !t.trim_start().to_ascii_uppercase().starts_with("STRUCT"))
+    }
+
     fn valid(&mut self, goal: F) -> Decision {
         self.encode_row_axioms();
         if let Some(p) = &self.problem {
             return Decision::Unknown(p.clone());
+        }
+        for id in 0..self.atoms.len() {
+            if let Atom::NullEq(i, j) = self.atoms[id] {
+                if self.not_struct(i) || self.not_struct(j) {
+                    self.axioms.push(F::Lit(id, false));
+                }
+            }
         }
         let mut parts = self.axioms.clone();
         parts.push(not(goal));
@@ -1099,7 +1146,7 @@ impl<'f> Solver<'f> {
                     .zip(&model)
                     .any(|(atom, value)| match atom {
                         Atom::PairLe(..) | Atom::EnumLabel(..) => value.is_some(),
-                        Atom::Unordered(_) => *value == Some(true),
+                        Atom::Unordered(_) | Atom::NullEq(..) => *value == Some(true),
                         _ => false,
                     }) =>
             {
@@ -1168,7 +1215,14 @@ impl<'f> Solver<'f> {
         let n = self.terms.len() + 1;
         let mut integer = vec![true; n];
         for (i, t) in self.terms.iter().enumerate() {
-            integer[i + 1] = t.integer || matches!(t.sort, Sort::Bool | Sort::Date);
+            // DATE coerces to DATETIME, so only a declared DATE holds whole days.
+            let date = t.sort == Sort::Date
+                && self
+                    .facts
+                    .types
+                    .get(&t.key)
+                    .is_some_and(|ty| ty.trim().eq_ignore_ascii_case("DATE"));
+            integer[i + 1] = t.integer || t.sort == Sort::Bool || date;
         }
         let mut edges = Vec::new();
         let mut diseq = Vec::new();

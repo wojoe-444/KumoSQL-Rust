@@ -29,6 +29,7 @@ mod scoped_row_conditions;
 mod scoped_unique_keys;
 mod soundness;
 mod statement_premises;
+mod struct_equality;
 mod table_identity;
 mod tiny_database_rules;
 mod unnest;
