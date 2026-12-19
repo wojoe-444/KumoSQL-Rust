@@ -359,3 +359,66 @@ fn using_values_still_bind_the_texts_parameters() {
         .unwrap();
     assert_eq!(names(&out.sources), ["d.keys", "d.src"]);
 }
+
+#[test]
+fn using_values_are_written_in_place_of_their_parameters() {
+    let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        bind_parameters(
+            "SELECT a FROM d.t WHERE k > ? AND j = ? AND s = '?' -- ?\n",
+            &args(&["since", "1 + 2"])
+        )
+        .as_deref(),
+        Some("SELECT a FROM d.t WHERE k > (since) AND j = (1 + 2) AND s = '?' -- ?\n")
+    );
+    assert_eq!(
+        bind_parameters(
+            "SELECT @a, @B, @@dataset_id, '@a' FROM d.t",
+            &args(&["x AS a", "(SELECT 1) AS b"])
+        )
+        .as_deref(),
+        Some("SELECT (x), ((SELECT 1)), @@dataset_id, '@a' FROM d.t")
+    );
+    // values that do not fit the parameters
+    assert_eq!(bind_parameters("SELECT ?, ?", &args(&["1"])), None);
+    assert_eq!(bind_parameters("SELECT ?", &args(&["1", "2"])), None);
+    assert_eq!(bind_parameters("SELECT @a", &args(&["1 AS b"])), None);
+    assert_eq!(
+        bind_parameters("SELECT ?, @a", &args(&["1", "2 AS a"])),
+        None
+    );
+
+    let a = analyse_script(
+        "DECLARE n INT64 DEFAULT 3;\n\
+         EXECUTE IMMEDIATE 'INSERT INTO d.out SELECT a FROM d.src WHERE k = ?' USING n;\n\
+         EXECUTE IMMEDIATE 'SELECT COUNT(*) FROM d.src WHERE k = ?' INTO n USING n;",
+    );
+    assert_eq!(
+        a.dynamic_sql[0].bound_sql.as_deref(),
+        Some("INSERT INTO d.out SELECT a FROM d.src WHERE k = (n)")
+    );
+    assert!(a.dynamic_sql[0].binds);
+    // INTO: the text is not the whole of what it does
+    assert_eq!(a.dynamic_sql[1].bound_sql, None);
+}
+
+#[test]
+fn a_for_loop_body_reads_the_loop_query_for_its_row_variable() {
+    let a = analyse_script(
+        "FOR r IN (SELECT oid, total FROM d.src) DO\n\
+           INSERT INTO d.out (id, amount) VALUES (r.oid, r.total);\n\
+         END FOR;",
+    );
+    let query = a.final_query().expect("the INSERT is read");
+    assert_eq!(names(&query.referenced_tables()), ["d.src"]);
+    let printed = kumosql_sql::query_to_sql(query);
+    assert!(printed.contains("AS r"), "{printed}");
+    // a table of the body's own by the row variable's name is that table
+    let a = analyse_script(
+        "FOR r IN (SELECT oid FROM d.src) DO\n\
+           INSERT INTO d.out (id) SELECT r.id FROM d.other AS r;\n\
+         END FOR;",
+    );
+    let query = a.final_query().expect("the INSERT is read");
+    assert_eq!(names(&query.referenced_tables()), ["d.other"]);
+}

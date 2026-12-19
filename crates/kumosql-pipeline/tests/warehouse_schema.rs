@@ -382,13 +382,18 @@ fn insert_without_a_column_list_maps_by_position() {
             Some("proj.mart.order_totals_wide"),
         ),
     ]);
+    // nothing lists the table's columns: the selected names are taken as them, as an assumption
     let without = with_jobs(&Pipeline::default(), std::slice::from_ref(&jobs));
     assert_eq!(
-        record(&without, "proj.mart.order_totals", "*")
-            .reason
-            .as_deref(),
-        Some("insert_target_columns")
+        record(&without, "proj.mart.order_totals", "amount").sources,
+        [ColumnRef::new("proj.raw.orders", "amount")].into()
     );
+    let assumed = &without.schema_expansions()["proj.mart.order_totals"][0];
+    assert_eq!(
+        (assumed.kind, assumed.origin),
+        (ExpansionKind::InsertByName, SchemaOrigin::Model)
+    );
+    assert!(codes(&without, "proj.mart.order_totals").contains(&"insert_columns_by_name".into()));
 
     // the wide table exists with two columns
     let mut snap = snapshot();

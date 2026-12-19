@@ -1379,6 +1379,11 @@ pub struct DynamicSql {
     pub from_variables: bool,
     /// The statement has `USING` or `INTO`: the text is not the whole of what it does.
     pub binds: bool,
+    /// For a statement with `USING` and no `INTO`: the text with each parameter replaced by the
+    /// value bound to it, in parentheses (`?` by the positional values in order, `@name` by the
+    /// value given `AS name`), which is the statement it runs. `None` when a parameter has no
+    /// value, a positional value has no parameter, or the statement has no `USING`.
+    pub bound_sql: Option<String>,
 }
 
 /// A stored procedure with a SQL body.
@@ -1435,6 +1440,9 @@ pub struct ScriptAnalysis {
     /// Permanent tables a `CREATE TABLE` defines with a column list, and those columns
     /// in order (`CREATE TABLE IF NOT EXISTS t (a INT64, b STRING)`), as written.
     pub declared_columns: Vec<(TableName, Vec<String>)>,
+    /// Permanent tables a `CREATE TABLE t LIKE source` defines, each with its source, as written:
+    /// the table has the source's columns, in order.
+    pub like_tables: Vec<(TableName, TableName)>,
     /// The SQL text each `EXECUTE IMMEDIATE` of the script itself (not of a procedure body or of
     /// other dynamic SQL) was read as, when that text is known before the script runs. Holds SQL
     /// text: [`ScriptAnalysis::report`] and [`ScriptAnalysis::summary`] never include it.
@@ -1908,12 +1916,13 @@ fn parse_error_line(sql: &str) -> String {
     }
 }
 
-/// The data flow a statement reads from. Model a table copy as a star projection for lineage.
+/// The data flow a statement reads from. Model a table copy or clone (it holds the source's rows)
+/// as a star projection for lineage; a `LIKE` copies only the columns.
 fn query_of(statement: &Statement) -> Option<Query> {
     match statement {
         Statement::Query(q) => Some((**q).clone()),
         Statement::CreateTable(c) => c.query.as_deref().cloned().or_else(|| {
-            let copy = c.copy.as_ref().filter(|copy| copy.kind == CopyKind::Copy)?;
+            let copy = c.copy.as_ref().filter(|copy| copy.kind != CopyKind::Like)?;
             let mut select = Select::new(vec![SelectItem::Wildcard(WildcardOptions::default())]);
             select.from.push(TableWithJoins {
                 relation: TableFactor::Table {
@@ -2040,6 +2049,43 @@ fn union_all(queries: Vec<Query>, by_name: bool) -> Option<Query> {
     Some(Query::from_body(body))
 }
 
+/// The column and field path a `SET` writes: `t.v` and `v` are `[v]`, `t.a.b` and `a.b` are
+/// `[a, b]` (field `b` of the struct column `a`).
+fn target_path(path: &[Ident], names: &HashSet<String>) -> Option<Vec<Ident>> {
+    let mut parts: Vec<Ident> = path.to_vec();
+    if parts.len() > 1 && names.contains(&parts[0].value.to_lowercase()) {
+        parts.remove(0);
+    }
+    (!parts.is_empty()).then_some(parts)
+}
+
+/// A temporary table `previous` defined, then defined again by `next` on one path only (an `IF`
+/// branch, a loop, a handler): the rows of either, as `previous UNION ALL next` (by name when the
+/// same columns come in another order). `None` when either is not known as a query or their
+/// columns differ.
+fn either_definition(previous: &Temp, next: &Temp) -> Option<Query> {
+    if !previous.opaque_reason.is_empty() || !next.opaque_reason.is_empty() {
+        return None;
+    }
+    let (Some(before), Some(after)) = (&previous.query, &next.query) else {
+        return None;
+    };
+    let lower = |columns: &Option<Vec<String>>| -> Option<Vec<String>> {
+        columns
+            .as_ref()
+            .map(|c| c.iter().map(|n| n.to_lowercase()).collect())
+    };
+    let (left, right) = (lower(&previous.columns)?, lower(&next.columns)?);
+    if left == right {
+        return union_all(vec![before.clone(), after.clone()], false);
+    }
+    let (mut a, mut b) = (left.clone(), right.clone());
+    a.sort();
+    b.sort();
+    let unique = a.windows(2).all(|w| w[0] != w[1]);
+    (a == b && unique).then(|| union_all(vec![before.clone(), after.clone()], true))?
+}
+
 /// The column a `SET` or `INSERT` writes: `t.v` and `v` are `v`, `t.a.b` is `a` (the struct column).
 fn target_column(path: &[Ident], names: &HashSet<String>) -> Option<String> {
     let mut parts: Vec<&Ident> = path.iter().collect();
@@ -2108,12 +2154,44 @@ pub fn merge_query(merge: &Merge) -> Option<Query> {
         match &clause.action {
             MergeAction::Update(assignments) => {
                 let mut pairs = Vec::new();
+                // `SET s.a = x, s.b = y`: the fields set in each struct column
+                let mut fields: IndexMap<String, (String, Vec<StructExprField>)> = IndexMap::new();
                 for a in assignments {
-                    let column = target_column(&a.target, &names)?;
+                    let path = target_path(&a.target, &names)?;
+                    let column = path[0].value.clone();
                     columns
                         .entry(column.to_lowercase())
                         .or_insert_with(|| column.clone());
-                    pairs.push((column, a.value.clone()));
+                    if path.len() > 1 {
+                        fields
+                            .entry(column.to_lowercase())
+                            .or_insert_with(|| (column.clone(), Vec::new()))
+                            .1
+                            .push(StructExprField {
+                                expr: a.value.clone(),
+                                alias: path.last().cloned(),
+                            });
+                    } else {
+                        pairs.push((column, a.value.clone()));
+                    }
+                }
+                // the struct is the fields set, and the column itself for the fields it keeps
+                let own = merge
+                    .target_alias
+                    .clone()
+                    .unwrap_or_else(|| Ident::new(target_name.name.clone()));
+                for (_, (column, mut set)) in fields {
+                    set.push(StructExprField {
+                        expr: Expr::CompoundIdentifier(vec![own.clone(), Ident::new(&column)]),
+                        alias: Some(Ident::new(&column)),
+                    });
+                    pairs.push((
+                        column,
+                        Expr::Struct {
+                            fields: set,
+                            typed: None,
+                        },
+                    ));
                 }
                 arms.push((ArmKind::Set(pairs), matched, by_source, condition));
             }
@@ -2250,6 +2328,194 @@ fn star_of(source: &TableFactor) -> SelectItem {
         },
         None => SelectItem::Wildcard(WildcardOptions::default()),
     }
+}
+
+/// Whether `expr` is a field of row variable `name` (lower case): `name.column`.
+fn is_row_field(expr: &Expr, name: &str) -> bool {
+    matches!(expr, Expr::CompoundIdentifier(parts)
+        if parts.len() > 1 && parts[0].value.eq_ignore_ascii_case(name))
+}
+
+fn query_reads_row(query: &Query, name: &str) -> bool {
+    let mut found = false;
+    query.walk_exprs(|e| found |= is_row_field(e, name));
+    found
+}
+
+fn statement_reads_row(statement: &Statement, name: &str) -> bool {
+    let mut found = false;
+    statement.walk_exprs(|e| found |= is_row_field(e, name));
+    found
+}
+
+/// The name a `FROM` item is read by in its query, lower case.
+fn factor_name(factor: &TableFactor) -> Option<String> {
+    match factor {
+        TableFactor::Table { name, alias, .. } => alias
+            .as_ref()
+            .map(|a| a.value.clone())
+            .or_else(|| name.parts().last().cloned()),
+        TableFactor::Derived { alias, .. }
+        | TableFactor::Unnest { alias, .. }
+        | TableFactor::TableFunction { alias, .. }
+        | TableFactor::NestedJoin { alias, .. } => alias.as_ref().map(|a| a.value.clone()),
+        _ => None,
+    }
+    .map(|n| n.to_lowercase())
+}
+
+/// The `FROM` item that gives a loop's rows the row variable's name: `(rows) AS name`.
+fn row_factor(name: &str, rows: &Query) -> TableWithJoins {
+    TableWithJoins {
+        relation: TableFactor::Derived {
+            subquery: Box::new(rows.clone()),
+            alias: Some(Ident::new(name)),
+            sample: None,
+        },
+        joins: Vec::new(),
+    }
+}
+
+/// Reads `name.column` of each `SELECT` of `body` (the arms of a set operation) from `rows`, the
+/// loop's query, joined to what the `SELECT` reads: run once for each row of `rows`, the `SELECT`
+/// gives the rows it gives joined with them. `false` when a `SELECT` that reads the row variable
+/// selects `*` (it would gain the loop's columns) or names a table of its own by that name.
+fn for_row_body(body: &mut SetExpr, name: &str, rows: &Query) -> bool {
+    match body {
+        SetExpr::Select(select) => {
+            if !query_reads_row(&Query::from_select((**select).clone()), name) {
+                return true;
+            }
+            let shadowed = select.from.iter().any(|t| {
+                factor_name(&t.relation).as_deref() == Some(name)
+                    || t.joins
+                        .iter()
+                        .any(|j| factor_name(&j.relation).as_deref() == Some(name))
+            });
+            let star = select
+                .projection
+                .iter()
+                .any(|item| matches!(item, SelectItem::Wildcard(_)));
+            if shadowed || star {
+                return false;
+            }
+            select.from.push(row_factor(name, rows));
+            true
+        }
+        SetExpr::Query(query) => for_row_query(query, name, rows),
+        SetExpr::SetOperation { left, right, .. } => {
+            for_row_body(left, name, rows) && for_row_body(right, name, rows)
+        }
+        SetExpr::From(_) => false,
+    }
+}
+
+/// `query`, run once for each row of `rows` (a `FOR name IN (rows)` loop around it), as one query
+/// over those rows (see [`for_row_body`]). `false` when it cannot be read that way: a `WITH`
+/// query or the `ORDER BY` / `LIMIT` of the whole reads the row variable, or a pipe query.
+fn for_row_query(query: &mut Query, name: &str, rows: &Query) -> bool {
+    if !query_reads_row(query, name) {
+        return true;
+    }
+    if query.is_pipe() {
+        return false;
+    }
+    if let Some(with) = &query.with {
+        if with
+            .ctes
+            .iter()
+            .any(|cte| query_reads_row(&cte.query, name))
+        {
+            return false;
+        }
+    }
+    let tail = Query {
+        with: None,
+        body: SetExpr::Select(Box::new(Select::new(Vec::new()))),
+        order_by: query.order_by.clone(),
+        limit: query.limit.clone(),
+        pipes: Vec::new(),
+    };
+    !query_reads_row(&tail, name) && for_row_body(&mut query.body, name, rows)
+}
+
+/// `statement`, the body of a `FOR name IN (rows) DO ... END FOR` loop, which runs once for each
+/// row of `rows` with that row as `name`, read as one statement over the rows: an `INSERT ...
+/// VALUES (name.a, ...)` as `INSERT ... SELECT name.a, ... FROM (rows) AS name`, a query (of an
+/// `INSERT`, `CREATE TABLE ... AS`, a `SELECT`) with `(rows) AS name` joined to each `SELECT`
+/// that reads it, an `UPDATE` with it added to its `FROM`, and a `DELETE` of the rows some loop
+/// row matches. `None` for any other statement, or a shape that cannot be read that way.
+fn for_row_statement(statement: &Statement, name: &str, rows: &Query) -> Option<Statement> {
+    let mut out = statement.clone();
+    match &mut out {
+        Statement::Insert(insert) => match &mut insert.source {
+            InsertSource::Values(values) => {
+                if values.is_empty() || values.iter().flatten().any(|e| matches!(e, Expr::Default))
+                {
+                    return None;
+                }
+                let selects = values
+                    .iter()
+                    .map(|row| {
+                        let mut select = Select::new(
+                            row.iter()
+                                .map(|e| SelectItem::expr(e.clone(), None))
+                                .collect(),
+                        );
+                        select.from.push(row_factor(name, rows));
+                        Query::from_select(select)
+                    })
+                    .collect();
+                insert.source = InsertSource::Query(Box::new(union_all(selects, false)?));
+            }
+            InsertSource::Query(query) => {
+                if !for_row_query(query, name, rows) {
+                    return None;
+                }
+            }
+        },
+        Statement::Query(query) => {
+            if !for_row_query(query, name, rows) {
+                return None;
+            }
+        }
+        Statement::CreateTable(create) => {
+            let query = create.query.as_mut()?;
+            if !for_row_query(query, name, rows) {
+                return None;
+            }
+        }
+        Statement::Update(update) => {
+            let target = update
+                .alias
+                .as_ref()
+                .map(|a| a.value.to_lowercase())
+                .or_else(|| update.table.parts().last().map(|n| n.to_lowercase()));
+            let shadowed = target.as_deref() == Some(name)
+                || update.from.iter().any(|t| {
+                    factor_name(&t.relation).as_deref() == Some(name)
+                        || t.joins
+                            .iter()
+                            .any(|j| factor_name(&j.relation).as_deref() == Some(name))
+                });
+            if shadowed {
+                return None;
+            }
+            update.from.push(row_factor(name, rows));
+        }
+        Statement::Delete(delete) => {
+            let condition = delete.selection.take()?;
+            let mut select = Select::new(vec![SelectItem::expr(
+                Expr::Literal(Literal::Int("1".into())),
+                None,
+            )]);
+            select.from.push(row_factor(name, rows));
+            select.where_clause = Some(condition);
+            delete.selection = Some(Expr::Exists(Box::new(Query::from_select(select))));
+        }
+        _ => return None,
+    }
+    Some(out)
 }
 
 /// `INSERT INTO t (a, b) VALUES (...), (...)` as `SELECT ... AS a, ... AS b UNION ALL ...`;
@@ -2532,6 +2798,78 @@ fn split_arguments(text: &str) -> Vec<String> {
     args
 }
 
+/// `sql` with each query parameter replaced by the `USING` value bound to it, in parentheses:
+/// `?` by the positional values in order, `@name` by the value given `AS name` (or by a bare
+/// variable of that name). `None` when a parameter has no value, the positional values and `?`
+/// do not pair up one to one, or both kinds of parameter are used. Strings, comments and
+/// `@@system` variables are left as they are.
+pub fn bind_parameters(sql: &str, using: &[String]) -> Option<String> {
+    static NAMED: OnceLock<Regex> = OnceLock::new();
+    let named_re =
+        NAMED.get_or_init(|| Regex::new(r"(?is)^(.*?)\s+AS\s+`?(\w+)`?\s*$").expect("valid regex"));
+    let mut positional: Vec<String> = Vec::new();
+    let mut named: IndexMap<String, String> = IndexMap::new();
+    for argument in using.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        match named_re.captures(argument) {
+            Some(c) => {
+                named.insert(c[2].to_lowercase(), c[1].trim().to_string());
+            }
+            None => positional.push(argument.to_string()),
+        }
+    }
+    let toks = lex(sql);
+    // (start, end, value)
+    let mut spans: Vec<(usize, usize, String)> = Vec::new();
+    let mut next = 0usize;
+    let mut kinds = (false, false);
+    for (i, t) in toks.iter().enumerate() {
+        if t.kind != TokKind::Punct {
+            continue;
+        }
+        if t.text == "?" {
+            kinds.0 = true;
+            let value = positional.get(next)?;
+            next += 1;
+            spans.push((t.start, t.end, value.clone()));
+        } else if t.text == "@" {
+            let after_at = i > 0 && toks[i - 1].text == "@" && toks[i - 1].end == t.start;
+            let Some(word) = toks
+                .get(i + 1)
+                .filter(|w| w.start == t.end && matches!(w.kind, TokKind::Word | TokKind::Quoted))
+            else {
+                continue;
+            };
+            if after_at {
+                continue; // `@@system_variable`
+            }
+            kinds.1 = true;
+            let name = word.text.trim_matches('`').to_lowercase();
+            let value = match named.get(&name) {
+                Some(value) => value.clone(),
+                None => positional
+                    .iter()
+                    .find(|p| p.trim_matches('`').eq_ignore_ascii_case(&name))?
+                    .clone(),
+            };
+            spans.push((t.start, word.end, value));
+        }
+    }
+    if kinds.0 && (kinds.1 || next != positional.len() || !named.is_empty()) {
+        return None;
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut at = 0;
+    for (start, end, value) in spans {
+        out.push_str(&sql[at..start]);
+        out.push('(');
+        out.push_str(&value);
+        out.push(')');
+        at = end;
+    }
+    out.push_str(&sql[at..]);
+    Some(out)
+}
+
 // ------------------------------------------------------------------------ the run
 
 #[derive(Debug, Clone)]
@@ -2608,6 +2946,9 @@ struct Run {
     default_dataset: String,
     default_project: String,
     loops: usize,
+    /// The enclosing `FOR` loops, innermost last: each row variable (lower case) with the query
+    /// its rows come from (itself read with the loops around it, see [`for_row_query`]).
+    loop_rows: Vec<(String, Query)>,
     tvf_counter: usize,
     /// Where the statement being read sits in the script text.
     span: (usize, usize),
@@ -2652,6 +2993,7 @@ impl Run {
             default_dataset: String::new(),
             default_project: String::new(),
             loops: 0,
+            loop_rows: Vec::new(),
             tvf_counter: 0,
             span: (0, 0),
             uncertain: 0,
@@ -2714,7 +3056,15 @@ impl Run {
         let line = self.line_of(text, node.start);
         if node.kind == NodeKind::Stmt {
             self.span = (node.start, node.end);
-            self.statement(&node.header, line, conditional, top_level);
+            // a statement of a FOR loop's body that reads the loop's row variable, as one
+            // statement that reads the loop's query
+            let read = self.with_loop_rows(&node.header);
+            self.statement(
+                read.as_deref().unwrap_or(&node.header),
+                line,
+                conditional,
+                top_level,
+            );
             return;
         }
         if node.kind == NodeKind::Procedure {
@@ -2783,10 +3133,22 @@ impl Run {
             guard.extend(sources);
         }
         let mut hidden: IndexMap<String, Option<Variable>> = IndexMap::new();
+        let mut row_bound = false;
         if node.kind == NodeKind::For {
             let key = node.name.to_lowercase();
             hidden.insert(key.clone(), self.variables.get(&key).cloned());
             guard.extend(self.bind_loop_variable(node, line));
+            if let Some(Statement::Query(query)) = parse_one(&node.query) {
+                let mut query = *query;
+                if self
+                    .loop_rows
+                    .iter()
+                    .all(|(outer, rows)| for_row_query(&mut query, outer, rows))
+                {
+                    self.loop_rows.push((key, query));
+                    row_bound = true;
+                }
+            }
         }
         self.note_reads(&guard);
         self.control.push(guard);
@@ -2840,6 +3202,9 @@ impl Run {
         }
         if looping {
             self.uncertain -= 1;
+        }
+        if row_bound {
+            self.loop_rows.pop();
         }
         self.control.pop();
         let hidden = self.scopes.pop().unwrap_or_default();
@@ -3039,6 +3404,36 @@ impl Run {
     }
 
     // -- variables
+
+    /// `text`, a statement inside `FOR` loops, read as one statement over every row of the loops
+    /// whose row variables it reads (see [`for_row_statement`]); `None` when it reads none of them
+    /// or cannot be read that way (it is then read as written).
+    fn with_loop_rows(&self, text: &str) -> Option<String> {
+        if self.loop_rows.is_empty() {
+            return None;
+        }
+        let toks = lex(text);
+        let names_row = |name: &str| {
+            toks.windows(2).any(|w| {
+                matches!(w[0].kind, TokKind::Word | TokKind::Quoted)
+                    && w[0].text.trim_matches('`').eq_ignore_ascii_case(name)
+                    && w[1].text == "."
+            })
+        };
+        if !self.loop_rows.iter().any(|(name, _)| names_row(name)) {
+            return None;
+        }
+        let mut statement = parse_one(text)?;
+        let mut changed = false;
+        for (name, rows) in self.loop_rows.iter().rev() {
+            if !statement_reads_row(&statement, name) {
+                continue;
+            }
+            statement = for_row_statement(&statement, name, rows)?;
+            changed = true;
+        }
+        changed.then(|| to_sql_compact(&statement))
+    }
 
     fn bind_loop_variable(&mut self, node: &ScriptNode, line: usize) -> Tables {
         let (sources, ok) = self.value_sources(&node.query);
@@ -3460,6 +3855,9 @@ impl Run {
                 if kind == "drop" && !conditional {
                     self.temps.shift_remove(&lower);
                 }
+                if let Statement::AlterTable(alter) = &tree {
+                    self.alter_temp(&lower, &alter.actions, s);
+                }
                 continue;
             }
             let mut sources = Tables::new();
@@ -3573,6 +3971,22 @@ impl Run {
             .iter()
             .map(|&id| (self.arena[id].name.to_lowercase(), &self.arena[id]))
             .collect();
+        let renamed = |table: &TableName| {
+            is_temp(table)
+                && by_name
+                    .get(&table.name.to_lowercase())
+                    .is_some_and(|v| v.alias != table.name || table.dataset.is_some())
+        };
+        // a version read under another name keeps the name the statement gives it (`a.amount`
+        // reads `a`, now `a__v2`)
+        copy.visit_tables_mut(&mut |factor, is_cte| {
+            if let (false, TableFactor::Table { name, alias, .. }) = (is_cte, factor) {
+                let table = name.table_name();
+                if alias.is_none() && renamed(&table) {
+                    *alias = Some(Ident::new(table.name.clone()));
+                }
+            }
+        });
         copy.visit_table_names_mut(|name, is_cte| {
             if is_cte {
                 return;
@@ -3811,10 +4225,10 @@ impl Run {
         let parsed: Option<CreateParts> = match &tree {
             Some(Statement::CreateTable(c)) => Some((
                 c.name.table_name(),
-                if c.query.is_none() && c.copy.as_ref().is_some_and(|c| c.kind == CopyKind::Copy) {
-                    "copy"
-                } else {
-                    "create_table"
+                match (&c.query, c.copy.as_ref().map(|c| c.kind)) {
+                    (None, Some(CopyKind::Copy)) => "copy",
+                    (None, Some(CopyKind::Clone)) => "clone",
+                    _ => "create_table",
                 },
                 c.temporary,
                 c.columns.iter().map(|col| col.name.value.clone()).collect(),
@@ -3873,15 +4287,16 @@ impl Run {
         let query = query_of(&tree);
         if query.is_none() {
             if let Some(copy) = copy {
-                let kind = if copy.kind == CopyKind::Like {
-                    "like"
-                } else {
-                    "clone"
-                };
+                // a `LIKE`: a copy or clone has a query (query_of)
+                if copy.kind == CopyKind::Like && !temp && columns.is_none() {
+                    self.a
+                        .like_tables
+                        .push((target.clone(), copy.source.table_name()));
+                }
                 let s = self.record(AnalysedStatement::new(
                     index,
                     line,
-                    kind,
+                    "like",
                     Disposition::Kept,
                     "",
                     conditional,
@@ -4073,9 +4488,24 @@ impl Run {
                 let mut merged = previous.sources.clone();
                 merged.extend(temp.sources);
                 temp.sources = merged;
-                temp.query = None;
+                // defined on more than one path with the same columns: either definition's rows
+                let either = either_definition(&previous, &temp);
                 temp.empty = false;
-                temp.opaque_reason = "defined on more than one path".to_string();
+                match either {
+                    Some(query) => {
+                        temp.query = Some(query);
+                        temp.columns = previous.columns.clone();
+                        for d in &previous.deps {
+                            if !temp.deps.contains(d) {
+                                temp.deps.push(*d);
+                            }
+                        }
+                    }
+                    None => {
+                        temp.query = None;
+                        temp.opaque_reason = "defined on more than one path".to_string();
+                    }
+                }
                 let mut statements = previous.statements.clone();
                 statements.extend(temp.statements);
                 temp.statements = statements;
@@ -4083,6 +4513,149 @@ impl Run {
         }
         self.arena.push(temp);
         self.temps.insert(key, self.arena.len() - 1);
+    }
+
+    /// `ALTER TABLE` of temporary table `key`: a new version with the columns as its `ADD
+    /// COLUMN`, `DROP COLUMN` and `RENAME COLUMN` actions leave them, so later statements see
+    /// them. An added column is `NULL` until a statement fills it. The new version selects from
+    /// the previous one; one built empty (a column list only) stays empty. Other actions (`SET
+    /// OPTIONS`, `ALTER COLUMN`) change no column.
+    fn alter_temp(&mut self, key: &str, actions: &[AlterAction], statement: usize) {
+        let changes_columns = actions.iter().any(|a| {
+            matches!(
+                a,
+                AlterAction::AddColumn { .. }
+                    | AlterAction::DropColumn { .. }
+                    | AlterAction::RenameColumn { .. }
+            )
+        });
+        if !changes_columns {
+            return;
+        }
+        let previous_id = self.temps[key];
+        let previous = self.arena[previous_id].clone();
+        // (column, what it holds): an existing column by name, an added one as a typed NULL
+        let mut known: Option<Vec<(String, Expr)>> = previous.columns.as_ref().map(|columns| {
+            columns
+                .iter()
+                .map(|c| (c.clone(), Expr::Identifier(Ident::new(c.clone()))))
+                .collect()
+        });
+        // without the column list: `* EXCEPT (dropped, renamed), renamed AS new, NULL AS added`
+        let mut except: Vec<Ident> = Vec::new();
+        let mut extra: Vec<(String, Expr)> = Vec::new();
+        let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+        for action in actions {
+            match action {
+                AlterAction::AddColumn { column, .. } => {
+                    let added = (
+                        column.name.value.clone(),
+                        Expr::Cast {
+                            expr: Box::new(Expr::null()),
+                            data_type: column.data_type.clone(),
+                            safe: false,
+                            format: None,
+                            time_zone: None,
+                        },
+                    );
+                    match &mut known {
+                        // `ADD COLUMN IF NOT EXISTS` of a column it has: no change
+                        Some(list) if list.iter().any(|(c, _)| same(c, &added.0)) => {}
+                        Some(list) => list.push(added),
+                        None => extra.push(added),
+                    }
+                }
+                AlterAction::DropColumn { name, .. } => match &mut known {
+                    Some(list) => list.retain(|(c, _)| !same(c, &name.value)),
+                    None => {
+                        let before = extra.len();
+                        extra.retain(|(c, _)| !same(c, &name.value));
+                        if extra.len() == before {
+                            except.push(name.clone());
+                        }
+                    }
+                },
+                AlterAction::RenameColumn { from, to, .. } => match &mut known {
+                    Some(list) => {
+                        for (c, _) in list.iter_mut() {
+                            if same(c, &from.value) {
+                                *c = to.value.clone();
+                            }
+                        }
+                    }
+                    None => {
+                        let moved = extra.iter_mut().find(|(c, _)| same(c, &from.value));
+                        match moved {
+                            Some((c, _)) => *c = to.value.clone(),
+                            None => {
+                                except.push(from.clone());
+                                extra.push((
+                                    to.value.clone(),
+                                    Expr::Identifier(Ident::new(from.value.clone())),
+                                ));
+                            }
+                        }
+                    }
+                },
+                _ => {}
+            }
+        }
+        self.sequence += 1;
+        let version = self.versions.get(key).copied().unwrap_or(0) + 1;
+        self.versions.insert(key.to_string(), version);
+        let mut statements = previous.statements.clone();
+        statements.push(statement);
+        let columns = known
+            .as_ref()
+            .map(|list| list.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>());
+        let query = match (&previous.query, previous.empty) {
+            (Some(_), false) => {
+                let projection: Vec<SelectItem> = match &known {
+                    Some(list) => list
+                        .iter()
+                        .map(|(c, e)| SelectItem::expr(e.clone(), Some(c)))
+                        .collect(),
+                    None => std::iter::once(SelectItem::Wildcard(WildcardOptions {
+                        except,
+                        replace: Vec::new(),
+                    }))
+                    .chain(
+                        extra
+                            .iter()
+                            .map(|(c, e)| SelectItem::expr(e.clone(), Some(c))),
+                    )
+                    .collect(),
+                };
+                let mut select = Select::new(projection);
+                select.from = vec![TableWithJoins {
+                    relation: TableFactor::table(
+                        ObjectName(vec![Ident::new(previous.alias.clone())]),
+                        None,
+                    ),
+                    joins: Vec::new(),
+                }];
+                Some(Query::from_select(select))
+            }
+            _ => None,
+        };
+        let deps = if query.is_some() {
+            vec![previous_id]
+        } else {
+            previous.deps.clone()
+        };
+        self.arena.push(Temp {
+            name: previous.name.clone(),
+            alias: format!("{}__v{version}", previous.name),
+            sources: previous.sources.clone(),
+            query,
+            columns,
+            deps,
+            opaque_reason: previous.opaque_reason.clone(),
+            sequence: self.sequence,
+            statements,
+            empty: previous.empty,
+        });
+        self.temps.insert(key.to_string(), self.arena.len() - 1);
     }
 
     fn temp_dml(
@@ -4686,6 +5259,10 @@ impl Run {
                 sql: inner.clone(),
                 from_variables,
                 binds: !clauses.is_empty(),
+                bound_sql: match (clauses.get("USING"), clauses.contains_key("INTO")) {
+                    (Some(using), false) => bind_parameters(&inner, &split_arguments(using)),
+                    _ => None,
+                },
             });
         }
         // USING binds values to the text's @name and ? parameters

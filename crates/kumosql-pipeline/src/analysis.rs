@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use indexmap::IndexMap;
-use kumosql_sql::ast::{CopyKind, InsertSource, Query, Statement, TableName};
+use kumosql_sql::ast::{CopyKind, InsertSource, Query, SetExpr, Statement, TableName};
 use kumosql_sql::scripts::{
     analyse_script_with, collect_procedures, collect_table_functions, column_words, Disposition,
     Procedure, ScriptAnalysis, TableFunction,
@@ -98,11 +98,17 @@ impl Analysis {
         if let Some(outputs) = self.outputs.get(&column.table) {
             return Some(if outputs.iter().any(|o| o == "*") {
                 // a star the model could not expand may say why (a missing table, a temporary
-                // table whose query could not be followed)
+                // table whose query could not be followed, an INSERT whose target columns are
+                // not known or do not match)
                 self.records
                     .get(&ColumnRef::new(column.table.clone(), "*"))
                     .and_then(|r| r.reason.clone())
-                    .filter(|r| r == MISSING_TABLE || r == "temporary_table")
+                    .filter(|r| {
+                        r == MISSING_TABLE
+                            || r == "temporary_table"
+                            || r == "insert_target_columns"
+                            || r == INSERT_COUNT_MISMATCH
+                    })
                     .unwrap_or_else(|| "unexpanded_star".to_string())
             } else {
                 "unknown_column".to_string()
@@ -425,6 +431,37 @@ fn apply_declared(
     }
     schema.insert(key.to_lowercase(), names.clone());
     a.outputs.insert(key.to_string(), names);
+}
+
+/// The names an `INSERT`'s query gives its columns, when every one has a name of its own (an
+/// alias, a column, or a `*` the trace expanded) and no two are the same: read as the target's
+/// column names when nothing lists them.
+fn own_names(query: &Query, traced: &TracedQuery) -> Option<Vec<String>> {
+    if traced.opaque.is_some() || traced.columns.is_empty() || !query.pipes.is_empty() {
+        return None;
+    }
+    let mut body = &query.body;
+    let select = loop {
+        match body {
+            SetExpr::SetOperation { left, .. } => body = left,
+            SetExpr::Query(inner) => return own_names(inner, traced),
+            SetExpr::Select(select) => break select,
+            SetExpr::From(_) => return None,
+        }
+    };
+    if select
+        .projection
+        .iter()
+        .any(|item| !item.is_star() && item.output_name().is_none())
+    {
+        return None;
+    }
+    let names: Vec<String> = traced.columns.iter().map(|c| c.name.clone()).collect();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    names
+        .iter()
+        .all(|n| n != "*" && seen.insert(n.to_lowercase()))
+        .then_some(names)
 }
 
 fn apply_naming(traced: &mut TracedQuery, names: &[String]) -> Option<Vec<(String, String)>> {
@@ -1024,12 +1061,24 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         let key = pipeline.resolve(table).unwrap_or_else(|| table.clone());
         declared.entry(key).or_insert_with(|| columns.clone());
     }
+    // Tables a `CREATE TABLE t LIKE source` defines, to their sources (keys): `t` has the
+    // columns of `source`, in order.
+    let mut like_sources: BTreeMap<String, String> = BTreeMap::new();
     let mut note_declared = |sa: &ScriptAnalysis| {
         for (table, columns) in &sa.declared_columns {
             // a table outside the pipeline keeps its name: readers of it see these columns
             let name = table.dotted();
             let key = pipeline.resolve(&name).unwrap_or(name);
             declared.entry(key).or_insert_with(|| columns.clone());
+        }
+        for (table, source) in &sa.like_tables {
+            let name = table.dotted();
+            let key = pipeline.resolve(&name).unwrap_or(name);
+            let from = source.dotted();
+            let from = pipeline.resolve(&from).unwrap_or(from);
+            if from != key {
+                like_sources.entry(key).or_insert(from);
+            }
         }
     };
 
@@ -1058,7 +1107,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                             && create
                                 .copy
                                 .as_ref()
-                                .is_some_and(|copy| copy.kind == CopyKind::Copy)
+                                .is_some_and(|copy| copy.kind != CopyKind::Like)
                     }
                     _ => false,
                 };
@@ -1670,37 +1719,73 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 Naming::Own => None,
                 Naming::Columns(names) => apply_naming(&mut traced, names),
                 Naming::Positional => {
-                    // the target's columns: loaded SQL or declared, then the snapshot
-                    let target = schema
-                        .get(&key.to_lowercase())
-                        .cloned()
-                        .map(|columns| (columns, origin_of(&schema, &origins, &key)))
-                        .or_else(|| {
-                            warehouse_columns(pipeline, &key)
-                                .map(|columns| (columns, SchemaOrigin::Snapshot))
-                        });
-                    let (target_columns, origin) =
-                        target.unwrap_or((Vec::new(), SchemaOrigin::Snapshot));
-                    let done = apply_naming(&mut traced, &target_columns);
-                    unnamed_insert = done.is_none();
-                    if done.is_some() {
+                    // the target's columns: loaded SQL or declared, then the snapshot; for a
+                    // table defined `LIKE` another, that table's
+                    let columns_of = |table: &str| {
+                        schema
+                            .get(&table.to_lowercase())
+                            .cloned()
+                            .map(|columns| (columns, origin_of(&schema, &origins, table)))
+                            .or_else(|| {
+                                warehouse_columns(pipeline, table)
+                                    .map(|columns| (columns, SchemaOrigin::Snapshot))
+                            })
+                    };
+                    let target = columns_of(&key).or_else(|| {
+                        like_sources
+                            .get(&key)
+                            .and_then(|source| columns_of(source))
+                            .filter(|(columns, _)| !columns.iter().any(|c| c == "*"))
+                    });
+                    // Nothing lists the table's columns: when every selected column has a name
+                    // of its own, a reader of the SQL takes those as the table's columns. Kept
+                    // as an assumption (an expansion of its own and a diagnostic), not a guess
+                    // about values that have no name.
+                    let by_name = match &target {
+                        None => own_names(&unit.prepared.query, &traced),
+                        Some(_) => None,
+                    };
+                    if let Some(names) = by_name {
                         a.schema_expansions
                             .entry(unit.writer.clone())
                             .or_default()
                             .push(expansion(
                                 pipeline,
                                 &key,
-                                ExpansionKind::InsertColumns,
-                                target_columns,
-                                origin,
+                                ExpansionKind::InsertByName,
+                                names,
+                                SchemaOrigin::Model,
                             ));
-                    } else if traced.opaque.is_none()
-                        && !target_columns.is_empty()
-                        && !target_columns.iter().any(|c| c == "*")
-                    {
-                        count_mismatch = Some((traced.columns.len(), target_columns.len()));
+                        a.diagnostics.push(PipelineDiagnostic::new(
+                            key.clone(),
+                            "insert_columns_by_name",
+                            "INSERT without a column list into a table whose columns are not known (no loaded table definition, declared schema or warehouse schema snapshot lists them); every selected column has a name, so those names are taken as the table's columns. BigQuery fills the table by position: a schema snapshot that lists the table replaces this assumption",
+                        ));
+                        None
+                    } else {
+                        let (target_columns, origin) =
+                            target.unwrap_or((Vec::new(), SchemaOrigin::Snapshot));
+                        let done = apply_naming(&mut traced, &target_columns);
+                        unnamed_insert = done.is_none();
+                        if done.is_some() {
+                            a.schema_expansions
+                                .entry(unit.writer.clone())
+                                .or_default()
+                                .push(expansion(
+                                    pipeline,
+                                    &key,
+                                    ExpansionKind::InsertColumns,
+                                    target_columns,
+                                    origin,
+                                ));
+                        } else if traced.opaque.is_none()
+                            && !target_columns.is_empty()
+                            && !target_columns.iter().any(|c| c == "*")
+                        {
+                            count_mismatch = Some((traced.columns.len(), target_columns.len()));
+                        }
+                        done
                     }
-                    done
                 }
             };
             if let (Some(pairs), Some(f)) = (&renamed, filters.as_mut()) {

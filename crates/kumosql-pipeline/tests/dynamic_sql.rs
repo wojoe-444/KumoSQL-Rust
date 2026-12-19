@@ -82,10 +82,20 @@ fn text_known_only_at_run_time_stays_an_unread_statement() {
     let unknown: Vec<&str> = analysis.unknown().iter().map(|s| s.kind.as_str()).collect();
     assert_eq!(unknown, ["execute_immediate"]);
 
-    // USING binds values the text needs, so it is not replaced by the bare text
+    // USING binds values the text needs: it is read with each value in place of its parameter
     let (steps, _) = script_steps(&job(
         "DECLARE sql STRING DEFAULT 'INSERT INTO out SELECT a FROM src WHERE k = @k';\n\
          EXECUTE IMMEDIATE sql USING 1 AS k;",
+    ));
+    let [step] = steps.as_slice() else {
+        panic!("{steps:?}");
+    };
+    assert_eq!(step.destination, ["p", "d", "out"]);
+    assert!(step.sql.contains("WHERE k = (1)"), "{}", step.sql);
+    // a parameter with no value: not replaced by the bare text, so no step
+    let (steps, _) = script_steps(&job(
+        "DECLARE sql STRING DEFAULT 'INSERT INTO out SELECT a FROM src WHERE k = @k';\n\
+         EXECUTE IMMEDIATE sql USING 1 AS j;",
     ));
     assert!(steps.is_empty(), "{steps:?}");
 }

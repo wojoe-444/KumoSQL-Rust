@@ -216,6 +216,55 @@ fn versions_a_temporary_table_changed_by_insert() {
     assert!(a.opaque_temps.is_empty());
 }
 
+/// The columns of the last temporary table version the final query reads, and the spliced SQL.
+fn last_temp(a: &ScriptAnalysis) -> (Option<Vec<String>>, String) {
+    let spliced = a.final_query_with_temps().unwrap();
+    let columns = spliced
+        .with
+        .as_ref()
+        .and_then(|w| w.ctes.last())
+        .and_then(|c| c.query.output_names());
+    (columns, query_to_sql_compact(&spliced))
+}
+
+#[test]
+fn alter_table_changes_the_columns_of_a_temporary_table() {
+    let a = analyse_script(
+        "CREATE TEMP TABLE t AS SELECT id, v, w FROM d.a;\n\
+         ALTER TABLE t ADD COLUMN x STRING, DROP COLUMN w, RENAME COLUMN v TO v2;\n\
+         ALTER TABLE t ADD COLUMN IF NOT EXISTS id INT64;\n\
+         SELECT * FROM t;",
+    );
+    let (columns, sql) = last_temp(&a);
+    assert_eq!(
+        columns,
+        Some(vec!["id".to_string(), "v2".to_string(), "x".to_string()]),
+        "{sql}"
+    );
+    assert!(sql.contains("v AS v2") && !sql.contains("w AS"), "{sql}");
+}
+
+#[test]
+fn alter_table_of_a_temporary_table_with_unknown_columns() {
+    let a = analyse_script(
+        "CREATE TEMP TABLE t AS SELECT * FROM d.a;\n\
+         ALTER TABLE t ADD COLUMN x STRING, RENAME COLUMN v TO v2, RENAME COLUMN x TO x2, DROP COLUMN w;\n\
+         ALTER TABLE t ADD COLUMN y INT64, DROP COLUMN y;\n\
+         SELECT * FROM t;",
+    );
+    let (columns, sql) = last_temp(&a);
+    assert_eq!(columns, None, "{sql}");
+    assert!(a.opaque_temps.is_empty(), "{:?}", a.opaque_temps);
+    assert!(
+        sql.contains("EXCEPT (v, w)") && sql.contains("v AS v2") && sql.contains("AS x2"),
+        "{sql}"
+    );
+    assert!(
+        !sql.contains("EXCEPT (y)") && !sql.contains("AS y"),
+        "{sql}"
+    );
+}
+
 #[test]
 fn variables_carry_their_sources() {
     let a = analyse_script(

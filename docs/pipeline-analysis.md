@@ -77,6 +77,7 @@ The key is script-local and stable:
 - The table name is in lower case. A job id character other than a letter, digit or `_` becomes `_`. Then the first 8 hex digits of the job id's SHA-256 are added, so two jobs never share a key. Two scripts that use the same temporary-table name therefore get separate models.
 - When the script reads a temporary table, fills it again and then reads it again, the earlier state gets its own key with the number of the last statement that built it: `staged__4`. The final state keeps the plain name.
 - A temporary table built inside a procedure body that a `CALL` inlines gets `call<n>__` in front of its name, where `n` is the statement number of the `CALL`.
+- A `CREATE` or `DROP` of a temporary table that may not run (inside `IF`, `CASE`, a loop or an exception handler) does not end what came before it. A table created in each branch of an `IF` with the same columns has the rows of either branch, so a reader after `END IF` traces to every branch's sources.
 - A bare name never resolves to one of these keys. A reference must name the `_script_…` dataset to reach it.
 
 **Temporary tables changed by DML.** A `MERGE` or `UPDATE` of a temporary table is traced like one of a real table (see [Every writer of a job-built table](#every-writer-of-a-job-built-table)):
@@ -102,11 +103,18 @@ When none of these gives the columns, the temporary table stays inside the SQL o
 - `CREATE TABLE ds.t (a INT64, …)` followed by an `INSERT` or `MERGE`: the step's SQL keeps the `CREATE`, so an `INSERT` without a column list maps by position.
 - `CREATE TABLE ds.t AS SELECT …` followed by further `INSERT … SELECT`s, `MERGE`s or `UPDATE`s, up to the next `CREATE`, `DROP` or `TRUNCATE` of the table: the statements are read together as one query, so every fill is a source. `statements` lists every one of them in order. A `MERGE` or `UPDATE` in the group is read as the fills it equals, and its `ON` condition and `THEN DELETE` clauses are the step's row scope.
 - Fills of a table the script did not create (no `CREATE` before them) stay one step per statement. Each is a writer of the table, and the table's lineage is their union.
+- `CREATE TABLE ds.t LIKE ds.src` before an `INSERT` without a column list: `t` has the columns of `src`, so the insert maps by position.
+- `CREATE TABLE ds.t COPY ds.src` and `CREATE TABLE ds.t CLONE ds.src` read every column of `src`.
+- `ALTER TABLE ds.t_new RENAME TO t` is a step of `ds.t` (statement kind `rename`) read as a copy of `ds.t_new`. `ds.t_new` counts as dropped from that statement on.
+- A state of a real table that the script later replaces (a new `CREATE OR REPLACE`, or a `DROP` and a new `CREATE`) gets a script-local key, `<project>._script_<job id>.<dataset>__<table>__<n>`, `n` being the last statement that built it. The statements that read the table while it holds that state read that key, so a later shape of the table never reaches them. Nothing outside the script sees a replaced state.
+- The last state of a table the script drops keeps its step under the real key, so a later job that reads the table still finds it. When another loaded script also writes that table, the script's own statements that read it read a copy of that step under the script-local key, so two scripts that build and drop a scratch table of the same name never mix.
+
+**Names.** Unqualified names take the job's project and dataset. When the script sets `SET @@dataset_id = 'd'` (or `@@dataset_project_id`) to a string literal, outside blocks, branches and procedures, and every such statement agrees, its unqualified names are tables of that dataset.
 
 **Where each table was built, and whether it is gone.** Every job model, `JobStep` and `TraceHop` carries:
 
 - `statements`: the script statements (1-based) that build the table, from the defining `CREATE` to the last fill. The last one is also `JobStep::statement`.
-- `lifecycle`: `TableLifecycle::Persistent`, `Temporary` (a temporary table), or `Dropped`. `Dropped` means a later statement of the same script drops the table with `DROP TABLE` and nothing fills it again. A `DROP TABLE IF EXISTS` before the `CREATE` does not count.
+- `lifecycle`: `TableLifecycle::Persistent`, `Temporary` (a temporary table), or `Dropped`. `Dropped` means a later statement of the same script drops the table with `DROP TABLE` (or renames it) and nothing fills it again. A `DROP TABLE IF EXISTS` before the `CREATE` does not count.
 
 A dropped table keeps its model, so a job loaded later that reads it still resolves to the script that built it, flagged `dropped`. That works only when the building script is in the loaded job history. `lineage_report` rows and the full report's `node_provenance` show `job_id`, `step`, `statements` and `lifecycle` for job models.
 
@@ -207,7 +215,7 @@ let tables = pipeline.table_statuses(&roots);
 | `template` | `unresolved_template`, `template_columns`, `masked_expression` |
 | `unsupported_sql` | `table_function`, `recursive_cte`, `too_deep`, `pipe_operator`, `match_recognize`, `match_recognize_partition`, `udf_not_modeled`, `unsupported_source`, `set_operation_width`, `by_name_set_operation` |
 | `time_limit` | `lineage_skipped` |
-| `no_producer` | `no_producer`, `no_writer`, `no_writer_in_window`, `job_writer_missing` |
+| `no_producer` | `no_producer`, `no_writer`, `no_writer_in_window`, `job_writer_missing`, `prior_values` |
 | `multiple_writers` | `multiple_writers`, `writers_unresolved`, `job_writer_ambiguous` |
 | `writers_untraced` | `job_writer_untraced`, `writers_untraced`, `writer_untraced`, `no_query_text`, `not_found_in_sql`, `not_traced` |
 | `cycle` | `cycle` |
@@ -220,8 +228,9 @@ A `RootSet` names the tables lineage is meant to end at, such as raw landing tab
 `Pipeline::trace_column_with` traces like `trace_column`, with these differences:
 
 - A column of a root table ends the trace. It is never expanded or unknown, even when a model builds the table or it is an opaque view. The asked column itself is always traced.
-- Every column the trace ends on gets a `SourceEnd` in `ColumnTrace::ends`: `root`, `declared`, `no_producer`, `writers_untraced`, `multiple_writers`, `dropped` or `source_table_missing`.
+- Every column the trace ends on gets a `SourceEnd` in `ColumnTrace::ends`: `root`, `declared`, `no_producer`, `writers_untraced`, `multiple_writers`, `dropped`, `source_table_missing` or `prior_values`.
 - Only `root` and `declared` ends are complete. An end that nothing loaded writes, and that is not a root or declared, is a `no_producer` gap, so `complete()` is false.
+- `prior_values` is a column whose values predate the loaded history, in a table the loaded jobs only change (`UPDATE`, `MERGE`, `INSERT`, `DELETE`; none creates it). Either no writer sets the column, or, when no writer adds rows (only `UPDATE`, `DELETE` and `MERGE` without `INSERT`), a writer sets it from its own earlier value (`SET amount = amount * 2`). It is a gap of kind `no_producer` with reason `prior_values`. The table itself stays `produced` and its writers traced, and the columns its writers set trace on as usual.
 - `ColumnTrace::roots_reached` lists the root tables reached. The JSON adds `ends` and `roots_reached`.
 
 `ProjectSnapshot::trace_column_with` does the same in a [project session](project-session.md). `Pipeline::lineage_report_with` gives the `lineage_report` rows traced this way. A row adds `roots_reached` when it reached a root. `trace_column` and `lineage_report` do not classify ends and are unchanged.
@@ -243,7 +252,7 @@ When more than one kind applies, the first in this list wins:
 | `root` | Matches the roots. Writers are still listed. |
 | `dropped` | A loaded script builds the table and later drops it (`TableLifecycle::Dropped`), or a diagnostic on it sorts as `dropped`. Its lineage is kept. |
 | `temporary` | A script temporary table (`TableLifecycle::Temporary`). Its lineage is kept. |
-| `produced` | A model or a traced job writer writes it. |
+| `produced` | A model or a traced job writer writes values into it. A job that only removes rows (`DELETE`) is listed in `writers` but does not make a table `produced`. |
 | `missing` | The warehouse schema snapshot shows the table does not exist (`Pipeline::missing_source_tables`), or a diagnostic on it sorts as `source_missing`. |
 | `writers_untraced` | Loaded jobs write it, but none of their writes could be traced. |
 | `multiple_writers` | A diagnostic on the table sorts as `multiple_writers`. |
@@ -262,6 +271,9 @@ A table loaded from job SQL can have several writers: two scheduled queries that
 - `Pipeline::trace_column` has one hop per writer that writes the column. Each hop's `job_id` and `step` name its writer.
 - `INSERT … SELECT`, `MERGE` and `UPDATE … SET … FROM` give column lineage. A table that only these statements write still gets a model. An `UPDATE` is read as the `MERGE` it equals, so it writes only the columns it sets.
 - An `INSERT` without a column list is mapped to the table's columns by position. Those columns come from an earlier writer's `CREATE … AS SELECT`, a `CREATE TABLE t (…)` in a loaded job, or the declared schema (`LoadOptions::source_schema`).
+- The loaded DDL is replayed in run order to find those columns as they were when the `INSERT` ran: `CREATE TABLE t (…)` (also with `IF NOT EXISTS`, `OR REPLACE`, `PARTITION BY`, `OPTIONS`), `CREATE … AS SELECT` with named outputs, `CREATE TABLE t LIKE / COPY / CLONE s`, and `ALTER TABLE … ADD COLUMN / DROP COLUMN / RENAME COLUMN / RENAME TO`, in other jobs or earlier in the same script. The writer's SQL then carries that column list. `CREATE TABLE … CLONE` and `ALTER TABLE old RENAME TO new` are traced as copies of their source.
+- When nothing lists the table's columns (no DDL, declared schema or snapshot) and every selected column has a name of its own (`SELECT oid AS id, total AS amount`), those names are taken as the table's columns. This is an assumption: the model gets the `insert_columns_by_name` diagnostic and a schema expansion of kind `insert_by_name`. A snapshot that lists the table replaces it. A selected value without a name (`'n'`, `DATE(ts)`) leaves the table's columns unknown with reason `insert_target_columns`.
+- A job history row's default dataset (`default_dataset`, or `configuration.query.defaultDataset` in a jobs API resource) qualifies the job's bare table names. Without one, a job whose destination is the table its statement names bare takes the destination's dataset.
 - `DELETE … WHERE` and a `MERGE`'s `WHEN … THEN DELETE` clauses are row-scope filters with effect `excludes_rows`. They are added to the writer's columns, the table's column lineage and `model_filters`. A `MERGE`'s `ON` condition is listed as a `matches_only` row scope. A job that only deletes rows is a writer with step `0` and no columns. Its filters apply to every writer.
 
 `Pipeline::table_writers(table)` returns a `TableWriterReport`:

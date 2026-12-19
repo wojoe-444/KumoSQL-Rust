@@ -53,7 +53,8 @@ Save the result as JSON lines (newline-delimited JSON), a JSON array or CSV. JSO
 | `creation_time`, `start_time` | The order of runs. `writer_first_run` and `writer_last_run` come from these times. |
 | `end_time` | `writer_last_end_time`: when the latest run ended. This identifies the version of the table a row describes. |
 | `statement_type` | The statement kind when the SQL cannot show it. `SCRIPT` jobs are read statement by statement. |
-| `destination_table` | Where a plain `SELECT` writes (a scheduled query). It is also how the history shows that a job wrote a table even when the query text does not. |
+| `destination_table` | Where a plain `SELECT` writes (a scheduled query). It is also how the history shows that a job wrote a table even when the query text does not. When a DML statement (`UPDATE t ...`) names its destination by a bare table name, the destination's dataset is the job's default dataset, so the job's other bare names resolve there too. |
+| `default_dataset` | Optional (the jobs API's `configuration.query.defaultDataset`): the dataset bare table names resolve to. A dataset in another project than the job's is not used. |
 | `query` | The SQL that is read. A job with no text still counts as a writer of its destination, but its lineage is unknown (`no_query_text`). |
 | `state`, `error_result` | Failed jobs are left out. Rows whose `error_result` is set are skipped. |
 
@@ -157,7 +158,7 @@ There is one row per table, writer and column. A table with two writers, such as
 | `writer_job_id` | string | Job id of the writer's latest run. For a union row it is empty when the table has more than one writer. For a project model with no job, it is empty. |
 | `writer_step` | integer | The writer's step within its job (1-based). |
 | `statements` | list of integers | Script statements (1-based) that build the table in this writer: the `CREATE`, then each fill. |
-| `statement_kind` | string | `create_table`, `create_view`, `insert`, `merge`, `update`, `select` (a scheduled query's destination), `copy` or `clone`. |
+| `statement_kind` | string | `create_table`, `create_view`, `insert`, `merge`, `update`, `select` (a scheduled query's destination), `copy`, `clone` or `rename` (`ALTER TABLE … RENAME TO`, read as a copy). |
 | `writer_last_end_time` | timestamp text | End time of the writer's latest run in the history. This is the version of the table the row describes. |
 | `writer_last_run`, `writer_first_run` | timestamp text | Start (or creation) time of the latest and earliest runs. |
 | `writer_runs` | integer | How many runs were folded into the writer. |
@@ -194,6 +195,7 @@ An **end** has `table`, `column`, `field` and `end`:
 | `multiple_writers` | no | Several writers, and none was chosen. |
 | `dropped` | no | The table was dropped. |
 | `source_table_missing` | no | The snapshot covers its dataset and does not list it, so the table does not exist. |
+| `prior_values` | no | The column's values predate the history: the loaded jobs only change the table (`UPDATE`, `MERGE`, `INSERT`, `DELETE`) and none sets this column, or one sets it from its own earlier value in a table no loaded job adds rows to. The table's writers are still traced. |
 | `unknown` | no | The column could not be followed further. `reason` says why. |
 
 ### Gap kinds
@@ -202,7 +204,7 @@ An **end** has `table`, `column`, `field` and `end`:
 
 | Kind | What to do |
 | --- | --- |
-| `no_producer` | Export a longer window, load the job that builds the table, or add the table to the roots. |
+| `no_producer` | Export a longer window, load the job that builds the table, or add the table to the roots. With reason `prior_values`, the job that last wrote the column (or created the table) ran before the window. |
 | `source_missing` | A source table no longer exists. Check whether the job is stale. |
 | `unexpanded_star`, `insert_columns_unknown`, `unknown_column`, `unresolved` | Supply a snapshot that lists the table, or qualify the column in the SQL. |
 | `temporary_table` | A script temporary table was changed in a way the analysis cannot follow. |

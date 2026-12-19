@@ -40,9 +40,14 @@
 //! temporary table, or a table a later statement drops); its model carries both.
 //!
 //! A called SQL function is traced through its body (see [`crate::udf_model`]). Unqualified table names take the job's project and
-//! dataset first, so an old bare name never resolves to a new model. An `EXECUTE IMMEDIATE` whose
-//! text is known before the script runs (a literal, or script values built from literals) is read
-//! as the statement it runs, and that statement takes its place in the step's SQL.
+//! dataset first, so an old bare name never resolves to a new model. A job-history job's dataset is
+//! its default dataset when the export gives one, otherwise the dataset of its destination when
+//! its statement names the destination by a bare name (`UPDATE t ...` writing `p.s.t`). An
+//! `EXECUTE IMMEDIATE` whose text is known before the script runs (a literal, or script values
+//! built from literals) is read as the statement it runs, and that statement takes its place in
+//! the step's SQL. A script variable a step reads is read as the value the script gave it (see
+//! `inline_variables`), and a `MERGE` that inserts by position names the target's columns when
+//! they are known (a `CREATE TABLE` in a loaded script, a declared schema, the warehouse snapshot).
 //!
 //! A `CALL` of a procedure defined in the script, in another loaded job script, or supplied by the
 //! caller ([`with_jobs_and_procedures`]) is read as the procedure body ([`crate::procedures`]):
@@ -70,6 +75,7 @@ use sha2::{Digest, Sha256};
 
 use crate::pipeline::{Pipeline, TargetResolver};
 use crate::procedures::{CallNotInlined, ProcedureSet};
+use crate::table_shapes::{Place, TableShapes};
 use crate::types::{Model, ModelKind, PipelineDiagnostic, TableLifecycle, Target};
 use crate::writers::TableWriter;
 
@@ -182,7 +188,8 @@ pub struct JobStep {
     /// `view` for `CREATE VIEW`, else `sql`.
     pub kind: String,
     /// The statement that writes the table: `create_table`, `create_view`, `insert`, `merge`,
-    /// `update`, `select` (a scheduled query's destination), `copy`, `clone`. A step of an
+    /// `update`, `select` (a scheduled query's destination), `copy`, `clone`, `rename` (`ALTER
+    /// TABLE old RENAME TO new`, read as a copy of the old table). A step of an
     /// inlined `CALL` has the kind of the body's statement.
     pub statement_kind: String,
     pub path: Option<String>,
@@ -798,6 +805,10 @@ pub struct ObservedJob {
     pub project: String,
     pub statement_type: String,
     pub destination_table: Option<String>,
+    /// The job's default dataset (`default_dataset`, the jobs API's
+    /// `configuration.query.defaultDataset`), `dataset` or `project.dataset`, when the export has
+    /// it: where an unqualified table name in the query resolves.
+    pub default_dataset: Option<String>,
     pub dry_run: bool,
     pub query: String,
     pub failed: bool,
@@ -813,13 +824,17 @@ fn flatten(record: &serde_json::Map<String, Value>) -> serde_json::Map<String, V
         }
         Some(v.clone())
     };
-    let pairs: [(&str, &[&str]); 11] = [
+    let pairs: [(&str, &[&str]); 12] = [
         ("job_id", &["jobReference", "jobId"]),
         ("project_id", &["jobReference", "projectId"]),
         ("query", &["configuration", "query", "query"]),
         (
             "destination_table",
             &["configuration", "query", "destinationTable"],
+        ),
+        (
+            "default_dataset",
+            &["configuration", "query", "defaultDataset"],
         ),
         ("statement_type", &["statistics", "query", "statementType"]),
         ("creation_time", &["statistics", "creationTime"]),
@@ -1001,6 +1016,8 @@ impl ObservedJob {
             project: text(&["project_id", "project"]),
             statement_type: text(&["statement_type"]).to_ascii_uppercase(),
             destination_table: pick(&["destination_table"]).and_then(|v| destination_text(&v)),
+            default_dataset: pick(&["default_dataset", "defaultDataset"])
+                .and_then(|v| destination_text(&v)),
             dry_run: truthy(&["dry_run", "dryRun"]),
             query: text(&["query"]),
             failed,
@@ -1215,10 +1232,15 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
                     .find(|p| !p.is_empty())
             })
             .unwrap_or_default();
+        let dataset = parent
+            .and_then(|p| job_dataset(p, &project))
+            .or_else(|| ran.iter().find_map(|j| job_dataset(j, &project)))
+            .unwrap_or_default();
         let run = Run {
             id: parent_id.clone(),
             text,
             project,
+            dataset,
             destination: String::new(),
             when,
             end,
@@ -1248,6 +1270,7 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
             id,
             text: job.query.clone(),
             project: job.project.clone(),
+            dataset: job_dataset(job, &job.project).unwrap_or_default(),
             destination: String::new(),
             when: job.run_time().map(str::to_string),
             end: job.end_time.clone(),
@@ -1271,10 +1294,14 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
         }
         runs.push(run);
     }
-    let mut groups: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String, String), Vec<usize>> = BTreeMap::new();
     for (i, run) in runs.iter().enumerate() {
         groups
-            .entry((fingerprint(&run.text), run.destination.to_lowercase()))
+            .entry((
+                fingerprint(&run.text),
+                run.destination.to_lowercase(),
+                run.dataset.to_lowercase(),
+            ))
             .or_default()
             .push(i);
     }
@@ -1313,6 +1340,8 @@ struct Run {
     id: String,
     text: String,
     project: String,
+    /// The dataset unqualified table names resolve to (see [`job_dataset`]).
+    dataset: String,
     /// Where a scheduled query's result is written.
     destination: String,
     /// The run's start (or creation) time.
@@ -1357,6 +1386,44 @@ fn observed_write(job: &ObservedJob) -> Option<String> {
         .filter(|d| !d.is_empty())
 }
 
+/// The dataset an unqualified table name in `job`'s query resolves to, for a script run in
+/// `project`: the job's default dataset when the export gives it, otherwise the dataset of its
+/// destination when its statement writes the destination by a bare name (`UPDATE t SET ...` whose
+/// destination is `p.s.t` runs with default dataset `s`). `None` when neither says, or when the
+/// dataset is in another project than `project` (names here are completed with one project).
+fn job_dataset(job: &ObservedJob, project: &str) -> Option<String> {
+    let same_project =
+        |p: &str| project.is_empty() || p.is_empty() || p.eq_ignore_ascii_case(project);
+    if let Some(given) = &job.default_dataset {
+        let parts = split_name(&given.replace(':', "."));
+        return match parts.as_slice() {
+            [dataset] => Some(dataset.clone()),
+            [p, dataset] if same_project(p) => Some(dataset.clone()),
+            _ => None,
+        };
+    }
+    if !WRITE_TYPES.contains(&job.statement_type.as_str()) || job.query.trim().is_empty() {
+        return None;
+    }
+    let destination = job
+        .destination_table
+        .as_ref()
+        .filter(|d| !is_temporary_destination(d))
+        .map(|d| split_name(&dotted_destination(d)))?;
+    let [p, dataset, table] = destination.as_slice() else {
+        return None;
+    };
+    if !same_project(p) {
+        return None;
+    }
+    let bare = analyse_script(&job.query).writes.iter().any(|w| {
+        w.table.project.is_none()
+            && w.table.dataset.is_none()
+            && w.table.name.eq_ignore_ascii_case(table)
+    });
+    bare.then(|| dataset.clone())
+}
+
 /// Runs of one job folded into one script: the latest run's id and text, the run count, the
 /// first and last run times, the latest run's end time and every table any run wrote.
 fn fold_runs(runs: &[Run], members: &[usize]) -> JobScript {
@@ -1378,7 +1445,7 @@ fn fold_runs(runs: &[Run], members: &[usize]) -> JobScript {
         text: run.text.clone(),
         path: None,
         project: run.project.clone(),
-        dataset: String::new(),
+        dataset: run.dataset.clone(),
         destination: run.destination.clone(),
         steps: None,
         origin: "history".into(),
@@ -1511,8 +1578,18 @@ struct Leaf {
     /// Why a `CALL` was not inlined.
     call_gap: Option<String>,
     /// The one statement an `EXECUTE IMMEDIATE` runs, when its text is known before the script
-    /// runs (see [`kumosql_sql::scripts::DynamicSql`]) and it binds nothing.
+    /// runs (see [`kumosql_sql::scripts::DynamicSql`]): its text, or with `USING` the text with
+    /// the bound values in place of their parameters (no `INTO`).
     dynamic: Option<String>,
+    /// Real tables an `EXECUTE IMMEDIATE` whose text is known writes values into, as spelled
+    /// (parts), when that text is not read as the statement it runs (its `USING` values do not
+    /// fit its parameters, it binds `INTO`, or it runs several statements): writers not traced.
+    dynamic_unread: Vec<Vec<String>>,
+    /// For `ALTER TABLE old RENAME TO new` (kind `rename`): the old table, as spelled (parts).
+    /// The new table is in `writes` (read as a copy of the old one), the old one in `touches`.
+    renamed_from: Option<Vec<String>>,
+    /// Real tables it reads, as spelled (parts).
+    reads: Vec<Vec<String>>,
 }
 
 /// The steps of an inlined procedure body, and what in it was not inlined.
@@ -1523,6 +1600,8 @@ struct CallBody {
     gaps: Vec<String>,
     /// The body's `DELETE` and `MERGE` statements (see [`scope_statements`]).
     scopes: Vec<ScopeStatement>,
+    /// Tables the body writes through `EXECUTE IMMEDIATE` text that is not read (qualified).
+    dynamic_unread: Vec<Vec<String>>,
 }
 
 /// What a script is read with: the procedures its `CALL`s may stand for, the procedures being
@@ -1537,6 +1616,13 @@ struct Scope {
     prefix: String,
     /// Tables whose columns are known outside the scripts.
     known: KnownColumns,
+    /// The DDL of every loaded script, in run order, and where this script ran among them; when
+    /// `None`, the script's own DDL alone.
+    shapes: Option<std::sync::Arc<TableShapes>>,
+    place: Place,
+    /// Real tables (keys in lower case) that more than one loaded script writes: a script's own
+    /// reads of one it drops read its own last state (see [`ReplacedState::ends_script`]).
+    shared: std::sync::Arc<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1560,6 +1646,33 @@ struct Script {
     own_temps: BTreeSet<String>,
     /// Spans of the procedure definitions in the script.
     procedures: Vec<(usize, usize)>,
+    /// The column list each `INSERT` without one (by statement number) is read with: the columns
+    /// its table had when it ran, as the loaded DDL gives them (see [`insert_shapes`]).
+    insert_columns: BTreeMap<usize, Vec<String>>,
+    /// States of real tables the script builds and then replaces (see [`replaced_states`]).
+    replaced: Vec<ReplacedState>,
+}
+
+/// A state of a real table that the script builds and then replaces with a new one (a later
+/// `CREATE OR REPLACE`, or a `DROP` and a new `CREATE`) or drops, before anything else changes
+/// it. It is a model under a script-local key, and the statements of the script that read the
+/// table while it holds this state read that key, so another state of the table (built later in
+/// the script, or by another job) never reaches them. Nothing outside the script sees a replaced
+/// state; the last state, dropped, keeps its step under the real table's key too.
+#[derive(Debug, Clone, Default)]
+struct ReplacedState {
+    /// The table, completed with the job's project and dataset.
+    table: Vec<String>,
+    /// The last statement that builds the state.
+    last: usize,
+    /// The statement that replaces it (it reads this state too, if it reads the table), or that
+    /// drops it.
+    until: usize,
+    /// Dropped (or renamed away) and not built again: the table's last state in the script. Its
+    /// step stays a writer of the real table too, so a later job that reads it finds it.
+    ends_script: bool,
+    /// Its model key: [`script_table_key`] of `<dataset>__<table>__<last>`.
+    key: Vec<String>,
 }
 
 fn is_temp_table(table: &TableName, temps: &BTreeSet<String>) -> bool {
@@ -1627,6 +1740,10 @@ fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTree
         outer_temps: temps.clone(),
         prefix: format!("{}call{}__", scope.prefix, leaf.number),
         known: scope.known.clone(),
+        // the body is numbered on its own: its own DDL shapes the tables it fills
+        shapes: None,
+        place: Place::default(),
+        shared: scope.shared.clone(),
     };
     let mut body = JobScript::new(script.job_id.clone(), inlined.script);
     body.project = script.project.clone();
@@ -1636,6 +1753,7 @@ fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTree
         steps,
         gaps,
         scopes,
+        dynamic_unread,
         ..
     } = read_steps(&body, &inner);
     let mut writes: Vec<Vec<String>> = Vec::new();
@@ -1672,6 +1790,7 @@ fn inline_call(leaf: &mut Leaf, script: &JobScript, scope: &Scope, temps: &BTree
         steps,
         gaps,
         scopes,
+        dynamic_unread,
     }));
 }
 
@@ -1715,7 +1834,7 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
                 }
             } else if !in_procedure {
                 let mut block = Block {
-                    start: node.start,
+                    start: labelled_start(text, node.start),
                     end: node.end,
                     parent: inside.last().copied(),
                     ..Block::default()
@@ -1800,13 +1919,33 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
             leaf.kind = "procedure".into();
             continue;
         }
-        // an EXECUTE IMMEDIATE whose text is known is read as the statement it runs
-        leaf.dynamic = whole
+        // an EXECUTE IMMEDIATE whose text is known is read as the statement it runs, with the
+        // values its USING binds written in place of their parameters
+        let known = whole
             .dynamic_sql
             .iter()
-            .find(|d| d.start < leaf.end && leaf.start < d.end)
-            .filter(|d| !d.binds && split_script(&d.sql).len() == 1)
-            .map(|d| d.sql.clone());
+            .find(|d| d.start < leaf.end && leaf.start < d.end);
+        leaf.dynamic = known
+            .and_then(|d| {
+                if d.binds {
+                    d.bound_sql.clone()
+                } else {
+                    Some(d.sql.clone())
+                }
+            })
+            .filter(|sql| split_script(sql).len() == 1);
+        if let (Some(d), None) = (known, &leaf.dynamic) {
+            // the text names the tables it writes, but what it writes into them is not read
+            for write in &analyse_script(&d.sql).writes {
+                let parts = parts_of(&write.table);
+                if (VALUE_WRITES.contains(&write.kind.as_str()) || write.kind == "opaque")
+                    && !is_temp_table(&write.table, &temps)
+                    && !leaf.dynamic_unread.contains(&parts)
+                {
+                    leaf.dynamic_unread.push(parts);
+                }
+            }
+        }
         let alone = analyse_script(leaf.dynamic.as_deref().unwrap_or(&leaf.text));
         let first = alone.statements.first();
         leaf.kind = first
@@ -1819,6 +1958,15 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
         for write in &alone.writes {
             if is_temp_table(&write.table, &temps) {
                 temp_writes.insert(write.table.name.to_lowercase());
+                continue;
+            }
+            // `ALTER TABLE old RENAME TO new`: the new table holds the old one's rows
+            if leaf.kind == "alter" && write.sources.len() == 1 {
+                let from = parts_of(&write.sources[0]);
+                leaf.kind = "rename".into();
+                writes.push(parts_of(&write.table));
+                touches.push(from.clone());
+                leaf.renamed_from = Some(from);
                 continue;
             }
             let parts = parts_of(&write.table);
@@ -1841,6 +1989,11 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
             .filter(|t| is_temp_table(t, &temps))
             .map(|t| t.name.to_lowercase())
             .collect();
+        leaf.reads = reads
+            .iter()
+            .filter(|t| !is_temp_table(t, &temps) && !t.name.is_empty())
+            .map(parts_of)
+            .collect();
         // a dynamic SELECT's result is not where a scheduled query's destination is written
         leaf.query = leaf.kind == "select"
             && leaf.dynamic.is_none()
@@ -1850,12 +2003,67 @@ fn leaves(script: &JobScript, scope: &Scope) -> Script {
             inline_call(leaf, script, scope, &temps);
         }
     }
+    // `ALTER TABLE old RENAME TO new` of a table the script created empty just before (a
+    // `CREATE TABLE old (...)` or `LIKE`, nothing filled since): the new name gets the column
+    // list (TableShapes), not rows, so it is no writer of values
+    for index in 0..found.len() {
+        let Some(old) = found[index]
+            .renamed_from
+            .as_ref()
+            .filter(|_| !found[index].in_procedure)
+            .map(|from| qualified(from, &script.project, &script.dataset))
+        else {
+            continue;
+        };
+        let names_old = |list: &[Vec<String>]| {
+            list.iter()
+                .any(|w| same_table(&qualified(w, &script.project, &script.dataset), &old))
+        };
+        let created_empty = found[..index]
+            .iter()
+            .rev()
+            .filter(|l| !l.in_procedure)
+            .find(|l| names_old(&l.writes) || names_old(&l.touches))
+            .is_some_and(|l| {
+                matches!(l.kind.as_str(), "create_table" | "like") && !names_old(&l.writes)
+            });
+        if created_empty {
+            let leaf = &mut found[index];
+            let moved = std::mem::take(&mut leaf.writes);
+            leaf.touches.extend(moved);
+        }
+    }
     Script {
         leaves: found,
         blocks,
         temps,
         own_temps,
         procedures,
+        insert_columns: BTreeMap::new(),
+        replaced: Vec::new(),
+    }
+}
+
+/// Where a block that starts at `start` really starts: at its label, when one comes before it
+/// (`outer: LOOP`, `blk: BEGIN`), so blanking the block leaves no dangling `label:`.
+fn labelled_start(text: &str, start: usize) -> usize {
+    let Some(before) = text.get(..start) else {
+        return start;
+    };
+    let trimmed = before.trim_end();
+    let Some(head) = trimmed.strip_suffix(':') else {
+        return start;
+    };
+    let head = head.trim_end();
+    let label = head
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| c.is_ascii_alphanumeric() || *c == '_')
+        .last()
+        .map(|(at, _)| at);
+    match label {
+        Some(at) if !head[at..].starts_with(|c: char| c.is_ascii_digit()) => at,
+        _ => start,
     }
 }
 
@@ -1895,6 +2103,79 @@ fn split_name(name: &str) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// The default dataset and project the script itself sets (`SET @@dataset_id = 'd'`,
+/// `SET @@dataset_project_id = 'p'`), which BigQuery uses for its unqualified table names from
+/// then on. Taken only when every such statement is outside blocks, branches and procedures, sets
+/// a literal, and all of them agree (an unqualified name before the first one would not run);
+/// otherwise the job's own project and dataset stay.
+fn script_defaults(script: &JobScript) -> std::borrow::Cow<'_, JobScript> {
+    use std::borrow::Cow;
+    if !script.text.to_ascii_lowercase().contains("@@dataset") {
+        return Cow::Borrowed(script);
+    }
+    static SET: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let set = SET.get_or_init(|| {
+        regex::Regex::new(
+            r#"(?is)^\s*SET\s+@@(dataset_id|dataset_project_id)\s*=\s*(?:'([\w\-]+)'|"([\w\-]+)")\s*;?\s*$"#,
+        )
+        .expect("valid regex")
+    });
+    static ANY: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let any = ANY.get_or_init(|| {
+        regex::Regex::new(r"(?is)^\s*SET\s+@@dataset(_project)?_id\b").expect("valid regex")
+    });
+    fn walk(
+        nodes: &[ScriptNode],
+        top: bool,
+        set: &regex::Regex,
+        any: &regex::Regex,
+        found: &mut [BTreeSet<String>; 2],
+        unread: &mut bool,
+    ) {
+        for node in nodes {
+            if node.kind == NodeKind::Stmt {
+                if !any.is_match(&node.header) {
+                    continue;
+                }
+                match set.captures(&node.header).filter(|_| top) {
+                    Some(c) => {
+                        let value = c.get(2).or(c.get(3)).map_or("", |m| m.as_str());
+                        let which = usize::from(c[1].eq_ignore_ascii_case("dataset_project_id"));
+                        found[which].insert(value.to_string());
+                    }
+                    None => *unread = true,
+                }
+                continue;
+            }
+            for branch in &node.branches {
+                walk(branch, false, set, any, found, unread);
+            }
+        }
+    }
+    let mut found: [BTreeSet<String>; 2] = Default::default();
+    let mut unread = false;
+    walk(
+        &script_tree(&script.text),
+        true,
+        set,
+        any,
+        &mut found,
+        &mut unread,
+    );
+    let [datasets, projects] = found;
+    if unread || datasets.len() > 1 || projects.len() > 1 || datasets.len() + projects.len() == 0 {
+        return Cow::Borrowed(script);
+    }
+    let mut out = script.clone();
+    if let Some(dataset) = datasets.into_iter().next() {
+        out.dataset = dataset;
+    }
+    if let Some(project) = projects.into_iter().next() {
+        out.project = project;
+    }
+    Cow::Owned(out)
 }
 
 /// The steps of one job, each with its own SQL; and problems (a step that names no statement, a
@@ -1938,13 +2219,37 @@ struct Read {
     gaps: Vec<String>,
     /// Its `DELETE` and `MERGE` statements, read for row scope.
     scopes: Vec<ScopeStatement>,
+    /// Tables it writes values into through `EXECUTE IMMEDIATE` text that is not read
+    /// (qualified; see `Leaf::dynamic_unread`), its inlined `CALL`s' included.
+    dynamic_unread: Vec<Vec<String>>,
 }
 
 /// The steps of a script: one per table it writes (the statements that fill one table in a row,
 /// after the `CREATE` that defines it, are one step when they can be read as one query), then one
 /// per state of a temporary table those steps read (see [`script_table_key`]).
 fn read_steps(script: &JobScript, scope: &Scope) -> Read {
-    let parsed = leaves(script, scope);
+    let defaults = script_defaults(script);
+    let script: &JobScript = &defaults;
+    let mut parsed = leaves(script, scope);
+    parsed.insert_columns = match &scope.shapes {
+        Some(shapes) => insert_shapes(script, &parsed, shapes, &scope.place),
+        None => {
+            let mut own = TableShapes::default();
+            own.add_script(
+                &script.text,
+                &script.project,
+                &script.dataset,
+                (0, 0),
+                "",
+                "",
+            );
+            insert_shapes(script, &parsed, &own, &Place::default())
+        }
+    };
+    let folds = fold_groups(script, &parsed);
+    if script.steps.is_none() {
+        parsed.replaced = replaced_states(script, &parsed, &folds, &scope.shared);
+    }
     let all = &parsed.leaves;
     let top: Vec<&Leaf> = all.iter().filter(|l| !l.in_procedure).collect();
     let mut problems: Vec<String> = Vec::new();
@@ -1970,7 +2275,6 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
         .find(|l| !l.conditional)
         .filter(|l| l.query)
         .map(|l| l.number);
-    let folds = fold_groups(script, &parsed);
     match &script.steps {
         None => {
             let mut body_temps: Vec<(usize, Vec<String>, usize)> = Vec::new();
@@ -2005,7 +2309,17 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
                 let next = chosen.iter().map(|c| c.0).max().unwrap_or(0) + 1;
                 chosen.push((next, statement, destination, Some(index)));
             }
-            if chosen.is_empty() {
+            // a script that only removes rows or changes tables (`DELETE`, `TRUNCATE`, `DROP`), or
+            // only shapes them (`CREATE TABLE t (...)`, `ALTER TABLE`): it has row scope, columns
+            // read for the tables it shapes (TableShapes), or nothing to trace; not a problem
+            let changes_tables = top
+                .iter()
+                .any(|l| !l.touches.is_empty() || l.call.is_some());
+            let shapes_only = top
+                .iter()
+                .all(|l| l.writes.is_empty() && !l.query && !OPAQUE.contains(&l.kind.as_str()))
+                && top.iter().any(|l| !l.touches.is_empty());
+            if chosen.is_empty() && !shapes_only && !(changes_tables && final_query.is_none()) {
                 problems.push(if final_query.is_some() {
                     "the script writes no table; give `destination` (where its final SELECT writes) or list its `steps`".into()
                 } else {
@@ -2125,6 +2439,8 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
     let states = temp_states(script, &parsed, scope);
     let mut used: BTreeSet<(String, usize)> = BTreeSet::new();
     let mut steps = Vec::new();
+    // the dropped last states of real tables, as the script's own statements read them
+    let mut state_steps: Vec<JobStep> = Vec::new();
     for (number, statement, destination, inlined) in chosen {
         let parts = qualified(&destination, &script.project, &script.dataset);
         if parts.is_empty() || parts.len() > 3 {
@@ -2177,6 +2493,11 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             None => "sql",
         };
         let dropped = dropped_after(script, &parsed, &parts, leaf.number);
+        // a state of a real table the script replaces later is a model of its own
+        let replaced = parsed.replaced.iter().find(|r| {
+            body.is_none() && r.last == leaf.number && table_key(&r.table) == table_key(&parts)
+        });
+        let dropped = dropped || replaced.is_some_and(|r| !r.ends_script);
         let (statements, lifecycle) = match body {
             Some(inner) if inner.lifecycle.is_persistent() && dropped => {
                 (vec![leaf.number], TableLifecycle::Dropped)
@@ -2196,7 +2517,16 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             (None, "update") => update_as_merge(&sql).unwrap_or(sql),
             _ => sql,
         };
-        steps.push(JobStep {
+        // a MERGE's INSERT without a column list fills the target's known columns by position
+        let sql = match (body, statement_kind.as_str(), scope.known.columns(&parts)) {
+            (None, "merge", Some(columns)) => {
+                merge_insert_columns(&sql, columns, &scope.known).unwrap_or(sql)
+            }
+            _ => sql,
+        };
+        // the script variables it reads, as the values the script gave them
+        let sql = inline_variables(&sql).unwrap_or(sql);
+        let step = JobStep {
             job_id: script.job_id.clone(),
             step: number,
             statement: leaf.number,
@@ -2210,7 +2540,34 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             statements,
             lifecycle,
             inlined_temps,
-        });
+        };
+        match replaced {
+            // the last state, dropped: the real table's step, and the state the script reads
+            Some(state) if state.ends_script => {
+                let read_here = top.iter().any(|l| {
+                    l.number > state.last
+                        && l.number <= state.until
+                        && names_table(script, &l.reads, &state.table)
+                });
+                if read_here {
+                    state_steps.push(JobStep {
+                        destination: state.key.clone(),
+                        ..step.clone()
+                    });
+                }
+                steps.push(step);
+            }
+            Some(state) => steps.push(JobStep {
+                destination: state.key.clone(),
+                ..step
+            }),
+            None => steps.push(step),
+        }
+    }
+    let next = steps.iter().map(|s| s.step).max().unwrap_or(0) + 1;
+    for (number, mut step) in (next..).zip(state_steps) {
+        step.step = number;
+        steps.push(step);
     }
     // every state of a temporary table those steps read, each a step of its own
     let mut reached: BTreeSet<(usize, String)> = BTreeSet::new();
@@ -2232,7 +2589,7 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
             step: number,
             statement: last,
             destination: state.key.clone(),
-            sql: state.sql.clone(),
+            sql: inline_variables(&state.sql).unwrap_or_else(|| state.sql.clone()),
             kind: "sql".into(),
             statement_kind: state
                 .fills
@@ -2248,12 +2605,29 @@ fn read_steps(script: &JobScript, scope: &Scope) -> Read {
         });
     }
     let scopes = scope_statements(script, &parsed, &states, &scoped);
+    let mut dynamic_unread: Vec<Vec<String>> = Vec::new();
+    for leaf in parsed.leaves.iter().filter(|l| !l.in_procedure) {
+        let own = leaf
+            .dynamic_unread
+            .iter()
+            .map(|t| qualified(t, &script.project, &script.dataset));
+        let called = leaf
+            .call
+            .iter()
+            .flat_map(|c| c.dynamic_unread.iter().cloned());
+        for table in own.chain(called) {
+            if !dynamic_unread.iter().any(|t| same_table(t, &table)) {
+                dynamic_unread.push(table);
+            }
+        }
+    }
     Read {
         parsed,
         steps,
         problems,
         gaps,
         scopes,
+        dynamic_unread,
     }
 }
 
@@ -2273,8 +2647,9 @@ fn names_table(script: &JobScript, list: &[Vec<String>], table: &[String]) -> bo
 }
 
 /// The statement before `before` that defines `table` with a column list and no query
-/// (`CREATE TABLE t (a INT64, ...)`), when nothing between replaces or empties the table: it gives
-/// the columns an `INSERT` without a column list fills by position.
+/// (`CREATE TABLE t (a INT64, ...)`, or `CREATE TABLE t LIKE source`), when nothing between
+/// replaces or empties the table: it gives the columns an `INSERT` without a column list fills by
+/// position.
 fn defining_create(
     script: &JobScript,
     parsed: &Script,
@@ -2284,10 +2659,12 @@ fn defining_create(
     let mut found = None;
     for leaf in top_leaves(parsed).filter(|l| l.number < before && l.call.is_none()) {
         let touched = names_table(script, &leaf.touches, table);
-        if leaf.kind == "create_table" && touched {
+        if matches!(leaf.kind.as_str(), "create_table" | "like") && touched {
             found = Some(leaf.number);
-        } else if (leaf.kind == "create_table" && names_table(script, &leaf.writes, table))
+        } else if (matches!(leaf.kind.as_str(), "create_table" | "rename")
+            && names_table(script, &leaf.writes, table))
             || (matches!(leaf.kind.as_str(), "drop" | "truncate") && touched)
+            || renames_away(script, leaf, table)
         {
             found = None;
         }
@@ -2295,11 +2672,110 @@ fn defining_create(
     found
 }
 
+/// The column list each `INSERT` without one into a real table is read with: the columns the
+/// loaded DDL ([`TableShapes`]) gives its table just before the statement ran, when it selects (or
+/// lists `VALUES` of) that many columns. BigQuery fills such an `INSERT` by position; with the
+/// list, its lineage reads by name, whatever the table's columns became later.
+fn insert_shapes(
+    script: &JobScript,
+    parsed: &Script,
+    shapes: &TableShapes,
+    place: &Place,
+) -> BTreeMap<usize, Vec<String>> {
+    use kumosql_sql::ast::InsertSource;
+    let mut out = BTreeMap::new();
+    for leaf in top_leaves(parsed) {
+        if leaf.kind != "insert" || leaf.call.is_some() || leaf.dynamic.is_some() {
+            continue;
+        }
+        let Ok(Statement::Insert(insert)) = kumosql_sql::parse_statement(&leaf.text) else {
+            continue;
+        };
+        if !insert.columns.is_empty() || is_temp_table(&insert.table.table_name(), &parsed.temps) {
+            continue;
+        }
+        let Some(key) =
+            crate::table_shapes::table_key(&insert.table, &script.project, &script.dataset)
+        else {
+            continue;
+        };
+        let width = match &insert.source {
+            InsertSource::Query(query) => select_width(query),
+            InsertSource::Values(rows) => rows
+                .first()
+                .map(Vec::len)
+                .filter(|n| rows.iter().all(|r| r.len() == *n)),
+        };
+        let Some(columns) = shapes.before(&key, place, leaf.number) else {
+            continue;
+        };
+        if width == Some(columns.len()) {
+            out.insert(leaf.number, columns);
+        }
+    }
+    out
+}
+
+/// How many columns a query selects, when its first `SELECT` has no `*`.
+fn select_width(query: &Query) -> Option<usize> {
+    use kumosql_sql::ast::SetExpr;
+    if !query.pipes.is_empty() {
+        return None;
+    }
+    let mut body = &query.body;
+    loop {
+        match body {
+            SetExpr::SetOperation { left, .. } => body = left,
+            SetExpr::Query(inner) => return select_width(inner),
+            SetExpr::Select(select) => {
+                return (!select.projection.iter().any(|item| item.is_star()))
+                    .then_some(select.projection.len());
+            }
+            SetExpr::From(_) => return None,
+        }
+    }
+}
+
+/// `statement`, an `INSERT` without a column list, with `columns` as its list; on one line,
+/// followed by as many line breaks as `statement` has. `None` when it is not such an `INSERT` or
+/// does not print back to SQL that parses.
+fn with_insert_columns(statement: &str, columns: &[String]) -> Option<String> {
+    let Ok(Statement::Insert(mut insert)) = kumosql_sql::parse_statement(statement) else {
+        return None;
+    };
+    if !insert.columns.is_empty() {
+        return None;
+    }
+    insert.columns = columns
+        .iter()
+        .map(|c| kumosql_sql::ast::Ident {
+            value: c.clone(),
+            quoted: true,
+        })
+        .collect();
+    let printed = kumosql_sql::to_sql_compact(&Statement::Insert(insert));
+    if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
+        return None;
+    }
+    Some(format!(
+        "{printed}{}",
+        "\n".repeat(statement.matches('\n').count())
+    ))
+}
+
+/// Whether `leaf` renames `table` to another name (`ALTER TABLE table RENAME TO other`).
+fn renames_away(script: &JobScript, leaf: &Leaf, table: &[String]) -> bool {
+    leaf.renamed_from
+        .as_ref()
+        .is_some_and(|from| same_table(&qualified(from, &script.project, &script.dataset), table))
+}
+
 /// Whether a statement after `after` drops `table` (unconditionally) and nothing fills it again.
 fn dropped_after(script: &JobScript, parsed: &Script, table: &[String], after: usize) -> bool {
     let mut dropped = false;
     for leaf in top_leaves(parsed).filter(|l| l.number > after) {
-        if leaf.kind == "drop" && !leaf.conditional && names_table(script, &leaf.touches, table) {
+        let removed = leaf.kind == "drop" || renames_away(script, leaf, table);
+        if removed && !leaf.conditional && names_table(script, &leaf.touches, table) {
             dropped = true;
         } else if names_table(script, &leaf.writes, table)
             || (leaf.kind == "create_table" && names_table(script, &leaf.touches, table))
@@ -2308,6 +2784,146 @@ fn dropped_after(script: &JobScript, parsed: &Script, table: &[String], after: u
         }
     }
     dropped
+}
+
+/// Whether `statement`, a `CREATE TABLE`, names the table's columns: a column list, or a query
+/// whose output columns are all named (no `*`).
+fn lists_its_columns(statement: &str) -> bool {
+    match kumosql_sql::parse_statement(statement) {
+        Ok(Statement::CreateTable(create)) => {
+            !create.columns.is_empty()
+                || create
+                    .query
+                    .as_ref()
+                    .is_some_and(|q| q.output_names().is_some())
+        }
+        _ => false,
+    }
+}
+
+/// The real tables (keys in lower case) that more than one loaded script writes.
+fn shared_tables(jobs: &[JobSet]) -> BTreeSet<String> {
+    let mut writers: BTreeMap<String, usize> = BTreeMap::new();
+    for script in jobs.iter().flat_map(|set| set.scripts.iter()) {
+        let analysis = analyse_script(&script.text);
+        let tables: BTreeSet<String> = analysis
+            .writes
+            .iter()
+            .filter(|w| !w.table.name.is_empty())
+            .map(|w| {
+                table_key(&qualified(
+                    &parts_of(&w.table),
+                    &script.project,
+                    &script.dataset,
+                ))
+            })
+            .collect();
+        for table in tables {
+            *writers.entry(table).or_default() += 1;
+        }
+    }
+    writers
+        .into_iter()
+        .filter(|(_, n)| *n > 1)
+        .map(|(table, _)| table)
+        .collect()
+}
+
+/// The states of real tables the script builds and then replaces or drops (see
+/// [`ReplacedState`]): a step of the table whose next changes are only unconditional `DROP`s of it
+/// (or a rename to another name), then possibly an unconditional `CREATE` (not `IF NOT EXISTS`),
+/// copy, clone or rename into it.
+fn replaced_states(
+    script: &JobScript,
+    parsed: &Script,
+    folds: &Folds,
+    shared: &BTreeSet<String>,
+) -> Vec<ReplacedState> {
+    static KEEPS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let keeps = KEEPS.get_or_init(|| {
+        regex::Regex::new(r"(?is)^\s*CREATE\b[^(;]*?\bIF\s+NOT\s+EXISTS\b").expect("valid regex")
+    });
+    let tops: Vec<&Leaf> = top_leaves(parsed).collect();
+    let mut out: Vec<ReplacedState> = Vec::new();
+    for leaf in tops.iter().filter(|l| l.call.is_none()) {
+        for written in &leaf.writes {
+            let table = qualified(written, &script.project, &script.dataset);
+            if folds.away.contains(&(leaf.number, table_key(&table)))
+                || out
+                    .iter()
+                    .any(|r| r.last == leaf.number && table_key(&r.table) == table_key(&table))
+            {
+                continue;
+            }
+            let mut until = None;
+            let mut ended = None;
+            for later in tops.iter().filter(|l| l.number > leaf.number) {
+                let writes = names_table(script, &later.writes, &table);
+                let away = renames_away(script, later, &table);
+                let touches = names_table(script, &later.touches, &table) && !away;
+                if !writes && !touches && !away {
+                    continue;
+                }
+                // a new table of this name: created, copied, cloned or renamed into it
+                let replaces = match later.kind.as_str() {
+                    "create_table" | "copy" | "clone" | "like" => writes || touches,
+                    "rename" => writes,
+                    _ => false,
+                } && !keeps.is_match(&later.text)
+                    && later.call.is_none();
+                // a DROP, or a rename to another name, leaves no table of this name
+                let gone = later.kind == "drop" || away;
+                if later.conditional || !(replaces || gone) {
+                    break;
+                }
+                if replaces {
+                    until = Some(later.number);
+                    break;
+                }
+                ended = ended.or(Some(later.number));
+            }
+            let (until, ends_script) = match (until, ended) {
+                (Some(until), _) => (until, false),
+                // a dropped last state needs a key of its own only when another script also
+                // writes the table, so its states could meet
+                (None, Some(ended)) if shared.contains(&table_key(&table)) => (ended, true),
+                _ => continue,
+            };
+            let local = table[table.len().saturating_sub(2)..]
+                .iter()
+                .map(|p| p.to_lowercase())
+                .collect::<Vec<_>>()
+                .join("__");
+            out.push(ReplacedState {
+                key: script_key_parts(
+                    &script.project,
+                    &script.job_id,
+                    &format!("{local}__{}", leaf.number),
+                ),
+                table,
+                last: leaf.number,
+                until,
+                ends_script,
+            });
+        }
+    }
+    out
+}
+
+/// The real-table states (see [`ReplacedState`]) that statement `leaf` reads, by table key, to
+/// their model keys.
+fn state_renames(
+    script: &JobScript,
+    parsed: &Script,
+    leaf: &Leaf,
+) -> BTreeMap<String, Vec<String>> {
+    parsed
+        .replaced
+        .iter()
+        .filter(|r| r.last < leaf.number && leaf.number <= r.until)
+        .filter(|r| names_table(script, &leaf.reads, &r.table))
+        .map(|r| (table_key(&r.table), r.key.clone()))
+        .collect()
 }
 
 /// Real tables the script builds with several statements in a row that can be read as one query.
@@ -2323,7 +2939,8 @@ struct Folds {
 struct FoldGroup {
     /// The table, completed with the job's project and dataset.
     table: Vec<String>,
-    /// The `CREATE` that defines it (with a column list, or as a query), then each fill.
+    /// The `CREATE` that defines it (with a column list, or as a query), then each fill and each
+    /// `ALTER TABLE` of its columns before the last fill, in script order.
     statements: Vec<usize>,
     /// The temporary table it is read as.
     alias: String,
@@ -2333,7 +2950,9 @@ struct FoldGroup {
 /// or `UPDATE`s: each such run (from a `CREATE` up to the last fill before the next `CREATE`,
 /// `DROP` or `TRUNCATE` of the table) is one step, read as one query: the statements are read as
 /// filling a temporary table of the same name (a `MERGE` or `UPDATE` as the fills it equals, see
-/// [`dml_as_fills`]), and the step selects every column of it.
+/// [`dml_as_fills`]), and the step selects every column of it. An `ALTER TABLE ... ADD / DROP /
+/// RENAME COLUMN` between them is read on the temporary table too, so the fills after it see the
+/// columns it leaves (an added column `NULL` until one fills it).
 fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
     let mut folds = Folds::default();
     let mut tables: Vec<Vec<String>> = Vec::new();
@@ -2355,13 +2974,26 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
         };
         let mut create: Option<usize> = None;
         let mut fills: Vec<usize> = Vec::new();
-        let close = |create: Option<usize>, fills: &[usize], folds: &mut Folds| {
+        // `ALTER TABLE` of its columns, read with the fills so later ones see the columns it leaves
+        let mut alters: Vec<usize> = Vec::new();
+        let close = |create: Option<usize>, fills: &[usize], ddl: &[usize], folds: &mut Folds| {
             if fills.len() < 2 {
                 return;
             }
-            let statements: Vec<usize> = create.into_iter().chain(fills.iter().copied()).collect();
+            let last = *fills.last().expect("two or more");
+            let mut statements: Vec<usize> = create
+                .into_iter()
+                .chain(fills.iter().copied())
+                .chain(ddl.iter().copied().filter(|n| *n < last))
+                .collect();
+            statements.sort_unstable();
             // fills of a table the script did not create are separate writers, unioned
             if parsed.leaves[statements[0] - 1].kind != "create_table" {
+                return;
+            }
+            // read as one query, the fills need the columns the CREATE gives (a `SELECT *` of
+            // another table does not list them); otherwise they stay writers of their own
+            if !lists_its_columns(&parsed.leaves[statements[0] - 1].text) {
                 return;
             }
             let readable = statements.iter().all(|n| {
@@ -2371,7 +3003,7 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
                     && leaf.writes.len() <= 1
                     && matches!(
                         leaf.kind.as_str(),
-                        "create_table" | "insert" | "merge" | "update"
+                        "create_table" | "insert" | "merge" | "update" | "alter"
                     )
                     && as_temp(
                         &leaf.text,
@@ -2387,7 +3019,6 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
             if !readable {
                 return;
             }
-            let last = *fills.last().expect("two or more");
             for n in &fills[..fills.len() - 1] {
                 folds.away.insert((*n, key.clone()));
             }
@@ -2404,22 +3035,28 @@ fn fold_groups(script: &JobScript, parsed: &Script) -> Folds {
             let written = names_table(script, &leaf.writes, &table);
             let touched = names_table(script, &leaf.touches, &table);
             if leaf.kind == "create_table" && (written || touched) {
-                close(create, &fills, &mut folds);
+                close(create, &fills, &alters, &mut folds);
                 create = touched.then_some(leaf.number);
                 fills = if written {
                     vec![leaf.number]
                 } else {
                     Vec::new()
                 };
-            } else if matches!(leaf.kind.as_str(), "drop" | "truncate") && touched {
-                close(create, &fills, &mut folds);
+                alters = Vec::new();
+            } else if (matches!(leaf.kind.as_str(), "drop" | "truncate") && touched)
+                || renames_away(script, leaf, &table)
+            {
+                close(create, &fills, &alters, &mut folds);
                 create = None;
                 fills = Vec::new();
+                alters = Vec::new();
             } else if written {
                 fills.push(leaf.number);
+            } else if leaf.kind == "alter" && touched {
+                alters.push(leaf.number);
             }
         }
-        close(create, &fills, &mut folds);
+        close(create, &fills, &alters, &mut folds);
     }
     folds
 }
@@ -2455,11 +3092,15 @@ fn temp_fills(parsed: &Script, name: &str, before: usize) -> Vec<usize> {
         if !leaf.temp_writes.contains(name) {
             continue;
         }
+        // a CREATE or DROP on one path only (an IF branch, a loop, a handler) leaves what the
+        // other paths built: the state is every way it may have been built
         if leaf.kind == "drop" {
-            fills.clear();
+            if !leaf.conditional {
+                fills.clear();
+            }
             continue;
         }
-        if leaf.kind == "create_table" && leaf.call.is_none() {
+        if leaf.kind == "create_table" && leaf.call.is_none() && !leaf.conditional {
             fills.clear();
         }
         fills.push(leaf.number);
@@ -2584,31 +3225,43 @@ fn lists_columns(sql: &str, name: &str, states: &States, known: &KnownColumns) -
 /// expanded, so a temporary table built that way has a model of its own.
 #[derive(Debug, Clone, Default)]
 struct KnownColumns {
-    tables: std::sync::Arc<BTreeSet<String>>,
+    /// Keys in lower case, each with its column list when one was given here (empty for a table a
+    /// loaded step builds, whose list is only known once its lineage is read).
+    tables: std::sync::Arc<BTreeMap<String, Vec<String>>>,
 }
 
 impl KnownColumns {
     fn of(pipeline: &Pipeline, declared: &BTreeMap<String, Vec<String>>) -> Self {
-        let mut tables: BTreeSet<String> = BTreeSet::new();
-        tables.extend(declared.keys().map(|k| k.to_lowercase()));
-        tables.extend(pipeline.script_columns.keys().map(|k| k.to_lowercase()));
-        let listed =
-            |columns: &indexmap::IndexMap<String, String>| columns.keys().any(|c| c != "*");
-        tables.extend(
-            pipeline
-                .source_schema
-                .iter()
-                .filter(|(_, columns)| listed(columns))
-                .map(|(k, _)| k.to_lowercase()),
-        );
+        let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut add = |key: &str, columns: Vec<String>| {
+            tables.entry(key.to_lowercase()).or_insert(columns);
+        };
+        for (key, columns) in declared {
+            add(key, columns.clone());
+        }
+        for (key, columns) in &pipeline.script_columns {
+            add(key, columns.clone());
+        }
+        let listed = |columns: &indexmap::IndexMap<String, String>| {
+            columns.keys().any(|c| c != "*").then(|| {
+                columns
+                    .keys()
+                    .filter(|c| c.as_str() != "*")
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+        };
+        for (key, columns) in &pipeline.source_schema {
+            if let Some(columns) = listed(columns) {
+                add(key, columns);
+            }
+        }
         if let Some(snapshot) = &pipeline.warehouse_schema {
-            tables.extend(
-                snapshot
-                    .tables()
-                    .iter()
-                    .filter(|(_, columns)| listed(columns))
-                    .map(|(k, _)| k.to_lowercase()),
-            );
+            for (key, columns) in snapshot.tables() {
+                if let Some(columns) = listed(columns) {
+                    add(key, columns);
+                }
+            }
         }
         KnownColumns {
             tables: std::sync::Arc::new(tables),
@@ -2617,28 +3270,47 @@ impl KnownColumns {
 
     /// The same tables and `more` (keys in lower case).
     fn with_tables(&self, more: impl IntoIterator<Item = String>) -> Self {
-        let mut tables: BTreeSet<String> = (*self.tables).clone();
-        tables.extend(more.into_iter().map(|k| k.to_lowercase()));
+        let mut tables: BTreeMap<String, Vec<String>> = (*self.tables).clone();
+        for key in more {
+            tables.entry(key.to_lowercase()).or_default();
+        }
         KnownColumns {
             tables: std::sync::Arc::new(tables),
         }
     }
 
-    /// Whether `parts` (as qualified in a step's SQL) names a table whose columns are known: the
-    /// same key, or for a partial name the one known table that ends that way.
-    fn lists(&self, parts: &[String]) -> bool {
+    /// The key `parts` (as qualified in a step's SQL) names: the same key, or for a partial name
+    /// the one known table that ends that way.
+    fn key_of(&self, parts: &[String]) -> Option<&String> {
         if parts.is_empty() {
-            return false;
+            return None;
         }
         let key = table_key(parts);
-        if self.tables.contains(&key) {
-            return true;
+        if let Some((found, _)) = self.tables.get_key_value(&key) {
+            return Some(found);
         }
         if parts.len() >= 3 {
-            return false;
+            return None;
         }
         let tail = format!(".{key}");
-        self.tables.iter().filter(|t| t.ends_with(&tail)).count() == 1
+        let mut matching = self.tables.keys().filter(|t| t.ends_with(&tail));
+        match (matching.next(), matching.next()) {
+            (Some(one), None) => Some(one),
+            _ => None,
+        }
+    }
+
+    /// Whether `parts` names a table whose columns are known.
+    fn lists(&self, parts: &[String]) -> bool {
+        self.key_of(parts).is_some()
+    }
+
+    /// The column list given for the table `parts` names, in order.
+    fn columns(&self, parts: &[String]) -> Option<&[String]> {
+        self.key_of(parts)
+            .and_then(|key| self.tables.get(key))
+            .map(Vec::as_slice)
+            .filter(|columns| !columns.is_empty())
     }
 }
 
@@ -3003,7 +3675,13 @@ fn step_sql(
                 drop_empty_statements(&crate::procedures::fit_lines(&block, original)),
             ));
         } else if keep.contains(&leaf.number) {
-            let local = renames(
+            // an INSERT without a column list, read with the columns its table had when it ran
+            let listed = parsed
+                .insert_columns
+                .get(&leaf.number)
+                .and_then(|columns| with_insert_columns(original, columns));
+            let original = listed.as_deref().unwrap_or(original);
+            let mut local = renames(
                 parsed,
                 states,
                 &leaf.temp_reads,
@@ -3011,6 +3689,7 @@ fn step_sql(
                 &skip,
                 &mut used,
             );
+            local.extend(state_renames(script, parsed, leaf));
             let folded = build
                 .folded
                 .filter(|_| own.contains(&leaf.number))
@@ -3054,15 +3733,21 @@ fn step_sql(
                     &local,
                 )
             };
-            let rewritten = folded.or_else(inlined).or_else(dml).unwrap_or_else(|| {
-                qualify_with(
-                    original,
-                    &script.project,
-                    &script.dataset,
-                    &parsed.temps,
-                    &local,
-                )
-            });
+            let renamed =
+                || rename_as_copy(leaf, original, &script.project, &script.dataset, &local);
+            let rewritten = folded
+                .or_else(renamed)
+                .or_else(inlined)
+                .or_else(dml)
+                .unwrap_or_else(|| {
+                    qualify_with(
+                        original,
+                        &script.project,
+                        &script.dataset,
+                        &parsed.temps,
+                        &local,
+                    )
+                });
             edits.push((leaf.start, leaf.end, rewritten));
         } else {
             edits.push((leaf.start, leaf.end, blank(original)));
@@ -3085,6 +3770,31 @@ fn step_sql(
         out.push_str(&format!("\n;SELECT * FROM {name}"));
     }
     (out, used, unknown_columns)
+}
+
+/// `ALTER TABLE old RENAME TO new` (`leaf`) as the copy it equals for lineage, in place of
+/// `original`: `CREATE OR REPLACE TABLE new COPY old`, names qualified (and named by the keys in
+/// `local`), on one line, followed by as many line breaks as `original` has. `None` for any other
+/// statement.
+fn rename_as_copy(
+    leaf: &Leaf,
+    original: &str,
+    project: &str,
+    dataset: &str,
+    local: &BTreeMap<String, Vec<String>>,
+) -> Option<String> {
+    let from = leaf.renamed_from.as_ref()?;
+    let to = leaf.writes.first()?;
+    let to = qualified(to, project, dataset);
+    let from = qualified(from, project, dataset);
+    // the old table in the state the script built, when that state has a model of its own
+    let from = local.get(&table_key(&from)).cloned().unwrap_or(from);
+    Some(format!(
+        "CREATE OR REPLACE TABLE `{}` COPY `{}`{}",
+        to.join("."),
+        from.join("."),
+        "\n".repeat(original.matches('\n').count())
+    ))
 }
 
 /// The statement an `EXECUTE IMMEDIATE` runs, in place of `original`: names qualified, on one
@@ -3113,9 +3823,9 @@ fn inline_statement(
 /// `statement`, which builds real table `table`, as building temporary table `alias` instead
 /// (`CREATE TEMP TABLE alias ...`, `INSERT INTO alias ...`, its reads of the table too), other
 /// names qualified; with as many line breaks as `statement`. A `MERGE` or `UPDATE` of the table
-/// becomes the fills it equals ([`dml_as_fills`]). `None` when it does not parse, is not a
-/// `CREATE TABLE`, `INSERT`, `MERGE` or `UPDATE` of the table, or does not print back to SQL that
-/// parses.
+/// becomes the fills it equals ([`dml_as_fills`]); an `ALTER TABLE` of it alters the temporary
+/// table. `None` when it does not parse, is not a `CREATE TABLE`, `INSERT`, `MERGE`, `UPDATE` or
+/// `ALTER TABLE` of the table, or does not print back to SQL that parses.
 fn as_temp(
     statement: &str,
     table: &[String],
@@ -3126,9 +3836,12 @@ fn as_temp(
     local: &BTreeMap<String, Vec<String>>,
 ) -> Option<String> {
     let mut parsed = kumosql_sql::parse_statement(statement).ok()?;
+    // a bare name of one of the script's temporary tables is that table, not the real one
     let is_it = |name: &ObjectName| {
         let found = name.table_name();
-        !found.name.is_empty() && same_table(&qualified(&parts_of(&found), project, dataset), table)
+        !found.name.is_empty()
+            && !is_temp_table(&found, temps)
+            && same_table(&qualified(&parts_of(&found), project, dataset), table)
     };
     let renamed = ObjectName(vec![kumosql_sql::ast::Ident::new(alias)]);
     match &mut parsed {
@@ -3139,6 +3852,7 @@ fn as_temp(
         Statement::Insert(insert) if is_it(&insert.table) => insert.table = renamed.clone(),
         Statement::Merge(merge) if is_it(&merge.target) => merge.target = renamed.clone(),
         Statement::Update(update) if is_it(&update.table) => update.table = renamed.clone(),
+        Statement::AlterTable(alter) if is_it(&alter.name) => alter.name = renamed.clone(),
         _ => return None,
     }
     parsed.visit_tables_mut(&mut |factor, is_cte| {
@@ -3296,6 +4010,11 @@ fn qualify_parsed(
                 return;
             }
             changed |= qualify_name(name, project, dataset);
+            // a real table read in a state the script replaces later: that state's model
+            if let Some(key) = local.get(&table_key(&parts_of(&name.table_name()))) {
+                *name = object_name(key.clone());
+                changed = true;
+            }
         }
     });
     let mut target = |name: &mut ObjectName| {
@@ -3306,7 +4025,7 @@ fn qualify_parsed(
     match parsed {
         Statement::CreateTable(c) => {
             target(&mut c.name);
-            if let Some(copy) = c.copy.as_mut().filter(|copy| copy.kind == CopyKind::Copy) {
+            if let Some(copy) = c.copy.as_mut().filter(|copy| copy.kind != CopyKind::Like) {
                 target(&mut copy.source);
             }
         }
@@ -3535,6 +4254,267 @@ fn update_as_merge(sql: &str) -> Option<String> {
         "\n".repeat(original.matches('\n').count()),
         &sql[end..]
     ))
+}
+
+/// A step's SQL whose last statement is a `MERGE` that inserts by position, with the target's known
+/// `columns` named: an `INSERT VALUES (...)` without a column list gets them as its list, and an
+/// `INSERT ROW` whose source columns are known (a table `known` lists, or a subquery that names its
+/// columns) is the `INSERT (columns) VALUES (source columns)` it equals. `None` when there is no
+/// such clause, the counts differ, or the `MERGE` does not print back to SQL that parses.
+fn merge_insert_columns(sql: &str, columns: &[String], known: &KnownColumns) -> Option<String> {
+    use kumosql_sql::ast::{Expr, Ident, MergeAction};
+    let statements = split_script(sql);
+    let last = statements
+        .iter()
+        .rev()
+        .find(|s| s.in_procedure.is_empty() && !s.text.trim().is_empty())?;
+    let Ok(Statement::Merge(mut merge)) = kumosql_sql::parse_statement(&last.text) else {
+        return None;
+    };
+    // the source's columns, each as the source names it (`s.c`)
+    let source_columns: Option<Vec<Expr>> = match &merge.source {
+        TableFactor::Table { name, alias, .. } => {
+            let qualifier = alias
+                .clone()
+                .unwrap_or_else(|| Ident::new(name.table_name().name));
+            known.columns(&parts_of(&name.table_name())).map(|found| {
+                found
+                    .iter()
+                    .map(|c| Expr::CompoundIdentifier(vec![qualifier.clone(), Ident::new(c)]))
+                    .collect()
+            })
+        }
+        TableFactor::Derived {
+            subquery,
+            alias: Some(alias),
+            ..
+        } => subquery.output_names().map(|names| {
+            names
+                .iter()
+                .map(|c| Expr::CompoundIdentifier(vec![alias.clone(), Ident::new(c)]))
+                .collect()
+        }),
+        _ => None,
+    };
+    let mut changed = false;
+    for clause in &mut merge.clauses {
+        let MergeAction::Insert {
+            columns: named,
+            values,
+            row,
+        } = &mut clause.action
+        else {
+            continue;
+        };
+        if !named.is_empty() {
+            continue;
+        }
+        if *row {
+            let Some(from) = source_columns.as_ref().filter(|f| f.len() == columns.len()) else {
+                return None;
+            };
+            *values = from.clone();
+            *row = false;
+        } else if values.len() != columns.len() {
+            return None;
+        }
+        *named = columns.iter().map(Ident::new).collect();
+        changed = true;
+    }
+    if !changed {
+        return None;
+    }
+    let printed = kumosql_sql::to_sql_compact(&Statement::Merge(merge));
+    if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
+        return None;
+    }
+    let (start, end) = (last.span.start, last.span.end.min(sql.len()));
+    let original = sql.get(start..end)?;
+    Some(format!(
+        "{}{printed}{}{}",
+        &sql[..start],
+        "\n".repeat(original.matches('\n').count()),
+        &sql[end..]
+    ))
+}
+
+/// A step's SQL with each script variable a statement reads replaced by the values the script gave
+/// it, so `SET amount = a.total * rate` after `SET rate = (SELECT MAX(r.rate) FROM rates r)` reads
+/// `rates.rate` rather than a column `rate`.
+///
+/// A variable holds its `DECLARE ... DEFAULT` value (`NULL` without one) until a `SET` outside any
+/// branch or loop replaces it; a `SET` inside one adds a value it may hold instead. A read of a
+/// variable that may hold several values is `COALESCE` of them, latest first, so its lineage is
+/// that of every one. A variable a `CALL` or `EXECUTE IMMEDIATE` names, or a statement that cannot
+/// be read, may set to anything: it is left as written from there on. Inside the value of its own
+/// `SET`, a name in a subquery is a column of that subquery (`SET rate = (SELECT MAX(rate) ...)`),
+/// as BigQuery reads it. Each changed statement keeps its lines. `None` when nothing changes.
+fn inline_variables(sql: &str) -> Option<String> {
+    use kumosql_sql::ast::{walk_expr_mut, walk_statement_exprs_mut, Expr, Function, SetExpr};
+    let statements = split_script(sql);
+    let words = |text: &str| -> Vec<String> {
+        lex(text)
+            .iter()
+            .filter(|t| matches!(t.kind, TokKind::Word | TokKind::Quoted))
+            .map(|t| t.text.trim_matches('`').to_lowercase())
+            .collect()
+    };
+    if !statements.iter().any(|s| {
+        s.in_procedure.is_empty() && words(&s.text).first().is_some_and(|w| w == "declare")
+    }) {
+        return None;
+    }
+    // the values each variable may hold so far; `None`: not known
+    let mut values: HashMap<String, Option<Vec<Expr>>> = HashMap::new();
+    let read = |held: &[Expr]| -> Expr {
+        match held {
+            [one] => Expr::Nested(Box::new(one.clone())),
+            several => Expr::Function(Box::new(Function::new(
+                "COALESCE",
+                several.iter().rev().cloned().collect(),
+            ))),
+        }
+    };
+    let substitute = |expr: &mut Expr, values: &HashMap<String, Option<Vec<Expr>>>| -> bool {
+        let mut changed = false;
+        walk_expr_mut(expr, true, &mut |e| {
+            if let Expr::Identifier(name) = e {
+                if let Some(Some(held)) = values.get(&name.value.to_lowercase()) {
+                    *e = read(held);
+                    changed = true;
+                }
+            }
+        });
+        changed
+    };
+    let mut out = String::new();
+    let mut at = 0usize;
+    let mut changed_any = false;
+    for statement in statements.iter().filter(|s| s.in_procedure.is_empty()) {
+        let (start, end) = (statement.span.start, statement.span.end.min(sql.len()));
+        let parsed = kumosql_sql::parse_statement(&statement.text).ok();
+        let mut parsed = match parsed {
+            Some(Statement::Call { .. } | Statement::ExecuteImmediate { .. }) | None => {
+                // may set any variable it names (OUT arguments, INTO)
+                for name in words(&statement.text) {
+                    if let Some(v) = values.get_mut(&name) {
+                        *v = None;
+                    }
+                }
+                continue;
+            }
+            Some(parsed) => parsed,
+        };
+        match &mut parsed {
+            Statement::Declare { names, default, .. } => {
+                let mut default = default.clone().unwrap_or_else(Expr::null);
+                substitute(&mut default, &values);
+                for name in names {
+                    values.insert(name.value.to_lowercase(), Some(vec![default.clone()]));
+                }
+                continue;
+            }
+            Statement::Set { targets, value } => {
+                let names: Vec<Option<String>> = targets
+                    .iter()
+                    .map(|t| match t {
+                        Expr::Identifier(name) => {
+                            Some(name.value.to_lowercase()).filter(|n| values.contains_key(n))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                // a name in a subquery of its own value is that subquery's column
+                let mut seen = values.clone();
+                let has_query = {
+                    let mut found = false;
+                    walk_expr_mut(&mut value.clone(), true, &mut |e| {
+                        found |= matches!(
+                            e,
+                            Expr::Subquery(_)
+                                | Expr::Exists(_)
+                                | Expr::InSubquery { .. }
+                                | Expr::ArraySubquery(_)
+                        );
+                    });
+                    found
+                };
+                if has_query {
+                    for name in names.iter().flatten() {
+                        seen.remove(name);
+                    }
+                }
+                substitute(value, &seen);
+                // SET (a, b) = (SELECT x, y ...) / (x, y): each takes its own item
+                let parts: Option<Vec<Expr>> = match (&*value, names.len()) {
+                    (_, 1) => Some(vec![value.clone()]),
+                    (Expr::Tuple(items), n) if items.len() == n => Some(items.clone()),
+                    (Expr::Subquery(query), n) => match &query.body {
+                        SetExpr::Select(select)
+                            if select.projection.len() == n && query.with.is_none() =>
+                        {
+                            Some(
+                                (0..n)
+                                    .map(|i| {
+                                        let mut one = (**query).clone();
+                                        if let SetExpr::Select(s) = &mut one.body {
+                                            s.projection = vec![select.projection[i].clone()];
+                                        }
+                                        Expr::Subquery(Box::new(one))
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                for (index, name) in names.iter().enumerate() {
+                    let Some(name) = name else { continue };
+                    let part = parts.as_ref().and_then(|p| p.get(index)).cloned();
+                    let held = match (part, statement.conditional, values.get(name)) {
+                        (None, ..) | (_, true, Some(None)) => None,
+                        (Some(part), false, _) => Some(vec![part]),
+                        (Some(part), true, Some(Some(before))) => {
+                            let mut both = before.clone();
+                            if !both.contains(&part) {
+                                both.push(part);
+                            }
+                            Some(both)
+                        }
+                        (Some(part), true, None) => Some(vec![part]),
+                    };
+                    values.insert(name.clone(), held);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut changed = false;
+        walk_statement_exprs_mut(&mut parsed, &mut |e| {
+            changed |= substitute(e, &values);
+        });
+        if !changed {
+            continue;
+        }
+        let printed = kumosql_sql::to_sql_compact(&parsed);
+        if printed.contains('\n') || kumosql_sql::parse_statement(&printed).is_err() {
+            continue;
+        }
+        let Some(original) = sql.get(start..end) else {
+            continue;
+        };
+        out.push_str(&sql[at..start]);
+        out.push_str(&printed);
+        out.push_str(&"\n".repeat(original.matches('\n').count()));
+        at = end;
+        changed_any = true;
+    }
+    if !changed_any {
+        return None;
+    }
+    out.push_str(&sql[at..]);
+    Some(out)
 }
 
 /// A `DELETE` or `MERGE` of a script, read for the row-scope conditions it puts on the table it
@@ -3816,38 +4796,60 @@ pub fn with_jobs_and_procedures(
     procedures: &ProcedureSet,
 ) -> Pipeline {
     use crate::writers::{RowScope, RowScopeKind, TableWriters, UntracedWriter, WriterGap};
+    // each script with the default dataset it sets for itself
+    let jobs: Vec<JobSet> = jobs
+        .iter()
+        .map(|set| JobSet {
+            scripts: set
+                .scripts
+                .iter()
+                .map(|s| script_defaults(s).into_owned())
+                .collect(),
+            ..set.clone()
+        })
+        .collect();
+    let jobs = jobs.as_slice();
     let loaded = ProcedureSet::from_sql(
         jobs.iter()
             .flat_map(|set| set.scripts.iter().map(|s| s.text.as_str())),
     );
     let known = procedures.with_fallback(&loaded);
-    // the column lists `CREATE TABLE t (...)` statements of the loaded scripts give
-    let mut declared_columns: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    script_columns(jobs, &mut declared_columns);
+    // the DDL of the loaded scripts in run order: the columns of each table as it shapes them
+    let shapes = std::sync::Arc::new(job_shapes(pipeline, jobs));
+    let declared_columns: BTreeMap<String, Vec<String>> = shapes.declared();
     let columns_known = KnownColumns::of(pipeline, &declared_columns);
+    let shared = std::sync::Arc::new(shared_tables(jobs));
     let mut diagnostics: Vec<PipelineDiagnostic> = Vec::new();
-    // every script read: its steps, its row-scope statements, the tables its DDL declares, and
-    // why a table the history says it wrote has no step
+    // every script read: its steps, its row-scope statements, and why a table the history says
+    // it wrote has no step
     let mut read: Vec<ReadScript> = Vec::new();
-    for set in jobs {
-        for script in &set.scripts {
+    for (set_index, set) in jobs.iter().enumerate() {
+        for (script_index, script) in set.scripts.iter().enumerate() {
+            let place = Place {
+                script: (set_index, script_index),
+                last: script.last_run.clone().unwrap_or_default(),
+            };
             let Read {
                 steps: found,
                 problems,
                 gaps,
                 scopes,
+                dynamic_unread,
                 ..
             } = read_steps(
                 script,
                 &Scope {
                     known: columns_known.clone(),
+                    shapes: Some(shapes.clone()),
+                    place: place.clone(),
+                    shared: shared.clone(),
                     ..top_scope(script, &known)
                 },
             );
             let scopes = qualified_scopes(script, &scopes);
             let gap = if !gaps.is_empty() {
                 WriterGap::CallNotInlined
-            } else if runs_dynamic_sql(&script.text) {
+            } else if !dynamic_unread.is_empty() || runs_dynamic_sql(&script.text) {
                 WriterGap::DynamicSql
             } else if !problems.is_empty() {
                 WriterGap::SqlUnread
@@ -3868,31 +4870,23 @@ pub fn with_jobs_and_procedures(
                     format!("{problem}; nothing of it was loaded"),
                 ));
             }
-            let declared = analyse_script(&script.text)
-                .declared_columns
-                .iter()
-                .map(|(table, columns)| {
-                    (
-                        qualified(&parts_of(table), &script.project, &script.dataset),
-                        columns.clone(),
-                    )
-                })
-                .collect();
             read.push(ReadScript {
                 script,
+                place,
                 steps: found,
                 scopes,
                 gap,
-                declared,
+                dynamic_unread,
             });
         }
         for script in &set.unread {
             read.push(ReadScript {
                 script,
+                place: Place::default(),
                 steps: Vec::new(),
                 scopes: Vec::new(),
                 gap: WriterGap::NoQueryText,
-                declared: Vec::new(),
+                dynamic_unread: Vec::new(),
             });
         }
     }
@@ -3915,6 +4909,9 @@ pub fn with_jobs_and_procedures(
                     entry.script,
                     &Scope {
                         known: wider.clone(),
+                        shapes: Some(shapes.clone()),
+                        place: entry.place.clone(),
+                        shared: shared.clone(),
                         ..top_scope(entry.script, &known)
                     },
                 );
@@ -3938,9 +4935,12 @@ pub fn with_jobs_and_procedures(
             ),
         ));
     }
-    let nothing = read
-        .iter()
-        .all(|r| r.steps.is_empty() && r.scopes.is_empty() && r.script.observed_writes.is_empty());
+    let nothing = read.iter().all(|r| {
+        r.steps.is_empty()
+            && r.scopes.is_empty()
+            && r.script.observed_writes.is_empty()
+            && r.dynamic_unread.is_empty()
+    });
     if nothing && diagnostics.is_empty() {
         return pipeline.clone();
     }
@@ -3999,6 +4999,15 @@ pub fn with_jobs_and_procedures(
                     .push((index, scope.clone()));
             }
         }
+        // a table an EXECUTE IMMEDIATE writes through text that is not read: an untraced writer
+        for parts in &script.dynamic_unread {
+            if let Some(key) = place(parts, None) {
+                let entry = entries.entry(key).or_default();
+                if !entry.dynamic.contains(&index) {
+                    entry.dynamic.push(index);
+                }
+            }
+        }
         // a table the history says the job wrote that no statement read here writes
         for written in &script.script.observed_writes {
             let parts = split_name(written);
@@ -4045,18 +5054,18 @@ pub fn with_jobs_and_procedures(
         }
     }
     let mut out = pipeline.clone();
-    for (table, columns) in declared_columns {
-        out.script_columns.entry(table).or_insert(columns);
+    for (table, columns) in &declared_columns {
+        out.script_columns
+            .entry(table.clone())
+            .or_insert(columns.clone());
     }
     let mut added = 0usize;
     for (key, entry) in &entries {
         let parts = split_name(key);
-        let declared = read.iter().find_map(|r| {
-            r.declared
-                .iter()
-                .find(|(table, _)| same_table(table, &parts))
-                .map(|(_, columns)| columns.clone())
-        });
+        let declared = declared_columns
+            .iter()
+            .find(|(table, _)| same_table(&split_name(table), &parts))
+            .map(|(_, columns)| columns.clone());
         // the writers whose statements were read, each with its own row-scope statements
         let mut writers: Vec<TableWriter> = Vec::new();
         for (index, step) in &entry.steps {
@@ -4110,7 +5119,7 @@ pub fn with_jobs_and_procedures(
         writers.sort_by(|a, b| {
             let rank = |w: &TableWriter| match w.statement_kind.as_str() {
                 _ if !w.writes_values() => 2,
-                "create_table" | "create_view" | "select" | "copy" | "clone" => 0,
+                "create_table" | "create_view" | "select" | "copy" | "clone" | "rename" => 0,
                 _ => 1,
             };
             (rank(a), std::cmp::Reverse(&a.last_run), &a.job_id, a.step).cmp(&(
@@ -4122,6 +5131,23 @@ pub fn with_jobs_and_procedures(
         });
         let mut untraced: Vec<UntracedWriter> = Vec::new();
         let mut seen: HashSet<usize> = HashSet::new();
+        for index in &entry.dynamic {
+            if !seen.insert(*index) {
+                continue;
+            }
+            let r = &read[*index];
+            untraced.push(UntracedWriter {
+                job_id: r.script.job_id.clone(),
+                step: None,
+                statement_kind: Some("execute_immediate".into()),
+                runs: r.script.runs,
+                first_run: r.script.first_run.clone(),
+                last_run: r.script.last_run.clone(),
+                last_end_time: r.script.last_end_time.clone(),
+                reason: WriterGap::DynamicSql,
+                detail: "the job wrote this table through EXECUTE IMMEDIATE of SQL text that is known but was not read as the statement it runs (its USING values do not fit its parameters, it binds INTO, or it runs several statements)".into(),
+            });
+        }
         for index in &entry.observed {
             if !seen.insert(*index) {
                 continue;
@@ -4298,13 +5324,15 @@ pub fn with_jobs_and_procedures(
 /// One loaded script as [`with_jobs_and_procedures`] reads it.
 struct ReadScript<'s> {
     script: &'s JobScript,
+    /// Tables it writes through `EXECUTE IMMEDIATE` text that is not read (qualified).
+    dynamic_unread: Vec<Vec<String>>,
+    /// Where the script ran among the loaded scripts.
+    place: Place,
     steps: Vec<JobStep>,
     /// Row-scope statements, with the table each changes (qualified).
     scopes: Vec<(Vec<String>, crate::writers::RowScope)>,
     /// Why a table the job history says the script wrote has no step.
     gap: crate::writers::WriterGap,
-    /// Tables a `CREATE TABLE t (...)` of the script declares, with their columns.
-    declared: Vec<(Vec<String>, Vec<String>)>,
 }
 
 /// The row-scope conditions of a script's `DELETE` and `MERGE` statements, each with the table it
@@ -4338,7 +5366,7 @@ fn producer_tables(read: &[ReadScript], known: &KnownColumns) -> BTreeSet<String
         if step.lifecycle == TableLifecycle::Temporary
             || !matches!(
                 step.statement_kind.as_str(),
-                "create_table" | "create_view" | "select" | "copy" | "clone"
+                "create_table" | "create_view" | "select" | "copy" | "clone" | "rename"
             )
         {
             continue;
@@ -4392,6 +5420,8 @@ struct WriterEntry {
     scopes: Vec<(usize, crate::writers::RowScope)>,
     /// Scripts the job history says wrote the table, though no statement read here does.
     observed: Vec<usize>,
+    /// Scripts that write the table through `EXECUTE IMMEDIATE` text that is not read.
+    dynamic: Vec<usize>,
 }
 
 impl WriterEntry {
@@ -4399,6 +5429,7 @@ impl WriterEntry {
         self.steps.extend(other.steps);
         self.scopes.extend(other.scopes);
         self.observed.extend(other.observed);
+        self.dynamic.extend(other.dynamic);
     }
 }
 
@@ -4435,32 +5466,42 @@ fn untraced_detail(gap: crate::writers::WriterGap) -> &'static str {
     }
 }
 
-/// The column lists `CREATE TABLE t (a INT64, ...)` statements in the job scripts give permanent
-/// tables, under the table name qualified by the job's project and dataset. A step's own SQL
-/// keeps only what it needs, so a table's definition earlier in a script (or in another loaded
-/// script) is kept here: a `*` over the table and an `INSERT` into it without a column list use
-/// it, ahead of a warehouse schema snapshot. The first definition read wins.
-fn script_columns(jobs: &[JobSet], out: &mut BTreeMap<String, Vec<String>>) {
-    for script in jobs.iter().flat_map(|set| set.scripts.iter()) {
-        if !script.text.to_ascii_uppercase().contains("CREATE") {
-            continue;
-        }
-        let analysis = analyse_script(&script.text);
-        for (table, columns) in &analysis.declared_columns {
-            let mut parts = parts_of(table);
-            if parts.is_empty() || columns.is_empty() {
-                continue;
-            }
-            if parts.len() == 1 && !script.dataset.is_empty() {
-                parts.insert(0, script.dataset.clone());
-            }
-            if parts.len() == 2 && !script.project.is_empty() {
-                parts.insert(0, script.project.clone());
-            }
-            out.entry(parts.join("."))
-                .or_insert_with(|| columns.clone());
+/// The DDL of every loaded job script, in run order ([`TableShapes`]): the columns each permanent
+/// table has (under its name qualified by the job's project and dataset) at each statement, as
+/// `CREATE TABLE t (a INT64, ...)`, `CREATE TABLE ... AS SELECT`, `LIKE` / `COPY` / `CLONE` and
+/// `ALTER TABLE` give them. A step's own SQL keeps only what it needs, so a table's definition
+/// earlier in a script, or in another loaded script, is kept here: a `*` over the table and an
+/// `INSERT` into it without a column list use it, ahead of a warehouse schema snapshot. The
+/// source of a `LIKE`, `COPY` or `CLONE` that no loaded DDL defines takes its columns from the
+/// declared schema or the snapshot.
+fn job_shapes(pipeline: &Pipeline, jobs: &[JobSet]) -> TableShapes {
+    let mut shapes = TableShapes::default();
+    for (set_index, set) in jobs.iter().enumerate() {
+        for (script_index, script) in set.scripts.iter().enumerate() {
+            shapes.add_script(
+                &script.text,
+                &script.project,
+                &script.dataset,
+                (set_index, script_index),
+                script.first_run.as_deref().unwrap_or(""),
+                script.last_run.as_deref().unwrap_or(""),
+            );
         }
     }
+    for source in shapes.copy_sources() {
+        let declared = pipeline
+            .source_schema
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&source))
+            .map(|(_, columns)| columns.keys().cloned().collect::<Vec<_>>())
+            .filter(|columns| !columns.iter().any(|c| c == "*"));
+        if let Some(columns) =
+            declared.or_else(|| crate::analysis::warehouse_columns(pipeline, &source))
+        {
+            shapes.set_outside(&source, columns);
+        }
+    }
+    shapes
 }
 
 /// Read every job input and join them to `pipeline`.

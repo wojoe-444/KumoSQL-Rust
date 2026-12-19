@@ -196,6 +196,57 @@ pub struct TableWriters {
     pub declared_columns: Option<Vec<String>>,
 }
 
+/// Statement kinds that define a table's rows and columns: the table is what the statement makes.
+const DEFINING_KINDS: [&str; 5] = ["create_table", "create_view", "select", "copy", "clone"];
+
+impl TableWriters {
+    /// Whether the loaded history only adds to or changes a table that existed before it: every
+    /// writer was read, none defines the table (a `CREATE`, a scheduled query's destination, a
+    /// copy) and no `CREATE TABLE` in the loaded scripts lists its columns. A column no writer
+    /// sets then holds values written before the history ([`crate::SourceEnd::PriorValues`]),
+    /// rather than being a column the table does not have.
+    pub fn table_predates_history(&self) -> bool {
+        self.kept_model.is_none()
+            && self.untraced.is_empty()
+            && self.declared_columns.is_none()
+            && self.writers.iter().any(TableWriter::writes_values)
+            && !self
+                .writers
+                .iter()
+                .any(|w| DEFINING_KINDS.contains(&w.statement_kind.as_str()))
+    }
+
+    /// Whether every row of the table predates the loaded history: [`Self::table_predates_history`]
+    /// and no writer adds rows (each is an `UPDATE`, a `DELETE` or a `MERGE` with no `INSERT`
+    /// clause). A writer that sets a column from its own value then reads values written before
+    /// the history.
+    pub fn rows_predate_history(&self) -> bool {
+        self.table_predates_history()
+            && self
+                .writers
+                .iter()
+                .all(|w| match w.statement_kind.as_str() {
+                    _ if !w.writes_values() => true,
+                    "update" => true,
+                    "merge" => !merge_adds_rows(&w.sql),
+                    _ => false,
+                })
+    }
+}
+
+/// Whether the `MERGE` a writer's SQL ends with has a `WHEN NOT MATCHED ... THEN INSERT` clause
+/// (true when the SQL cannot be read as one).
+fn merge_adds_rows(sql: &str) -> bool {
+    use kumosql_sql::ast::{MergeAction, Statement};
+    match kumosql_sql::scripts::analyse_script(sql).final_statement() {
+        Some(Statement::Merge(merge)) => merge
+            .clauses
+            .iter()
+            .any(|c| matches!(c.action, MergeAction::Insert { .. })),
+        _ => true,
+    }
+}
+
 /// One writer of a table with its own lineage.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WriterLineage {
