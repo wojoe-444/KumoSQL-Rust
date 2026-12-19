@@ -6,7 +6,11 @@
 //!   `fields`, `columns`, `schema: { fields: [...] }`, `schema: [...]`, or map straight to its
 //!   field list.
 //! - Wrapper object `{ "tables": { ... } }` (nested table map) or
-//!   `{ "tables": [ { "table"|"table_name"|"name"|"id"|"tableReference": ..., "fields"|"columns"|"schema": [...] } ] }`.
+//!   `{ "tables": [ { "table"|"table_name"|"tablePath"|"name"|"id"|"tableReference": ..., "fields"|"columns"|"schema": [...] } ] }`.
+//!   `schemas` is read like `tables`.
+//! - Wrapper object `{ "connections": { "<name>": ... } }`, each connection holding one of the
+//!   object shapes above. The tables of all connections are merged; an empty `connections` map
+//!   is refused.
 //! - BigQuery `bq show --format=prettyjson` / Tables API metadata: a single object with
 //!   `tableReference` (`projectId`, `datasetId`, `tableId`) and `schema.fields`, or an array of
 //!   such objects.
@@ -30,7 +34,8 @@
 //! ```
 //!
 //! A field may be a bare name (type unknown), `column_name` and `column` are accepted for `name`,
-//! and `data_type` is accepted for `type`. Table lookups take any spelling (`proj.ds.t`, `ds.t`,
+//! and `data_type` is accepted for `type`. A table listed twice in a list of tables or across
+//! connections is an error. Table lookups take any spelling (`proj.ds.t`, `ds.t`,
 //! `t`, backticks allowed), case-insensitively, and refuse a bare name two tables share. Nothing
 //! is fetched or written.
 
@@ -543,7 +548,16 @@ fn parse_object(map: &serde_json::Map<String, Value>, source: &str) -> Result<Op
         return Ok(Some(SchemaFile { tables }));
     }
 
-    if let Some(tables_val) = map.get("tables") {
+    if let Some(Value::Object(connections)) = map.get("connections") {
+        if !is_nested_map(map) {
+            return parse_connections(connections, source).map(Some);
+        }
+    }
+
+    if let Some((wrapper, tables_val)) = ["tables", "schemas"]
+        .into_iter()
+        .find_map(|k| map.get(k).map(|v| (k, v)))
+    {
         match tables_val {
             Value::Array(items) => {
                 let all_entries = !items.is_empty()
@@ -565,13 +579,13 @@ fn parse_object(map: &serde_json::Map<String, Value>, source: &str) -> Result<Op
                     return nested(inner, source).map(Some);
                 }
                 return Err(PipelineError::Invalid(format!(
-                    "{source}: table entries under \"tables\" must have a \"fields\", \"columns\", or \"schema\" list"
+                    "{source}: table entries under \"{wrapper}\" must have a \"fields\", \"columns\", or \"schema\" list"
                 )));
             }
             _ => {
                 if !is_nested_map(map) {
                     return Err(PipelineError::Invalid(format!(
-                        "{source}: \"tables\" must be an object or array"
+                        "{source}: \"{wrapper}\" must be an object or array"
                     )));
                 }
             }
@@ -603,6 +617,49 @@ fn parse_object(map: &serde_json::Map<String, Value>, source: &str) -> Result<Op
     }
 
     Ok(None)
+}
+
+/// Merges the tables of `{"connections": {"<name>": <object shape>}}`.
+fn parse_connections(
+    connections: &serde_json::Map<String, Value>,
+    source: &str,
+) -> Result<SchemaFile> {
+    if connections.is_empty() {
+        return Err(PipelineError::Invalid(format!(
+            "{source}: \"connections\" lists no tables"
+        )));
+    }
+    let mut tables = BTreeMap::new();
+    for connection in connections.values() {
+        let schema = match connection {
+            Value::Object(inner) => parse_object(inner, source)?,
+            _ => None,
+        }
+        .ok_or_else(|| {
+            PipelineError::Invalid(format!(
+                "{source}: each entry in \"connections\" must be an object of tables"
+            ))
+        })?;
+        for (key, fields) in schema.tables {
+            insert_once(&mut tables, key, fields, source)?;
+        }
+    }
+    Ok(SchemaFile { tables })
+}
+
+fn insert_once(
+    tables: &mut BTreeMap<String, Vec<SchemaField>>,
+    key: String,
+    fields: Vec<SchemaField>,
+    source: &str,
+) -> Result<()> {
+    if tables.contains_key(&key) {
+        return Err(PipelineError::Invalid(format!(
+            "{source}: table {key} is listed twice"
+        )));
+    }
+    tables.insert(key, fields);
+    Ok(())
 }
 
 fn snapshot_from_rows(items: &[Value], source: &str) -> Result<SchemaFile> {
@@ -663,6 +720,7 @@ fn looks_like_table_object(map: &serde_json::Map<String, Value>) -> bool {
     has_table_reference(map)
         || map.contains_key("table")
         || map.contains_key("table_name")
+        || map.contains_key("tablePath")
         || matches!(map.get("columns"), Some(Value::Array(_)))
         || matches!(map.get("schema"), Some(Value::Object(_) | Value::Array(_)))
         || (matches!(map.get("fields"), Some(Value::Array(_)))
@@ -679,6 +737,7 @@ fn is_table_entry(map: &serde_json::Map<String, Value>) -> bool {
     }
     let has_explicit_table_key = non_empty_str(map, "table").is_some()
         || non_empty_str(map, "table_name").is_some()
+        || non_empty_str(map, "tablePath").is_some()
         || matches!(map.get("columns"), Some(Value::Array(_)))
         || matches!(map.get("schema"), Some(Value::Object(_) | Value::Array(_)));
     if !has_explicit_table_key && is_record_field(map) {
@@ -715,6 +774,8 @@ fn table_entry_name(map: &serde_json::Map<String, Value>) -> Option<String> {
     let (raw, from_id) = if let Some(s) = non_empty_str(map, "table") {
         (s.to_string(), false)
     } else if let Some(s) = non_empty_str(map, "table_name") {
+        (s.to_string(), false)
+    } else if let Some(s) = non_empty_str(map, "tablePath") {
         (s.to_string(), false)
     } else if let Some(s) = non_empty_str(map, "name") {
         (s.to_string(), false)
@@ -753,7 +814,7 @@ fn parse_table_array(items: &[Value], source: &str) -> Result<SchemaFile> {
             ))
         })?;
         let (key, fields) = parse_table_entry(map, source)?;
-        tables.insert(key, fields);
+        insert_once(&mut tables, key, fields, source)?;
     }
     Ok(SchemaFile { tables })
 }
@@ -1167,6 +1228,46 @@ tables:
 "#;
         let schema = SchemaFile::parse(tables_array_yaml, "tables.yaml").unwrap();
         assert_eq!(schema.fields("orders").unwrap()[0].name, "order_id");
+    }
+
+    #[test]
+    fn schemas_and_connections_wrappers_and_table_paths() {
+        let fields = r#"{"fields": [{"name": "id", "type": "INT64"}]}"#;
+        let schemas = format!(r#"{{"version": 1, "schemas": {{"sales.orders": {fields}}}}}"#);
+        let schema = SchemaFile::parse(&schemas, "s.json").unwrap();
+        assert_eq!(schema.fields("orders").unwrap()[0].name, "id");
+
+        let connections = format!(
+            r#"{{"connections": {{
+                "warehouse": {{"sales.orders": {fields}}},
+                "lake": {{"schemas": [{{"tablePath": "raw.events", "columns": ["ts"]}}]}}
+            }}}}"#
+        );
+        let schema = SchemaFile::parse(&connections, "s.json").unwrap();
+        assert_eq!(
+            schema.tables.keys().collect::<Vec<_>>(),
+            ["raw.events", "sales.orders"]
+        );
+
+        let yaml = "connections:\n  main:\n    tables:\n      - tablePath: proj.ds.t\n        fields: [a]\n";
+        let schema = SchemaFile::parse(yaml, "s.yaml").unwrap();
+        assert_eq!(schema.resolve("t"), Some("proj.ds.t"));
+
+        // A table literally named `connections` stays a table.
+        let literal = format!(r#"{{"connections": {fields}}}"#);
+        let schema = SchemaFile::parse(&literal, "s.json").unwrap();
+        assert_eq!(schema.fields("connections").unwrap()[0].name, "id");
+
+        for bad in [
+            r#"{"connections": {}}"#.to_string(),
+            r#"{"connections": {"c": "nope"}}"#.to_string(),
+            r#"{"connections": {"c": {}}}"#.to_string(),
+            format!(r#"{{"connections": {{"a": {{"ds.t": {fields}}}, "b": {{"ds.t": {fields}}}}}}}"#),
+            r#"{"tables": [{"table": "ds.t", "fields": ["a"]}, {"table": "DS.T", "fields": ["b"]}]}"#
+                .to_string(),
+        ] {
+            assert!(SchemaFile::parse(&bad, "bad.json").is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -63,6 +63,11 @@ below and retain its admission report.
 ## The manifest: `kumosql/contracts/v1`
 
 A JSON document, conventionally `kumosql.facts.json` ([example](../crates/kumosql-contracts/examples/kumosql.facts.json)).
+The same document may be written in YAML (`kumosql.facts.yaml` or `.yml`): `ContractSet::from_yaml`
+and `to_yaml` read and write it, and `ContractSet::from_str_auto_named(name, text)` picks the format
+from the file extension, else JSON when the text starts with `{` or `[`. YAML is read into the same
+document and checked by the same strict reader. `kumosql prove --contracts` and `checks` accept
+either form; a file that is not JSON is read as YAML unless it ends in `.json`.
 
 ```json
 {
@@ -345,7 +350,7 @@ Lifting the project's own facts into the bridge's representation is separate wor
 
 ## Unsupported
 
-* Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no YAML or TOML.
+* Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no TOML.
 * A manifest's `observations`, `enforcement` and `origin` are its author's statements. Enforcement and passing checks count only when the caller authorizes them; nothing here queries the warehouse or runs a check, and an authorization is the caller's word. `origin: warehouse` is provenance only: it grants nothing. Produce evidence with your own checks.
 * An authorization is judged with the moment the caller passes (`as_of`), not a clock: a wrong `as_of` lets a future-dated pass through. The admission context's `now` is still used by the policy for expiry and age limits.
 * A passing observation with `population` omitted or `unknown` never counts, even when authorized. Admission itself treats an unknown population as non-vacuous; this adapter is stricter because a manifest cannot be audited.
