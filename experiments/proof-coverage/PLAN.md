@@ -62,16 +62,16 @@ Shared blockers, in order of how many obligations they unblock:
 
 ## Milestones
 
-### M1: VP-02 end to end (in progress)
+### M1: VP-02 end to end (done, pending review in #537)
 
 VP-02 is first because it composes no other route and its BigQuery fragment is small and documented. VP-05 and VP-07 compose four to six routes each, so they cannot finish first.
 
 - [x] Kernel translator, KERNEL.md, drift check, mutation harness. Closed-route decision moved into a kernel module. Branch `lean/kernel-translator`.
-- [ ] BigQuery semantics of the closed fragment (`sql-foundations/bigquery`, namespace `BqClosed`). Branch `lean/bq-closed-spec`.
+- [x] BigQuery semantics of the closed fragment (`sql-foundations/bigquery`, namespace `BqClosed`). Branch `lean/bq-closed-spec`.
 - [x] Implementation-evidence schema for focused obligations (`check_implementation` in coverage.py). This replaces `implementation == []`. An entry names a registered `--kernel` module, transparent generated definitions, theorems that import the module, state a result about a cited definition, print their axioms and are challenged by a registered source mutation, and a production call site of the kernel function. Drift and the mutation runs happen in `check_kernel.py`.
 - [x] The same binding kind (`checker: kernel`) for verdict obligations in check_inventory.py. Its statements keep the per-binder rules of source projections. `exact_by_checker` reports exact obligations by tier.
-- [ ] Refinement proof: the translated kernel decision implies BigQuery equivalence (VP-02.O1, O2). VP-02.O3 is lifted from tier 2 to tier 3.
-- [ ] Route theorem for VP-02 and a demonstrated failing mutation for each obligation.
+- [x] Refinement proof: the translated kernel decision implies BigQuery equivalence (VP-02.O1, O2), `kernel/ClosedRefinement.lean`, through the trusted denotation `kernel/ClosedDenote.lean`. VP-02.O3 stays at tier 2: the deadline is enforced by `legacy_prove_closed` and the source-projection `DeadlineProof`, not by the kernel; the route theorem composes it.
+- [x] Route theorem for VP-02 (`kernel/ClosedRoute.lean`, `vp02_route`) and a demonstrated failing mutation for each obligation (16 in `kernel_mutations.json`).
 
 ### M2 onward
 
@@ -85,6 +85,7 @@ Reuse the M1 pipeline in dependency order: VP-06, then VP-01 with the gate (bloc
 
 Record closures, blockers removed and next steps at least every two active hours.
 
+- **2026-12-18, VP-02 at tier 3.** VP-02.O1 and O2 are exact with `checker: kernel` (17 exact, `exact_by_checker` kernel 2), and VP-02 is the first route at path level exact. `ClosedRefinement` proves lowering is erasure of the denotation, inference computes `BqClosed` types (untyped `NULL` to `INT64`), every kernel result is the specification's unique outcome (checked `INT64`, 3VL, `AND`/`OR` absorption) and `same_bag` is bag equality, so `decide_queries` succeeds only on `EquivOk` pairs. Writing it found kernel bugs, fixed in the Rust with fixture changes: items failing on rows `WHERE` discards, failing constant subexpressions, `WHERE` or `*` without `FROM`, name/range-variable clashes, duplicate range variables, non-ASCII identifiers, untyped `NULL` in derived tables and unions, signed literals and anonymous names. 16 source mutations each break their theorem. Trusted: the translator, `ClosedDenote`, the specification's fidelity to BigQuery, the parser. Next: M2 (VP-06).
 - **2026-12-18, kernel translator.** `--kernel` (KERNEL.md) translates `closed_kernel.rs` (IR, inference, evaluation, bag comparison, `decide`) and `closed_lower.rs` (lowering from `kumosql_sql::ast`, mirrored) to `sql-foundations/kernel/ClosedKernel.lean` and `ClosedLower.lean`. No kernel definition is hand-written. `check_kernel.py` runs the drift check, 15 theorem-rejection mutations and 4 translator refusals, and `check_lean.py` calls it. `prove_closed` succeeds only through `closed_lower::decide_queries`. The legacy evaluator still runs first, for the step budget, the deadline and the existing projection chain. The generated modules and theorems satisfy `check_implementation`. Next: bind VP-02 at tier 3, then the refinement proof against `BqClosed`.
 - **2026-12-18, checkpoint 1.** Closed: VP-09.O2 and VP-03.O5 at tier 2 (#520, now 15 exact and 26 partial). Bugs fixed with regression tests: INTERVAL NULL rejection in LEFT to INNER JOIN (#520). Blockers removed: the empty-implementation gate is replaced by checked evidence. Round 4 found four more soundness bugs (nested INTERSECT regrouping, ORDER BY, QUALIFY and WINDOW aggregates in grand totals, fractional values sent to SQLSolver). An agent is finishing them. Next: land the kernel translator and the BigQuery closed spec, bind VP-02 at tier 3, then the verdict-ledger kernel binding.
 - **2026-12-18, start.** Baseline as above. Open-ended review rounds stopped. M1 started with two agents (kernel translator, BigQuery closed spec). A third agent (`lean/promote-exact-2`) is finishing tier 2 work on VP-03.O5, VP-03.O8 and VP-09.O2.

@@ -652,7 +652,7 @@
         "prover/value:Value::type_name"
       ],
       "rule": "Closed evaluation yields the same typed result bag under the documented order policy.",
-      "trust": "Supplied schemas and rectangular evaluator outputs in the closed domain. Closure, inference, evaluation, order policy, actual clock behavior and BigQuery semantics remain open. The source projection trusts formatting, map and vector primitives. The typed recheck bypasses formatted keys.",
+      "trust": "A success is the kernel decision closed_lower::decide_queries, proved sound for the BigQuery closed-query specification (BqClosed) by ClosedRefinement over the --kernel translation, through the trusted denotation ClosedDenote. legacy_prove_closed (the bounded evaluator, modelled by ClosedProof) runs first only for the step budget and deadline; it trusts supplied schemas and rectangular evaluator outputs, and its source projection trusts formatting, map and vector primitives. The translator, the denotation, the specification's fidelity to BigQuery, the parser and actual clock behavior remain trusted.",
       "requires": [
         "proof.input",
         "proof.closed_types",
@@ -691,7 +691,26 @@
         "closed_bags"
       ],
       "certificate": [],
-      "implementation": [],
+      "implementation": [
+        {
+          "kernel": "crates/kumosql-prover/src/closed_lower.rs",
+          "entry": [
+            "ClosedLower.decide_queries",
+            "ClosedLower.lower_query"
+          ],
+          "theorems": [
+            "kernel/ClosedRefinement.decide_queries_sound",
+            "kernel/ClosedRefinement.closed_eval_exact",
+            "kernel/ClosedRefinement.closed_types_exact"
+          ],
+          "production": [
+            {
+              "file": "crates/kumosql-prover/src/closed.rs",
+              "contains": "let rows = crate::closed_lower::decide_queries(l, r, compare_names);"
+            }
+          ]
+        }
+      ],
       "translated": [
         "prover/closed:prove_closed",
         "prover/closed:ClosedType::finalized",

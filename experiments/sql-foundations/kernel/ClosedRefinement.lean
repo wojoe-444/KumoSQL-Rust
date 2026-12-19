@@ -1153,7 +1153,7 @@ asked, the same bag of rows with no possible error, and `n` rows. -/
 theorem decide_erase {ql qr : Query} {kl kr : CQuery} {cn : Bool} {n : Nat}
     (hl : eraseQ ql = some kl) (hr : eraseQ qr = some kr) (h : ClosedKernel.decide kl kr cn = some n) :
     EquivOk (if cn then .caseless else .ignore) ql qr ∧
-      ∃ rows, EvalQ ql (.ok rows) ∧ rows.length = n := by
+      ∃ rows rows', EvalQ ql (.ok rows) ∧ EvalQ qr (.ok rows') ∧ rows.Perm rows' ∧ rows.length = n := by
   obtain ⟨tl, nl⟩ := infer_query_erase ql kl hl
   obtain ⟨tr, nr⟩ := infer_query_erase qr kr hr
   simp only [ClosedKernel.decide] at h
@@ -1187,7 +1187,8 @@ theorem decide_erase {ql qr : Query} {kl kr : CQuery} {cn : Bool} {n : Nat}
                   have := (evalQ_iff q).2.1 e
                   rw [ho] at this; cases this
                 refine ⟨⟨⟨⟨tsl.map STy.finalize, ?_, ?_⟩, ?_, ?_⟩, noErr ql _ ol, noErr qr _ or_⟩,
-                  ⟨_, ((evalQ_iff ql).1 _).2 (by rw [ol]), by simp⟩⟩
+                  ⟨_, _, ((evalQ_iff ql).1 _).2 (by rw [ol]), ((evalQ_iff qr).1 _).2 (by rw [or_]),
+                    perm, by simp⟩⟩
                 · simp [typeQuery, htsl]
                 · simp [typeQuery, htsr, map_cty_inj hty]
                 · cases cn
@@ -1211,5 +1212,550 @@ theorem decide_erase {ql qr : Query} {kl kr : CQuery} {cn : Bool} {n : Nat}
         · cases h
     · cases h
   · cases h
+
+/-! ## Lowering: the erasure of the denotation
+
+### Integer literals -/
+
+theorem digit_value_spec {c : Char} {d : Int64} (h : digit_value c = some d) :
+    ClosedDenote.hexDigit c = some d.toInt.toNat ∧ 0 ≤ d.toInt ∧
+      (Rust.ge d 10 = false → ClosedDenote.decDigit c = some d.toInt.toNat) := by
+  unfold digit_value at h
+  split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h <;> subst h <;> decide
+
+theorem parse_digits_spec (R : Int64) (base : Nat) (dig : Char → Option Nat) (hR : R.toInt = base)
+    (hdig : ∀ c d, digit_value c = some d → Rust.ge d R = false →
+      dig c = some d.toInt.toNat ∧ 0 ≤ d.toInt) :
+    ∀ (chars : List Char) (acc r : Int64) (n : Nat), acc.toInt = n → parse_digits chars R acc = some r →
+      ClosedDenote.digitsValue dig base n chars = some r.toInt.toNat ∧ 0 ≤ r.toInt
+  | [], acc, r, n, ha, h => by
+    simp only [parse_digits, Option.some.injEq] at h
+    subst h
+    simp [ClosedDenote.digitsValue, ha]
+  | c :: rest, acc, r, n, ha, h => by
+    simp only [parse_digits] at h
+    split at h
+    · rename_i d hd
+      split at h
+      · cases h
+      · rename_i hge
+        simp only [Bool.not_eq_true] at hge
+        split at h
+        · rename_i sh hsh
+          split at h
+          · rename_i nx hnx
+            obtain ⟨hc, hd0⟩ := hdig c d hd hge
+            have e1 := Rust.int64Of_toInt hsh
+            have e2 := Rust.int64Of_toInt hnx
+            have hn : nx.toInt = ((n * base + d.toInt.toNat : Nat) : Int) := by
+              rw [e2, e1, ha, hR]; push_cast; rw [Int.toNat_of_nonneg hd0]
+            simp only [ClosedDenote.digitsValue, hc, Option.bind_some]
+            exact parse_digits_spec R base dig hR hdig rest nx r _ hn h
+          · cases h
+        · cases h
+    · cases h
+
+theorem strip2 (cs : List Char) (a b : Char) (ds : List Char) :
+    Rust.stripPrefixList cs [a, b] = some ds ↔ cs = a :: b :: ds := by
+  rcases cs with _ | ⟨x, _ | ⟨y, rest⟩⟩
+  · simp [Rust.stripPrefixList]
+  · simp [Rust.stripPrefixList]
+  · by_cases hx : x = a <;> by_cases hy : y = b <;> simp [Rust.stripPrefixList, hx, hy]
+
+theorem parse_radix_spec (R : Int64) (base : Nat) (dig : Char → Option Nat) (hR : R.toInt = base)
+    (hdig : ∀ c d, digit_value c = some d → Rust.ge d R = false →
+      dig c = some d.toInt.toNat ∧ 0 ≤ d.toInt)
+    {ds : List Char} {i : Int64} (h : parse_radix ds R = some i) :
+    (if ds.isEmpty then none else (ClosedDenote.digitsValue dig base 0 ds).map Int.ofNat) = some i.toInt := by
+  simp only [parse_radix, Rust.is_empty_list] at h
+  cases ds with
+  | nil => simp at h
+  | cons c cs =>
+    simp only [List.length_cons, Nat.add_one_ne_zero, beq_iff_eq, if_false] at h
+    obtain ⟨hv, hpos⟩ := parse_digits_spec R base dig hR hdig _ 0 i 0 rfl h
+    simp only [List.isEmpty_cons, Bool.false_eq_true, if_false, hv, Option.map_some,
+      Option.some.injEq]
+    exact Int.toNat_of_nonneg hpos
+
+theorem parse_int_spec {text : String} {i : Int64} (h : parse_int_literal text = some i) :
+    ClosedDenote.intLitValue text = some i.toInt := by
+  have hex : ∀ c d, digit_value c = some d → Rust.ge d 16 = false →
+      ClosedDenote.hexDigit c = some d.toInt.toNat ∧ 0 ≤ d.toInt :=
+    fun c d hd _ => ⟨(digit_value_spec hd).1, (digit_value_spec hd).2.1⟩
+  have dec : ∀ c d, digit_value c = some d → Rust.ge d 10 = false →
+      ClosedDenote.decDigit c = some d.toInt.toNat ∧ 0 ≤ d.toInt :=
+    fun c d hd hge => ⟨(digit_value_spec hd).2.2 hge, (digit_value_spec hd).2.1⟩
+  obtain ⟨cs⟩ := text
+  simp only [parse_int_literal, Rust.strip_prefix, Rust.or_else, Rust.collect_eq, Rust.chars,
+    String.toList] at h
+  cases h1 : Rust.stripPrefixList cs ['0', 'x'] with
+  | some ds =>
+    simp only [h1, Option.map_some] at h
+    have := (strip2 cs _ _ ds).1 h1; subst this
+    have := parse_radix_spec 16 16 ClosedDenote.hexDigit rfl hex (ds := ds) h
+    simpa [ClosedDenote.intLitValue] using this
+  | none =>
+    simp only [h1, Option.map_none] at h
+    cases h2 : Rust.stripPrefixList cs ['0', 'X'] with
+    | some ds =>
+      simp only [h2, Option.map_some] at h
+      have := (strip2 cs _ _ ds).1 h2; subst this
+      have := parse_radix_spec 16 16 ClosedDenote.hexDigit rfl hex (ds := ds) h
+      simpa [ClosedDenote.intLitValue] using this
+    | none =>
+      simp only [h2, Option.map_none] at h
+      have := parse_radix_spec 10 10 ClosedDenote.decDigit rfl dec h
+      unfold ClosedDenote.intLitValue
+      split
+      · rename_i ds heq; rw [(strip2 cs _ _ ds).2 heq] at h1; cases h1
+      · rename_i ds heq; rw [(strip2 cs _ _ ds).2 heq] at h2; cases h2
+      · exact this
+
+/-! ### Expressions, items and queries -/
+
+theorem lower_ident_spec {id : ClosedLower.KumosqlSql.Ast.Ident} {n : String}
+    (h : ClosedLower.lower_ident id = some n) : asciiName id.value = true ∧ n = low id.value := by
+  simp only [ClosedLower.lower_ident] at h
+  split at h
+  · cases h
+  · rename_i ha
+    simp only [Option.some.injEq] at h
+    subst h
+    refine ⟨?_, rfl⟩
+    simpa [Rust.is_ascii, asciiName] using ha
+
+theorem lower_alias_spec {a : Option ClosedLower.KumosqlSql.Ast.Ident} {o : Option String}
+    (h : ClosedLower.lower_alias a = some o) :
+    (a.map (·.value)).all asciiName = true ∧ o = (a.map (·.value)).map low := by
+  cases a with
+  | none => simp only [ClosedLower.lower_alias, Option.some.injEq] at h; subst h; simp
+  | some x =>
+    simp only [ClosedLower.lower_alias] at h
+    split at h
+    · rename_i n hn
+      simp only [Option.some.injEq] at h
+      subst h
+      obtain ⟨ha, rfl⟩ := lower_ident_spec hn
+      simp [ha]
+    · cases h
+
+theorem lower_binop_spec {op : ClosedLower.KumosqlSql.Ast.BinaryOperator} {o : CBinOp}
+    (h : ClosedLower.lower_binop op = some o) : ∃ b, ClosedDenote.denOp op = some b ∧ cop b = o := by
+  cases op <;> simp only [ClosedLower.lower_binop, Option.some.injEq, reduceCtorEq] at h <;>
+    subst h <;> exact ⟨_, rfl, rfl⟩
+
+/-- Lowering an expression gives the erasure of its denotation, and the same implicit name. -/
+theorem lower_expr_spec : ∀ (e : ClosedLower.KumosqlSql.Ast.Expr) (k : CExpr),
+    ClosedLower.lower_expr e = some k →
+      ∃ x, ClosedDenote.denExpr e = some x ∧ eraseE x = some k ∧
+        implicitName x = ClosedLower.implicit_name e
+  | .Nested inner, k, h => by
+    simp only [ClosedLower.lower_expr] at h
+    obtain ⟨x, hx, he, hn⟩ := lower_expr_spec inner k h
+    exact ⟨.paren x, by simp [ClosedDenote.denExpr, hx], he, by simp [implicitName, hn, ClosedLower.implicit_name]⟩
+  | .Literal lit, k, h => by
+    simp only [ClosedLower.lower_expr] at h
+    cases lit with
+    | Null =>
+      simp only [ClosedLower.lower_literal, Option.some.injEq] at h; subst h
+      exact ⟨.lit .null, rfl, rfl, rfl⟩
+    | Bool b =>
+      simp only [ClosedLower.lower_literal, Option.some.injEq] at h; subst h
+      exact ⟨.lit (.bool b), rfl, rfl, rfl⟩
+    | Int text =>
+      simp only [ClosedLower.lower_literal, Rust.map_option, Option.map_eq_some_iff] at h
+      obtain ⟨i, hi, rfl⟩ := h
+      have hv := parse_int_spec hi
+      refine ⟨.lit (.int i.toInt), by simp [ClosedDenote.denExpr, ClosedDenote.denLit, hv], ?_, rfl⟩
+      have hr : inRange i.toInt = true := by
+        simp only [inRange, Bool.and_eq_true, decide_eq_true_eq]
+        exact ⟨Int64.le_toInt i, Int64.toInt_lt i⟩
+      simp [eraseE, hr, Int64.ofInt_toInt]
+    | String s =>
+      simp only [ClosedLower.lower_literal, ClosedLower.string_value, Rust.clone_eq,
+        Option.some.injEq] at h
+      subst h
+      exact ⟨.lit (.string s.value), rfl, rfl, rfl⟩
+    | _ => simp [ClosedLower.lower_literal] at h
+  | .Identifier id, k, h => by
+    simp only [ClosedLower.lower_expr] at h
+    split at h
+    · rename_i n hn
+      simp only [Option.some.injEq] at h
+      subst h
+      obtain ⟨ha, rfl⟩ := lower_ident_spec hn
+      exact ⟨.ref (.col id.value), rfl, by simp [eraseE, ha],
+        by simp [implicitName, ClosedLower.implicit_name]⟩
+    · cases h
+  | .CompoundIdentifier parts, k, h => by
+    simp only [ClosedLower.lower_expr, Rust.as_slice_eq] at h
+    split at h
+    · rename_i c
+      split at h
+      · rename_i n hn
+        simp only [Option.some.injEq] at h
+        subst h
+        obtain ⟨ha, rfl⟩ := lower_ident_spec hn
+        exact ⟨.ref (.col c.value), rfl, by simp [eraseE, ha],
+          by simp [implicitName, ClosedLower.implicit_name, Rust.last]⟩
+      · cases h
+    · rename_i a c
+      split at h
+      · rename_i q hq
+        split at h
+        · rename_i n hn
+          simp only [Option.some.injEq] at h
+          subst h
+          obtain ⟨ha, rfl⟩ := lower_ident_spec hq
+          obtain ⟨hc, rfl⟩ := lower_ident_spec hn
+          exact ⟨.ref (.qual a.value c.value), rfl, by simp [eraseE, ha, hc],
+            by simp [implicitName, ClosedLower.implicit_name, Rust.last]⟩
+        · cases h
+      · cases h
+    · cases h
+  | .UnaryOp op inner, k, h => by
+    cases op with
+    | Minus =>
+      simp only [ClosedLower.lower_expr] at h
+      split at h
+      · rename_i x hx
+        simp only [Option.some.injEq] at h; subst h
+        obtain ⟨y, hy, he, _⟩ := lower_expr_spec inner x hx
+        exact ⟨.unary .neg y, by simp [ClosedDenote.denExpr, hy], by simp [eraseE, he],
+          by simp [implicitName, ClosedLower.implicit_name]⟩
+      · cases h
+    | Not =>
+      simp only [ClosedLower.lower_expr] at h
+      split at h
+      · rename_i x hx
+        simp only [Option.some.injEq] at h; subst h
+        obtain ⟨y, hy, he, _⟩ := lower_expr_spec inner x hx
+        exact ⟨.unary .not y, by simp [ClosedDenote.denExpr, hy], by simp [eraseE, he],
+          by simp [implicitName, ClosedLower.implicit_name]⟩
+      · cases h
+    | _ => simp [ClosedLower.lower_expr] at h
+  | .IsNull inner n, k, h => by
+    simp only [ClosedLower.lower_expr] at h
+    split at h
+    · rename_i x hx
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨y, hy, he, _⟩ := lower_expr_spec inner x hx
+      exact ⟨.isNull y n, by simp [ClosedDenote.denExpr, hy], by simp [eraseE, he],
+        by simp [implicitName, ClosedLower.implicit_name]⟩
+    · cases h
+  | .BinaryOp l op r, k, h => by
+    simp only [ClosedLower.lower_expr] at h
+    split at h
+    · rename_i o ho
+      split at h
+      · rename_i x hx
+        split at h
+        · rename_i y hy
+          simp only [Option.some.injEq] at h; subst h
+          obtain ⟨b, hb, rfl⟩ := lower_binop_spec ho
+          obtain ⟨xl, hl, el, _⟩ := lower_expr_spec l x hx
+          obtain ⟨xr, hr, er, _⟩ := lower_expr_spec r y hy
+          exact ⟨.binary b xl xr, by simp [ClosedDenote.denExpr, hb, hl, hr],
+            by simp [eraseE, el, er], by simp [implicitName, ClosedLower.implicit_name]⟩
+        · cases h
+      · cases h
+    · cases h
+  | .Parameter _, k, h | .IsBool .., k, h | .IsDistinctFrom .., k, h | .InList .., k, h
+  | .InSubquery .., k, h | .InUnnest .., k, h | .Between .., k, h | .Like .., k, h
+  | .LikeQuantified .., k, h | .Case .., k, h | .Cast .., k, h | .Extract .., k, h
+  | .Struct .., k, h | .Tuple _, k, h | .Array .., k, h | .ArraySubquery _, k, h
+  | .Subscript .., k, h | .FieldAccess .., k, h | .Function _, k, h | .Subquery _, k, h
+  | .Exists _, k, h | .ScalarWith .., k, h | .Lambda .., k, h | .NamedArg .., k, h
+  | .Default, k, h => by simp [ClosedLower.lower_expr] at h
+
+theorem lower_item_spec {i : ClosedLower.KumosqlSql.Ast.SelectItem} {c : CItem}
+    (h : ClosedLower.lower_item i = some c) :
+    ∃ x, ClosedDenote.denItem i = some x ∧ eraseItem x = some c := by
+  cases i with
+  | Expr e alias =>
+    simp only [ClosedLower.lower_item] at h
+    split at h
+    · rename_i k hk
+      split at h
+      · rename_i o ho
+        simp only [Option.some.injEq] at h; subst h
+        obtain ⟨x, hx, he, hn⟩ := lower_expr_spec e k hk
+        obtain ⟨ha, rfl⟩ := lower_alias_spec ho
+        refine ⟨.expr x (alias.map (·.value)), by simp [ClosedDenote.denItem, hx], ?_⟩
+        simp only [eraseItem, ha, if_true, he, Option.map_some, hn]
+        cases alias <;> rfl
+      · cases h
+    · cases h
+  | Wildcard o =>
+    obtain ⟨ex, rp⟩ := o
+    simp only [ClosedLower.lower_item, ClosedLower.plain_wildcard] at h
+    cases ex <;> cases rp <;> simp [Rust.then_some] at h
+    subst h
+    exact ⟨.star, rfl, rfl⟩
+  | QualifiedWildcard _ _ => simp [ClosedLower.lower_item] at h
+
+theorem lower_items_spec : ∀ (is : List ClosedLower.KumosqlSql.Ast.SelectItem) (ks : List CItem),
+    ClosedLower.lower_items is = some ks → ∃ xs, ClosedDenote.denItems is = some xs ∧ eraseItems xs = some ks
+  | [], ks, h => by
+    simp only [ClosedLower.lower_items, Option.some.injEq] at h; subst h
+    exact ⟨[], rfl, rfl⟩
+  | i :: rest, ks, h => by
+    simp only [ClosedLower.lower_items] at h
+    split at h
+    · rename_i c hc
+      split at h
+      · rename_i tl htl
+        simp only [Rust.collect_eq, Rust.into_iter_eq, Rust.chain_eq, Option.some.injEq] at h
+        subst h
+        obtain ⟨x, hx, ex⟩ := lower_item_spec hc
+        obtain ⟨xs, hxs, exs⟩ := lower_items_spec rest tl htl
+        exact ⟨x :: xs, by simp [ClosedDenote.denItems, hx, hxs], by simp [eraseItems, ex, exs]⟩
+      · cases h
+    · cases h
+
+theorem lower_filter_spec {w : Option ClosedLower.KumosqlSql.Ast.Expr} {kw : Option CExpr}
+    (h : ClosedLower.lower_filter w = some kw) :
+    ∃ x, ClosedDenote.denWhere w = some x ∧ eraseWhere x = some kw := by
+  cases w with
+  | none =>
+    simp only [ClosedLower.lower_filter, Option.some.injEq] at h; subst h
+    exact ⟨none, rfl, rfl⟩
+  | some e =>
+    simp only [ClosedLower.lower_filter] at h
+    split at h
+    · rename_i x hx
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨y, hy, ey, _⟩ := lower_expr_spec e x hx
+      exact ⟨some y, by simp [ClosedDenote.denWhere, hy], by simp [eraseWhere, ey]⟩
+    · cases h
+
+theorem set_op_case (op : ClosedLower.KumosqlSql.Ast.SetOperator)
+    (quant : ClosedLower.KumosqlSql.Ast.SetQuantifier) (mode corr : Option Rust.Opaque)
+    (l r : ClosedLower.KumosqlSql.Ast.SetExpr) (k : CQuery)
+    (h : ClosedLower.lower_set (.SetOperation op quant mode corr l r) = some k)
+    (ihl : ∀ k, ClosedLower.lower_set l = some k → ∃ x, ClosedDenote.denSet l = some x ∧ eraseQ x = some k)
+    (ihr : ∀ k, ClosedLower.lower_set r = some k → ∃ x, ClosedDenote.denSet r = some x ∧ eraseQ x = some k) :
+    ∃ x, ClosedDenote.denSet (.SetOperation op quant mode corr l r) = some x ∧ eraseQ x = some k := by
+  cases op <;> cases quant <;> cases mode <;> cases corr <;>
+    simp only [ClosedLower.lower_set, reduceCtorEq] at h
+  split at h
+  · rename_i a ha
+    split at h
+    · rename_i b hb
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨x, hx, ex⟩ := ihl a ha
+      obtain ⟨y, hy, ey⟩ := ihr b hb
+      exact ⟨.unionAll x y, by simp [ClosedDenote.denSet, hx, hy], by simp [eraseQ, ex, ey]⟩
+    · cases h
+  · cases h
+
+mutual
+theorem lower_query_spec : ∀ (q : ClosedLower.KumosqlSql.Ast.Query) (k : CQuery),
+    ClosedLower.lower_query q = some k → ∃ x, ClosedDenote.denQuery q = some x ∧ eraseQ x = some k
+  | .mk w body ob lim pipes, k, h => by
+    simp only [ClosedLower.lower_query] at h
+    split at h
+    · cases h
+    · rename_i hc
+      obtain ⟨x, hx, ex⟩ := lower_set_spec body k h
+      refine ⟨x, ?_, ex⟩
+      simp only [ClosedDenote.denQuery]
+      rw [if_neg]
+      · exact hx
+      · have e₁ : Rust.is_empty ob = ob.isEmpty := by cases ob <;> rfl
+        have e₂ : Rust.is_empty pipes = pipes.isEmpty := by cases pipes <;> rfl
+        rw [e₁, e₂] at hc
+        exact hc
+
+theorem lower_set_spec : ∀ (b : ClosedLower.KumosqlSql.Ast.SetExpr) (k : CQuery),
+    ClosedLower.lower_set b = some k → ∃ x, ClosedDenote.denSet b = some x ∧ eraseQ x = some k
+  | .Select s, k, h => by
+    simp only [ClosedLower.lower_set] at h
+    split at h
+    · rename_i sel hs
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨x, hx, ex⟩ := lower_select_spec s sel hs
+      exact ⟨x, by simp [ClosedDenote.denSet, hx], ex⟩
+    · cases h
+  | .Query q, k, h => by
+    simp only [ClosedLower.lower_set] at h
+    split at h
+    · rename_i inner hi
+      simp only [Option.some.injEq] at h; subst h
+      obtain ⟨x, hx, ex⟩ := lower_query_spec q inner hi
+      exact ⟨.paren x, by simp [ClosedDenote.denSet, hx], by simp [eraseQ, ex]⟩
+    · cases h
+  | .SetOperation op quant mode corr l r, k, h =>
+    set_op_case op quant mode corr l r k h (lower_set_spec l) (lower_set_spec r)
+  | .From _, k, h => by simp [ClosedLower.lower_set] at h
+
+theorem lower_select_spec : ∀ (s : ClosedLower.KumosqlSql.Ast.Select) (sel : CSelect),
+    ClosedLower.lower_select s = some sel → ∃ x, ClosedDenote.denSelect s = some x ∧ eraseQ x = some (.Select sel)
+  | .mk distinct sa proj fr wh gb hv qu win, sel, h => by
+    simp only [ClosedLower.lower_select] at h
+    split at h
+    · cases h
+    · rename_i hc
+      split at h
+      · rename_i fs hfs
+        split at h
+        · rename_i kw hkw
+          split at h
+          · rename_i ks hks
+            simp only [Option.some.injEq] at h; subst h
+            obtain ⟨f, hf, ef⟩ := lower_sources_spec fr fs hfs
+            obtain ⟨w, hw, ew⟩ := lower_filter_spec hkw
+            obtain ⟨items, hi, ei⟩ := lower_items_spec proj ks hks
+            refine ⟨.select items f w, ?_, by simp [eraseQ, ef, ew, ei]⟩
+            simp only [ClosedDenote.denSelect]
+            rw [if_neg]
+            · simp [hf, hw, hi]
+            · have e : Rust.is_empty win = win.isEmpty := by cases win <;> rfl
+              rw [e] at hc
+              exact hc
+          · cases h
+        · cases h
+      · cases h
+
+theorem lower_sources_spec : ∀ (ts : List ClosedLower.KumosqlSql.Ast.TableWithJoins) (ks : List CSource),
+    ClosedLower.lower_sources ts = some ks → ∃ f, ClosedDenote.denFrom ts = some f ∧ eraseF f = some ks
+  | [], ks, h => by
+    simp only [ClosedLower.lower_sources, Option.some.injEq] at h; subst h
+    exact ⟨.nil, rfl, rfl⟩
+  | .mk (.Derived sub alias sample) joins :: rest, ks, h => by
+    cases joins with
+    | cons _ _ => simp [ClosedLower.lower_sources] at h
+    | nil =>
+      cases sample with
+      | some _ => simp [ClosedLower.lower_sources] at h
+      | none =>
+        simp only [ClosedLower.lower_sources, Rust.is_empty_list, List.length_nil, beq_self_eq_true,
+          Bool.not_true, Bool.false_eq_true, if_false] at h
+        split at h
+        · rename_i query hq
+          split at h
+          · rename_i a ha
+            split at h
+            · rename_i tail ht
+              simp only [Rust.collect_eq, Rust.into_iter_eq, Rust.chain_eq, Option.some.injEq] at h
+              subst h
+              obtain ⟨q, hq', eq⟩ := lower_query_spec sub query hq
+              obtain ⟨f, hf, ef⟩ := lower_sources_spec rest tail ht
+              obtain ⟨hasc, rfl⟩ := lower_alias_spec ha
+              refine ⟨.cons q (alias.map (·.value)) f, by simp [ClosedDenote.denFrom, hq', hf], ?_⟩
+              simp [eraseF, hasc, eq, ef]
+            · cases h
+          · cases h
+        · cases h
+  | .mk (.Table ..) _ :: _, ks, h | .mk (.Unnest ..) _ :: _, ks, h
+  | .mk (.TableFunction ..) _ :: _, ks, h | .mk (.NestedJoin ..) _ :: _, ks, h
+  | .mk (.Pivot ..) _ :: _, ks, h | .mk (.Unpivot ..) _ :: _, ks, h
+  | .mk (.MatchRecognize ..) _ :: _, ks, h | .mk (.Align ..) _ :: _, ks, h => by
+    simp only [ClosedLower.lower_sources] at h
+    split at h
+    · cases h
+    · simp at h
+end
+
+/-! ## VP-02: the closed route -/
+
+theorem unique_outcome {q : Query} {rows : List Row} (ne : ¬ EvalQ q .err) (ok : EvalQ q (.ok rows)) :
+    ∀ o, EvalQ q o ↔ o = .ok rows := by
+  intro o
+  constructor
+  · intro e
+    cases o with
+    | ok r => rw [evalQ_ok_unique e ok]
+    | err => exact absurd e ne
+  · rintro rfl; exact ok
+
+/-- **VP-02, the production decision.** Whenever `decide_queries` (what `prove_closed` runs)
+returns `some n`, both parsed queries denote `BqClosed` queries that are equivalent in BigQuery
+with no possible error (`EquivOk`: equal output types, the untyped-`NULL` → `INT64` rule
+included; names agreeing case-insensitively when `cn` is set; the same bag of rows), and the
+left query returns `n` rows. -/
+theorem decide_queries_sound (l r : ClosedLower.KumosqlSql.Ast.Query) (cn : Bool) (n : Nat) :
+    ClosedLower.decide_queries l r cn = some n →
+      ∃ ql qr, ClosedDenote.denQuery l = some ql ∧ ClosedDenote.denQuery r = some qr ∧
+        EquivOk (if cn then .caseless else .ignore) ql qr ∧
+        ∃ rows, EvalQ ql (.ok rows) ∧ rows.length = n := by
+  intro h
+  simp only [ClosedLower.decide_queries] at h
+  split at h
+  · rename_i lk hlk
+    split at h
+    · rename_i rk hrk
+      obtain ⟨ql, hl, el⟩ := lower_query_spec l lk hlk
+      obtain ⟨qr, hr, er⟩ := lower_query_spec r rk hrk
+      obtain ⟨heq, rows, _, hrows, _, _, hn⟩ := decide_erase el er h
+      exact ⟨ql, qr, hl, hr, heq, rows, hrows, hn⟩
+    · cases h
+  · cases h
+
+/-- **VP-02.O1.** When the production decision succeeds, each query has exactly one BigQuery
+outcome, a bag of rows: no error is possible (`INT64` overflow, either order of `AND`/`OR`
+operands, constant folding and rows that `WHERE` discards included). The two bags are equal
+and the left one has `n` rows. -/
+theorem closed_eval_exact (l r : ClosedLower.KumosqlSql.Ast.Query) (cn : Bool) (n : Nat) :
+    ClosedLower.decide_queries l r cn = some n →
+      ∃ ql qr rows rows', ClosedDenote.denQuery l = some ql ∧ ClosedDenote.denQuery r = some qr ∧
+        (∀ o, EvalQ ql o ↔ o = .ok rows) ∧ (∀ o, EvalQ qr o ↔ o = .ok rows') ∧
+        rows.Perm rows' ∧ rows.length = n := by
+  intro h
+  simp only [ClosedLower.decide_queries] at h
+  split at h
+  · rename_i lk hlk
+    split at h
+    · rename_i rk hrk
+      obtain ⟨ql, hl, el⟩ := lower_query_spec l lk hlk
+      obtain ⟨qr, hr, er⟩ := lower_query_spec r rk hrk
+      obtain ⟨⟨_, nl, nr⟩, rows, rows', hl', hr', hp, hn⟩ := decide_erase el er h
+      exact ⟨ql, qr, rows, rows', hl, hr, unique_outcome nl hl', unique_outcome nr hr', hp, hn⟩
+    · cases h
+  · cases h
+
+/-- **VP-02.O2.** When the production decision succeeds, both queries have BigQuery's same output
+column types (an untyped `NULL` column is `INT64`), their names agree case-insensitively when
+`cn` is set, and every pair of their outcomes is equal as bags of rows. -/
+theorem closed_types_exact (l r : ClosedLower.KumosqlSql.Ast.Query) (cn : Bool) (n : Nat) :
+    ClosedLower.decide_queries l r cn = some n →
+      ∃ ql qr ts, ClosedDenote.denQuery l = some ql ∧ ClosedDenote.denQuery r = some qr ∧
+        typeQuery ql = some ts ∧ typeQuery qr = some ts ∧
+        namesAgree (if cn then .caseless else .ignore) ql.names qr.names = true ∧
+        ∀ o₁ o₂, EvalQ ql o₁ → EvalQ qr o₂ → ResEq o₁ o₂ := by
+  intro h
+  simp only [ClosedLower.decide_queries] at h
+  split at h
+  · rename_i lk hlk
+    split at h
+    · rename_i rk hrk
+      obtain ⟨ql, hl, el⟩ := lower_query_spec l lk hlk
+      obtain ⟨qr, hr, er⟩ := lower_query_spec r rk hrk
+      obtain ⟨⟨⟨⟨ts, t₁, t₂⟩, hnames, hout⟩, _, _⟩, _⟩ := decide_erase el er h
+      exact ⟨ql, qr, ts, hl, hr, t₁, t₂, hnames, hout⟩
+    · cases h
+  · cases h
+
+
+#print axioms decide_queries_sound
+#print axioms closed_eval_exact
+#print axioms closed_types_exact
+#print axioms decide_erase
+#print axioms infer_query_erase
+#print axioms eval_query_sim
+#print axioms eval_sim
+#print axioms select_rows_sim
+#print axioms const_here
+#print axioms perm_of_same_bag
+#print axioms arith_sim
+#print axioms logic_sim
+#print axioms cmp_sim
+#print axioms resolve_type_kT
+#print axioms lower_query_spec
+#print axioms lower_expr_spec
+#print axioms lower_binop_spec
+#print axioms lower_ident_spec
+#print axioms parse_digits_spec
+#print axioms parse_int_spec
 
 end ClosedRefinement

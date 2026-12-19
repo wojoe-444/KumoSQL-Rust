@@ -183,3 +183,16 @@ These are outside the model:
 - Every construct not listed under Fragment. This includes `SELECT DISTINCT`, `GROUP BY`,
   `ORDER BY`, `LIMIT`, `WITH`, `EXCEPT`/`REPLACE`, `t.*`, other set operations, functions and
   casts.
+
+## Refinement target
+
+The specification files above refer to no implementation. One proof uses them as its target:
+`../kernel/ClosedRefinement.lean` proves that KumoSQL's closed-query decision (the Lean
+generated from `crates/kumosql-prover/src/closed_kernel.rs` and `closed_lower.rs`) only
+reports pairs that `EquivOk` relates. It does so through the denotation
+`../kernel/ClosedDenote.lean` (`denQuery`), which maps KumoSQL's parsed SQL syntax onto
+`BqSyntax`. That map is a trust point of the proof, next to the ones above: it states how
+BigQuery reads the SQL text that the specification does not model (lexing and parsing,
+identifier case folding, integer literal syntax including signs and hex, implicit alias
+derivation). It refuses every construct outside the fragment. See
+`experiments/proof-coverage/KERNEL.md`, "The closed route (VP-02)".
