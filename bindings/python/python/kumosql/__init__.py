@@ -1287,6 +1287,7 @@ def consolidate(
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    include_generated: bool = False,
 ) -> dict[str, Any]:
     """Dry-run consolidation proposal folding ``tables`` into ``target`` (never writes files)."""
     if isinstance(tables, str):
@@ -1299,6 +1300,7 @@ def consolidate(
             bool(stable_selection),
             timeout_seconds,
             *_schema_args(schema, schema_text),
+            bool(include_generated),
         )
     )
 
@@ -1376,10 +1378,13 @@ def reduce(
     schema: Schema | None = None,
     schema_text: str | None = None,
     compiled: StrPath | None = None,
+    include_generated: bool = False,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
     ``compiled`` is a ``dataform compile --json`` file; patches still edit the original ``.sqlx``.
+    A file whose header marks it as generated is left as written unless ``include_generated``
+    is true.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -1396,6 +1401,7 @@ def reduce(
             timeout_seconds,
             *_schema_args(schema, schema_text),
             compiled,
+            bool(include_generated),
         )
     )
 

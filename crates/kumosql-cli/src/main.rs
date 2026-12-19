@@ -1321,6 +1321,9 @@ fn cli_main() -> ExitCode {
                     .as_ref()
                     .map(|c| c.settings.ignore.clone())
                     .unwrap_or_default(),
+                generated_marker: config
+                    .as_ref()
+                    .and_then(|c| c.settings.generated_marker.clone()),
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
             emit(&match &config {

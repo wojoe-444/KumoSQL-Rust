@@ -17,7 +17,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 
 | Command | What it reports |
 | --- | --- |
-| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions |
+| `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions; plus the generated files, their specs and action keys |
 | `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
 | `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
@@ -48,7 +48,7 @@ Every command below is in the 0.4.1 CLI. The first table lists the commands of t
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
-| `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps and invoice reconciliation, from one versioned request |
+| `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps, invoice reconciliation and calendar completeness, continuity and freshness, from one versioned request |
 | `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql metric-diff <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN` | A [logic diff](metric-consistency.md#logic-diff) of two output columns: typed differences (aggregate, measure, row scope, ratio parts, scale, NULL handling, grain, time window, fan-out) with severity, file and line on both sides, as JSON or a Markdown table |
@@ -226,6 +226,18 @@ kumosql actions my_dataform_project
 {"schema":"kumosql/actions/v1","kumosql_version":"0.4.1","actions":[{"name":"orphans","schema":"core","database":"proj","type":"view","file":"definitions/marts/orphans.sqlx","tags":[],"disabled":false,"refs":[],"unresolved_refs":["missing_table"],"assertions":{"unique_key":[],"non_null":[],"row_conditions":[]}},{"name":"summary","schema":"core","database":"proj","type":"table","file":"definitions/marts/summary.sqlx","tags":["daily"],"disabled":false,"refs":[{"database":"proj","schema":"raw","name":"orders"},{"database":"proj","schema":"raw","name":"regions"}],"unresolved_refs":[],"assertions":{"unique_key":[["region_name"]],"non_null":["region_name"],"row_conditions":["revenue >= 0"]}},...],"unknown":[{"file":"definitions/broken.sqlx","code":"sqlx_parse_error","reason":"SQLX error: unterminated SQLX block"}]}
 ```
 
+#### Generated files
+
+A file whose header carries the generated-file marker (default `-- Generated from {spec}. Do not edit.`, set with `generated_marker` in [`kumosql.yaml`](config.md#generated-files)) is listed in an optional `generated_files` array, ordered by file. The array is absent when no file is marked.
+
+```json
+"generated_files":[{"file":"definitions/fct_sales.sqlx","spec":"specs/sales.yaml","action":"proj.core.fct_sales","reasons":[]},{"file":"definitions/dim_shop.sqlx","spec":null,"action":null,"reasons":["name_collision"],"conflicts_with":"definitions/shops/dim_shop.sqlx"}]
+```
+
+`spec` is the path the marker names, relative to the project root with forward slashes. It is recorded, never opened. `action` is the key of the action the file defines. `reasons` says why the file is not a live, configured action, as one or more of `no_config_block`, `disabled_action`, `name_collision`, `spec_outside_project`, `spec_not_named`, `unreadable_file`, `outside_definitions`, `in_nested_project` and `defines_no_action`. A file with no `action` always has at least one reason. A spec outside the project (absolute, or climbing out with `..`) gives `spec_outside_project`, `spec: null`, and the path is not echoed.
+
+`reduce` leaves a generated file as written: it is never rewritten, deleted or folded away, and everything it reads stays. `consolidate` refuses a generated target or member. Both name the spec. Pass `--include-generated` to allow the edit. The `reduce` document gets a `generated` array with each generated file and whether the patch edits it (`edited`), and its `removed` and `fixed` entries for a generated file carry `generated_from` with the spec.
+
 ### Malloy from text or stdin
 
 For `malloy`, `malloy resolve` and `serve`, replace the folder or file with `--text TEXT` or `--stdin` (UTF-8). The main document defaults to `main.malloy`. Set `--name` to match its filename on disk. Repeat `--buffer NAME=TEXT` to supply other documents.
@@ -388,7 +400,7 @@ Every `prove` report carries a `record`: the version and commit, the rules that 
 
 ### `kumosql business-checks [REQUEST]`
 
-Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps and invoice reconciliation. Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
+Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps, invoice reconciliation and calendar checks of period columns (with Dataform assertion text). Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
 
 ### `kumosql cube-plan [REQUEST]`
 
