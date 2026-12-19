@@ -2,9 +2,10 @@
 
 `python check_kernel.py` checks that every registered module equals the Lean that
 `--kernel` generates from the current Rust, byte for byte. `--regenerate`
-rewrites them. `--challenge` also compiles the prelude, the modules and the
-theorems, then runs every negative control in kernel_mutations.json.
-check_lean.py runs both checks.
+rewrites them. `--challenge` also compiles the prelude, the specification the
+theorems refer to (`spec`, independent of the modules), the modules, the files
+written against them (`support`) and the theorems, then runs every negative
+control in kernel_mutations.json. check_lean.py runs both checks.
 """
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -112,6 +113,13 @@ def mutated_tree(reg, tmp, change):
         dest.write_bytes(text.encode())
 
 
+def compile_into(lean, path, out, env):
+    """Compile one Lean file in place, writing its .olean into out."""
+    return subprocess.run(
+        [lean, "-j1", "-DwarningAsError=true", "-o", str(out / (path.stem + ".olean")), path.name],
+        env=env, cwd=path.parent, capture_output=True, encoding="utf-8", timeout=240)
+
+
 def reject(lean, compiled, reg, change):
     """Regenerate with one mutation; the modules must elaborate and the theorem must fail."""
     proof_path = ROOT / reg["proofs"]
@@ -136,6 +144,12 @@ def reject(lean, compiled, reg, change):
                                  f"{(built.stdout + built.stderr)[:800]}")
         if not changed:
             raise ValueError(f"mutation did not change the generated Lean: {change['old']!r}")
+        # Files written against the modules (a denotation of their types) see the mutant.
+        for name in reg.get("support", []):
+            built = compile_into(lean, ROOT / name, tmp, env)
+            if built.returncode:
+                raise ValueError(f"{name} does not elaborate against the mutant for "
+                                 f"{change['old']!r}: {(built.stdout + built.stderr)[:800]}")
         (tmp / proof_path.name).write_bytes(proof.encode())
         rejected = subprocess.run([lean, "-j1", proof_path.name], env=env, cwd=tmp,
                                   capture_output=True, encoding="utf-8", timeout=240)
@@ -182,14 +196,14 @@ def challenge(lean, compiled):
 
 
 def build_all(lean, out):
-    """Compile the prelude, the registered modules and the theorems into out."""
+    """Compile the prelude, the specification, the registered modules, the support files and
+    the theorems into out, in that order."""
     reg = registry()
     env = lean_env(out)
-    for name in [reg["prelude"]] + [m["output"] for m in reg["modules"]] + [reg["proofs"]]:
-        path = ROOT / name
-        result = subprocess.run(
-            [lean, "-j1", "-DwarningAsError=true", "-o", str(out / (path.stem + ".olean")), path.name],
-            env=env, cwd=path.parent, capture_output=True, encoding="utf-8", timeout=240)
+    names = [reg["prelude"]] + reg.get("spec", []) + [m["output"] for m in reg["modules"]] \
+        + reg.get("support", []) + [reg["proofs"]]
+    for name in names:
+        result = compile_into(lean, ROOT / name, out, env)
         if result.returncode:
             raise ValueError(result.stdout + result.stderr)
 

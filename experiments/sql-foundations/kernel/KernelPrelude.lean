@@ -264,6 +264,17 @@ context-dependent rules. Kernel proofs never depend on its values, so it is a
 constant about which nothing is known: every theorem holds for any mapping. -/
 opaque to_lowercase : String → String
 
+/-- `str::to_ascii_lowercase`: "ASCII letters 'A' to 'Z' are mapped to 'a' to
+'z', but non-ASCII letters are unchanged"
+(https://doc.rust-lang.org/std/primitive.str.html#method.to_ascii_lowercase).
+`Char.toLower` changes exactly `A`-`Z`. -/
+def to_ascii_lowercase (s : String) : String := ⟨s.data.map Char.toLower⟩
+
+/-- `str::is_ascii`: "Checks if all characters in this string are within the
+ASCII range" (https://doc.rust-lang.org/std/primitive.str.html#method.is_ascii),
+that is below U+0080. -/
+def is_ascii (s : String) : Bool := s.data.all fun c => c.toNat < 128
+
 /-- Removes a prefix of characters, if present. -/
 def stripPrefixList : List Char → List Char → Option (List Char)
   | s, [] => some s

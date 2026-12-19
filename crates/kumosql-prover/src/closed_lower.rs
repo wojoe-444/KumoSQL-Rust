@@ -3,7 +3,11 @@
 //! grouping, `HAVING`, `QUALIFY` or a named window; a join, sample or non-derived `FROM` item;
 //! set operations other than positional `UNION ALL`; a `*` with `EXCEPT`/`REPLACE` or a
 //! qualifier; and any expression other than INT64, BOOL, STRING and NULL literals, column
-//! references, unary minus, `NOT`, `IS [NOT] NULL`, `+ - *`, comparisons, `AND` and `OR`.
+//! references `x` and `t.x`, unary minus, `NOT`, `IS [NOT] NULL`, `+ - *`, comparisons, `AND`
+//! and `OR`. Identifiers must be ASCII; an integer literal must be in the `INT64` range.
+//!
+//! `experiments/sql-foundations/kernel/ClosedDenote.lean` states, constructor by constructor,
+//! which BigQuery construct of the `BqClosed` specification each accepted AST node denotes.
 //!
 //! Kernel Rust (see `closed_kernel`): `--kernel` translates this module together with Lean
 //! mirrors of exactly the `kumosql_sql::ast` types it imports.
@@ -13,11 +17,27 @@ use kumosql_sql::ast::{
     SetQuantifier, StringLiteral, TableFactor, TableWithJoins, UnaryOperator, WildcardOptions,
 };
 
-use crate::closed_kernel::{decide, CBinOp, CExpr, CItem, CQuery, CSelect, CSource};
+use crate::closed_kernel::{
+    decide, parse_int_literal, CBinOp, CExpr, CItem, CQuery, CSelect, CSource,
+};
 
-/// Names compare case-insensitively: the IR holds them in lower case.
-fn lower_ident(id: &Ident) -> String {
-    id.value.to_lowercase()
+/// Names compare case-insensitively: the IR holds them in ASCII lower case. A non-ASCII
+/// identifier is refused, because BigQuery does not document how it folds other letters.
+fn lower_ident(id: &Ident) -> Option<String> {
+    if !id.value.is_ascii() {
+        return None;
+    }
+    Some(id.value.to_ascii_lowercase())
+}
+
+fn lower_alias(alias: &Option<Ident>) -> Option<Option<String>> {
+    match alias {
+        None => Some(None),
+        Some(a) => {
+            let name = lower_ident(a)?;
+            Some(Some(name))
+        }
+    }
 }
 
 fn string_value(s: &StringLiteral) -> String {
@@ -49,21 +69,34 @@ fn lower_literal(lit: &Literal) -> Option<CExpr> {
     match lit {
         Literal::Null => Some(CExpr::Null),
         Literal::Bool(b) => Some(CExpr::Bool(*b)),
-        Literal::Int(text) => Some(CExpr::Int(text.clone())),
+        Literal::Int(text) => parse_int_literal(text).map(CExpr::Int),
         Literal::String(s) => Some(CExpr::Str(string_value(s))),
         _ => None,
     }
 }
 
-/// A closed expression. Parentheses disappear.
+/// A closed expression. Parentheses disappear. Integer literals are parsed here: one out of
+/// the `INT64` range is refused.
 pub fn lower_expr(e: &Expr) -> Option<CExpr> {
     match e {
         Expr::Nested(inner) => lower_expr(inner),
         Expr::Literal(lit) => lower_literal(lit),
-        Expr::Identifier(id) => Some(CExpr::Column(vec![lower_ident(id)])),
-        Expr::CompoundIdentifier(parts) => {
-            Some(CExpr::Column(parts.iter().map(lower_ident).collect()))
+        Expr::Identifier(id) => {
+            let name = lower_ident(id)?;
+            Some(CExpr::Column(vec![name]))
         }
+        Expr::CompoundIdentifier(parts) => match parts.as_slice() {
+            [column] => {
+                let name = lower_ident(column)?;
+                Some(CExpr::Column(vec![name]))
+            }
+            [alias, column] => {
+                let qualifier = lower_ident(alias)?;
+                let name = lower_ident(column)?;
+                Some(CExpr::Column(vec![qualifier, name]))
+            }
+            _ => None,
+        },
         Expr::UnaryOp {
             op: UnaryOperator::Minus,
             expr,
@@ -93,6 +126,7 @@ pub fn lower_expr(e: &Expr) -> Option<CExpr> {
 }
 
 /// The name an unaliased item gets: the last part of a column reference, through parentheses.
+/// Other items are anonymous.
 fn implicit_name(e: &Expr) -> Option<String> {
     match e {
         Expr::Identifier(id) => Some(id.value.clone()),
@@ -106,11 +140,9 @@ fn lower_item(item: &SelectItem) -> Option<CItem> {
     match item {
         SelectItem::Expr { expr, alias } => {
             let x = lower_expr(expr)?;
-            let name = match alias {
-                Some(a) => a.value.clone(),
-                None => implicit_name(expr).unwrap_or_default(),
-            };
-            Some(CItem::Expr(name.to_lowercase(), x))
+            let explicit = lower_alias(alias)?;
+            let implicit = implicit_name(expr).map(|n| n.to_ascii_lowercase());
+            Some(CItem::Expr(explicit.or(implicit), x))
         }
         SelectItem::Wildcard(o) => plain_wildcard(o).then_some(CItem::Star),
         SelectItem::QualifiedWildcard { .. } => None,
@@ -153,10 +185,8 @@ fn lower_sources(from: &[TableWithJoins]) -> Option<Vec<CSource>> {
                     sample: None,
                 } => {
                     let query = lower_query(subquery)?;
-                    CSource {
-                        alias: alias.as_ref().map(lower_ident),
-                        query,
-                    }
+                    let alias = lower_alias(alias)?;
+                    CSource { alias, query }
                 }
                 _ => return None,
             };
@@ -203,7 +233,10 @@ fn lower_set(body: &SetExpr) -> Option<CQuery> {
             let sel = lower_select(s)?;
             Some(CQuery::Select(sel))
         }
-        SetExpr::Query(q) => lower_query(q),
+        SetExpr::Query(q) => {
+            let inner = lower_query(q)?;
+            Some(CQuery::Paren(Box::new(inner)))
+        }
         SetExpr::SetOperation {
             op: SetOperator::Union,
             quantifier: SetQuantifier::All,

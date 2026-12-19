@@ -328,14 +328,17 @@ fn queries_that_read_no_data_are_compared_by_value() {
 fn empty_and_null_closed_queries_require_matching_output_types() {
     let incompatible = [
         (
-            "SELECT 1 AS x WHERE FALSE",
-            "SELECT 'hello' AS x WHERE FALSE",
+            "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE",
+            "SELECT 'hello' AS x FROM (SELECT 1) WHERE FALSE",
         ),
-        ("SELECT 1 AS x WHERE FALSE", "SELECT TRUE AS x WHERE FALSE"),
+        (
+            "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE",
+            "SELECT TRUE AS x FROM (SELECT 1) WHERE FALSE",
+        ),
         ("SELECT 1 + NULL AS x", "SELECT (1 = NULL) AS x"),
         (
-            "SELECT NULL AS x WHERE FALSE",
-            "SELECT 'hello' AS x WHERE FALSE",
+            "SELECT NULL AS x FROM (SELECT 1) WHERE FALSE",
+            "SELECT 'hello' AS x FROM (SELECT 1) WHERE FALSE",
         ),
         (
             "SELECT * FROM (SELECT 1 AS x) WHERE FALSE",
@@ -354,8 +357,8 @@ fn empty_and_null_closed_queries_require_matching_output_types() {
     }
     assert_ne!(
         prove_equivalent(
-            "SELECT 1 AS x WHERE FALSE",
-            "SELECT 'hello' AS x WHERE FALSE",
+            "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE",
+            "SELECT 'hello' AS x FROM (SELECT 1) WHERE FALSE",
             &ProveOptions {
                 compare_names: false,
                 ..ProveOptions::default()
@@ -365,22 +368,30 @@ fn empty_and_null_closed_queries_require_matching_output_types() {
         EquivalenceStatus::Proven
     );
 
-    // Same-type empty closed queries remain provable.
+    // Same-type empty closed queries remain provable. BigQuery refuses `WHERE` without
+    // `FROM` ("Query without FROM clause cannot have a WHERE clause"; see
+    // tests/upstream_intake/sqlglot.rs in the kumosql crate), so an empty closed query reads
+    // the one-row source `FROM (SELECT 1)`, which is valid BigQuery and returns the same rows.
     assert!(proves(
-        "SELECT 1 AS x WHERE FALSE",
-        "SELECT 2 AS x WHERE FALSE"
+        "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE",
+        "SELECT 2 AS x FROM (SELECT 1) WHERE FALSE"
     ));
     assert!(proves(
-        "SELECT 'a' AS x WHERE FALSE",
-        "SELECT 'b' AS x WHERE FALSE"
+        "SELECT 'a' AS x FROM (SELECT 1) WHERE FALSE",
+        "SELECT 'b' AS x FROM (SELECT 1) WHERE FALSE"
     ));
     assert!(proves(
         "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT 2) WHERE x > 10",
-        "SELECT 1 AS x WHERE FALSE"
+        "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE"
     ));
     assert!(proves(
         "SELECT * FROM (SELECT 1 AS x UNION ALL SELECT NULL) WHERE x > 10",
-        "SELECT 1 AS x WHERE FALSE"
+        "SELECT 1 AS x FROM (SELECT 1) WHERE FALSE"
+    ));
+    // The queries BigQuery refuses are not proven equivalent: they have no result to compare.
+    assert!(!proves(
+        "SELECT 1 AS x WHERE FALSE",
+        "SELECT 2 AS x WHERE FALSE"
     ));
 }
 

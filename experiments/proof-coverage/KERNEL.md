@@ -26,7 +26,10 @@ deterministic. The first line is
 
 [`check_kernel.py`](check_kernel.py) reads the registry
 [`kernel_mutations.json`](kernel_mutations.json). `check_lean.py` runs both of
-its checks.
+its checks. Besides `modules`, `mutations` and `refusals`, the registry names
+`spec` (Lean files the theorems refer to that do not depend on the generated
+modules, compiled once), `support` (files that import the modules, such as a
+denotation, recompiled against each mutant) and `proofs` (the theorem file).
 
 * **Drift.** Every registered module must equal, byte for byte, what `--kernel`
   generates from the current Rust. A Lean file that starts with the
@@ -132,7 +135,7 @@ documentation it follows. The allowlist in `src/kernel/body.rs` (`METHODS`,
 * conversions that keep the value: `clone iter into_iter as_slice as_ref as_str as_deref to_vec to_owned to_string cloned copied collect`
 * sequences: `len is_empty map filter all any zip enumerate flat_map count rev find position chain concat first last get contains fold`, mutators `push extend sort`
 * `Option`, `Result`, `bool`: `is_some is_none and_then unwrap_or unwrap_or_default ok_or or or_else then_some`
-* strings: `chars to_lowercase strip_prefix starts_with`
+* strings: `chars to_lowercase to_ascii_lowercase is_ascii strip_prefix starts_with`
 * integers and ordering: `checked_add checked_sub checked_mul checked_neg cmp is_eq is_ne is_lt is_le is_gt is_ge reverse`
 
 Some prelude models are not literally the Rust algorithm. Each one states why
@@ -153,7 +156,9 @@ it computes the same value:
 * **`to_lowercase`.** This is an `opaque` constant: the full Unicode lowercase
   mapping is not modeled. Every theorem therefore holds for any mapping.
   Proofs that need its values cannot be written. This is deliberate, and the
-  limit is stated here.
+  limit is stated here. `to_ascii_lowercase` and `is_ascii` are modelled
+  exactly (ASCII case mapping, all scalar values below 128), and the closed
+  route uses only those.
 
 The prelude also proves the lemmas that generated-code proofs need.
 `LawfulCmp` is the total-order contract that Rust's `Ord` requires. It is
@@ -197,7 +202,8 @@ structural.
 | Kernel module | `crates/kumosql-prover/src/closed_kernel.rs` → `experiments/sql-foundations/kernel/ClosedKernel.lean` |
 | Lowering | `crates/kumosql-prover/src/closed_lower.rs` → `experiments/sql-foundations/kernel/ClosedLower.lean` (mirrors `kumosql_sql::ast` from `crates/kumosql-sql/src/ast.rs`) |
 | Prelude | `experiments/sql-foundations/kernel/KernelPrelude.lean` |
-| Theorems | `experiments/sql-foundations/kernel/ClosedKernelProofs.lean` |
+| Denotation (trusted) | `experiments/sql-foundations/kernel/ClosedDenote.lean` (`denQuery`: mirrored AST → `BqClosed.Query`) |
+| Theorems | `experiments/sql-foundations/kernel/ClosedRefinement.lean`, route composition `experiments/sql-foundations/kernel/ClosedRoute.lean` |
 | Controls | `experiments/proof-coverage/kernel_mutations.json` |
 
 The IR (`CType`, `CValue`, `CBinOp`, `CExpr`, `CItem`, `CSource`, `CSelect`,
@@ -205,8 +211,8 @@ The IR (`CType`, `CValue`, `CBinOp`, `CExpr`, `CItem`, `CSource`, `CSelect`,
 The decision is `closed_kernel::decide(l, r, compare_names) -> Option<usize>`
 (`ClosedKernel.decide`), and it is composed of:
 
-* type inference: `infer_query`, `infer_sources`, `infer_items`, `infer_expr`, `resolve`, `unify`, `merge_columns`, `finalized`
-* evaluation: `eval_query`, `eval_sources`, `product`, `keep_rows`, `project_rows`, `eval_expr`, `binary`, `compare_values`, `arith`, `parse_int_literal`
+* type inference: `infer_query`, `infer_sources`, `infer_items`, `infer_expr`, `resolve_type`, `unify`, `supertype`, `finalized`
+* evaluation: `eval_query`, `eval_from`, `select_rows`, `passes`, `project`, `constants_ok`, `resolve_value`, `eval_expr`, `binary`, `compare_values`, `arith`, `parse_int_literal`
 * comparison: `same_bag` (sort-based bag equality) and the names
 
 `closed_lower::lower_query` (`ClosedLower.lower_query`) lowers a parsed
@@ -215,29 +221,60 @@ closed fragment. `closed_lower::decide_queries` (`ClosedLower.decide_queries`)
 composes the two.
 
 `closed::prove_closed` returns a success only when `decide_queries` does. It
-first runs the earlier bounded evaluator (`legacy_prove_closed`, unchanged).
-That run keeps the step budget and deadline polls, and keeps the existing
-`--closed` projection chain, which reads that function, valid. Debug builds
-assert that the two agree. Every success is therefore a kernel decision. Once
-the refinement proof binds `ClosedKernel.decide`, the legacy conjunct can be
-removed.
+first runs the earlier bounded evaluator (`legacy_prove_closed`), which is kept
+only for the step budget and the deadline polls (and keeps the `--closed`
+projection chain, which reads that function, valid). It can turn a kernel
+success into Unknown but never cause one. Debug builds assert that the two agree
+on the row count.
 
-Theorems in `ClosedKernelProofs`, each with at least one registered mutation:
-`unify_comm`, `unify_self`, `merge_columns_spec`, `union_columns`,
-`same_bag_perm`, `same_bag_of_perm`, `compare_null`, `compare_lt_int`,
-`and_false`, `decide_refl`, `decide_sound`, `lower_set_union`,
-`lower_query_plain`, `decide_queries_lowered`. `lawful_cvalue` (derived
-`Ord` on `CValue` is a total order) is a lemma for `same_bag_of_perm`.
+### Refinement against BigQuery
+
+`ClosedRefinement` proves the kernel against the independent BigQuery closed-query
+specification (`experiments/sql-foundations/bigquery`, `BqClosed`), through the
+denotation `ClosedDenote.denQuery`. The denotation is trusted: it reads the
+mirrored AST the way BigQuery reads the SQL text (identifier case folding,
+literal syntax, implicit column names), and it is the only place where the two
+sides meet. Each step is a theorem about the generated definitions:
+
+* lowering is erasure of the denotation (`lower_query_spec`, `lower_expr_spec`,
+  `lower_ident_spec`, `lower_binop_spec`, `parse_int_spec`, `parse_digits_spec`);
+* inference computes BigQuery's static types, including untyped `NULL`
+  finalized to `INT64` (`infer_query_erase`, `resolve_type_kT`);
+* every kernel result is BigQuery's outcome, with checked `INT64` overflow,
+  three-valued logic and the `AND`/`OR` error absorption
+  (`eval_query_sim`, `eval_sim`, `arith_sim`, `logic_sim`, `cmp_sim`,
+  `select_rows_sim`, `const_here`);
+* `same_bag` is bag equality (`perm_of_same_bag`), and `decide` implies
+  `EquivOk` (`decide_erase`).
+
+The route theorems over `ClosedLower.decide_queries` are `decide_queries_sound`,
+`closed_eval_exact` (VP-02.O1: both queries have exactly one outcome, those
+row bags are permutations, with the reported count) and `closed_types_exact`
+(VP-02.O2: identical BigQuery column types and names under the comparison
+policy). `ClosedRoute.vp02_route` adds VP-02.O3 from `DeadlineProof.parsed_iff`.
+The glue between them (the candidate is a success only when `prove_closed`
+returned `Some`) is ordinary control flow that is not translated.
+
+Every theorem above has a registered source mutation that makes it fail.
 
 Open correspondence items, stated rather than hidden:
 
 * The step budget and deadline are enforced by the legacy evaluator that runs
   first, not by the kernel.
-* `to_lowercase` (identifier normalization) is opaque in Lean.
+* The denotation `ClosedDenote` and the specification `BqClosed` are trusted
+  to describe BigQuery; the fixtures in `crates/kumosql-prover/tests/closed_bags.rs`
+  check the kernel's decisions on concrete queries.
+* The theorems start from the parsed AST, so the `kumosql_sql` parser is
+  trusted: lexing, string escapes, operator precedence, and the extended
+  mode's rewrite of Spark/Calcite `VALUES` and `LEFT SEMI`/`ANTI JOIN` into
+  BigQuery syntax (`parse_query_extended`, reached through
+  `prove_equivalent_smt_extended`). For such input the claim is about the
+  rewritten BigQuery query.
 * Mirror erasure: lowering cannot see `Rust.Opaque` fields, beyond presence
   tests.
-* No theorem yet relates the kernel to a BigQuery specification. That is the
-  refinement proof against `BqClosed`, which is separate work.
+* The specification orders `STRING` by Unicode scalar value (the prelude's
+  `str` ordering note); that this is BigQuery's order is part of the trusted
+  specification.
 
 ## The nondeterminism gate (VP-03.O1, VP-06.O1)
 
