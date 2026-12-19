@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use kumosql_cli::{
-    read_bounded_json, AdmitPolicy, CliError, ErrorKind, ImpactKind, JsonInput, ParityCoreRequest,
-    RepresentativeKind, Request, WarehouseRowView,
+    read_bounded_json, AdmitPolicy, CliError, ErrorKind, ImpactKind, ImpactView, JsonInput,
+    ParityCoreRequest, RecordFormat, RepresentativeKind, Request, WarehouseRowView,
 };
 
 use super::Common;
@@ -161,11 +161,34 @@ pub enum ParityCore {
         #[arg(value_name = "PROJECT_DIR")]
         project_dir: PathBuf,
         /// Target table name or key.
-        #[arg(long, value_name = "TABLE")]
-        table: String,
+        #[arg(
+            long,
+            value_name = "TABLE",
+            required_unless_present = "target",
+            conflicts_with = "target"
+        )]
+        table: Option<String>,
         /// Optional target column name.
         #[arg(long, value_name = "COLUMN")]
         column: Option<String>,
+        /// The column to follow as TABLE.COLUMN (the text after the last dot is the column), in
+        /// place of --table and --column.
+        #[arg(long, value_name = "TABLE.COLUMN", conflicts_with = "column")]
+        target: Option<String>,
+        /// Job history (an export, a manifest or a job folder) whose SQL joins the project's column
+        /// lineage; its edges are labeled jobs.
+        #[arg(long, value_name = "PATH")]
+        jobs: Option<PathBuf>,
+        /// Hops of column lineage to follow (default: all).
+        #[arg(long, value_name = "N")]
+        depth: Option<usize>,
+        /// Counts only for the column report: no edges or consumers.
+        #[arg(long, conflicts_with = "format")]
+        summary: bool,
+        /// json (one document) or ndjson (the edges and consumers of the column, one JSON object
+        /// per line).
+        #[arg(long, value_enum, value_name = "FORMAT")]
+        format: Option<RecordFormat>,
         /// Change kind (default: drop-column when --column is given, else drop-table).
         #[arg(long, value_enum)]
         kind: Option<ImpactKind>,
@@ -490,20 +513,53 @@ impl ParityCore {
                 project_dir,
                 table,
                 column,
+                target,
+                jobs,
+                depth,
+                summary,
+                format,
                 kind,
                 usage,
                 common,
-            } => (
-                ParityCoreRequest::Impact {
-                    project_dir,
-                    table,
-                    column,
-                    kind,
-                    schema: common.schema,
-                    usage,
-                },
-                common.pretty,
-            ),
+            } => {
+                let (table, column) = match (table, target) {
+                    (_, Some(target)) => match target.rsplit_once('.') {
+                        Some((table, column)) if !table.is_empty() && !column.is_empty() => {
+                            (table.to_string(), Some(column.to_string()))
+                        }
+                        _ => {
+                            return Err(CliError::new(
+                                ErrorKind::BadArguments,
+                                "--target must be TABLE.COLUMN",
+                            ))
+                        }
+                    },
+                    (Some(table), None) => (table, column),
+                    (None, None) => {
+                        return Err(CliError::new(
+                            ErrorKind::BadArguments,
+                            "name the target with --table or --target",
+                        ))
+                    }
+                };
+                (
+                    ParityCoreRequest::Impact {
+                        project_dir,
+                        table,
+                        column,
+                        kind,
+                        schema: common.schema,
+                        usage,
+                        view: ImpactView {
+                            jobs,
+                            depth,
+                            summary,
+                            format: format.unwrap_or_default(),
+                        },
+                    },
+                    common.pretty,
+                )
+            }
             ParityCore::SchemaChange {
                 project_dir,
                 before,

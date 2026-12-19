@@ -78,9 +78,11 @@ pub use cost_options::CostOptions;
 mod cube_plan;
 pub use cube_plan::{
     cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
-    cube_plan_with_contracts, cube_plan_with_options, parse_cube_plan_request, plan_cube_request,
+    cube_plan_outputs_text, cube_plan_outputs_with_options, cube_plan_with_contracts,
+    cube_plan_with_options, parse_cube_plan_request, plan_cube_request,
     plan_cube_request_with_contracts, plan_cube_request_with_cost, read_cube_plan_json,
     ContractPolicy, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES,
+    OUTPUT_SPEC_SCHEMA,
 };
 mod config;
 pub use config::*;
@@ -95,12 +97,18 @@ pub use project_scan::{
     ProjectLocation, RunOptions,
 };
 pub(crate) use project_scan::{load_project, load_project_with};
+mod column_impact;
 mod lineage;
+mod records;
 pub use containment_input::{
     containment_json, containment_values, read_containment_json, MAX_CONTAINMENT_BYTES,
 };
 mod sql;
-pub use lineage::{compiled_lineage, CompiledLineageOutput, JobWriter};
+pub use column_impact::{ColumnImpactReport, ColumnImpactSummary, ConsumerCounts, ImpactView};
+pub use lineage::{
+    compiled_lineage, compiled_lineage_view, CompiledLineageOutput, JobWriter, LineageSummary,
+    LineageTargetInfo, LineageView, RecordFormat,
+};
 pub use sql::*;
 mod format_files;
 pub use format_files::{
@@ -1477,6 +1485,8 @@ pub enum Request {
         compiled_graph: PathBuf,
         jobs: Option<PathBuf>,
         schema: Option<PathBuf>,
+        /// All of the graph, or the neighborhood of one model, as counts or edge records.
+        view: LineageView,
     },
     QueryContainment {
         narrow: String,
@@ -1590,6 +1600,16 @@ pub enum Request {
     /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
     CubePlanJson {
         json: String,
+        contracts: Option<PathBuf>,
+        policy: Option<ContractPolicy>,
+        cost: CostOptions,
+    },
+    /// Plan the outputs of a `kumosql/output-spec/v1` file over a Malloy model folder, with an
+    /// optional cube-plan request file whose cubes are planned together with them.
+    CubePlanOutputs {
+        request: Option<PathBuf>,
+        outputs: PathBuf,
+        model: Option<PathBuf>,
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
         cost: CostOptions,
@@ -2103,6 +2123,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::CubePlanOutputs { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
         | Request::Usage { .. }
@@ -2131,6 +2152,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BusinessChecksJson { .. }
         | Request::CubePlan { .. }
         | Request::CubePlanJson { .. }
+        | Request::CubePlanOutputs { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
         | Request::Usage { .. }
@@ -2277,11 +2299,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::CompiledLineage {
             compiled_graph,
             jobs,
+            view,
             ..
-        } => Output::document(
-            lineage::compiled_lineage_with_schema(compiled_graph, jobs.as_deref(), schema),
-            pretty,
-        ),
+        } => {
+            let result = lineage::compiled_lineage_with_schema(
+                compiled_graph,
+                jobs.as_deref(),
+                schema,
+                view,
+            );
+            match (result, view.format) {
+                (Ok(doc), RecordFormat::Ndjson) => Output {
+                    stdout: lineage::lineage_records(&doc.report),
+                    stderr: None,
+                    exit_code: EXIT_OK,
+                },
+                (result, _) => Output::document(result, pretty),
+            }
+        }
         Request::QueryContainment {
             narrow,
             broad,
@@ -2395,6 +2430,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             cost,
         } => Output::document(
             cube_plan_json_with_options(json, contracts.as_deref(), *policy, cost),
+            pretty,
+        ),
+        Request::CubePlanOutputs {
+            request,
+            outputs,
+            model,
+            contracts,
+            policy,
+            cost,
+        } => Output::document(
+            cube_plan_outputs_with_options(
+                request.as_deref(),
+                outputs,
+                model.as_deref(),
+                contracts.as_deref(),
+                *policy,
+                cost,
+            ),
             pretty,
         ),
         Request::SemanticParity {

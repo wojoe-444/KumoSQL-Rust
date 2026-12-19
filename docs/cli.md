@@ -40,7 +40,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql check [SQL]` | Static BigQuery `findings`, check `gaps`, and tie-dependent sites in `ties` |
 | `kumosql lineage [SQL]` | Input `tables`, output `columns` and their sources, and columns used in row `conditions` |
 | `kumosql query-containment NARROW BROAD [--set]` | Whether every row in the first result appears at least as often in the second. `--set` ignores duplicates. |
-| `kumosql lineage --compiled-graph FILE [--jobs PATH]` | Trace output columns through compiled Dataform actions and optional scheduled jobs |
+| `kumosql lineage --compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through compiled Dataform actions and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
 | `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision |
@@ -49,7 +49,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps, invoice reconciliation and calendar completeness, continuity and freshness, from one versioned request |
-| `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
+| `kumosql cube-plan <request>` or `cube-plan --outputs <spec> --model <dir>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql metric-candidates <project-dir>` | [Candidate discovery](metric-consistency.md#candidate-discovery): clusters of output columns that are probably the same metric, from names, descriptions, definitions and readers, with each pair's signal breakdown and evidence. Not a claim of equality |
 | `kumosql metrics consistency [<project-dir>] [--top N] [--min-score S] [--format json\|markdown\|sarif] [--prove] [--json-link URL] [--baseline FILE --fail-on new-metric-divergence] [--max-age-days N]` | The ranked consistency report of the metric clusters: ranking inputs for every cluster, a suggested canonical member and the diff of every other member against it. Differences acknowledged in the crosswalk are shown and never fail a gate; stale acknowledgements no longer suppress. With `--fail-on` the exit status is 3 when a new divergence trips the gate. See [report, acknowledgements and CI](metric-consistency.md#report-acknowledgements-and-ci) |
@@ -81,7 +81,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
 | `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
-| `kumosql impact <project-dir> --table TABLE [--usage FILE]` | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names |
+| `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
 | `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch` |
 | `kumosql column-docs <project-dir>` | Column documentation and its coverage |
@@ -438,6 +438,8 @@ In the first report, `proj.core.totals.revenue` depends on `proj.stage.paid.amou
 
 The `kumosql/lineage/v1` document lists `column_lineage` rows in node and column order. Each row gives its direct `sources`, `transform`, `status` (`traced`, `constant` or `unknown`) and whether its entire upstream trace is `complete`. An unknown row can include a `reason`. Expressions, filters and intermediate steps can contain SQL and literal values. Treat the report as sensitive.
 
+`--model MODEL [--column C] [--depth N]`, `--summary` and `--format ndjson` ask narrower questions of the same graph and write far less: see [targeted lineage and column impact](targeted-lineage.md). `kumosql schema lineage` also describes the NDJSON records.
+
 Check the top-level `complete` flag for compilation errors or gaps that block lineage. `gaps` counts issues by code, including informational gaps. Partial results still exit with status 0. An unusable graph or job input returns an error document and status 2.
 
 ### `kumosql transforms <project-dir> [--table NAME]`
@@ -544,9 +546,11 @@ Every `prove` report carries a `record`: the version and commit, the rules that 
 
 Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps, invoice reconciliation and calendar checks of period columns (with Dataform assertion text). Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
 
-### `kumosql cube-plan [REQUEST]`
+### `kumosql cube-plan [REQUEST] [--outputs SPEC --model DIR]`
 
 Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. `--stats`, `--dry-run-bytes` and the rate flags add `stats_applied` (row and distinct counts that came from statistics) and a `cost_estimate` of bytes, slot time and money for the plan against the naive plan; see [cost estimates](cost-estimates.md). Errors name the field by position, never the request's values.
+
+`--outputs SPEC --model DIR` plans the outputs of a `kumosql/output-spec/v1` YAML or JSON file over the Malloy sources in `DIR`, instead of (or, with a request file, together with) a hand-written request. The plan gains a `semantic` section: the share of the spec's measures that were planned, a typed reason for each one that was not, the checked join plan of every nested path, and how families merge. See [semantic inputs](cube-plan.md#semantic-inputs-malloy-models-and-output-specs). `--model` and `--outputs` go together; the request file is then optional.
 
 ### `kumosql config [--explain]`
 

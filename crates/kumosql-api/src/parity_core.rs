@@ -1564,6 +1564,10 @@ pub struct ImpactOutput {
     /// readers (by column when the change is to one), then the readers of every affected model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub external_consumers: Vec<serde_json::Value>,
+    /// For a change to a column: every column built from it, with the transform of each hop and
+    /// where it came from, and every reader outside the project of those columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub column_impact: Option<crate::column_impact::ColumnImpactReport>,
 }
 
 /// Downstream blast radius for changing a table or column in a Dataform project.
@@ -1581,6 +1585,7 @@ pub fn impact(
         kind,
         load_schema(schema)?.as_ref(),
         &[],
+        &crate::column_impact::ImpactView::default(),
     )
 }
 
@@ -1591,7 +1596,20 @@ pub(crate) fn impact_with_schema(
     kind: Option<ImpactKind>,
     schema: Option<&SchemaFile>,
     usage: &[PathBuf],
+    view: &crate::column_impact::ImpactView,
 ) -> Result<Envelope<ImpactOutput>, CliError> {
+    if view.summary && view.format == crate::lineage::RecordFormat::Ndjson {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--summary prints one document of counts; it cannot be combined with --format ndjson",
+        ));
+    }
+    if view.format == crate::lineage::RecordFormat::Ndjson && column.is_none() {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--format ndjson lists the edges of a column: name one with --column or --target",
+        ));
+    }
     let resolved_kind = kind.unwrap_or(if column.is_some() {
         ImpactKind::DropColumn
     } else {
@@ -1604,14 +1622,25 @@ pub(crate) fn impact_with_schema(
             "this change kind requires a column name",
         ));
     }
-    let pipeline = load_project(project_dir, schema)?;
+    let mut pipeline = load_project(project_dir, schema)?;
+    if let Some(jobs) = &view.jobs {
+        pipeline = crate::lineage::attach_jobs(&pipeline, jobs)?;
+    }
     let result = assess_change(&pipeline, change_kind, table, column, &[]).map_err(|_| {
         CliError::new(
             ErrorKind::BadArguments,
             "impact could not be assessed for the requested target and change kind",
         )
     })?;
-    let external_consumers = match crate::load_usage_opt(usage)? {
+    let usage = crate::load_usage_opt(usage)?;
+    let column_impact = column.and_then(|column| {
+        // a target the project does not know has no columns to follow; the report says so already
+        let found = kumosql_pipeline::targeted::column_impact(&pipeline, table, column, view.depth);
+        found
+            .ok()
+            .map(|found| crate::column_impact::report(&found, usage.as_ref(), view.summary))
+    });
+    let external_consumers = match usage {
         None => Vec::new(),
         Some(usage) => {
             let tag = |entries: Vec<serde_json::Value>, why: &str| {
@@ -1647,6 +1676,7 @@ pub(crate) fn impact_with_schema(
             impact: result,
             unread: read_gaps(&pipeline),
             external_consumers,
+            column_impact,
         },
     ))
 }
@@ -2170,6 +2200,8 @@ pub enum ParityCoreRequest {
         schema: Option<PathBuf>,
         /// Usage exports of readers outside the project.
         usage: Vec<PathBuf>,
+        /// Job history, depth, counts-only and record format for the column report.
+        view: crate::column_impact::ImpactView,
     },
     SchemaChange {
         project_dir: PathBuf,
@@ -2307,11 +2339,32 @@ impl ParityCoreRequest {
                 column,
                 kind,
                 usage,
+                view,
                 ..
-            } => Output::document(
-                impact_with_schema(project_dir, table, column.as_deref(), *kind, schema, usage),
-                pretty,
-            ),
+            } => {
+                let result = impact_with_schema(
+                    project_dir,
+                    table,
+                    column.as_deref(),
+                    *kind,
+                    schema,
+                    usage,
+                    view,
+                );
+                match (result, view.format) {
+                    (Ok(doc), crate::lineage::RecordFormat::Ndjson) => Output {
+                        stdout: doc
+                            .report
+                            .column_impact
+                            .as_ref()
+                            .map(crate::column_impact::records)
+                            .unwrap_or_default(),
+                        stderr: None,
+                        exit_code: crate::EXIT_OK,
+                    },
+                    (result, _) => Output::document(result, pretty),
+                }
+            }
             ParityCoreRequest::SchemaChange {
                 project_dir,
                 before,
