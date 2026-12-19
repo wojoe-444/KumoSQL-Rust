@@ -72,7 +72,7 @@ kumosql reduce project --keep sales_daily --work-budget 50000
   and keeps what it had proved. A proof the budget cut short is `unknown`, never a proof, and its
   call counts under `timed_out`. The final proof of the patch is not budgeted, so a reduced project
   is still fully verified.
-- The report adds `work_budget` and `work_units` (what the search used).
+- The report adds `work_budget` and `work_units` (what the search used). `--max-attempts` counts whole prover checks instead and, with `--resume`, makes an interrupted search resume exactly ([composed proofs and resuming](cli.md#reduce-composed-proofs-and-resuming)).
 - Candidate moves are tried in a fixed order: cheaper resulting projects first, ties broken by
   the move's name. The same inputs and budget therefore give the same moves and the same patch.
   Output is byte-identical except `seconds`, which is wall-clock time. Leave `--max-seconds` at a

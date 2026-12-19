@@ -77,7 +77,22 @@
         "status": { "enum": ["unchanged", "proved", "missing", "unknown"] },
         "reason": { "type": "string" },
         "assumptions": { "$ref": "#/$defs/strings" },
-        "admission": { "$ref": "#/$defs/admission" }
+        "admission": { "$ref": "#/$defs/admission" },
+        "proof": { "description": "How a proved table was proved: direct (one proof against its original, inlining what it reads) or composed (local proofs of edited models over equal inputs, joined by congruence; see chain).", "enum": ["direct", "composed"] },
+        "chain": {
+          "description": "With proof composed: the local proofs the proof rests on, upstream first. Empty for a direct proof.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["model", "link", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "model": { "type": "string" },
+              "link": { "enum": ["local_proof", "unchanged_query_over_equal_inputs"] },
+              "reason": { "type": "string" }
+            }
+          }
+        }
       }
     }
   }

@@ -1,0 +1,135 @@
+//! The state of the rewrite search, so a run that stopped early can continue where it stopped.
+//!
+//! The search is deterministic: from the same tables, protected set and options it visits the
+//! same candidate moves in the same order. A [`SearchState`] records the accepted state, the
+//! moves taken, how many candidates of the current round were already rejected and the counters,
+//! all counted in prover checks and accepted steps (never in seconds). Resuming from the state of
+//! a run stopped at `n` checks and finishing with a total budget of `m` checks therefore gives the
+//! result of one uninterrupted run with a budget of `m` checks.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use super::*;
+
+/// The format of a saved state. A state of another version is refused, never guessed.
+pub const SEARCH_STATE_VERSION: u32 = 1;
+
+/// A set of tables and the moves taken to reach it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Branch {
+    pub tables: BTreeMap<String, String>,
+    pub moves: Vec<String>,
+}
+
+/// A table the search added (a factored query) and the name it was given. A resumed search
+/// reuses these names, so it names new tables as the uninterrupted search would have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedTable {
+    pub fingerprint: String,
+    pub key: String,
+    pub parts: Vec<String>,
+}
+
+/// Where the search stands. See the module documentation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchState {
+    pub version: u32,
+    /// A digest of the tables, protected set and options that shape the search. A state is only
+    /// resumed on the same problem.
+    pub problem: String,
+    /// `main` (descending from the input), `fold` (that descent ended; folding every unprotected
+    /// table is next), `folded` (descending from the folded tables) or `done`.
+    pub phase: String,
+    /// The best tables of the first descent.
+    pub main: Branch,
+    /// The tables of the second descent, once it started.
+    pub folded: Option<Branch>,
+    /// Candidates of the current round already rejected (the round restarts from the same tables).
+    pub skip: usize,
+    pub steps: usize,
+    pub tried: usize,
+    pub rejected: usize,
+    pub rejected_moves: Vec<Value>,
+    pub added_tables: Vec<AddedTable>,
+}
+
+impl SearchState {
+    /// Whether the search ended on its own (no limit stopped it).
+    pub fn complete(&self) -> bool {
+        self.phase == "done"
+    }
+
+    pub fn to_json(&self) -> Value {
+        serde_json::to_value(self).unwrap_or(Value::Null)
+    }
+
+    pub fn from_json(value: &Value) -> Result<SearchState, MinimizationError> {
+        let state: SearchState = serde_json::from_value(value.clone())
+            .map_err(|_| err("the saved search state is not readable"))?;
+        if state.version != SEARCH_STATE_VERSION {
+            return Err(err(format!(
+                "the saved search state has version {}, this build reads version {SEARCH_STATE_VERSION}",
+                state.version
+            )));
+        }
+        Ok(state)
+    }
+}
+
+/// A digest of everything that shapes the search except its budgets.
+pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String {
+    let sources: BTreeMap<&String, &Value> = options.sources.iter().collect();
+    let description = json!({
+        "version": SEARCH_STATE_VERSION,
+        "original": setup.original,
+        "protected": setup.protected,
+        "protected_opaque": setup.protected_opaque,
+        "pinned": setup.pinned,
+        "fixed": setup.fixed,
+        "checked": setup.checked,
+        "keep_columns": setup.keep_columns,
+        "factor": options.factor,
+        "lower_score_only": options.lower_score_only,
+        "sources": sources,
+        "admission": format!("{:?}", options.admission),
+        "congruence": options.congruence,
+        "shared_choice": options.shared_choice,
+    });
+    let mut hasher = Sha256::new();
+    hasher.update(description.to_string().as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+/// The names the search gave to the tables it added.
+pub(super) fn added_tables(setup: &Setup) -> Vec<AddedTable> {
+    let back = setup.back.borrow();
+    setup
+        .new_tables
+        .borrow()
+        .iter()
+        .map(|(fingerprint, key)| AddedTable {
+            fingerprint: fingerprint.clone(),
+            key: key.clone(),
+            parts: back.get(key).cloned().unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// Give the added tables of a saved state the names they had.
+pub(super) fn restore_names(setup: &Setup, added: &[AddedTable]) {
+    for table in added {
+        setup
+            .back
+            .borrow_mut()
+            .insert(table.key.clone(), table.parts.clone());
+        setup.known.borrow_mut().insert(table.key.clone());
+        setup.tables.borrow_mut().insert(table.key.clone());
+        setup
+            .new_tables
+            .borrow_mut()
+            .insert(table.fingerprint.clone(), table.key.clone());
+    }
+    setup.reads_cache.borrow_mut().clear();
+}
