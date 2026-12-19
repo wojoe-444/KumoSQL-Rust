@@ -412,3 +412,302 @@ fn disabling_a_label_is_reflected_in_the_evidence() {
         .iter()
         .any(|c| c.label.as_deref() == Some("orders_key") && c.disabled));
 }
+
+// ------------------------------------------------------------------------------- YAML
+
+use kumosql_contracts::ManifestFormat;
+
+fn refused_yaml(text: &str) -> kumosql_contracts::ManifestError {
+    ContractSet::from_yaml(text).expect_err(text)
+}
+
+#[test]
+fn every_kind_round_trips_through_yaml() {
+    let set = rich();
+    let text = set.to_yaml().unwrap();
+    let back = ContractSet::from_yaml_named("kumosql.facts.json", &text).unwrap();
+    assert_eq!(back, set, "{text}");
+    assert_eq!(back.to_yaml().unwrap(), text, "writing is stable");
+    // the YAML and JSON forms are one document
+    let from_json = ContractSet::from_json_named("kumosql.facts.json", &set.to_json().unwrap());
+    assert_eq!(from_json.unwrap(), back);
+    assert_eq!(
+        set.to_manifest(ManifestFormat::Yaml).unwrap(),
+        text,
+        "to_manifest(Yaml) is to_yaml"
+    );
+    assert_eq!(
+        set.to_manifest(ManifestFormat::Json).unwrap(),
+        set.to_json().unwrap()
+    );
+}
+
+#[test]
+fn strings_that_look_like_other_yaml_round_trip_as_strings() {
+    let tricky = [
+        "true", "no", "yes", "on", "~", "null", "123", "-7", "1e3", "0x10", "0o17", ".inf",
+        ".nan", "a & b", "&anchor", "*alias", "- dash", "key: value", "#hash", "a #b", "!tag",
+        "'quoted'", "\"dq\"", " lead", "trail ", "{x}", "[y]", "|", ">", "%", "@", "`tick`",
+        "ünïcødé", "",
+    ];
+    let mut set = ContractSet::new();
+    for (i, word) in tricky.iter().enumerate() {
+        let fact = Fact::custom("acme/check")
+            .scope(kumosql_facts::Scope::filtered(
+                format!("ds.t{i}"),
+                Predicate::eq(col("c"), lit(*word)),
+            ))
+            .parameters(json!({
+                "word": word,
+                "list": [word, 1.5, -3, u64::MAX, null, true],
+                "text": format!("line one\nline two {word}\n"),
+            }))
+            .build()
+            .unwrap();
+        let mut contract = Contract::declared(fact);
+        if !word.is_empty() && !word.starts_with(' ') {
+            contract = contract.label(format!("{word}"));
+        }
+        set.add(contract).unwrap();
+    }
+    let text = set.to_yaml().unwrap();
+    let back = ContractSet::from_yaml(&text).unwrap();
+    assert_eq!(back, set, "{text}");
+    assert_eq!(back.to_yaml().unwrap(), text);
+}
+
+#[test]
+fn a_hand_written_yaml_manifest_reads_like_its_json_twin() {
+    let yaml = r#"
+# contracts kept beside the models
+schema: kumosql/contracts/v1
+contracts:
+  - id: customers_key
+    origin: asserted
+    enforcement: detective
+    fact:
+      kind: unique
+      relation: sales.customers
+      columns: [customer_id]
+  - id: orders_reference_customers   # scoped parent
+    fact:
+      kind: inclusion
+      child:
+        relation: sales.orders
+        columns:
+          - customer_id
+      parent:
+        relation: sales.customers
+        columns: [customer_id]
+        where:
+          op: compare
+          cmp: eq
+          left: {term: column, name: is_active}
+          right: {term: value, value: {type: bool, value: true}}
+  - fact:
+      kind: custom
+      name: acme/notes
+      parameters:
+        note: "rock & roll"   # an ampersand inside a scalar is text
+        plain: salt & pepper
+        size: 3
+"#;
+    let json = r#"{"schema":"kumosql/contracts/v1","contracts":[
+        {"id":"customers_key","origin":"asserted","enforcement":"detective",
+         "fact":{"kind":"unique","relation":"sales.customers","columns":["customer_id"]}},
+        {"id":"orders_reference_customers","fact":{"kind":"inclusion",
+          "child":{"relation":"sales.orders","columns":["customer_id"]},
+          "parent":{"relation":"sales.customers","columns":["customer_id"],
+            "where":{"op":"compare","cmp":"eq","left":{"term":"column","name":"is_active"},
+                     "right":{"term":"value","value":{"type":"bool","value":true}}}}}},
+        {"fact":{"kind":"custom","name":"acme/notes",
+          "parameters":{"note":"rock & roll","plain":"salt & pepper","size":3}}}
+    ]}"#;
+    let from_yaml = ContractSet::from_yaml_named("m", yaml).unwrap();
+    let from_json = ContractSet::from_json_named("m", json).unwrap();
+    assert_eq!(from_yaml, from_json);
+    assert_eq!(from_yaml.contracts()[2].label.as_deref(), Some("m#2"));
+}
+
+#[test]
+fn the_format_is_picked_from_the_file_name_or_the_text() {
+    let yaml = "contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n";
+    let json = r#"{"contracts":[{"fact":{"kind":"not_null","relation":"t","column":"a"}}]}"#;
+    assert_eq!(
+        ManifestFormat::from_source("dir/kumosql.facts.YML"),
+        Some(ManifestFormat::Yaml)
+    );
+    assert_eq!(
+        ManifestFormat::from_source("contracts.yaml"),
+        Some(ManifestFormat::Yaml)
+    );
+    assert_eq!(
+        ManifestFormat::from_source("contracts.Json"),
+        Some(ManifestFormat::Json)
+    );
+    assert_eq!(ManifestFormat::from_source("contracts"), None);
+    assert_eq!(ManifestFormat::detect("contracts", json), ManifestFormat::Json);
+    assert_eq!(
+        ManifestFormat::detect("contracts", &format!("\u{feff}  {json}")),
+        ManifestFormat::Json
+    );
+    assert_eq!(ManifestFormat::detect("contracts", yaml), ManifestFormat::Yaml);
+    let a = ContractSet::from_manifest_str("c.yml", yaml).unwrap();
+    let b = ContractSet::from_manifest_str("c.yml", json).unwrap(); // JSON is YAML too
+    let c = ContractSet::from_manifest_str("c.yml", yaml).unwrap();
+    assert_eq!(a, b);
+    assert_eq!(a, c);
+    assert_eq!(a.contracts()[0].label.as_deref(), Some("c.yml#0"));
+    // an extension wins over the text
+    let e = ContractSet::from_manifest_str("c.json", yaml).unwrap_err();
+    assert!(e.message.contains("not valid JSON"), "{e}");
+    assert!(ContractSet::from_manifest_as(ManifestFormat::Yaml, "c", yaml).is_ok());
+}
+
+#[test]
+fn the_yaml_reader_keeps_every_rule_of_the_json_reader() {
+    let e = refused_yaml("contracts: []\nextra: 1\n");
+    assert_eq!(e.path, "extra");
+    assert!(e.message.contains("unknown field"), "{e}");
+    let e = refused_yaml("contracts:\n  - orgin: declared\n    fact: {kind: not_null, relation: t, column: a}\n");
+    assert_eq!(e.path, "contracts[0].orgin");
+    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    origin: trusted\n");
+    assert_eq!(e.path, "contracts[0].origin");
+    let e = refused_yaml("contracts:\n  - id: 123\n    fact: {kind: not_null, relation: t, column: a}\n");
+    assert_eq!(e.path, "contracts[0].id");
+    assert!(e.message.contains("string"), "{e}");
+    let e = refused_yaml("contracts:\n  - fact: {kind: unique, relation: t, columns: [1]}\n");
+    assert_eq!(e.path, "contracts[0].fact.columns[0]");
+    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    disabled: yes\n");
+    assert_eq!(e.path, "contracts[0].disabled", "YAML 1.2: `yes` is a string");
+    let e = refused_yaml("schema: kumosql/contracts/v2\ncontracts: []\n");
+    assert_eq!(e.path, "schema");
+    let e = refused_yaml("contracts:\n");
+    assert_eq!(e.path, "contracts");
+    let e = refused_yaml("");
+    assert_eq!(e.path, "$");
+    let e = refused_yaml("- contracts\n");
+    assert_eq!(e.path, "$");
+    // duplicate ids
+    let e = refused_yaml(
+        "contracts:\n  - id: x\n    fact: {kind: not_null, relation: t, column: a}\n  - id: x\n    fact: {kind: not_null, relation: t, column: b}\n",
+    );
+    assert_eq!(e.path, "contracts[1]");
+    assert!(e.message.contains("used twice"), "{e}");
+    // a predicate key serde would ignore
+    let e = refused_yaml(
+        "contracts:\n  - fact:\n      kind: not_null\n      relation: t\n      column: a\n      where: {op: is_null, term: {term: column, name: a}, negate: true}\n",
+    );
+    assert_eq!(e.path, "contracts[0].fact.where");
+    // enforcement only from the warehouse
+    let e = refused_yaml("contracts:\n  - enforcement: enforced\n    fact: {kind: not_null, relation: t, column: a}\n");
+    assert_eq!(e.path, "contracts[0]");
+}
+
+#[test]
+fn what_only_yaml_can_say_is_refused() {
+    let base = "contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n";
+    // duplicate mapping keys, at any depth
+    let e = refused_yaml("contracts: []\ncontracts: []\n");
+    assert!(e.message.contains("duplicate mapping key"), "{e}");
+    let e = refused_yaml(
+        "contracts:\n  - fact: {kind: not_null, relation: t, column: a, column: b}\n",
+    );
+    assert!(e.message.contains("duplicate mapping key"), "{e}");
+    // anchors and aliases, merge keys included, used or not
+    for text in [
+        "contracts:\n  - &one\n    fact: {kind: not_null, relation: t, column: a}\n  - *one\n",
+        "contracts:\n  - fact: &f {kind: not_null, relation: t, column: a}\n    id: a\n  - fact: *f\n    id: b\n",
+        "contracts:\n  - fact: &f {kind: not_null, relation: t, column: a}\n",
+        "contracts: &list []\n",
+        "base: &b {kind: not_null, relation: t}\ncontracts:\n  - fact:\n      <<: *b\n      column: a\n",
+        "contracts:\n  - fact: *nothing\n",
+        "contracts: [ &x {fact: {kind: not_null, relation: t, column: a}} ]\n",
+    ] {
+        let e = refused_yaml(text);
+        assert_eq!(e.path, "$", "{text}: {e}");
+        assert!(e.message.contains("anchors and aliases"), "{text}: {e}");
+    }
+    // tags, non-string keys, non-finite numbers, two documents
+    let e = refused_yaml("contracts:\n  - fact: !custom {kind: not_null, relation: t, column: a}\n");
+    assert_eq!(e.path, "contracts[0].fact");
+    assert!(e.message.contains("tags"), "{e}");
+    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    1: x\n");
+    assert_eq!(e.path, "contracts[0]");
+    assert!(e.message.contains("not a string"), "{e}");
+    let e = refused_yaml("contracts:\n  - fact: {kind: not_null, relation: t, column: a}\n    ? [x]\n    : y\n");
+    assert!(e.message.contains("not a string"), "{e}");
+    let e = refused_yaml(
+        "contracts:\n  - fact: {kind: custom, name: acme/x, parameters: {limit: .nan}}\n",
+    );
+    assert_eq!(e.path, "contracts[0].fact.parameters.limit");
+    assert!(e.message.contains("finite"), "{e}");
+    let e = refused_yaml(&format!("{base}---\n{base}"));
+    assert!(e.message.contains("more than one YAML document"), "{e}");
+    // broken text reports a line, not the text
+    let e = refused_yaml("contracts:\n  - fact: {kind: not_null\n");
+    assert_eq!(e.path, "$");
+    assert!(e.message.contains("not valid YAML (line"), "{e}");
+    // an ampersand inside text, a comment or a block scalar is not an anchor
+    let ok = "contracts: # a & b\n  - fact:\n      kind: custom\n      name: acme/x\n      parameters:\n        a: 'x & y'\n        b: x&y\n        c: |\n          &not_an_anchor\n          *not_an_alias\n";
+    let set = ContractSet::from_yaml(ok).unwrap();
+    let Fact::Custom(c) = &set.contracts()[0].fact else {
+        panic!("custom")
+    };
+    assert_eq!(c.parameters["c"], json!("&not_an_anchor\n*not_an_alias\n"));
+    assert_eq!(c.parameters["b"], json!("x&y"));
+}
+
+#[test]
+fn yaml_errors_never_repeat_a_literal_value_of_the_file() {
+    let secret = "s3cr3t-value-123";
+    let texts = [
+        format!("contracts:\n  - origin: {secret}\n    fact: {{kind: not_null, relation: t, column: a}}\n"),
+        format!("contracts:\n  - fact: {{kind: not_null, relation: {secret}, column: 1}}\n"),
+        format!("contracts:\n  - fact: \"{secret}\" garbage: [\n"),
+        format!("contracts: []\n{secret}: 1\n{secret}: 2\n"),
+        format!("contracts:\n  - id: {secret}\n    fact: {{kind: not_null, relation: t, column: a}}\n  - id: {secret}\n    fact: {{kind: not_null, relation: t, column: b}}\n"),
+        format!("contracts:\n  - fact: {{kind: not_null, relation: t, column: a, where: {{op: compare, cmp: eq, left: {{term: column, name: a}}, right: {{term: value, value: {{type: str, value: {secret}}}}}, extra: {secret}}}}}\n"),
+        format!("contracts:\n  - fact: &{secret} {{kind: not_null, relation: t, column: a}}\n"),
+        format!("contracts:\n  - fact: *{secret}\n"),
+        format!("contracts:\n  - fact: !{secret} {{kind: not_null, relation: t, column: a}}\n"),
+    ];
+    for text in texts {
+        let e = ContractSet::from_yaml(&text).expect_err(&text);
+        assert!(!e.to_string().contains(secret), "{text}: {e}");
+    }
+}
+
+#[test]
+fn oversized_yaml_is_refused_before_parsing() {
+    let big = "#".repeat(kumosql_contracts::MAX_MANIFEST_BYTES + 1);
+    let e = ContractSet::from_yaml(&big).unwrap_err();
+    assert_eq!(e.path, "$");
+    assert!(e.message.contains("longer than"));
+    let e = ContractSet::from_manifest_str("c.yaml", &big).unwrap_err();
+    assert!(e.message.contains("longer than"));
+}
+
+#[test]
+fn too_many_yaml_contracts_are_refused() {
+    let mut text = String::from("contracts:\n");
+    for _ in 0..=kumosql_contracts::MAX_CONTRACTS {
+        text.push_str("  - {}\n");
+    }
+    let e = ContractSet::from_yaml(&text).unwrap_err();
+    assert_eq!(e.path, "contracts");
+    assert!(e.message.contains("more than"), "{e}");
+}
+
+#[test]
+fn an_authorization_is_never_written_to_yaml() {
+    let mut set = rich();
+    let plain = set.to_yaml().unwrap();
+    set.authorize(Authorization::none().trust_enforcement(Target::All))
+        .unwrap();
+    let text = set.to_yaml().unwrap();
+    assert_eq!(text, plain, "the authorization is not part of the text");
+    let back = ContractSet::from_yaml_named("kumosql.facts.json", &text).unwrap();
+    assert_ne!(back, set, "a reload starts without the authorization");
+    assert_eq!(back, rich());
+}

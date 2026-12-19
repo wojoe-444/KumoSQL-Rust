@@ -51,3 +51,11 @@ fn the_example_manifest_loads_and_proves_what_the_docs_say() {
     );
     assert_eq!(proof.status, EquivalenceStatus::Proven, "{}", proof.reason);
 }
+
+#[test]
+fn the_example_manifest_reads_back_the_same_from_yaml() {
+    let set = ContractSet::from_json_named("kumosql.facts.json", MANIFEST).unwrap();
+    let yaml = set.to_yaml().unwrap();
+    let back = ContractSet::from_yaml_named("kumosql.facts.json", &yaml).unwrap();
+    assert_eq!(back, set, "{yaml}");
+}

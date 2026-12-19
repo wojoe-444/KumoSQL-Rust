@@ -6,6 +6,9 @@
 //! optionally recorded verification runs. Loading never reads a file, a clock or the network:
 //! the caller passes the text.
 //!
+//! The same document may be written in YAML ([`ContractSet::from_yaml`], [`ContractSet::to_yaml`]);
+//! [`ContractSet::from_manifest_str`] picks the format from the file name or the text.
+//!
 //! # Claims are not evidence
 //!
 //! A manifest vouches for itself, so what it says about enforcement and passing checks is kept
@@ -69,7 +72,8 @@
 //! The reader is strict: an unknown key, a wrong type, an unknown enum word, a duplicate id, a
 //! different `schema` or a predicate that does not read back exactly as written is an error that
 //! names the place (`contracts[2].fact.parent.columns`). Nothing is skipped silently and the
-//! error text never repeats a literal value from the file.
+//! error text never repeats a literal value from the file. The YAML reader also refuses anchors and
+//! aliases, tags, non-string mapping keys, duplicate mapping keys and non-finite numbers.
 //!
 //! Columns are normalized by the fact builders (sorted, de-duplicated) so `to_json` writes the
 //! normalized form; a manifest read back equals the set that wrote it.
@@ -78,7 +82,7 @@
 //!
 //! Derivations between facts (every contract is given), several evidence records for one
 //! contract (write two contracts with the same fact), value types beyond `NULL`, `BOOL`,
-//! `INT64`, `STRING`, and YAML/TOML. Evidence in a manifest is the author's statement: a manifest
+//! `INT64`, `STRING`, and TOML. Evidence in a manifest is the author's statement: a manifest
 //! that records a passing observation says so on its own authority, which is why it stays a
 //! claim until the caller authorizes it.
 
@@ -113,7 +117,7 @@ pub struct ManifestError {
 }
 
 impl ManifestError {
-    fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn new(path: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             path: path.into(),
             message: message.into(),
@@ -558,12 +562,7 @@ impl ContractSet {
     /// # Errors
     /// A [`ManifestError`] naming the first problem.
     pub fn from_json_named(source: &str, text: &str) -> Result<Self, ManifestError> {
-        if text.len() > MAX_MANIFEST_BYTES {
-            return Err(ManifestError::new(
-                "$",
-                format!("manifest is longer than {MAX_MANIFEST_BYTES} bytes"),
-            ));
-        }
+        check_size(text)?;
         let root: Value = serde_json::from_str(text).map_err(|e| {
             ManifestError::new(
                 "$",
@@ -575,6 +574,59 @@ impl ContractSet {
                 ),
             )
         })?;
+        Self::from_document(source, &root)
+    }
+
+    /// Reads a manifest written in YAML: the same document as the JSON form, read just as
+    /// strictly. Labels the manifest does not name read `contracts#<index>`.
+    ///
+    /// Besides everything the JSON reader refuses, the YAML reader refuses anchors and aliases,
+    /// tags, mapping keys that are not strings, duplicate mapping keys, numbers that are not
+    /// finite and more than one document.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem; see the module documentation.
+    pub fn from_yaml(text: &str) -> Result<Self, ManifestError> {
+        Self::from_yaml_named("contracts", text)
+    }
+
+    /// Like [`from_yaml`](Self::from_yaml), generated labels reading `<source>#<index>`.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem.
+    pub fn from_yaml_named(source: &str, text: &str) -> Result<Self, ManifestError> {
+        check_size(text)?;
+        let root = crate::yaml::parse(text)?;
+        Self::from_document(source, &root)
+    }
+
+    /// Reads a manifest in the format [`ManifestFormat::detect`] finds for `source` (a file name)
+    /// and `text`: `.json` is JSON, `.yaml` and `.yml` are YAML, and otherwise text that starts
+    /// with `{` is JSON and anything else YAML. Generated labels read `<source>#<index>`.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem.
+    pub fn from_manifest_str(source: &str, text: &str) -> Result<Self, ManifestError> {
+        Self::from_manifest_as(ManifestFormat::detect(source, text), source, text)
+    }
+
+    /// Reads a manifest in `format`. Generated labels read `<source>#<index>`.
+    ///
+    /// # Errors
+    /// A [`ManifestError`] naming the first problem.
+    pub fn from_manifest_as(
+        format: ManifestFormat,
+        source: &str,
+        text: &str,
+    ) -> Result<Self, ManifestError> {
+        match format {
+            ManifestFormat::Json => Self::from_json_named(source, text),
+            ManifestFormat::Yaml => Self::from_yaml_named(source, text),
+        }
+    }
+
+    /// The set of a parsed manifest document.
+    fn from_document(source: &str, root: &Value) -> Result<Self, ManifestError> {
         let map = object(&root, "$")?;
         only(map, "$", &["schema", "contracts"])?;
         if let Some(schema) = map.get("schema") {
@@ -604,8 +656,13 @@ impl ContractSet {
         for (i, item) in list.iter().enumerate() {
             let path = format!("contracts[{i}]");
             let contract = read_contract(item, &path)?;
-            set.add(contract)
-                .map_err(|e| ManifestError::new(path, e.to_string()))?;
+            set.add(contract).map_err(|e| match e {
+                // the id is a value of the file: name the place, not the id
+                ContractError::DuplicateLabel(_) => {
+                    ManifestError::new(path, "id is used twice: an earlier contract has the same id")
+                }
+                e => ManifestError::new(path, e.to_string()),
+            })?;
         }
         Ok(set)
     }
@@ -616,19 +673,88 @@ impl ContractSet {
     /// A [`ManifestError`] when a fact kind or a value cannot be written in v1 (a fact kind
     /// added to `kumosql-facts` after this version).
     pub fn to_json(&self) -> Result<String, ManifestError> {
+        serde_json::to_string_pretty(&self.document()?)
+            .map_err(|e| ManifestError::new("$", format!("cannot write: {e}")))
+    }
+
+    /// The manifest text for this set as YAML: the same normalized document as
+    /// [`to_json`](Self::to_json) (keys in a fixed order, defaults omitted, no authorization),
+    /// so `from_yaml(to_yaml(set)) == set` under the same conditions as the JSON round trip.
+    ///
+    /// # Errors
+    /// As [`to_json`](Self::to_json).
+    pub fn to_yaml(&self) -> Result<String, ManifestError> {
+        crate::yaml::write(&self.document()?)
+    }
+
+    /// The manifest text for this set in `format`.
+    ///
+    /// # Errors
+    /// As [`to_json`](Self::to_json).
+    pub fn to_manifest(&self, format: ManifestFormat) -> Result<String, ManifestError> {
+        match format {
+            ManifestFormat::Json => self.to_json(),
+            ManifestFormat::Yaml => self.to_yaml(),
+        }
+    }
+
+    /// The normalized manifest document both writers print.
+    fn document(&self) -> Result<Value, ManifestError> {
         let mut contracts = Vec::with_capacity(self.contracts.len());
         for (i, c) in self.contracts.iter().enumerate() {
             contracts.push(write_contract(c, &format!("contracts[{i}]"))?);
         }
-        let doc = json!({ "schema": MANIFEST_SCHEMA, "contracts": contracts });
-        serde_json::to_string_pretty(&doc)
-            .map_err(|e| ManifestError::new("$", format!("cannot write: {e}")))
+        Ok(json!({ "schema": MANIFEST_SCHEMA, "contracts": contracts }))
     }
+}
+
+/// The text format of a manifest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ManifestFormat {
+    /// JSON, conventionally `kumosql.facts.json`.
+    Json,
+    /// YAML, conventionally `kumosql.facts.yaml`.
+    Yaml,
+}
+
+impl ManifestFormat {
+    /// The format a file name's extension names (`.json`, `.yaml`, `.yml`, in any case), if any.
+    pub fn from_source(source: &str) -> Option<Self> {
+        let ext = source.rsplit_once('.')?.1.to_ascii_lowercase();
+        match ext.as_str() {
+            "json" => Some(Self::Json),
+            "yaml" | "yml" => Some(Self::Yaml),
+            _ => None,
+        }
+    }
+
+    /// The format of a manifest: the one its file name names, else JSON when the text (after
+    /// any byte order mark and white space) starts with `{`, else YAML.
+    pub fn detect(source: &str, text: &str) -> Self {
+        Self::from_source(source).unwrap_or_else(|| {
+            let start = text.trim_start_matches('\u{feff}').trim_start();
+            if start.starts_with('{') {
+                Self::Json
+            } else {
+                Self::Yaml
+            }
+        })
+    }
+}
+
+fn check_size(text: &str) -> Result<(), ManifestError> {
+    if text.len() > MAX_MANIFEST_BYTES {
+        return Err(ManifestError::new(
+            "$",
+            format!("manifest is longer than {MAX_MANIFEST_BYTES} bytes"),
+        ));
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------- reading
 
-fn clip(text: &str) -> String {
+pub(crate) fn clip(text: &str) -> String {
     if text.chars().count() <= MAX_MESSAGE {
         return text.to_owned();
     }
@@ -666,7 +792,7 @@ fn only(map: &Map<String, Value>, path: &str, allowed: &[&str]) -> Result<(), Ma
     Ok(())
 }
 
-fn join(path: &str, key: &str) -> String {
+pub(crate) fn join(path: &str, key: &str) -> String {
     let key: String = key.chars().filter(|c| !c.is_control()).take(60).collect();
     if path == "$" {
         key

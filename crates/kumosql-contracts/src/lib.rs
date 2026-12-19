@@ -1,6 +1,6 @@
 //! Standalone warehouse contracts and the bridge from admitted facts to the equivalence prover.
 //!
-//! * [`manifest`]: a versioned, framework-neutral JSON manifest (`kumosql/contracts/v1`) and a
+//! * [`manifest`]: a versioned, framework-neutral manifest (`kumosql/contracts/v1`, JSON or YAML) and a
 //!   Rust builder path ([`Contract`], [`ContractSet`]) that load into the shared fact model of
 //!   `kumosql-facts` with origin, enforcement, expiry and observations. What a manifest says about
 //!   its own enforcement and passing checks stays a **claim** until the calling program
@@ -21,6 +21,7 @@ pub mod authorization;
 pub mod bridge;
 pub mod manifest;
 pub mod withdrawal;
+mod yaml;
 
 pub use attribution::{ClaimEffect, ClaimRole};
 pub use authorization::{
@@ -31,7 +32,7 @@ pub use bridge::{
     ProverBridge, ProverFact, Support, UnresolvedFact,
 };
 pub use manifest::{
-    Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,
+    Contract, ContractError, ContractSet, ManifestError, ManifestFormat, MANIFEST_SCHEMA, MAX_CONTRACTS,
     MAX_MANIFEST_BYTES,
 };
 pub use withdrawal::{
