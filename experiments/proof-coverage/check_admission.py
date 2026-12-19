@@ -1,13 +1,18 @@
 """Regenerate a Rust projection and challenge the Lean bridge with source mutants."""
+from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import threading
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+_TRANSLATOR_LOCK = threading.Lock()
+_TRANSLATOR = None
 BEHAVIOR = HERE.parent / "sql-foundations/behavior"
 OUTPUT = BEHAVIOR / "RustAdmission.lean"
 CONTAINMENT = BEHAVIOR / "RustContainment.lean"
@@ -79,25 +84,60 @@ ADMISSION = "crates/kumosql-prover/src/admission.rs"
 REWRITE = "crates/kumosql-rewrite/src/rewrite.rs"
 
 
-def translate(root, output):
+def _workers():
+    return max(1, min(8, os.cpu_count() or 2))
+
+
+def build_translator():
+    """Build sql-proof-inventory once and return its executable path."""
+    global _TRANSLATOR
+    with _TRANSLATOR_LOCK:
+        if _TRANSLATOR is not None:
+            return _TRANSLATOR
+        result = subprocess.run(
+            ["cargo", "build", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
+             "--message-format=json"],
+            cwd=ROOT, capture_output=True, encoding="utf-8", check=True, timeout=600,
+        )
+        exe = None
+        for line in result.stdout.splitlines():
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if msg.get("reason") == "compiler-artifact" and msg.get("executable"):
+                exe = msg["executable"]
+        if not exe:
+            raise RuntimeError("cargo build produced no executable for sql-proof-inventory")
+        _TRANSLATOR = exe
+        return _TRANSLATOR
+
+
+def translate(root, output, binary=None):
+    exe = binary or build_translator()
     return subprocess.run(
-        ["cargo", "run", "--locked", "--quiet", "--manifest-path", str(HERE / "Cargo.toml"),
-         "--", COMMANDS[output]],
+        [exe, COMMANDS[output]],
         cwd=root, capture_output=True, encoding="utf-8", timeout=240,
     )
 
 
-def generated(output):
-    result = translate(ROOT, output)
+def generated(output, binary=None):
+    result = translate(ROOT, output, binary=binary)
     if result.returncode:
         raise ValueError(result.stderr)
     return result.stdout
 
 
 def verify():
-    for output in COMMANDS:
-        if generated(output) != output.read_text(encoding="utf-8"):
+    exe = build_translator()
+
+    def check_one(output):
+        if generated(output, binary=exe) != output.read_text(encoding="utf-8"):
             raise ValueError(f"stale {output.name}, review the Rust change and regenerate")
+
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        for future in [pool.submit(check_one, output) for output in COMMANDS]:
+            future.result()
 
 
 def mutate(source, old, new):
@@ -106,8 +146,7 @@ def mutate(source, old, new):
     return source.replace(old, new)
 
 
-def challenge(lean, compiled):
-    """Require the generated module to elaborate and the intended proof to fail."""
+def challenge_admission_core(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, REWRITE)}
     mutations = [
         (ADMISSION, "if policy.authorized_facts => relied", "if true => relied", "step_agrees"),
@@ -129,7 +168,10 @@ def challenge(lean, compiled):
          "PremiseKind::NoNan if structure.cannot_fail", "discharge_agrees"),
         (ADMISSION, "if !consumes_fact {", "if consumes_fact {", "kind_agrees"),
     ], CLASSIFIER)
-    print("Admission controls rejected seven translated mutations and one unsupported bypass")
+    print("Admission controls rejected seven translated mutations and one unsupported bypass", flush=True)
+
+
+def challenge_containment_core(lean, compiled):
     sources = {name: (ROOT / name).read_text(encoding="utf-8") for name in (ADMISSION, ROUTE)}
     verify_mutations(lean, compiled, sources, [
         (ROUTE, "self == needed || self == ContainmentSemantics::Bag",
@@ -150,7 +192,10 @@ def challenge(lean, compiled):
         (ROUTE, "*quantifier == SetQuantifier::All || distinct_ok",
          "*quantifier == SetQuantifier::All || !distinct_ok", "expansion"),
     ], BEHAVIOR / "ContainmentSteps.lean", CONTAINMENT)
-    print("Containment controls rejected eight translated mutations")
+    print("Containment controls rejected eight translated mutations", flush=True)
+
+
+def challenge_sqlx_core(lean, compiled):
     sources = {INPUT: (ROOT / INPUT).read_text(encoding="utf-8")}
     verify_mutations(lean, compiled, sources, [
         (INPUT, "l.dynamic || r.dynamic", "l.dynamic && r.dynamic", "pair_iff"),
@@ -160,38 +205,51 @@ def challenge(lean, compiled):
         (INPUT, "if !tables.contains_key(key)", "if tables.contains_key(key)", "binding_lookup"),
         (INPUT, '.replace(&format!("`{key}`"), original)', "", "restore_step"),
     ], BEHAVIOR / "SqlxBinding.lean", SQLX)
-    print("SQLX controls rejected five translated mutations")
-    challenge_readonly(lean, compiled)
-    challenge_warehouse(lean, compiled)
-    challenge_bounded(lean, compiled)
-    challenge_pages(lean, compiled)
-    challenge_closed(lean, compiled)
-    challenge_closed_types(lean, compiled)
-    challenge_closed_union(lean, compiled)
-    challenge_closed_sources(lean, compiled)
-    challenge_closed_layout(lean, compiled)
-    challenge_closed_syntax(lean, compiled)
-    challenge_deadline(lean, compiled)
-    challenge_filters(lean, compiled)
-    challenge_verdict(lean, compiled)
-    challenge_float(lean, compiled)
-    challenge_float_walk(lean, compiled)
-    challenge_registry(lean, compiled)
-    challenge_schema(lean, compiled)
-    challenge_binding(lean, compiled)
-    challenge_reads(lean, compiled)
-    challenge_read_tree(lean, compiled)
-    challenge_substitution(lean, compiled)
-    challenge_identity(lean, compiled)
-    challenge_script(lean, compiled)
-    challenge_canonical(lean, compiled)
-    challenge_fd_rewrite(lean, compiled)
-    challenge_writes(lean, compiled)
-    challenge_facts(lean, compiled)
-    challenge_external(lean, compiled)
-    challenge_propagate(lean, compiled)
-    challenge_volatility(lean, compiled)
-    challenge_disclosure(lean, compiled)
+    print("SQLX controls rejected five translated mutations", flush=True)
+
+
+def challenge(lean, compiled):
+    """Require every generated module to elaborate and its intended proof to fail."""
+    build_translator()
+    groups = [
+        challenge_admission_core,
+        challenge_containment_core,
+        challenge_sqlx_core,
+        challenge_readonly,
+        challenge_warehouse,
+        challenge_bounded,
+        challenge_pages,
+        challenge_closed,
+        challenge_closed_types,
+        challenge_closed_union,
+        challenge_closed_sources,
+        challenge_closed_layout,
+        challenge_closed_syntax,
+        challenge_deadline,
+        challenge_filters,
+        challenge_verdict,
+        challenge_float,
+        challenge_float_walk,
+        challenge_registry,
+        challenge_schema,
+        challenge_binding,
+        challenge_reads,
+        challenge_read_tree,
+        challenge_substitution,
+        challenge_identity,
+        challenge_script,
+        challenge_canonical,
+        challenge_fd_rewrite,
+        challenge_writes,
+        challenge_facts,
+        challenge_external,
+        challenge_propagate,
+        challenge_volatility,
+        challenge_disclosure,
+    ]
+    with ThreadPoolExecutor(max_workers=_workers()) as pool:
+        for future in [pool.submit(fn, lean, compiled) for fn in groups]:
+            future.result()
 
 
 def challenge_disclosure(lean, compiled):

@@ -1,0 +1,472 @@
+//! Integration tests for the 17 offline `kumosql-analysis` and `kumosql-refactor` commands.
+//!
+//! Every command's stdout is validated against its strict draft 2020-12 JSON Schema, checked for
+//! dry-run / non-executing invariants (`"applied": false` / `"executed": false`), checked for
+//! determinism, and verified to never echo private markers on invalid inputs.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+
+use kumosql_cli::{Command, FloatArg, Request};
+use serde_json::Value;
+
+const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
+
+const NEW_COMMANDS: [Command; 17] = [
+    Command::TableProfile,
+    Command::Duplicates,
+    Command::Overlap,
+    Command::Rollups,
+    Command::ModelReuse,
+    Command::ViewCandidates,
+    Command::ReconcileSql,
+    Command::FingerprintSql,
+    Command::KeyCheckSql,
+    Command::JoinOrder,
+    Command::Incremental,
+    Command::CiCheck,
+    Command::Consolidate,
+    Command::SharedModels,
+    Command::Minimize,
+    Command::Reduce,
+    Command::Advisor,
+];
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+}
+
+fn parity_fixtures() -> PathBuf {
+    fixtures().join("parity_analysis")
+}
+
+fn cli(args: &[&str]) -> (String, String, Option<i32>) {
+    let out = Process::new(BIN).args(args).output().unwrap();
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+        out.status.code(),
+    )
+}
+
+fn validator(schema: &str) -> jsonschema::Validator {
+    let schema: Value = serde_json::from_str(schema).unwrap();
+    jsonschema::meta::validate(&schema).unwrap();
+    jsonschema::validator_for(&schema).unwrap()
+}
+
+fn assert_valid(command: Command, stdout: &str) -> Value {
+    let doc: Value = serde_json::from_str(stdout).unwrap_or_else(|e| {
+        panic!("{} produced invalid JSON: {e}\n{stdout}", command.name());
+    });
+    assert_eq!(doc["schema"], command.schema_id(), "{}", command.name());
+    let v = validator(command.json_schema());
+    if let Err(err) = v.validate(&doc) {
+        panic!(
+            "{} output failed JSON Schema validation: {err}\n{doc:#}",
+            command.name()
+        );
+    }
+    doc
+}
+
+fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut map = BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                map.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    std::fs::read(&path).unwrap(),
+                );
+            }
+        }
+    }
+    map
+}
+
+#[test]
+fn every_new_schema_is_valid_draft_2020_12() {
+    for cmd in NEW_COMMANDS {
+        let schema: Value = serde_json::from_str(cmd.json_schema()).unwrap();
+        assert_eq!(
+            schema["$schema"],
+            "https://json-schema.org/draft/2020-12/schema"
+        );
+        assert_eq!(schema["properties"]["schema"]["const"], cmd.schema_id());
+        assert_eq!(schema["additionalProperties"], false, "{}", cmd.name());
+        jsonschema::meta::validate(&schema).unwrap();
+        jsonschema::validator_for(&schema).unwrap();
+    }
+}
+
+#[test]
+fn analysis_commands_validate_and_match_api() {
+    let project = parity_fixtures().join("project");
+    let dataform = fixtures().join("dataform");
+    let schema = parity_fixtures().join("schema.json");
+    let dataform_schema = fixtures().join("schema.json");
+    let workload = parity_fixtures().join("workload.json");
+    let stats = parity_fixtures().join("stats.json");
+    let inc_project = fixtures().join("incremental/head");
+
+    let p = project.to_str().unwrap();
+    let df = dataform.to_str().unwrap();
+    let s = schema.to_str().unwrap();
+    let dfs = dataform_schema.to_str().unwrap();
+    let wl = workload.to_str().unwrap();
+    let st = stats.to_str().unwrap();
+    let inc = inc_project.to_str().unwrap();
+
+    // 1. table-profile (project + sql)
+    let (out, err, code) = cli(&["table-profile", p, "--schema", s, "--offline"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::TableProfile, &out);
+    assert!(doc["profiles"].as_object().unwrap().len() >= 3);
+    assert!(!doc["roles"].as_object().unwrap().is_empty());
+
+    let api = kumosql_cli::run(
+        &Request::TableProfile {
+            project_dir: Some(project.clone()),
+            sql: None,
+            assume_grain: Vec::new(),
+            role_declared: Vec::new(),
+            schema: Some(schema.clone()),
+        },
+        false,
+    );
+    assert_eq!(out, api.stdout);
+
+    let (out_sql, err, code) = cli(&[
+        "table-profile",
+        "--sql",
+        "SELECT id, amount FROM orders WHERE amount > 0",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out_sql}");
+    assert_valid(Command::TableProfile, &out_sql);
+
+    // 2. duplicates
+    let (out, err, code) = cli(&["duplicates", p, "--min-nodes", "1", "--schema", s]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Duplicates, &out);
+    assert!(!doc["exact"].as_array().unwrap().is_empty());
+
+    // 3. overlap
+    let (out, err, code) = cli(&["overlap", df, "--model", "summary", "--schema", dfs]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    assert_valid(Command::Overlap, &out);
+
+    // 4. rollups
+    let (out, err, code) = cli(&["rollups", df, "--model", "summary", "--schema", dfs]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    assert_valid(Command::Rollups, &out);
+
+    // 5. model-reuse
+    let (out, err, code) = cli(&[
+        "model-reuse",
+        "SELECT id, amount FROM orders WHERE amount > 10",
+        "SELECT id, amount FROM orders WHERE amount > 0",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::ModelReuse, &out);
+    assert_eq!(doc["status"], "rewritten", "{doc:#}");
+
+    // 6. view-candidates
+    let (out, err, code) = cli(&[
+        "view-candidates",
+        "--workload",
+        wl,
+        "--min-support",
+        "2",
+        "--budget",
+        "1",
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::ViewCandidates, &out);
+    assert!(!doc["candidates"].as_array().unwrap().is_empty());
+    assert_eq!(doc["selected"].as_array().unwrap().len(), 1);
+
+    // 7. reconcile-sql
+    let (out, err, code) = cli(&[
+        "reconcile-sql",
+        "--left",
+        "proj.raw.orders",
+        "--right",
+        "SELECT id, customer_id, amount FROM proj.raw.orders",
+        "--key",
+        "id",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::ReconcileSql, &out);
+    assert_eq!(doc["executed"], false);
+    kumosql_cli::validate_readonly_query(doc["sql"].as_str().unwrap()).unwrap();
+
+    // 8. fingerprint-sql (pair + project)
+    let (out, err, code) = cli(&[
+        "fingerprint-sql",
+        "--before",
+        "proj.raw.orders",
+        "--after",
+        "proj.raw.customers",
+        "--key",
+        "id",
+        "--limit",
+        "10",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::FingerprintSql, &out);
+    assert_eq!(doc["executed"], false);
+    let table = &doc["tables"][0];
+    kumosql_cli::validate_readonly_query(table["compare_sql"].as_str().unwrap()).unwrap();
+    kumosql_cli::validate_readonly_query(table["diff_sql"].as_str().unwrap()).unwrap();
+
+    let (out, err, code) = cli(&[
+        "fingerprint-sql",
+        "--project",
+        df,
+        "--before-dataset",
+        "before_ds",
+        "--after-dataset",
+        "after_ds",
+        "--schema",
+        dfs,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::FingerprintSql, &out);
+    assert_eq!(doc["executed"], false);
+
+    // 9. key-check-sql (with join + split)
+    let (out, err, code) = cli(&[
+        "key-check-sql",
+        "proj.raw.orders",
+        "--key",
+        "customer_id",
+        "--join",
+        "proj.raw.customers",
+        "--on",
+        "customer_id=id",
+        "--split",
+        "left:status",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::KeyCheckSql, &out);
+    assert_eq!(doc["executed"], false);
+    kumosql_cli::validate_readonly_query(doc["sql"].as_str().unwrap()).unwrap();
+    kumosql_cli::validate_readonly_query(doc["join_sql"].as_str().unwrap()).unwrap();
+
+    // 10. join-order
+    let (out, err, code) = cli(&[
+        "join-order",
+        "SELECT o.amount, c.region FROM orders AS o JOIN customers AS c ON o.customer_id = c.id",
+        "--stats",
+        st,
+        "--model",
+        "cout",
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::JoinOrder, &out);
+    assert_eq!(doc["algorithm"], "dpccp");
+    assert_eq!(doc["model"], "cout");
+
+    let api = kumosql_cli::run(
+        &Request::JoinOrder {
+            sql: "SELECT o.amount, c.region FROM orders AS o JOIN customers AS c ON o.customer_id = c.id".into(),
+            stats: Some(stats),
+            stats_json: None,
+            model: "cout".into(),
+            greedy: false,
+        },
+        false,
+    );
+    assert_eq!(out, api.stdout);
+
+    // 11. incremental (project + single sqlx)
+    let (out, err, code) = cli(&["incremental", inc, "--seeds", "5", "--batches", "2"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Incremental, &out);
+    assert!(!doc["models"].as_array().unwrap().is_empty());
+
+    let sqlx = std::fs::read_to_string(inc_project.join("definitions/ids.sqlx")).unwrap();
+    let (out, err, code) = cli(&[
+        "incremental",
+        "--sqlx",
+        &sqlx,
+        "--seeds",
+        "5",
+        "--batches",
+        "2",
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    assert_valid(Command::Incremental, &out);
+
+    let _ = FloatArg::from_f64(0.7).unwrap();
+}
+
+#[test]
+fn refactor_commands_validate_are_dry_run_and_write_nothing() {
+    let project = parity_fixtures().join("project");
+    let schema = parity_fixtures().join("schema.json");
+    let tables = parity_fixtures().join("tables.json");
+    let sizes = parity_fixtures().join("sizes.json");
+    let jobs = parity_fixtures().join("jobs.json");
+    let base = fixtures().join("local/base");
+    let head = fixtures().join("local/head");
+
+    let before_tree = snapshot_tree(&project);
+
+    let p = project.to_str().unwrap();
+    let s = schema.to_str().unwrap();
+    let t = tables.to_str().unwrap();
+    let sz = sizes.to_str().unwrap();
+    let jb = jobs.to_str().unwrap();
+    let b = base.to_str().unwrap();
+    let h = head.to_str().unwrap();
+
+    // 12. ci-check
+    let (out, err, code) = cli(&["ci-check", b, h, "--fail-on-unproven"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::CiCheck, &out);
+    assert_eq!(doc["conclusion"], "failure");
+    assert!(!out.contains("unused_private_text"), "{out}");
+
+    // 13. consolidate
+    let (out, err, code) = cli(&[
+        "consolidate",
+        p,
+        "--table",
+        "stg_orders",
+        "--target",
+        "sales_daily",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Consolidate, &out);
+    assert_eq!(doc["applied"], false);
+
+    // 14. shared-models
+    let (out, err, code) = cli(&["shared-models", p, "--min-nodes", "1", "--schema", s]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::SharedModels, &out);
+    assert_eq!(doc["applied"], false);
+
+    // 15. minimize
+    let (out, err, code) = cli(&[
+        "minimize",
+        t,
+        "--protect",
+        "sales_daily",
+        "--max-steps",
+        "10",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Minimize, &out);
+    assert_eq!(doc["applied"], false);
+
+    // 16. reduce
+    let (out, err, code) = cli(&[
+        "reduce",
+        p,
+        "--keep",
+        "sales_daily",
+        "--max-seconds",
+        "15",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Reduce, &out);
+    assert_eq!(doc["applied"], false);
+
+    // 17. advisor
+    let (out, err, code) = cli(&["advisor", p, "--jobs", jb, "--sizes", sz, "--schema", s]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = assert_valid(Command::Advisor, &out);
+    assert_eq!(doc["jobs_loaded"], 1);
+
+    let after_tree = snapshot_tree(&project);
+    assert_eq!(
+        before_tree, after_tree,
+        "project files must remain untouched"
+    );
+}
+
+#[test]
+fn errors_never_echo_private_sql_or_values() {
+    let schema = parity_fixtures().join("schema.json");
+    let s = schema.to_str().unwrap();
+    let stats = parity_fixtures().join("stats.json");
+    let st = stats.to_str().unwrap();
+    let marker = "private_marker_9f8e";
+
+    let cases: &[&[&str]] = &[
+        &["table-profile", "--sql", "SELECT 'private_marker_9f8e"],
+        &[
+            "model-reuse",
+            "SELECT 'private_marker_9f8e",
+            "SELECT id FROM orders",
+        ],
+        &[
+            "reconcile-sql",
+            "--left",
+            "DROP TABLE private_marker_9f8e",
+            "--right",
+            "proj.raw.orders",
+            "--key",
+            "id",
+            "--schema",
+            s,
+        ],
+        &[
+            "reconcile-sql",
+            "--left",
+            "SELECT 'private_marker_9f8e",
+            "--right",
+            "proj.raw.orders",
+            "--key",
+            "id",
+            "--schema",
+            s,
+        ],
+        &[
+            "key-check-sql",
+            "SELECT 'private_marker_9f8e",
+            "--key",
+            "id",
+            "--schema",
+            s,
+        ],
+        &["join-order", "SELECT 'private_marker_9f8e", "--stats", st],
+        &["incremental", "--sqlx", "SELECT 'private_marker_9f8e"],
+        &[
+            "model-reuse",
+            "SELECT 1",
+            "SELECT 1",
+            "--unique-keys",
+            "private_marker_9f8e",
+        ],
+    ];
+    for args in cases {
+        let (out, err, code) = cli(args);
+        assert_eq!(code, Some(2), "{args:?}: {out}\n{err}");
+        assert!(!out.contains(marker), "{args:?} leaked in stdout: {out}");
+        assert!(!err.contains(marker), "{args:?} leaked in stderr: {err}");
+    }
+}

@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/consolidate.schema.json",
+  "title": "kumosql consolidate",
+  "description": "Dry-run consolidation proposal folding tables into a target. Never writes files.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "applied", "status", "reason", "target", "folded", "sql", "original_sql", "assumptions", "notes", "admission", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/consolidate/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "applied": { "const": false },
+    "status": { "enum": ["equivalent", "unknown"] },
+    "reason": { "type": "string" },
+    "target": { "type": "string" },
+    "folded": { "$ref": "#/$defs/strings" },
+    "sql": { "type": "string" },
+    "original_sql": { "type": "string" },
+    "assumptions": { "$ref": "#/$defs/strings" },
+    "notes": { "$ref": "#/$defs/strings" },
+    "admission": { "$ref": "#/$defs/admission" },
+    "timed_out": { "type": "boolean" },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "admission_reason": {
+      "type": "object",
+      "required": ["code", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "detail": { "type": "string" }
+      }
+    },
+    "admission": {
+      "type": "object",
+      "required": ["permitted", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "permitted": { "type": "boolean" },
+        "reasons": { "type": "array", "items": { "$ref": "#/$defs/admission_reason" } }
+      }
+    }
+  }
+}

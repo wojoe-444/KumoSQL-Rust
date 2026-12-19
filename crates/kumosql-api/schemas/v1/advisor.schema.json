@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/advisor.schema.json",
+  "title": "kumosql advisor",
+  "description": "Offline materialization, incremental-fit, and cost advice over a Dataform project.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "materialization", "incremental_fit", "jobs_loaded", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/advisor/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "materialization": { "$ref": "#/$defs/materialization" },
+    "incremental_fit": { "$ref": "#/$defs/incremental_fit" },
+    "jobs_loaded": { "type": "integer", "minimum": 0 },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "unread": {
+      "type": "object",
+      "required": ["file", "code", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "code": { "type": "string", "minLength": 1 },
+        "reason": { "type": "string" }
+      }
+    },
+    "pricing": {
+      "type": "object",
+      "required": ["compute", "unit", "usd_per_tib", "usd_per_slot_hour", "usd_per_gib_month", "storage_priced"],
+      "additionalProperties": false,
+      "properties": {
+        "compute": { "type": "string" },
+        "unit": { "type": "string" },
+        "usd_per_tib": { "type": ["number", "null"] },
+        "usd_per_slot_hour": { "type": ["number", "null"] },
+        "usd_per_gib_month": { "type": ["number", "null"] },
+        "storage_priced": { "type": "boolean" }
+      }
+    },
+    "selection": {
+      "type": "object",
+      "required": ["chosen", "saving_per_day", "baseline_per_day", "method", "combinations_evaluated", "added_storage_bytes"],
+      "additionalProperties": false,
+      "properties": {
+        "chosen": { "$ref": "#/$defs/strings" },
+        "saving_per_day": { "type": "number" },
+        "baseline_per_day": { "type": "number" },
+        "method": { "type": "string" },
+        "combinations_evaluated": { "type": "integer", "minimum": 0 },
+        "added_storage_bytes": { "type": "number" },
+        "upper_bound_per_day": { "type": "number" },
+        "share_of_bound": { "type": "number" }
+      }
+    },
+    "materialization": {
+      "type": "object",
+      "required": ["unit", "pricing", "selection", "recommendations", "needs_proof", "changes_results", "not_worth_it", "calibration", "workload", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "unit": { "type": "string" },
+        "pricing": { "$ref": "#/$defs/pricing" },
+        "selection": { "$ref": "#/$defs/selection" },
+        "recommendations": { "type": "array", "items": { "type": "object" } },
+        "needs_proof": { "type": "array", "items": { "type": "object" } },
+        "changes_results": { "type": "array", "items": { "type": "object" } },
+        "not_worth_it": { "type": "array", "items": { "type": "object" } },
+        "calibration": { "type": ["object", "null"] },
+        "workload": { "type": "object" },
+        "notes": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "blocker": {
+      "type": "object",
+      "required": ["code", "message", "fix"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "fix": { "type": "string" }
+      }
+    },
+    "edge_fit": {
+      "type": "object",
+      "required": ["parent", "pattern", "fits", "detail", "partition", "partition_suggested", "unique_key", "watermark", "watermark_basis", "blockers"],
+      "additionalProperties": false,
+      "properties": {
+        "parent": { "type": "string" },
+        "pattern": { "type": ["string", "null"] },
+        "fits": { "type": "boolean" },
+        "detail": { "type": "string" },
+        "partition": { "type": ["string", "null"] },
+        "partition_suggested": { "type": "boolean" },
+        "unique_key": { "anyOf": [{ "$ref": "#/$defs/strings" }, { "type": "null" }] },
+        "watermark": { "type": ["string", "null"] },
+        "watermark_basis": { "type": ["string", "null"] },
+        "blockers": { "type": "array", "items": { "$ref": "#/$defs/blocker" } },
+        "key": { "type": ["string", "null"] },
+        "key_basis": { "type": ["string", "null"] },
+        "preserved": { "type": ["string", "null"] },
+        "notes": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "fit_model": {
+      "type": "object",
+      "required": ["model", "path", "status", "patterns", "parents", "blockers", "check", "cost", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "path": { "type": "string" },
+        "status": { "enum": ["candidate", "partial", "blocked", "no_suggestion"] },
+        "patterns": { "type": "object", "additionalProperties": { "type": "string" } },
+        "parents": { "type": "array", "items": { "$ref": "#/$defs/edge_fit" } },
+        "blockers": { "type": "array", "items": { "$ref": "#/$defs/blocker" } },
+        "check": { "type": ["object", "null"] },
+        "cost": { "type": ["object", "null"] },
+        "notes": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "incremental_fit": {
+      "type": "object",
+      "required": ["notice", "summary", "models"],
+      "additionalProperties": false,
+      "properties": {
+        "notice": { "type": "string" },
+        "summary": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "models": { "type": "array", "items": { "$ref": "#/$defs/fit_model" } }
+      }
+    }
+  }
+}
