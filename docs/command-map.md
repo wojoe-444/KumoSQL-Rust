@@ -178,7 +178,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
 | `kumosql_pipeline::column_docs` | `column-docs` | |
 | `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
-| `kumosql_pipeline::conventions` | `shared-models` | The convention file (`--conventions`, `conventions` in `kumosql.yaml`) that new shared models are linted against. |
+| `kumosql_pipeline::conventions` | `shared-models` | |
 | `kumosql_pipeline::coverage` | `coverage` | |
 | `kumosql_pipeline::cycles` | `pipeline-graph` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
@@ -255,7 +255,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::savings` | | Ledger of accepted changes kept by an application. |
 | `kumosql_refactor::scope_queries` | | Application state: scope conditions. |
 | `kumosql_refactor::scopes` | | Application state: saved scopes. |
-| `kumosql_refactor::shared_model_advice` | `shared-models` | Support module: name, config, lint, reuse and view-or-table advice for a shared-model patch. |
+| `kumosql_refactor::shared_model_advice` | `shared-models` | |
 | `kumosql_refactor::shared_models` | `shared-models` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
 | `kumosql_refactor::table_minimizer` | `minimize` | |
