@@ -21,7 +21,7 @@
     },
     "settings": {
       "type": "object",
-      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences"],
+      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences", "metrics"],
       "additionalProperties": false,
       "properties": {
         "project_dir": { "type": ["string", "null"] },
@@ -49,13 +49,23 @@
         },
         "suppressions": { "type": ["string", "null"] },
         "known_differences": { "type": ["string", "null"] },
-        "documented_keys": { "type": "array", "items": { "type": "string" } }
+        "documented_keys": { "type": "array", "items": { "type": "string" } },
+        "metrics": {
+          "type": "object",
+          "required": ["abbreviations", "candidate_threshold", "split_threshold"],
+          "additionalProperties": false,
+          "properties": {
+            "abbreviations": { "type": "object", "additionalProperties": { "type": "string" } },
+            "candidate_threshold": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
+            "split_threshold": { "type": ["number", "null"], "minimum": 0, "maximum": 1 }
+          }
+        }
       }
     },
     "origins": {
       "description": "With --explain: where each setting came from.",
       "type": "object",
-      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences"],
+      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences", "metrics"],
       "additionalProperties": false,
       "properties": {
         "project_dir": { "$ref": "#/$defs/origin" },
@@ -69,7 +79,8 @@
         "score_weights": { "$ref": "#/$defs/origin" },
         "suppressions": { "$ref": "#/$defs/origin" },
         "known_differences": { "$ref": "#/$defs/origin" },
-        "documented_keys": { "$ref": "#/$defs/origin" }
+        "documented_keys": { "$ref": "#/$defs/origin" },
+        "metrics": { "$ref": "#/$defs/origin" }
       }
     }
   },

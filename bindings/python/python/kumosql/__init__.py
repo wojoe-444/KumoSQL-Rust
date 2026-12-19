@@ -93,6 +93,7 @@ __all__ = [
     "advisor",
     "metric_definition",
     "metric_diff",
+    "metric_candidates",
     "duplicate_drift",
     "transforms",
     "untangle",
@@ -1562,6 +1563,51 @@ def metric_diff(
             project_dir,
             left,
             right,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def metric_candidates(
+    project_dir: StrPath,
+    *,
+    select: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    folders: Sequence[str] = (),
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: Mapping[str, str] | None = None,
+    compare_within_model: bool = False,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Clusters of output columns that are probably the same metric, with each pair's signal breakdown.
+
+    A candidate is not a claim that the values or the definitions are equal. ``abbreviations``
+    maps a word to its expansion and is merged over the built-in list. The config file is not read
+    here: pass thresholds and abbreviations directly.
+    """
+    for name, value in (
+        ("select", select),
+        ("tags", tags),
+        ("folders", folders),
+        ("assume_grain", assume_grain),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
+    specs = [f"{word}={expansion}" for word, expansion in (abbreviations or {}).items()]
+    return _document(
+        _native.metric_candidates(
+            project_dir,
+            list(select),
+            list(tags),
+            list(folders),
+            candidate_threshold,
+            split_threshold,
+            specs,
+            compare_within_model,
             list(assume_grain),
             *_schema_args(schema, schema_text),
         )

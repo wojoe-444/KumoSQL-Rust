@@ -483,6 +483,19 @@ def metric_definition(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def metric_candidates(
+    project_dir: _Path,
+    select: list[str] = ...,
+    tags: list[str] = ...,
+    folders: list[str] = ...,
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: list[str] = ...,
+    compare_within_model: bool = False,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def metric_diff(
     project_dir: _Path,
     left: str,

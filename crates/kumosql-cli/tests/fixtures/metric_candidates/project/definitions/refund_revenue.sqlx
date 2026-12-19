@@ -1,0 +1,10 @@
+config {
+  type: "table",
+  schema: "reporting"
+}
+
+SELECT
+  order_id,
+  SUM(amount) AS net_revenue
+FROM ${ref("refunds")}
+GROUP BY order_id

@@ -45,6 +45,7 @@ REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").str
 PARITY = FIXTURES / "parity_analysis"
 METRICS = FIXTURES / "metrics"
 METRIC_DIFF = FIXTURES / "metric_diff"
+METRIC_CANDIDATES = FIXTURES / "metric_candidates"
 DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
@@ -781,7 +782,15 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "--schema",
             METRIC_DIFF / "schema.json",
         ],
-    ),
+    ),    (
+        "metric-candidates",
+        lambda: kumosql.metric_candidates(
+            METRIC_CANDIDATES / "project",
+            abbreviations={"rev": "revenue"},
+            candidate_threshold=0.4,
+            schema=METRIC_CANDIDATES / "schema.json",
+        ),
+
     (
         "duplicate-drift",
         lambda: kumosql.duplicate_drift(
@@ -1197,6 +1206,7 @@ def test_json_schema_returns_dicts() -> None:
         "advisor",
         "metric-definition",
         "metric-diff",
+        "metric-candidates",
         "duplicate-drift",
         "config",
         "assertions",

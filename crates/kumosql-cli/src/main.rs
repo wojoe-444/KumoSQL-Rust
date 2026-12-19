@@ -1080,7 +1080,13 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             )
         }
         Cmd::Local(local) => local.request(),
-        Cmd::ParityAnalysis(cmd) => cmd.request()?,
+        Cmd::ParityAnalysis(cmd) => {
+            let (mut request, pretty) = cmd.request()?;
+            if let Request::MetricCandidates { config: loaded, .. } = &mut request {
+                *loaded = config.cloned();
+            }
+            (request, pretty)
+        }
         Cmd::Facts {
             project_dir,
             common,

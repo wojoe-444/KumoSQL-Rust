@@ -197,6 +197,7 @@ pub enum Command {
     Advisor,
     MetricDefinition,
     MetricDiff,
+    MetricCandidates,
     DuplicateDrift,
     Config,
     Assertions,
@@ -208,7 +209,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 67] = [
+    pub const ALL: [Command; 68] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -269,6 +270,7 @@ impl Command {
         Command::Advisor,
         Command::MetricDefinition,
         Command::MetricDiff,
+        Command::MetricCandidates,
         Command::DuplicateDrift,
         Command::Config,
         Command::Assertions,
@@ -341,6 +343,7 @@ impl Command {
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
+            Command::MetricCandidates => "metric-candidates",
             Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
             Command::Assertions => "assertions",
@@ -419,6 +422,7 @@ impl Command {
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
+            Command::MetricCandidates => "kumosql/metric-candidates/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
@@ -498,6 +502,9 @@ impl Command {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
             Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
+            Command::MetricCandidates => {
+                include_str!("../schemas/v1/metric-candidates.schema.json")
+            }
             Command::DuplicateDrift => {
                 include_str!("../schemas/v1/duplicate-drift.schema.json")
             }
@@ -1721,6 +1728,24 @@ pub enum Request {
         markdown: bool,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metric-candidates`: clusters of metrics that are probably the same metric.
+    MetricCandidates {
+        project_dir: PathBuf,
+        /// Model globs, tags and project folders that narrow the models compared.
+        select: Vec<String>,
+        tags: Vec<String>,
+        folders: Vec<String>,
+        /// Flags beat the config file's `metrics` section, which beats the defaults.
+        candidate_threshold: Option<FloatArg>,
+        split_threshold: Option<FloatArg>,
+        /// `word=expansion`; a non-empty list replaces the config file's whole list.
+        abbreviations: Vec<String>,
+        compare_within_model: bool,
+        assume_grain: Vec<String>,
+        /// The loaded config file, for its `metrics` section.
+        config: Option<LoadedConfig>,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
     /// compare (identical, equivalent or drifted, with a diff). `timeout_seconds` limits each
     /// prover call.
@@ -1875,6 +1900,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Advisor { schema, .. }
         | Request::MetricDefinition { schema, .. }
         | Request::MetricDiff { schema, .. }
+        | Request::MetricCandidates { schema, .. }
         | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
@@ -2636,6 +2662,36 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 other => Output::document(other, pretty),
             }
         }
+        Request::MetricCandidates {
+            project_dir,
+            select,
+            tags,
+            folders,
+            candidate_threshold,
+            split_threshold,
+            abbreviations,
+            compare_within_model,
+            assume_grain,
+            config,
+            ..
+        } => Output::document(
+            parity_analysis::metric_candidates_with_schema(
+                project_dir,
+                &parity_analysis::MetricCandidateParams {
+                    select: select.clone(),
+                    tags: tags.clone(),
+                    folders: folders.clone(),
+                    candidate_threshold: candidate_threshold.map(FloatArg::get),
+                    split_threshold: split_threshold.map(FloatArg::get),
+                    abbreviations: abbreviations.clone(),
+                    compare_within_model: *compare_within_model,
+                    assume_grain: assume_grain.clone(),
+                    config: config.as_ref().map(|c| c.settings.metrics.clone()),
+                },
+                schema,
+            ),
+            pretty,
+        ),
         Request::DuplicateDrift {
             project_dir,
             timeout_seconds,

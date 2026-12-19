@@ -1,0 +1,9 @@
+config {
+  type: "view",
+  schema: "staging"
+}
+
+SELECT
+  order_id,
+  refund_count
+FROM ${ref("refund_totals")}
