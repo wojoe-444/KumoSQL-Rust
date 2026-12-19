@@ -603,7 +603,7 @@ fn reduce_keeps_usage_export_tables_previews_and_reuses_the_keep_set() {
     assert!(removed(&protected).is_empty(), "{protected}");
     assert_eq!(
         protected["keep_refusals"]["refused"][0]["model"],
-        "reporting.dash_feed"
+        "p.reporting.dash_feed"
     );
 
     let allowed = json_args(&[
@@ -617,7 +617,7 @@ fn reduce_keeps_usage_export_tables_previews_and_reuses_the_keep_set() {
     assert_eq!(removed(&allowed).len(), 1);
     assert_eq!(
         allowed["keep_refusals"]["allowed"][0]["model"],
-        "reporting.dash_feed"
+        "p.reporting.dash_feed"
     );
 
     let preview = json_args(&["--keep", "auto", "--usage", u, "--preview"]);
