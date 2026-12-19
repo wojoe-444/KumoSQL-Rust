@@ -21,7 +21,7 @@
     },
     "settings": {
       "type": "object",
-      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences", "metrics"],
+      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences", "metrics", "conventions"],
       "additionalProperties": false,
       "properties": {
         "project_dir": { "type": ["string", "null"] },
@@ -60,13 +60,24 @@
             "split_threshold": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
             "acknowledgement_max_age_days": { "type": ["integer", "null"], "minimum": 0 }
           }
+        },
+        "conventions": { "type": ["string", "null"] },
+        "cost_rates": {
+          "description": "Measured rates for cost estimates; absent when the file sets none.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "slot_ms_per_gb": { "type": "number", "minimum": 0 },
+            "usd_per_tb": { "type": "number", "minimum": 0 },
+            "usd_per_slot_hour": { "type": "number", "minimum": 0 }
+          }
         }
       }
     },
     "origins": {
       "description": "With --explain: where each setting came from.",
       "type": "object",
-      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences", "metrics"],
+      "required": ["project_dir", "ignore", "compiled", "schema", "usage", "generated_marker", "tag_groups", "protected", "score_weights", "suppressions", "known_differences", "metrics", "conventions"],
       "additionalProperties": false,
       "properties": {
         "project_dir": { "$ref": "#/$defs/origin" },
@@ -81,7 +92,9 @@
         "suppressions": { "$ref": "#/$defs/origin" },
         "known_differences": { "$ref": "#/$defs/origin" },
         "documented_keys": { "$ref": "#/$defs/origin" },
-        "metrics": { "$ref": "#/$defs/origin" }
+        "metrics": { "$ref": "#/$defs/origin" },
+        "conventions": { "$ref": "#/$defs/origin" },
+        "cost_rates": { "$ref": "#/$defs/origin" }
       }
     }
   },

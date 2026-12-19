@@ -33,6 +33,9 @@ pub struct UntangleOptions {
     /// `--today DATE` (`YYYY-MM-DD`): the date expiries are compared with. `None` reads the
     /// system date.
     pub today: Option<String>,
+    /// `--stats`, `--dry-run-bytes` and the rates: add the estimated bytes, slot time and money
+    /// of each model next to its score (`model_costs`). No score changes.
+    pub cost: crate::CostOptions,
 }
 
 // Weights are checked finite before use, so equality is reflexive for every accepted value.

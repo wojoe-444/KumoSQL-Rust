@@ -132,7 +132,110 @@
         "assumptions": { "$ref": "#/$defs/strings" },
         "admission": { "$ref": "#/$defs/admission" },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
-        "diagnostics": { "$ref": "#/$defs/strings" }
+        "diagnostics": { "$ref": "#/$defs/strings" },
+        "name_proposal": { "$ref": "#/$defs/name_proposal" },
+        "inferred_config": { "$ref": "#/$defs/inferred_config" },
+        "lint": { "$ref": "#/$defs/lint" },
+        "reuse": { "anyOf": [{ "$ref": "#/$defs/reuse" }, { "type": "null" }] },
+        "reuse_candidates_checked": { "type": "integer", "minimum": 0 },
+        "materialization": { "$ref": "#/$defs/materialization" }
+      }
+    },
+    "name_proposal": {
+      "description": "How the new model's name was chosen: the CTE's own name, or the source table and the CTE's role (with the convention prefix). `final` differs from `proposed` when a collision made it take a suffix.",
+      "type": "object",
+      "required": ["proposed", "basis", "role", "final", "collision_suffix"],
+      "additionalProperties": false,
+      "properties": {
+        "proposed": { "type": "string" },
+        "basis": { "enum": ["cte_name", "descriptive"] },
+        "role": { "type": "string" },
+        "source_table": { "type": "string" },
+        "final": { "type": "string" },
+        "collision_suffix": { "type": "boolean" }
+      }
+    },
+    "inferred_config": {
+      "description": "What the new model's config says (schema, tags, description, assertions, ref style inferred from the consumers and the convention file) and the evidence for each part.",
+      "type": "object",
+      "required": ["tags", "unique_key", "non_null", "two_part_ref", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "type": "string" },
+        "tags": { "$ref": "#/$defs/strings" },
+        "description": { "type": "string" },
+        "unique_key": { "$ref": "#/$defs/strings" },
+        "non_null": { "$ref": "#/$defs/strings" },
+        "two_part_ref": { "type": "boolean" },
+        "evidence": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "lint": {
+      "description": "The new model against the convention file, and the project-check findings the patch introduces. `passed` is true when both lists are empty.",
+      "type": "object",
+      "required": ["passed", "conventions_applied", "violations", "new_findings"],
+      "additionalProperties": false,
+      "properties": {
+        "passed": { "type": "boolean" },
+        "conventions_applied": { "type": "boolean" },
+        "violations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["rule", "message"],
+            "additionalProperties": false,
+            "properties": {
+              "rule": { "enum": ["naming_pattern", "required_tag", "description_required", "schema_for_prefix"] },
+              "message": { "type": "string" }
+            }
+          }
+        },
+        "new_findings": { "$ref": "#/$defs/strings" }
+      }
+    },
+    "reuse": {
+      "description": "An existing model that holds the repeated query. `proposed` is true only when the prover shows the model returns the query's rows and every consumer rewritten to read it is proved against its original; otherwise `reason` says what was not proved and no files are offered.",
+      "type": "object",
+      "required": ["model", "path", "matched_by", "proposed", "reason", "verdict", "admission_permitted", "changed_files", "diff", "checks"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "path": { "type": "string" },
+        "matched_by": { "enum": ["fingerprint", "prover"] },
+        "proposed": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "verdict": { "type": "string" },
+        "admission_permitted": { "type": "boolean" },
+        "changed_files": { "$ref": "#/$defs/strings" },
+        "diff": { "type": "string" },
+        "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } }
+      }
+    },
+    "materialization": {
+      "description": "View or table for the new model, with the evidence: readers, the work the query does, the refresh cadences of its readers (tags or schedules). `scan_cost` is null: no table sizes are read.",
+      "type": "object",
+      "required": ["recommended", "chosen", "matches_choice", "reasons", "evidence"],
+      "additionalProperties": false,
+      "properties": {
+        "recommended": { "enum": ["view", "table"] },
+        "chosen": { "enum": ["view", "table"] },
+        "matches_choice": { "type": "boolean" },
+        "reasons": { "$ref": "#/$defs/strings" },
+        "evidence": {
+          "type": "object",
+          "required": ["readers", "reader_models", "node_count", "operations", "cadences", "schedules", "scan_cost", "scan_cost_note"],
+          "additionalProperties": false,
+          "properties": {
+            "readers": { "type": "integer", "minimum": 0 },
+            "reader_models": { "$ref": "#/$defs/strings" },
+            "node_count": { "type": "integer", "minimum": 0 },
+            "operations": { "$ref": "#/$defs/strings" },
+            "cadences": { "$ref": "#/$defs/strings" },
+            "schedules": { "$ref": "#/$defs/strings" },
+            "scan_cost": { "type": "null" },
+            "scan_cost_note": { "type": "string" }
+          }
+        }
       }
     }
   }

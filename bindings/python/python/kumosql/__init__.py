@@ -154,6 +154,24 @@ def _schema_args(
     return schema, schema_text
 
 
+def _cost_args(
+    stats: Sequence[StrPath] | None,
+    dry_run_bytes: StrPath | None,
+    slot_ms_per_gb: float | None,
+    usd_per_tb: float | None,
+    usd_per_slot_hour: float | None,
+) -> tuple[Any, ...]:
+    if isinstance(stats, (str, os.PathLike)):
+        raise TypeError("stats must be a sequence of paths, not a single path")
+    return (
+        list(stats) if stats else None,
+        dry_run_bytes,
+        slot_ms_per_gb,
+        usd_per_tb,
+        usd_per_slot_hour,
+    )
+
+
 def load_actions(
     dir: StrPath,
     schema: Schema | None = None,
@@ -495,8 +513,17 @@ def cube_plan(
     *,
     contracts: StrPath | None = None,
     policy: str | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> dict[str, Any]:
     """Plan shared intermediate cubes for aggregate outputs over fact and dimension tables.
+
+    ``stats`` (statistics exports), ``dry_run_bytes`` and the three rates fill row and distinct
+    counts the request leaves out and add ``cost_estimate``: bytes, slot time and money of the
+    plan against the naive plan, each with its source or the input that is missing.
 
     ``request`` is a ``kumosql/cube-plan-request/v1`` mapping, or the path of a JSON file holding
     one. Optional ``contracts`` is the path of a JSON or YAML ``kumosql/contracts/v1`` manifest
@@ -510,10 +537,24 @@ def cube_plan(
         raise TypeError("policy must be a string or None")
     if isinstance(request, Mapping):
         text = _json_text(request, _native.MAX_CUBE_PLAN_BYTES, "bad_input")
-        return _document(_native.cube_plan_json(text, contracts, policy))
+        return _document(
+            _native.cube_plan_json(
+                text,
+                contracts,
+                policy,
+                *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
+            )
+        )
     if not isinstance(request, (str, os.PathLike)):
         raise TypeError("pass a request mapping or the path of a request file")
-    return _document(_native.cube_plan(request, contracts, policy))
+    return _document(
+        _native.cube_plan(
+            request,
+            contracts,
+            policy,
+            *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
+        )
+    )
 
 
 def prove(
@@ -657,8 +698,19 @@ def change_report(
     base_compiled: StrPath | None = None,
     head_compiled: StrPath | None = None,
     repo: StrPath | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> dict[str, Any]:
     """Compare two Dataform project states, optionally using the same schema for both.
+
+    With ``stats`` (statistics exports such as ``bq show --format=json`` output),
+    ``dry_run_bytes`` (a file of dry-run bytes by action key or query hash) or rates
+    (``slot_ms_per_gb``, ``usd_per_tb``, ``usd_per_slot_hour``), every change gets a
+    ``cost_estimate`` with the bytes, slot time and money of the model before and after, each
+    with its source or the input that is missing.
 
     ``base`` and ``head`` are each a folder or a git revision of a local repository
     (``"origin/main"``, ``"HEAD~2"``, a tag, a commit id; ``"git:<name>"`` forces a revision).
@@ -670,7 +722,13 @@ def change_report(
     """
     return _document(
         _native.change_report(
-            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled, repo
+            base,
+            head,
+            *_schema_args(schema, schema_text),
+            base_compiled,
+            head_compiled,
+            repo,
+            *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
         )
     )
 
@@ -696,9 +754,19 @@ def untangle(
     today: str | None = None,
     tag_groups: Mapping[str, Sequence[str]] | None = None,
     score_weights: Mapping[str, float] | None = None,
+    stats: Sequence[StrPath] | None = None,
+    dry_run_bytes: StrPath | None = None,
+    slot_ms_per_gb: float | None = None,
+    usd_per_tb: float | None = None,
+    usd_per_slot_hour: float | None = None,
 ) -> dict[str, Any]:
     """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
     (``kumosql untangle``).
+
+    ``stats``, ``dry_run_bytes`` and the rates (the ``cost_rates`` keys of ``kumosql.yaml``,
+    which Python does not read) add ``model_costs``: the estimated bytes, slot time and money of
+    each model beside its score, each with its source or the input that is missing. No score
+    changes.
 
     ``project_dir`` and ``compare`` are each a folder or a git revision (see :func:`change_report`);
     ``repo`` is the folder inside the repository that revisions are read from.
@@ -741,6 +809,7 @@ def untangle(
             today,
             {k: list(v) for k, v in tag_groups.items()} if tag_groups else None,
             dict(score_weights) if score_weights else None,
+            *_cost_args(stats, dry_run_bytes, slot_ms_per_gb, usd_per_tb, usd_per_slot_hour),
         )
     )
 
@@ -1402,6 +1471,7 @@ def shared_models(
     name: str | None = None,
     kind: str | None = None,
     min_nodes: int = 12,
+    conventions: StrPath | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
 ) -> dict[str, Any]:
@@ -1413,6 +1483,7 @@ def shared_models(
             name,
             kind,
             min_nodes,
+            conventions,
             *_schema_args(schema, schema_text),
         )
     )

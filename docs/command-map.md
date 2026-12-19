@@ -125,6 +125,8 @@ schema (`kumosql schema error`) but no command line of its own.
 | `json-input` | Command-specific JSON from a file, an inline argument or stdin (tables, keys, workloads, statistics, thresholds, bindings, schema snapshots) |
 | `git-revision` | A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder |
 | `known-differences` | A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner) |
+| `cost-stats` | A table statistics export for cost estimates: bq show --format=json output, INFORMATION_SCHEMA TABLE_STORAGE, TABLES or PARTITIONS rows, or key profiles with approx_count_distinct (CSV, a JSON array or JSON lines) |
+| `dry-run-bytes` | A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object) |
 
 ## Library modules and their commands
 
@@ -140,6 +142,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::assertion_audit` | `assertions` | |
 | `kumosql_analysis::assertion_facts` | `facts` | |
 | `kumosql_analysis::audit_columns` | | Library-only: proposes load-timestamp columns from comparison results a caller produced; no local input format is defined. |
+| `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
 | `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |
@@ -180,6 +183,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::boundary` | | Library-only: producers and consumers outside the repository, from assets a caller supplies. No command yet. |
 | `kumosql_pipeline::column_docs` | `column-docs` | |
 | `kumosql_pipeline::compiled_input` | | Support module: reads a compiled graph (`--compiled`) for every project command. |
+| `kumosql_pipeline::conventions` | `shared-models` | |
 | `kumosql_pipeline::coverage` | `coverage` | |
 | `kumosql_pipeline::cycles` | `pipeline-graph` | |
 | `kumosql_pipeline::definition_conflicts` | | Library-only: finds one business term defined differently across models and Malloy folders. No command yet. |
@@ -256,6 +260,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::savings` | | Ledger of accepted changes kept by an application. |
 | `kumosql_refactor::scope_queries` | | Application state: scope conditions. |
 | `kumosql_refactor::scopes` | | Application state: saved scopes. |
+| `kumosql_refactor::shared_model_advice` | `shared-models` | |
 | `kumosql_refactor::shared_models` | `shared-models` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
 | `kumosql_refactor::table_minimizer` | `minimize` | |

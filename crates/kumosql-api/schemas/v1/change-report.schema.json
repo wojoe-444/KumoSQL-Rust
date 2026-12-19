@@ -56,6 +56,101 @@
   "$defs": {
     "metric_id": {"oneOf":[{"type":"object","required":["kind","model","column"],"additionalProperties":false,"properties":{"kind":{"const":"column"},"model":{"type":"string"},"column":{"type":"string"}}},{"type":"object","required":["kind","asset","container","field"],"additionalProperties":false,"properties":{"kind":{"const":"external"},"asset":{"type":"string"},"container":{"type":"string"},"field":{"type":"string"}}}]},
     "metricChangeFinding": {"type":"object","required":["kind","cluster","cluster_members","cluster_existed_in_base","metric","introduced","summary"],"additionalProperties":false,"properties":{"kind":{"enum":["new_member","diverged_member"]},"cluster":{"type":"string","pattern":"^mc-[0-9a-f]+$"},"cluster_members":{"type":"array","items":{"$ref":"#/$defs/metric_id"}},"cluster_existed_in_base":{"type":"boolean"},"metric":{"$ref":"#/$defs/metric_id"},"introduced":{"type":"array","items":{"type":"object","required":["against","difference","severity","explanation"],"additionalProperties":false,"properties":{"against":{"$ref":"#/$defs/metric_id"},"difference":{"enum":["distinct_vs_rows","aggregate_function","measure_expression","row_scope_extra","row_scope_missing","row_scope_conflict","ratio_numerator","ratio_denominator","zero_denominator","scale","null_handling","grain","time_window","fanout","unresolved"]},"severity":{"enum":["low","medium","high"]},"explanation":{"type":"string"}}}},"summary":{"type":"string"}}},
+    "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
+    "cost_u64": {
+      "description": "A figure with its source, or the input that is missing. Never null.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "integer", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_f64": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_read": {
+      "type": "object",
+      "required": ["table"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "partitions": {
+          "type": "object",
+          "required": ["matched", "total"],
+          "additionalProperties": false,
+          "properties": {
+            "matched": { "type": "integer", "minimum": 0 },
+            "total": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "cost_estimate": {
+      "description": "Estimated bytes, slot time and money, each with its source or the missing input.",
+      "type": "object",
+      "required": ["bytes", "slot_ms", "money"],
+      "additionalProperties": false,
+      "properties": {
+        "bytes": { "$ref": "#/$defs/cost_u64" },
+        "slot_ms": { "$ref": "#/$defs/cost_u64" },
+        "money": { "$ref": "#/$defs/cost_f64" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/cost_read" } }
+      }
+    },
+    "model_cost": {
+      "type": "object",
+      "required": ["model", "bytes", "slot_ms", "money"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "bytes": { "$ref": "#/$defs/cost_u64" },
+        "slot_ms": { "$ref": "#/$defs/cost_u64" },
+        "money": { "$ref": "#/$defs/cost_f64" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/cost_read" } }
+      }
+    },
+    "plan_cost": {
+      "type": "object",
+      "required": ["naive", "planned", "bytes_saved"],
+      "additionalProperties": false,
+      "properties": {
+        "naive": { "$ref": "#/$defs/cost_estimate" },
+        "planned": { "$ref": "#/$defs/cost_estimate" },
+        "bytes_saved": { "$ref": "#/$defs/cost_u64" }
+      }
+    },
     "snapshotSource": {
       "description": "Where one side of a comparison was read from.",
       "type": "object",
@@ -188,7 +283,17 @@
             "reads_removed": { "$ref": "#/$defs/strings" }
           }
         },
-        "definition_changed": { "$ref": "#/$defs/strings" }
+        "definition_changed": { "$ref": "#/$defs/strings" },
+        "cost_estimate": {
+          "description": "With cost inputs: the model estimated before and after.",
+          "type": "object",
+          "required": ["before", "after"],
+          "additionalProperties": false,
+          "properties": {
+            "before": { "$ref": "#/$defs/cost_estimate" },
+            "after": { "$ref": "#/$defs/cost_estimate" }
+          }
+        }
       }
     },
     "check": {
