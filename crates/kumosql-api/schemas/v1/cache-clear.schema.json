@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/cache-clear.schema.json",
+  "title": "kumosql cache clear",
+  "description": "What `kumosql cache clear` removed from the analysis cache folder: the entries the cache wrote and nothing else. No path and no SQL text appears in the document.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "existed", "entries_removed", "bytes_removed"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/cache-clear/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "existed": { "description": "Whether the cache folder existed. False is not an error: there was nothing to clear.", "type": "boolean" },
+    "entries_removed": { "description": "Cache entries (and leftover temporary files) removed.", "type": "integer", "minimum": 0 },
+    "bytes_removed": { "description": "Their size in bytes.", "type": "integer", "minimum": 0 }
+  }
+}

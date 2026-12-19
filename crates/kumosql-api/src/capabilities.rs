@@ -592,6 +592,12 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_prover::record",
             &["proof-record", "contracts", "table-schema"],
         ),
+        Command::CacheClear => e(
+            "cache clear",
+            "cache_clear",
+            "kumosql_pipeline::analysis_cache",
+            &[],
+        ),
         Command::Capabilities => e("capabilities", "capabilities", "kumosql_api", &[]),
         Command::Error => return None,
     })
