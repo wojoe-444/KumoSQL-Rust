@@ -294,3 +294,76 @@ contracts:
     assert!(validator(Command::CubePlan.json_schema()).is_valid(&inline_doc));
     assert_eq!(inline_doc["shortcuts_applied"].as_array().unwrap().len(), 2);
 }
+
+fn docs_path(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples")
+        .join(name)
+}
+
+#[test]
+fn outputs_over_a_model_match_the_api_and_both_schemas() {
+    let spec = docs_path("cube-plan-output-spec.yaml");
+    let model = docs_path("cube-plan-model");
+    let (from_cli, code) = cli(
+        &[
+            "cube-plan",
+            "--outputs",
+            spec.to_str().unwrap(),
+            "--model",
+            model.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{from_cli}");
+    let api = run(
+        &Request::CubePlanOutputs {
+            request: None,
+            outputs: spec.clone(),
+            model: Some(model),
+            contracts: None,
+            policy: None,
+            cost: Default::default(),
+        },
+        false,
+    );
+    assert_eq!(
+        from_cli.replace("\r\n", "\n"),
+        api.stdout.replace("\r\n", "\n")
+    );
+    let doc: Value = serde_json::from_str(&from_cli).unwrap();
+    assert!(validator(Command::CubePlan.json_schema()).is_valid(&doc));
+    assert!(doc["semantic"]["share_covered"].as_f64().unwrap() < 1.0);
+
+    // the spec itself matches its schema, as YAML read to JSON
+    let text = std::fs::read_to_string(&spec).unwrap();
+    let as_json =
+        serde_json::to_value(kumosql_analysis::cube_semantic::parse_output_spec(&text).unwrap())
+            .unwrap();
+    assert!(validator(kumosql_cli::OUTPUT_SPEC_SCHEMA).is_valid(&as_json));
+    let mut broken = as_json.clone();
+    broken["outputs"][0]["merge"] = Value::from("stack");
+    assert!(!validator(kumosql_cli::OUTPUT_SPEC_SCHEMA).is_valid(&broken));
+}
+
+#[test]
+fn outputs_and_model_go_together_and_a_missing_spec_is_refused() {
+    let spec = docs_path("cube-plan-output-spec.yaml");
+    let (out, code) = cli(&["cube-plan", "--outputs", spec.to_str().unwrap()], b"");
+    assert_eq!(code, Some(2), "{out}");
+    let (out, code) = cli(
+        &[
+            "cube-plan",
+            "--outputs",
+            "no_such_spec.yaml",
+            "--model",
+            docs_path("cube-plan-model").to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(2), "{out}");
+    assert!(
+        out.contains("not_found") || out.contains("does not exist"),
+        "{out}"
+    );
+}

@@ -49,7 +49,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
 | `kumosql checks <contracts>` | Violation SQL and Dataform assertion text |
 | `kumosql business-checks <request>` | Zero-row SQL for join match counts, disjoint keys, period overlaps, invoice reconciliation and calendar completeness, continuity and freshness, from one versioned request |
-| `kumosql cube-plan <request>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
+| `kumosql cube-plan <request>` or `cube-plan --outputs <spec> --model <dir>` | [Shared intermediate cubes](cube-plan.md) for aggregate outputs over fact and dimension tables: roll-up proofs, SQL sketches, planned and naive costs |
 | `kumosql metric-definition <project-dir>` | [Canonical metric definitions](metric-consistency.md) for the output columns of a project: aggregate, measure, condition, ratio, scale, row scope, grain, fan-out risks and null handling |
 | `kumosql metric-candidates <project-dir>` | [Candidate discovery](metric-consistency.md#candidate-discovery): clusters of output columns that are probably the same metric, from names, descriptions, definitions and readers, with each pair's signal breakdown and evidence. Not a claim of equality |
 | `kumosql metric-proof <project-dir> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance X] [--snapshot TS]` | Whether two output columns hold the same metric: `equivalent` (proven under the listed facts), `different` (source rows on which the two values differ) or `unknown` (not proven; not "equal"), with SQL that sizes the gap and one query per difference. The SQL is printed, never run. See [prove, counterexample and gap SQL](metric-consistency.md#prove-counterexample-and-gap-sql) |
@@ -533,9 +533,11 @@ Every `prove` report carries a `record`: the version and commit, the rules that 
 
 Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps, invoice reconciliation and calendar checks of period columns (with Dataform assertion text). Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
 
-### `kumosql cube-plan [REQUEST]`
+### `kumosql cube-plan [REQUEST] [--outputs SPEC --model DIR]`
 
 Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. `--stats`, `--dry-run-bytes` and the rate flags add `stats_applied` (row and distinct counts that came from statistics) and a `cost_estimate` of bytes, slot time and money for the plan against the naive plan; see [cost estimates](cost-estimates.md). Errors name the field by position, never the request's values.
+
+`--outputs SPEC --model DIR` plans the outputs of a `kumosql/output-spec/v1` YAML or JSON file over the Malloy sources in `DIR`, instead of (or, with a request file, together with) a hand-written request. The plan gains a `semantic` section: the share of the spec's measures that were planned, a typed reason for each one that was not, the checked join plan of every nested path, and how families merge. See [semantic inputs](cube-plan.md#semantic-inputs-malloy-models-and-output-specs). `--model` and `--outputs` go together; the request file is then optional.
 
 ### `kumosql config [--explain]`
 

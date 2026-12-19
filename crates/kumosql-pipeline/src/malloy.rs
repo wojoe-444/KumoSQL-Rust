@@ -132,6 +132,14 @@ pub struct MalloyJoin {
     /// The ancestor source that defines the join; `None` for the source's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_from: Option<String>,
+    /// The tokens of the `on` or `with` condition, in order (numbers are not kept). Never
+    /// serialized.
+    #[serde(skip)]
+    pub condition: Vec<String>,
+    /// The condition follows `with` (the joined source's primary key), not `on`. Never
+    /// serialized.
+    #[serde(skip)]
+    pub with_key: bool,
 }
 
 /// One Malloy source.
@@ -617,6 +625,8 @@ fn read_join(entry: &mut Raw, keyword: &str, name: Option<&str>, rhs: &[Token]) 
     }
     join.columns = joined.into_iter().collect();
     join.on_columns = condition_paths(condition);
+    join.condition = condition.iter().map(|t| t.text.clone()).collect();
+    join.with_key = cut < rhs.len() && rhs[cut].is("with");
     for w in references(condition) {
         if Some(w.as_str()) != name {
             entry.columns.insert(w);
@@ -1078,6 +1088,10 @@ source: q2 is q extend { where: one > 0 }
         let a = &read.sources[0];
         assert_eq!(a.joins[0].on_columns, ["c.id", "c.kind", "c_id"]);
         assert_eq!(a.joins[0].inherited_from, None);
+        // the condition is kept for planners, never serialized
+        assert_eq!(a.joins[0].condition[..4], ["c", ".", "id", "="]);
+        assert!(!a.joins[0].with_key);
+        assert!(!serde_json::to_string(&read).unwrap().contains("with_key"));
         let b = &read.sources[1];
         assert_eq!(b.joins[0].inherited_from.as_deref(), Some("a"));
         assert_eq!(b.fields[0].inherited_from.as_deref(), Some("a"));

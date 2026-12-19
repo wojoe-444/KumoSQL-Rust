@@ -68,9 +68,147 @@
         }
       }
     },
-    "cost_estimate": {"$ref": "#/$defs/plan_cost"}
+    "cost_estimate": {"$ref": "#/$defs/plan_cost"},
+    "semantic": {"$ref": "#/$defs/semantic"}
   },
   "$defs": {
+    "semantic_reason_code": {
+      "enum": [
+        "unknown_source", "ambiguous_source", "source_not_a_table", "unknown_measure",
+        "expression_unreadable", "unsupported_function", "unsupported_expression",
+        "bare_column_in_measure", "computed_argument", "computed_dimension", "not_a_dimension",
+        "unknown_join", "join_fans_out", "cross_join", "join_kind_unknown",
+        "join_condition_unreadable", "join_key_computed", "join_key_unknown",
+        "join_target_unknown", "joined_source_filtered", "aggregate_across_one_join",
+        "nested_aggregate_path", "reverse_key_unknown", "filter_not_representable",
+        "average_of_ratio", "aggregate_of_measure", "cyclic_measure",
+        "pick_condition_not_on_grain", "label_collision", "merge_keys_mismatch",
+        "duplicate_measure_name"
+      ]
+    },
+    "semantic": {
+      "description": "How much of an output spec over a Malloy model could be planned (present with --outputs): the share of measures covered and a typed reason for each one that is not.",
+      "type": "object",
+      "required": ["spec", "measures_total", "measures_covered", "share_covered", "measures", "join_plans", "merges"],
+      "additionalProperties": false,
+      "properties": {
+        "spec": {"const": "kumosql/output-spec/v1"},
+        "measures_total": {"type": "integer", "minimum": 0},
+        "measures_covered": {"type": "integer", "minimum": 0},
+        "share_covered": {"type": "number", "minimum": 0, "maximum": 1},
+        "measures": {"type": "array", "items": {"$ref": "#/$defs/semantic_measure"}},
+        "join_plans": {"type": "array", "items": {"$ref": "#/$defs/semantic_join_plan"}},
+        "merges": {"type": "array", "items": {"$ref": "#/$defs/semantic_merge"}}
+      }
+    },
+    "semantic_measure": {
+      "type": "object",
+      "required": ["output", "name", "covered", "base_fact", "grain", "components"],
+      "additionalProperties": false,
+      "properties": {
+        "output": {"type": "string"},
+        "family": {"type": "string"},
+        "name": {"type": "string"},
+        "covered": {"type": "boolean"},
+        "reason": {
+          "type": "object",
+          "required": ["code", "detail"],
+          "additionalProperties": false,
+          "properties": {
+            "code": {"$ref": "#/$defs/semantic_reason_code"},
+            "detail": {"type": "string"}
+          }
+        },
+        "base_fact": {"description": "The tables the measure is aggregated on.", "type": "array", "items": {"type": "string"}},
+        "grain": {"description": "The group-by columns as TABLE.COLUMN of the cube.", "type": "array", "items": {"type": "string"}},
+        "additivity": {"enum": ["additive", "min_max", "decomposable", "distinct", "ratio", "conditional", "derived"]},
+        "formula": {"description": "The arithmetic over the components, applied after aggregation.", "type": "string"},
+        "components": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "cube", "agg"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "cube": {"description": "The id of the cube-plan output that computes it.", "type": "string"},
+              "agg": {"enum": ["sum", "count", "min", "max", "avg", "count_distinct"]},
+              "column": {"type": "string"}
+            }
+          }
+        },
+        "numerator": {"description": "For a ratio: the components of the numerator.", "type": "array", "items": {"type": "string"}},
+        "denominator": {"description": "For a ratio: the components of the denominator.", "type": "array", "items": {"type": "string"}}
+      }
+    },
+    "semantic_join_plan": {
+      "type": "object",
+      "required": ["cube", "fact", "joins"],
+      "additionalProperties": false,
+      "properties": {
+        "cube": {"type": "string"},
+        "fact": {"type": "string"},
+        "joins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["dim", "path", "key", "steps", "definition"],
+            "additionalProperties": false,
+            "properties": {
+              "dim": {"type": "string"},
+              "path": {"type": "string"},
+              "key": {"type": "array", "items": {"type": "string"}},
+              "definition": {"type": "string"},
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["from", "alias", "to", "cardinality", "on", "fan_out", "evidence"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {"type": "string"},
+                    "alias": {"type": "string"},
+                    "to": {"type": "string"},
+                    "cardinality": {"const": "many_to_one"},
+                    "on": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["from_column", "to_column"],
+                        "additionalProperties": false,
+                        "properties": {"from_column": {"type": "string"}, "to_column": {"type": "string"}}
+                      }
+                    },
+                    "fan_out": {"const": false},
+                    "evidence": {"enum": ["declared_key", "with_primary_key", "join_one_declaration", "base_key_declared"]}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "semantic_merge": {
+      "type": "object",
+      "required": ["output", "kind", "keys", "cubes", "note"],
+      "additionalProperties": false,
+      "properties": {
+        "output": {"type": "string"},
+        "kind": {"enum": ["left_from_base", "full_outer", "stack"]},
+        "keys": {"type": "array", "items": {"type": "string"}},
+        "cubes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "cube"],
+            "additionalProperties": false,
+            "properties": {"name": {"type": "string"}, "cube": {"type": "string"}}
+          }
+        },
+        "note": {"type": "string"}
+      }
+    },
     "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
     "cost_u64": {
       "description": "A figure with its source, or the input that is missing. Never null.",

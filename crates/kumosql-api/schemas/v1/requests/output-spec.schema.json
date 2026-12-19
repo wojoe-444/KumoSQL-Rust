@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/output-spec.schema.json",
+  "title": "kumosql output spec",
+  "description": "The outputs a report needs, read by `kumosql cube-plan --outputs` over a Malloy model (`--model`). Each output names a Malloy source (the base), group-by paths, row filters and measures; or several families merged by `merge`. Written as YAML or JSON. Unknown fields are rejected.",
+  "type": "object",
+  "required": ["spec", "outputs"],
+  "additionalProperties": false,
+  "properties": {
+    "spec": {"const": "kumosql/output-spec/v1"},
+    "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}},
+    "outputs": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/output"}}
+  },
+  "$defs": {
+    "path": {
+      "description": "A dimension or column of the source, or join.join.column through join_one joins.",
+      "type": "string",
+      "minLength": 1
+    },
+    "table": {
+      "type": "object",
+      "required": ["source"],
+      "additionalProperties": false,
+      "properties": {
+        "source": {"description": "A Malloy source's name.", "type": "string", "minLength": 1},
+        "rows": {"type": "number", "minimum": 0},
+        "key": {"description": "Columns unique together; replaces the source's primary_key.", "type": "array", "items": {"type": "string"}},
+        "distinct": {"type": "object", "additionalProperties": {"type": "number", "minimum": 1}}
+      }
+    },
+    "filter": {
+      "type": "object",
+      "required": ["column", "op"],
+      "additionalProperties": false,
+      "properties": {
+        "column": {"$ref": "#/$defs/path"},
+        "op": {"enum": ["=", "!=", "<", "<=", ">", ">=", "in", "not_in", "is_null", "is_not_null"]},
+        "value": {},
+        "selectivity": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+      }
+    },
+    "measure": {
+      "description": "The name of a measure of the source (or join.measure of a joined source), or a new measure given by name and a Malloy measure expression.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "required": ["name", "expression"],
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string", "minLength": 1},
+            "expression": {"type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "family": {
+      "type": "object",
+      "required": ["name", "source", "measures"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1},
+        "group_by": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+        "where": {"type": "array", "items": {"$ref": "#/$defs/filter"}},
+        "measures": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/measure"}}
+      }
+    },
+    "output": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1},
+        "group_by": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+        "where": {"type": "array", "items": {"$ref": "#/$defs/filter"}},
+        "measures": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/measure"}},
+        "families": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/family"}},
+        "merge": {"enum": ["full_outer", "stack"]},
+        "keys": {"description": "Names of the shared grain columns of a full_outer merge; each family lists their paths in group_by in the same order.", "type": "array", "items": {"type": "string", "minLength": 1}}
+      },
+      "oneOf": [
+        {
+          "required": ["source", "measures"],
+          "not": {"anyOf": [{"required": ["families"]}, {"required": ["merge"]}, {"required": ["keys"]}]}
+        },
+        {
+          "required": ["families", "merge"],
+          "not": {"anyOf": [{"required": ["source"]}, {"required": ["group_by"]}, {"required": ["where"]}, {"required": ["measures"]}]}
+        }
+      ]
+    }
+  }
+}

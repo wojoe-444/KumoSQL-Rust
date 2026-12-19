@@ -7,6 +7,7 @@ mod audit_columns;
 mod column_agreement;
 mod crosswalk;
 mod cube_plan;
+mod cube_semantic;
 mod data_profile;
 mod duckdb;
 mod duplicates;

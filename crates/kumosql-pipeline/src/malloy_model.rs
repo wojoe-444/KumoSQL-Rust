@@ -147,6 +147,14 @@ pub struct MalloyJoinRecord {
     pub on_columns: Vec<String>,
     /// The ancestor source that defines it; `None` for the source's own.
     pub inherited_from: Option<String>,
+    /// The tokens of the `on` or `with` condition, in order (numbers are not kept). Never
+    /// serialized.
+    #[serde(skip)]
+    pub condition: Vec<String>,
+    /// The condition follows `with` (the joined source's primary key), not `on`. Never
+    /// serialized.
+    #[serde(skip)]
+    pub with_key: bool,
 }
 
 // ------------------------------------------------------------------------------ reading
@@ -623,6 +631,8 @@ impl World<'_> {
                     kind: j.kind.clone(),
                     on_columns: j.on_columns.clone(),
                     inherited_from: j.inherited_from.clone(),
+                    condition: j.condition.clone(),
+                    with_key: j.with_key,
                 }
             })
             .collect();

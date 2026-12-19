@@ -1,0 +1,41 @@
+spec: kumosql/output-spec/v1
+
+# Statistics and keys per Malloy source; a key replaces the source's primary_key.
+tables:
+  - source: orders
+    rows: 5000000
+  - source: day_spine
+    rows: 36500
+    key: [shop_id, day]
+
+outputs:
+  # Nested join path orders -> customers -> regions, a ratio and a measure filter.
+  - id: sales_by_region
+    source: orders
+    group_by: [customers.regions.region_name, placed_on]
+    measures: [revenue, avg_order, gold_revenue]
+
+  # The same measures one level coarser: served from the cube above.
+  - id: sales_by_segment
+    source: orders
+    group_by: [customers.segment]
+    measures: [revenue, avg_order]
+
+  # A spine: one row per shop and day, visits counted from the facts joined onto it.
+  - id: shop_days
+    source: day_spine
+    group_by: [shop_id, day]
+    measures: [visit_count]
+
+  # Measures that cannot be planned are reported with a typed reason: a join_many in the group-by
+  # would repeat order rows (join_fans_out) ...
+  - id: by_item
+    source: orders
+    group_by: [items.sku]
+    measures: [revenue]
+
+  # ... and an average of a ratio is not a ratio of sums (average_of_ratio). The second measure
+  # sums units over the joined items, planned as its own cube joined back to orders.
+  - id: totals
+    source: orders
+    measures: [avg_of_avg, units]
