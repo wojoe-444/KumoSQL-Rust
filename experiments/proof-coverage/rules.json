@@ -377,7 +377,9 @@
     ],
     "model": [
       "CanonicalProof.order_dropped",
-      "CanonicalProof.order_limit_counterexample"
+      "CanonicalProof.order_limit_counterexample",
+      "RelRewriteProof.order_drop_keeps_select",
+      "RelRewriteProof.order_aggregate_counterexample"
     ]
   },
   "R-REL-01": {
@@ -493,7 +495,9 @@
       "RelRewriteProof.provably_empty",
       "RelRewriteProof.exists_empty",
       "RelRewriteProof.in_empty",
-      "RelRewriteProof.in_error_counterexample"
+      "RelRewriteProof.in_error_counterexample",
+      "RelRewriteProof.ungrouped_empty",
+      "RelRewriteProof.order_aggregate_counterexample"
     ]
   },
   "R-REL-10": {
@@ -551,8 +555,6 @@
       "SetRuleProof.sort_interD",
       "SetRuleProof.flatten_unionAll",
       "SetRuleProof.flatten_unionD",
-      "SetRuleProof.flatten_interAll",
-      "SetRuleProof.flatten_interD",
       "SetRuleProof.dedup_unionD",
       "SetRuleProof.dedup_interD",
       "SetRuleProof.single_unionD",
@@ -561,7 +563,11 @@
       "SetRuleProof.mixed_union_counterexample",
       "SetRuleProof.mixed_intersect_counterexample",
       "SetRuleProof.except_counterexample",
-      "SetRuleProof.names_counterexample"
+      "SetRuleProof.names_counterexample",
+      "SetRuleProof.coerced_intersect_counterexample",
+      "SetRuleProof.coerced_intersect_all_counterexample",
+      "SetRuleProof.push_unionAll",
+      "SetRuleProof.coerced_intersect_sorted"
     ]
   },
   "R-REL-14": {
@@ -812,7 +818,9 @@
       "prover/sqlsolver:translate_query"
     ],
     "model": [
-      "ExternalBackends.sqlsolver_only"
+      "ExternalBackends.sqlsolver_only",
+      "ExternalBackends.int_open_unit",
+      "ExternalBackends.fraction_gap"
     ]
   },
   "R-BACK-02": {

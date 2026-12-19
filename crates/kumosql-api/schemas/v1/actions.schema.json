@@ -19,6 +19,7 @@
     },
     "schema": { "const": "kumosql/actions/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "actions": { "type": "array", "items": { "$ref": "#/$defs/action" } },
     "unknown": {
       "description": "Files, configs and refs that could not be read, ordered by file. Never skipped silently.",

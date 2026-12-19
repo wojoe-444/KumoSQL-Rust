@@ -31,6 +31,9 @@ const FUEL: usize = 20_000;
 const MAX_DEPTH: usize = 24;
 /// Characters one result may have.
 const MAX_RESULT: usize = 64 * 1024;
+/// Nested expressions (parentheses, brackets, unary operators, template interpolations) the parser
+/// accepts. Deeper input is refused instead of overflowing the stack.
+const MAX_PARSE_DEPTH: usize = 128;
 
 /// Why a helper was not evaluated.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -299,6 +302,7 @@ const RESERVED: &[&str] = &[
 struct Parser {
     toks: Vec<Tok>,
     at: usize,
+    depth: usize,
 }
 
 impl Parser {
@@ -306,6 +310,7 @@ impl Parser {
         Ok(Parser {
             toks: lex(&strip_comments(text))?,
             at: 0,
+            depth: 0,
         })
     }
 
@@ -359,6 +364,37 @@ impl Parser {
 
     // expression := conditional
     fn expr(&mut self) -> Res<Expr> {
+        self.nested(Parser::expr_inner)
+    }
+
+    /// Run `parse` one level deeper, failing past [`MAX_PARSE_DEPTH`].
+    fn nested<T>(&mut self, parse: fn(&mut Parser) -> Res<T>) -> Res<T> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(Fail::new(
+                HelperReasonKind::LimitExceeded,
+                "expression nested too deeply",
+            ));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// One more link of a left-nested chain (`a + b + c`, `a.b.c`): the tree grows one level deeper.
+    fn link(&mut self, added: &mut usize) -> Res<()> {
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(Fail::new(
+                HelperReasonKind::LimitExceeded,
+                "expression nested too deeply",
+            ));
+        }
+        self.depth += 1;
+        *added += 1;
+        Ok(())
+    }
+
+    fn expr_inner(&mut self) -> Res<Expr> {
         let cond = self.or()?;
         if self.eat_punct("?") {
             let yes = self.expr()?;
@@ -375,15 +411,18 @@ impl Parser {
         next: fn(&mut Parser) -> Res<Expr>,
     ) -> Res<Expr> {
         let mut left = next(self)?;
+        let mut added = 0;
         'outer: loop {
             for op in operators {
                 if self.is_punct(op) {
                     self.at += 1;
+                    self.link(&mut added)?;
                     let right = next(self)?;
                     left = Expr::Binary(op, Box::new(left), Box::new(right));
                     continue 'outer;
                 }
             }
+            self.depth -= added;
             return Ok(left);
         }
     }
@@ -408,6 +447,10 @@ impl Parser {
     }
 
     fn unary(&mut self) -> Res<Expr> {
+        self.nested(Parser::unary_inner)
+    }
+
+    fn unary_inner(&mut self) -> Res<Expr> {
         for op in ["!", "-", "+"] {
             if self.is_punct(op) {
                 self.at += 1;
@@ -427,7 +470,11 @@ impl Parser {
 
     fn postfix(&mut self) -> Res<Expr> {
         let mut expr = self.primary()?;
+        let mut added = 0;
         loop {
+            if self.is_punct(".") || self.is_punct("[") || self.is_punct("(") {
+                self.link(&mut added)?;
+            }
             if self.eat_punct(".") {
                 let name = self.ident()?;
                 expr = Expr::Member(Box::new(expr), name);
@@ -441,6 +488,7 @@ impl Parser {
             } else if self.is_punct("?.") {
                 return Err(Fail::syntax("optional chaining"));
             } else {
+                self.depth -= added;
                 return Ok(expr);
             }
         }
@@ -579,6 +627,7 @@ impl Parser {
                         TemplatePiece::Text(t) => TemplatePart::Text(t),
                         TemplatePiece::Code(code) => {
                             let mut inner = Parser::new(&code)?;
+                            inner.depth = self.depth;
                             let expr = inner.expr()?;
                             if !inner.done() {
                                 return Err(Fail::syntax("template interpolation"));
@@ -891,7 +940,11 @@ fn read_module(file: &str, text: &str) -> Module {
             return module;
         }
     };
-    let mut parser = Parser { toks, at: 0 };
+    let mut parser = Parser {
+        toks,
+        at: 0,
+        depth: 0,
+    };
     while !parser.done() {
         if parser.eat_punct(";") {
             continue;
@@ -1540,6 +1593,46 @@ mod tests {
             .evaluate(expression, &[])
             .expect("an includes expression")
             .expect_err("outside the subset")
+    }
+
+    #[test]
+    fn deeply_nested_input_is_refused_not_overflowed() {
+        let refused = |expression: &str| match includes().evaluate(expression, &[]) {
+            None => true,
+            Some(Ok(_)) => false,
+            Some(Err(f)) => matches!(
+                f.kind,
+                HelperReasonKind::LimitExceeded | HelperReasonKind::UnsupportedSyntax
+            ),
+        };
+        let allowed = [
+            HelperReasonKind::LimitExceeded,
+            HelperReasonKind::UnsupportedSyntax,
+        ];
+        let n = 10_000;
+        for (open, close) in [("(", ")"), ("[", "]"), ("!", ""), ("-", "")] {
+            let nested = format!("calendar.cols({}1{})", open.repeat(n), close.repeat(n));
+            assert!(refused(&nested), "{open}");
+        }
+        let chain = format!("calendar.START_MONTH{}", ".a".repeat(n));
+        assert!(refused(&chain));
+        let sum = format!("calendar.cols(1{})", " + 1".repeat(n));
+        assert!(refused(&sum));
+        let templates = format!("calendar.cols({}x{})", "`${".repeat(n), "}`".repeat(n));
+        assert!(refused(&templates));
+        // the same limit holds for a helper file
+        let body = format!("{}1{}", "(".repeat(n), ")".repeat(n));
+        let deep = Includes::from_files([(
+            "includes/deep.js",
+            format!("const f = () => {body};\nmodule.exports = {{ f }};\n").as_str(),
+        )]);
+        let failure = deep
+            .evaluate("deep.f()", &[])
+            .expect("an includes expression")
+            .expect_err("too deep");
+        assert!(allowed.contains(&failure.kind));
+        // ordinary nesting still works
+        assert_eq!(ok("calendar.cols([\"a\", (\"b\")])"), "t.a, t.b");
     }
 
     #[test]

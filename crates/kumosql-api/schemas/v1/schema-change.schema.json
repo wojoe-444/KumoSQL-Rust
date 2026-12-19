@@ -8,6 +8,7 @@
   "properties": {
     "schema": {"const": "kumosql/schema-change/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "diff": {
       "type": "object",
       "required": ["added_tables", "removed_tables", "changed", "added_edges", "removed_edges"],

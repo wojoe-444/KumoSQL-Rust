@@ -46,6 +46,7 @@
     },
     "schema": { "const": "kumosql/untangle/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "total_score": { "type": "number" },
     "components": { "$ref": "#/$defs/components" },
     "weights": { "$ref": "#/$defs/weights" },

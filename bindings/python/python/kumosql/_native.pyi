@@ -408,6 +408,15 @@ def reduce(
     schema_text: str | None = None,
     compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
+def capabilities() -> tuple[int, str]: ...
+def repeated_work(
+    project_dir: _Path,
+    min_nodes: int = 12,
+    similarity: float = 0.7,
+    min_readers: int = 3,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def advisor(
     project_dir: _Path,
     jobs: _Path | None = None,

@@ -120,9 +120,21 @@ def compile_into(lean, path, out, env):
         env=env, cwd=path.parent, capture_output=True, encoding="utf-8", timeout=240)
 
 
+def theorems(path):
+    return set(re.findall(r"^theorem (\w+)", path.read_text(encoding="utf-8"), re.M))
+
+
+def proof_of(reg, theorem):
+    """The registered theorem file that declares `theorem`."""
+    found = [ROOT / name for name in reg["proofs"] if theorem in theorems(ROOT / name)]
+    if len(found) != 1:
+        raise ValueError(f"mutation names unknown theorem {theorem}")
+    return found[0]
+
+
 def reject(lean, compiled, reg, change):
     """Regenerate with one mutation; the modules must elaborate and the theorem must fail."""
-    proof_path = ROOT / reg["proofs"]
+    proof_path = proof_of(reg, change["theorem"])
     proof = proof_path.read_text(encoding="utf-8")
     with TemporaryDirectory(prefix="kumosql-kernel-") as directory:
         tmp = Path(directory)
@@ -176,14 +188,12 @@ def refuse(reg, change):
 
 
 def challenge(lean, compiled):
-    """Run every negative control. `compiled` holds KernelPrelude.olean; each
-    mutant's modules are compiled into a fresh directory searched first."""
+    """Run every negative control. `compiled` holds KernelPrelude.olean and the
+    specifications; each mutant's modules are compiled into a fresh directory
+    searched first."""
     reg = registry()
-    proof = (ROOT / reg["proofs"]).read_text(encoding="utf-8")
-    theorems = set(re.findall(r"^theorem (\w+)", proof, re.M))
     for change in reg["mutations"]:
-        if change["theorem"] not in theorems:
-            raise ValueError(f"mutation names unknown theorem {change['theorem']}")
+        proof_of(reg, change["theorem"])
     # Build the translator once so the parallel runs invoke the binary directly.
     build_translator()
     jobs = [lambda c=c: reject(lean, compiled, reg, c) for c in reg["mutations"]]
@@ -197,11 +207,11 @@ def challenge(lean, compiled):
 
 def build_all(lean, out):
     """Compile the prelude, the specification, the registered modules, the support files and
-    the theorems into out, in that order."""
+    the theorem files into out, in that order."""
     reg = registry()
     env = lean_env(out)
     names = [reg["prelude"]] + reg.get("spec", []) + [m["output"] for m in reg["modules"]] \
-        + reg.get("support", []) + [reg["proofs"]]
+        + reg.get("support", []) + reg["proofs"]
     for name in names:
         result = compile_into(lean, ROOT / name, out, env)
         if result.returncode:

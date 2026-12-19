@@ -149,6 +149,7 @@ pub fn canonicalize_query(query: &Query, opts: &CanonOptions) -> CResult<Canonic
         && q.limit.is_none()
         && !q.order_by.is_empty()
         && q.order_by.iter().all(|o| cannot_fail(&o.expr))
+        && !order_aggregates(&q)
     {
         q.order_by.clear();
         c.step("root ORDER BY without LIMIT dropped (bag comparison)");
@@ -1537,6 +1538,7 @@ impl<'a> Canon<'a> {
             && !self.preserve_input_order
             && !matches!(pos, Pos::Root | Pos::Array)
             && q.order_by.iter().all(|o| cannot_fail(&o.expr))
+            && !order_aggregates(&q)
         {
             q.order_by.clear();
             self.step("ORDER BY without LIMIT dropped in a subquery");
@@ -1819,8 +1821,12 @@ impl<'a> Canon<'a> {
                                     *q == SetQuantifier::All
                                 }
                             }
-                            SetOperator::Intersect => (*q != SetQuantifier::All) == distinct,
-                            SetOperator::Except => false,
+                            // A nested INTERSECT compares its rows in its own branches'
+                            // supertype, before they are coerced to the enclosing one: INT64
+                            // 2^53 + 1 and 2^53 differ there and agree as FLOAT64. Regrouping
+                            // would compare them in the wider type, so only a binary INTERSECT's
+                            // two operands are reordered (its supertype is symmetric).
+                            SetOperator::Intersect | SetOperator::Except => false,
                         }
                 }
                 _ => false,
@@ -4821,7 +4827,14 @@ pub(crate) fn int_value(e: &Expr) -> Option<i64> {
 /// NULL and that is not a grand-total aggregate (those return one row over empty input), or a
 /// set operation that is empty for sure.
 pub(crate) fn provably_empty(q: &Query) -> bool {
-    q.pipes.is_empty() && q.with.is_none() && set_expr_empty(&q.body)
+    q.pipes.is_empty() && q.with.is_none() && !order_aggregates(q) && set_expr_empty(&q.body)
+}
+
+/// Whether the query's `ORDER BY` holds an aggregate call. Like one in the select list, it
+/// makes an ungrouped select a grand total: `SELECT 1 FROM t ORDER BY COUNT(*)` returns one row
+/// whatever `t` holds, so that `ORDER BY` decides the rows and cannot be dropped.
+fn order_aggregates(q: &Query) -> bool {
+    q.order_by.iter().any(|o| contains_aggregate(&o.expr))
 }
 
 fn set_expr_empty(b: &SetExpr) -> bool {
@@ -4853,12 +4866,24 @@ fn select_empty(s: &Select) -> bool {
             !items.is_empty() && items.iter().all(|i| matches!(i, GroupByItem::Expr(_)))
         }
         Some(GroupBy::All) => false,
-        // a HAVING without GROUP BY makes the select a grand-total aggregate too
+        // a HAVING without GROUP BY makes the select a grand-total aggregate too, and so does
+        // an aggregate in QUALIFY or in a named window (`QUALIFY MAX(COUNT(*)) OVER () >= 0`)
         None => {
             s.having.is_none()
                 && !s.projection.iter().any(|i| match i {
                     SelectItem::Expr { expr, .. } => crate::util::contains_aggregate(expr),
                     _ => false,
+                })
+                && !s
+                    .qualify
+                    .as_ref()
+                    .is_some_and(crate::util::contains_aggregate)
+                && !s.window.iter().any(|w| {
+                    w.spec
+                        .partition_by
+                        .iter()
+                        .chain(w.spec.order_by.iter().map(|o| &o.expr))
+                        .any(crate::util::contains_aggregate)
                 })
         }
     }

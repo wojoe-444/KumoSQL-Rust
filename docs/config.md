@@ -1,0 +1,94 @@
+# Project config: `kumosql.yaml`
+
+A `kumosql.yaml` at the repository root holds the settings a project passes to every run, so
+commands need no arguments and every user and CI job gets the same results.
+
+```yaml
+project_dir: .
+compiled: build/compiled.json
+schema: semantic/schema_snapshot.json
+usage: [exports/bi_workbooks.json, exports/job_history.json]
+generated_marker: "-- Generated from"
+tag_groups: { reporting: [TAG_A, TAG_B] }
+protected: { schemas: ["reporting_*", "*_published"], names: ["fct_*"] }
+score_weights: { complexity: 1, duplication: 1, depth: 1 }
+known_differences: docs/known_differences.yaml
+```
+
+Every key is optional. An empty file is valid.
+
+## Finding the file
+
+- `kumosql` looks for `kumosql.yaml` in the current folder, then in each parent up to and including
+  the first folder that holds `.git`. With no `.git` above, only the current folder is searched.
+- `--config FILE` reads that file instead. `--no-config` ignores any file.
+- Paths in the file are relative to the folder of the file, not to where the command runs.
+- Nothing is written, and the file is read from disk only: no network access is involved.
+
+## Precedence
+
+A flag or argument on the command line beats the file, and the file beats the built-in default
+(no value). A flag replaces the whole value: `--usage x.csv` replaces the file's whole `usage` list.
+
+An unknown key is an input error (exit status 2, `kumosql/error/v1`) that names the key, for
+example ``the config file kumosql.yaml is not valid: unknown key `project_dri` ``. The same goes for
+a value of the wrong type or a negative or non-finite `score_weights` entry. A broken file stops
+every command except `schema`, `--help` and `--version`; `--no-config` skips it.
+
+## Keys and who reads them
+
+| Key | Type | Read by |
+| --- | --- | --- |
+| `project_dir` | path | the `PROJECT_DIR` argument of every command whose last required argument it is (`actions`, `transforms`, `facts`, `untangle`, and the parity and refactor commands that take one project folder). Commands with another required argument after it, or where the folder is an alternative to another input, still need it on the command line. |
+| `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts` and `serve` |
+| `usage` | list of paths | `untangle --usage` (the exports are read as one table) |
+| `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
+| `generated_marker` | string | (planned) |
+| `tag_groups` | map of name to tags | (planned) |
+| `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
+| `score_weights` | map of axis to number | (planned) |
+| `known_differences` | path | (planned) |
+
+Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
+them yet. Other commands read their inputs from arguments only.
+
+## The `config` member of every document
+
+When a file was used, every document gets a `config` member right after `kumosql_version`:
+
+```json
+{"schema":"kumosql/untangle/v1","kumosql_version":"0.4.1","config":{"path":"kumosql.yaml","sha256":"..."},...}
+```
+
+- `path` is the file's name when it was found by discovery, or the relative path given to
+  `--config` (an absolute `--config` path records the file name only). Documents never hold an
+  absolute path.
+- `sha256` is the SHA-256 of the file's text with `\r\n` read as `\n`, so a Windows and a Linux
+  checkout of the same file give the same hash.
+- Without a config file the member is absent and the output is byte-for-byte what it was before
+  config files existed. Error documents and `kumosql schema` output never carry it.
+
+## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled FILE]`
+
+Prints the resolved settings as a `kumosql/config/v1` document (`kumosql schema config`).
+`settings` holds all nine keys; a key nothing set is `null` (or an empty list or map). Values from
+the file are shown as written (relative to the file's folder); values given as flags are shown as
+given.
+
+With `--explain`, `origins` names where each key's value came from: `file`, `flag` or `default`.
+
+```console
+$ kumosql config --explain --schema other.json
+{"schema":"kumosql/config/v1","kumosql_version":"0.4.1","config":{...},"settings":{...},
+ "origins":{"compiled":"default","generated_marker":"default","known_differences":"default",
+ "project_dir":"file","protected":"default","schema":"flag","score_weights":"file",
+ "tag_groups":"default","usage":"default"}}
+```
+
+## From Rust
+
+`kumosql_api::ProjectConfig` is the typed settings struct, `LoadedConfig::discover` and
+`LoadedConfig::load_file` read a file, `resolve` combines file and flags, and
+`Request::Config` runs `kumosql config`. `attach_config_ref` adds the `config` member to a printed
+document. New keys are added once, to `ProjectConfig` (see the module notes in
+`crates/kumosql-api/src/config.rs`).

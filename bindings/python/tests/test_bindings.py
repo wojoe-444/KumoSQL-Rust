@@ -444,6 +444,8 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["change-report", LOCAL / "base", LOCAL / "head", "--schema", SCHEMA],
     ),
     ("mcp-tools", kumosql.mcp_tools, ["mcp", "tools"]),
+    ("capabilities", kumosql.capabilities, ["capabilities"]),
+    ("repeated-work", lambda: kumosql.repeated_work(DATAFORM), ["repeated-work", DATAFORM]),
     (
         "mcp-call",
         lambda: kumosql.mcp_call(DATAFORM, "list_tables"),
@@ -1079,6 +1081,8 @@ def test_json_schema_returns_dicts() -> None:
         "minimize",
         "reduce",
         "advisor",
+        "repeated-work",
+        "capabilities",
         "error",
     )
     for command in kumosql.COMMANDS:
