@@ -48,6 +48,11 @@ pub enum Local {
         /// Compiled Dataform graph (dataform compile --json) of HEAD (also --compiled).
         #[arg(long, visible_alias = "compiled", value_name = "FILE")]
         head_compiled: Option<PathBuf>,
+        /// Usage exports of readers outside the project (a kumosql/usage/v1 document, rows of
+        /// consumer, table and columns, job history, an assets report, a workbook or notebook);
+        /// repeatable. Each change lists the consumers it reaches as external_consumers.
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -117,6 +122,7 @@ impl Local {
                 repo,
                 base_compiled,
                 head_compiled,
+                usage,
                 common,
             } => (
                 Request::ChangeReport {
@@ -126,6 +132,7 @@ impl Local {
                     base_compiled,
                     head_compiled,
                     schema: common.schema,
+                    usage,
                 },
                 common.pretty,
             ),

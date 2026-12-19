@@ -655,6 +655,7 @@ def change_report(
     base_compiled: StrPath | None = None,
     head_compiled: StrPath | None = None,
     repo: StrPath | None = None,
+    usage: Sequence[StrPath] = (),
 ) -> dict[str, Any]:
     """Compare two Dataform project states, optionally using the same schema for both.
 
@@ -665,10 +666,18 @@ def change_report(
     the repository, which is also the project folder inside every revision (default: the folder
     side, else the current folder). The document records ``snapshots`` (the commit of each side).
     ``base_compiled`` and ``head_compiled`` are ``dataform compile --json`` files of each side.
+    ``usage`` names usage exports of readers outside the project (see :func:`usage`): each change
+    then lists the consumers it reaches as ``external_consumers``.
     """
     return _document(
         _native.change_report(
-            base, head, *_schema_args(schema, schema_text), base_compiled, head_compiled, repo
+            base,
+            head,
+            *_schema_args(schema, schema_text),
+            base_compiled,
+            head_compiled,
+            repo,
+            list(usage),
         )
     )
 
@@ -1706,6 +1715,12 @@ def duplicate_drift(
         )
     )
 
+
+
+def usage(files: Sequence[StrPath]) -> dict[str, Any]:
+    """Read usage exports of the readers outside the project (BI workbooks, scheduled jobs,
+    warehouse readers) and return them as one ``kumosql/usage/v1`` document."""
+    return _document(_native.usage([os.fspath(f) for f in files]))
 
 
 def repeated_work(

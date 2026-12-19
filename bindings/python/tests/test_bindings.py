@@ -1248,6 +1248,7 @@ def test_json_schema_returns_dicts() -> None:
         "duplicate-drift",
         "config",
         "assertions",
+        "usage",
         "repeated-work",
         "replay",
         "capabilities",

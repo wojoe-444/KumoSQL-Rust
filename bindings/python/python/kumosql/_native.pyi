@@ -29,6 +29,7 @@ def change_report(
     base_compiled: _Path | None = None,
     head_compiled: _Path | None = None,
     repo: _Path | None = None,
+    usage: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
@@ -462,6 +463,7 @@ def infer_schema(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def usage(files: list[_Path]) -> tuple[int, str]: ...
 def repeated_work(
     project_dir: _Path,
     min_nodes: int = 12,

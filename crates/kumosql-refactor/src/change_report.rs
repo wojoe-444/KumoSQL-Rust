@@ -32,6 +32,7 @@ use kumosql_rewrite::verify_rewrite;
 use serde_json::{json, Map, Value};
 
 use crate::catalogs::Owned;
+use crate::consumer_usage::{table_key, ConsumerUsage};
 
 pub const COST_BASES: &[&str] = &["measured", "estimate", "upper_bound"];
 pub const PARSE_CODES: &[&str] = &[
@@ -475,6 +476,10 @@ pub struct ReportOptions<'a> {
     pub skip_overlaps: bool,
     /// Add `except_when` to unproven query rewrites (runs a search per model).
     pub explain_differences: bool,
+    /// Readers outside the project (BI workbooks, scheduled jobs, warehouse readers): each change
+    /// lists the ones it reaches as `external_consumers`, and the report lists those that read a
+    /// table neither snapshot has as `unmatched_external_consumers`.
+    pub usage: Option<&'a ConsumerUsage>,
 }
 
 /// Compare two pipelines and return the `report` payload. Models are matched by key, so a rename is
@@ -496,6 +501,8 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let mut verification: Value;
         let mut unknown: Option<VerdictReason>;
         let readers: Value;
+        // the text and the execution settings are unchanged: only the resolved output moved
+        let mut contract_only = false;
         match (old, new) {
             (Some(old), Some(new)) => {
                 let before = raw_text(options.base_root, options.base_texts, old);
@@ -505,6 +512,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                 if before == after && delta.is_empty() && definition.is_empty() {
                     continue;
                 }
+                contract_only = before == after && definition.is_empty();
                 let mut v = if before == after {
                     unknown = Some(unverified_definition(&delta, &definition));
                     json!({"label": "unproven", "reason": unchanged_text_reason(&delta, &definition, new), "checks": []})
@@ -608,6 +616,19 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                 )
             }
         };
+        let external = options
+            .usage
+            .map(|usage| {
+                external_consumers(
+                    usage,
+                    &name,
+                    kind,
+                    contract_only.then_some(&delta),
+                    &verification,
+                    &readers,
+                )
+            })
+            .unwrap_or_default();
         let mut change = json!({
             "model": name, "kind": kind, "verification": verification, "cost": cost, "consumers": readers,
         });
@@ -617,6 +638,9 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         if !definition.is_empty() {
             // which execution-relevant parts changed, by name ([`definition_changes`])
             change["definition_changed"] = json!(definition);
+        }
+        if !external.is_empty() {
+            change["external_consumers"] = json!(external);
         }
         if options.explain_differences
             && kind == "modified"
@@ -661,14 +685,116 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
             }
         }
     }
-    json!({
+    let unmatched = options.usage.map(|usage| {
+        let known: BTreeSet<String> = base
+            .models
+            .iter()
+            .chain(head.models.iter())
+            .flat_map(|(key, model)| [table_key(key), table_key(&display(model))])
+            .collect();
+        usage
+            .unmatched(|table| known.contains(&table_key(table)))
+            .into_iter()
+            .map(|mut e| {
+                e["reason"] = json!("table_not_in_project");
+                e
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut report = json!({
         "title": options.title.clone().unwrap_or_else(|| "Change report".into()),
         "base": options.base_label.clone().unwrap_or_else(|| "base".into()),
         "head": options.head_label.clone().unwrap_or_else(|| "head".into()),
         "generated_at": options.generated_at.clone().unwrap_or_else(|| crate::util::iso_z_micros(&chrono::Utc::now())),
         "changes": changes,
         "diagnostics": diagnostics,
-    })
+    });
+    if let Some(unmatched) = unmatched.filter(|u| !u.is_empty()) {
+        report["unmatched_external_consumers"] = json!(unmatched);
+    }
+    report
+}
+
+/// The readers outside the project that one model's change reaches, with why.
+///
+/// * a removed model: every reader of its table (`table_removed`);
+/// * a model whose text and settings are unchanged but whose output columns moved (`contract_only`,
+///   the delta says which): the readers of a removed column or of a column whose lineage moved, plus
+///   readers that read `*` or do not say which columns (`columns_changed`);
+/// * any other modified model, unless its rewrite is proven equivalent: every reader of its table
+///   (`query_changed`);
+/// * the readers of the tables downstream of an affected model, at table level
+///   (`downstream_of_change`), since columns are not carried through.
+fn external_consumers(
+    usage: &ConsumerUsage,
+    name: &str,
+    kind: &str,
+    contract_only: Option<&Map<String, Value>>,
+    verification: &Value,
+    readers: &Value,
+) -> Vec<Value> {
+    fn reason(entries: Vec<Value>, why: &str) -> Vec<Value> {
+        entries
+            .into_iter()
+            .map(|mut e| {
+                e["reason"] = json!(why);
+                e
+            })
+            .collect()
+    }
+    let mut out = Vec::new();
+    let reaches_downstream = match (kind, contract_only) {
+        ("removed", _) => {
+            out.extend(reason(usage.affected(name, None), "table_removed"));
+            true
+        }
+        ("modified", Some(delta)) => {
+            let mut changed: BTreeSet<String> = BTreeSet::new();
+            for key in ["columns_removed", "lineage_changed"] {
+                for column in delta
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    // a nested path changes its top-level column
+                    changed.insert(column.split('.').next().unwrap_or(column).to_lowercase());
+                }
+            }
+            if changed.is_empty() {
+                false
+            } else {
+                out.extend(reason(
+                    usage.affected(name, Some(&changed)),
+                    "columns_changed",
+                ));
+                true
+            }
+        }
+        ("modified", None) => {
+            let equivalent = matches!(
+                verification["label"].as_str(),
+                Some("proven" | "planner_checked" | "unchanged")
+            );
+            if !equivalent {
+                out.extend(reason(usage.affected(name, None), "query_changed"));
+            }
+            !equivalent
+        }
+        _ => false,
+    };
+    if reaches_downstream {
+        for model in readers["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            out.extend(reason(usage.affected(model, None), "downstream_of_change"));
+        }
+    }
+    out
 }
 
 fn unavailable_section(reason: &str) -> Value {

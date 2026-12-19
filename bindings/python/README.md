@@ -88,9 +88,10 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `containment_values(a_values, b_values, *, a_complete=False, b_complete=False, a_nulls=0, schema=None)` | `kumosql containment --values` | The same report for two collections, labeled `a` and `b` |
 | `scan_tableau(path)` | `kumosql assets tableau` | Table reads in local Tableau workbooks |
 | `scan_notebook(path)` | `kumosql assets notebook` | Reads and writes in notebook SQL magic cells |
-| `change_report(base, head, schema=None, *, repo=None)` | `kumosql change-report` | Model changes between two Dataform folders or git revisions |
+| `change_report(base, head, schema=None, *, repo=None, usage=())` | `kumosql change-report` | Model changes between two Dataform folders or git revisions, with the readers outside the project that `usage` names |
 | `mcp_tools()` | `kumosql mcp tools` | Supported offline tools and their input schemas |
 | `capabilities()` | `kumosql capabilities` | Commands, schemas, input formats and optional features of this build |
+| `usage(files)` | `kumosql usage` | Usage exports of readers outside the project (BI workbooks, jobs, warehouse readers) as one `kumosql/usage/v1` document |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` | Repeated logic and repeated table scans across a Dataform project |
 | `infer_schema(project_dir, schema=None)` | `kumosql infer-schema` | Columns of undeclared source tables, derived from how the project reads them (never complete), with a read-only existence check |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call` | A bounded answer from one local tool. Pass arguments as a dictionary |

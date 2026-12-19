@@ -89,6 +89,7 @@ schema` name is the first column.
 | `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `assertions` | `kumosql assertions` | `kumosql_api::assertions` | `kumosql_analysis::assertion_audit` | `kumosql/assertions/v1` |
+| `usage` | `kumosql usage` | `kumosql_api::usage` | `kumosql_refactor::consumer_usage` | `kumosql/usage/v1` |
 | `repeated-work` | `kumosql repeated-work` | `kumosql_api::repeated_work` | `kumosql_analysis::repeated_work` | `kumosql/repeated-work/v1` |
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
@@ -115,7 +116,8 @@ schema (`kumosql schema error`) but no command line of its own.
 | `profiles-json` | Saved data profiles (one profile, a list, or {"profiles": [...]}) |
 | `compiled-graph-json` | The JSON printed by dataform compile --json |
 | `job-history` | A job history export (JSON, JSON lines or CSV), a job manifest, or a folder of them |
-| `usage-table` | A table usage file (CSV or JSON) |
+| `usage-table` | A table usage file (CSV or JSON); also read as a usage-export |
+| `usage-export` | Readers outside the project: a kumosql/usage/v1 document, rows of consumer, consumer_type, table, columns, last_seen and frequency (CSV, JSON or JSON lines), an INFORMATION_SCHEMA.JOBS export, a kumosql assets report, or a Tableau workbook or notebook |
 | `suppressions-file` | A file of finding suppressions (YAML or JSON), each by fingerprint, model pair or glob with a reason and an optional expiry date |
 | `tableau-workbook` | A Tableau .twb or .twbx workbook, or a JSON column list |
 | `notebook` | A Jupyter notebook, or a folder of them |
@@ -232,6 +234,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::change_report` | `change-report` | |
 | `kumosql_refactor::ci_check` | `ci-check` | |
 | `kumosql_refactor::consolidate` | `consolidate` | |
+| `kumosql_refactor::consumer_usage` | `usage` | |
 | `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
 | `kumosql_refactor::costs` | `advisor` | |
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |
