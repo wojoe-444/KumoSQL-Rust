@@ -48,7 +48,7 @@
         "type": "object",
         "required": ["target", "source", "reason"],
         "additionalProperties": false,
-        "properties": {"target": {"type": "string"}, "source": {"type": "string"}, "reason": {"type": "string"}}
+        "properties": {"target": {"type": "string"}, "source": {"type": "string"}, "reason": {"type": "string"}, "code": {"enum": ["distinct_key_not_in_grain", "distinct_condition_not_in_grain"]}}
       }
     },
     "shortcut_savings": {"type": "number", "minimum": 0},
@@ -68,9 +68,89 @@
         }
       }
     },
-    "cost_estimate": {"$ref": "#/$defs/plan_cost"}
+    "cost_estimate": {"$ref": "#/$defs/plan_cost"},
+    "distinct_options": {
+      "description": "For every count_distinct measure of an output: the exact distinct-key bridge and the approximate sketch, each sized. Omitted when no output counts distinct values.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/distinct_option"}
+    }
   },
   "$defs": {
+    "distinct_option": {
+      "type": "object",
+      "required": ["output", "measure", "column", "condition_columns", "bridge", "sketch"],
+      "additionalProperties": false,
+      "properties": {
+        "output": {"type": "string"},
+        "measure": {"type": "string"},
+        "column": {"type": "string"},
+        "condition_columns": {"$ref": "#/$defs/ids"},
+        "bridge": {"$ref": "#/$defs/distinct_bridge"},
+        "sketch": {"$ref": "#/$defs/distinct_sketch"}
+      }
+    },
+    "distinct_bridge": {
+      "description": "The exact option: a cube at grain + key (+ condition columns); the output counts distinct keys over the rolled-up cube. Available only when the roll-up is proven.",
+      "type": "object",
+      "required": ["exact", "status", "grain", "estimated_rows", "rows_without_key", "extra_rows", "build_cost", "consumer_cost", "direct_cost", "missing_inputs"],
+      "additionalProperties": false,
+      "properties": {
+        "exact": {"const": true},
+        "status": {"enum": ["available", "refused"]},
+        "refusal": {
+          "type": "object",
+          "required": ["code", "reason"],
+          "additionalProperties": false,
+          "properties": {
+            "code": {"enum": ["distinct_key_not_in_grain", "distinct_condition_not_in_grain", "rollup_not_proven"]},
+            "reason": {"type": "string"}
+          }
+        },
+        "grain": {"$ref": "#/$defs/ids"},
+        "estimated_rows": {"type": "number"},
+        "rows_without_key": {"type": "number"},
+        "extra_rows": {"type": "number", "minimum": 0},
+        "build_cost": {"type": "number"},
+        "consumer_cost": {"type": "number"},
+        "direct_cost": {"type": "number"},
+        "missing_inputs": {"description": "Inputs (row or distinct counts) the estimate replaced with a default.", "$ref": "#/$defs/ids"},
+        "proof": {
+          "type": "object",
+          "required": ["equivalent", "late_joins", "sql"],
+          "additionalProperties": false,
+          "properties": {
+            "equivalent": {"const": true},
+            "late_joins": {"$ref": "#/$defs/ids"},
+            "sql": {"type": "string"}
+          }
+        },
+        "cube_sql": {"type": "string"}
+      }
+    },
+    "distinct_sketch": {
+      "description": "The approximate option (HLL_COUNT). Never equivalent to COUNT(DISTINCT), never admitted, never a roll-up source; it carries no proof.",
+      "type": "object",
+      "required": ["approximate", "equivalent", "admitted", "function", "precision", "registers", "relative_standard_error", "relative_error_95", "error_note", "grain", "estimated_rows", "build_cost", "consumer_cost", "missing_inputs", "cube_sql", "consumer_sql"],
+      "additionalProperties": false,
+      "properties": {
+        "approximate": {"const": true},
+        "equivalent": {"const": false},
+        "admitted": {"const": false},
+        "function": {"type": "string"},
+        "precision": {"type": "integer", "minimum": 10, "maximum": 24},
+        "registers": {"type": "integer", "minimum": 1024},
+        "relative_standard_error": {"type": "number", "exclusiveMinimum": 0},
+        "relative_error_95": {"type": "number", "exclusiveMinimum": 0},
+        "error_note": {"type": "string"},
+        "grain": {"$ref": "#/$defs/ids"},
+        "estimated_rows": {"type": "number"},
+        "build_cost": {"type": "number"},
+        "consumer_cost": {"type": "number"},
+        "missing_inputs": {"$ref": "#/$defs/ids"},
+        "cube_sql": {"type": "string"},
+        "consumer_sql": {"type": "string"}
+      }
+    },
     "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
     "cost_u64": {
       "description": "A figure with its source, or the input that is missing. Never null.",
