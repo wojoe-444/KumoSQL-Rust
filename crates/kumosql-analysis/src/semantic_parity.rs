@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_prover::admission::{assess, decide, AdmissionPolicy, ProofOutcome};
 use kumosql_prover::{
     prove_by_congruence, prove_equivalent, CongruenceOptions, EquivalenceStatus, ProveOptions,
-    ProverSchema,
+    ProverSchema, UnknownReasonCode, VerdictReason,
 };
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{data_type_to_sql, expr_to_sql, query_to_sql_compact};
@@ -168,6 +168,9 @@ pub struct ParityReport {
     pub reconciliation_sql: Option<String>,
     pub assumption_sql: Vec<AssumptionCheck>,
     pub unknown: Vec<String>,
+    /// For `unknown`: a typed reason, where, and what would settle it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<VerdictReason>,
     /// How the congruence mode fared (present only when it was requested).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub congruence: Option<ParityCongruence>,
@@ -244,8 +247,22 @@ impl ParityCongruence {
     }
 }
 
+/// The reason a derivation could not be synthesized or proved: the parity rules, not the prover,
+/// are what lacks the rule.
+fn synthesis_reason(detail: &str) -> VerdictReason {
+    let mut reason = VerdictReason::from_text(detail, "semantic parity");
+    if reason.code == UnknownReasonCode::MissingRule {
+        reason.resolution.rule_family = Some("semantic parity derivation synthesis".into());
+        reason.resolution.detail =
+            "no parity rule derives the replacement model's columns from the legacy model's columns here"
+                .into();
+    }
+    reason
+}
+
 impl ParityReport {
     fn unknown_only(reason: impl Into<String>) -> Self {
+        let reason = reason.into();
         ParityReport {
             status: ParityStatus::Unknown,
             derivation_sql: None,
@@ -259,7 +276,8 @@ impl ParityReport {
             assumptions: Vec::new(),
             reconciliation_sql: None,
             assumption_sql: Vec::new(),
-            unknown: vec![reason.into()],
+            unknown_reason: Some(synthesis_reason(&reason)),
+            unknown: vec![reason],
             congruence: None,
         }
     }
@@ -813,6 +831,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             assumptions: ctx.assumptions,
             reconciliation_sql: recon_sql,
             assumption_sql: ctx.assumption_sql,
+            unknown_reason: None,
             unknown: ctx.unknown,
             congruence: None,
         };
@@ -832,6 +851,10 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             assumptions: ctx.assumptions,
             reconciliation_sql: None,
             assumption_sql: ctx.assumption_sql,
+            unknown_reason: Some(synthesis_reason(ctx.unknown.first().map_or(
+                "could not synthesize a derivation query over the replacement",
+                String::as_str,
+            ))),
             unknown: if ctx.unknown.is_empty() {
                 vec!["could not synthesize a derivation query over the replacement".into()]
             } else {
@@ -1014,6 +1037,12 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         assumptions: ctx.assumptions,
         reconciliation_sql,
         assumption_sql: ctx.assumption_sql,
+        unknown_reason: (status == ParityStatus::Unknown)
+            .then(|| eq_result.unknown_reason.clone())
+            .flatten()
+            .or_else(|| {
+                (status == ParityStatus::Unknown).then(|| synthesis_reason("prover inconclusive"))
+            }),
         unknown: ctx.unknown,
         congruence,
     }
@@ -3924,5 +3953,32 @@ mod tests {
             assert_ne!(r.proof_status.as_deref(), Some("proven"), "{r:#?}");
             assert!(!r.congruence.as_ref().unwrap().applied);
         }
+    }
+
+    #[test]
+    fn an_unknown_report_says_why_and_a_decided_one_does_not() {
+        let unknown = check_semantic_parity(&req(
+            "SELEC order_id FROM orders",
+            single("orders_mart", "SELECT order_id FROM orders"),
+        ));
+        assert_eq!(unknown.status, ParityStatus::Unknown, "{unknown:#?}");
+        let reason = unknown.unknown_reason.as_ref().expect("a typed reason");
+        assert!(!reason.location.scope.is_empty());
+        assert!(!reason.resolution.detail.is_empty());
+        let json = serde_json::to_value(&unknown).unwrap();
+        assert!(json["unknown_reason"]["code"].is_string(), "{json}");
+
+        let decided = check_semantic_parity(&req(
+            "SELECT order_id, amount AS net_sales FROM orders",
+            single(
+                "orders_mart",
+                "SELECT order_id, amount AS gross_sales FROM orders",
+            ),
+        ));
+        assert!(decided.unknown_reason.is_none(), "{decided:#?}");
+        assert!(serde_json::to_value(&decided)
+            .unwrap()
+            .get("unknown_reason")
+            .is_none());
     }
 }

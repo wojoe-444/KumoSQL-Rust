@@ -22,7 +22,12 @@ def request_json(request: str) -> str: ...
 def scan_tableau(path: _Path) -> tuple[int, str]: ...
 def scan_notebook(path: _Path) -> tuple[int, str]: ...
 def change_report(
-    base: _Path, head: _Path, schema: _Path | None = None, schema_text: str | None = None
+    base: _Path,
+    head: _Path,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    base_compiled: _Path | None = None,
+    head_compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def mcp_tools() -> tuple[int, str]: ...
 def mcp_call(
@@ -34,7 +39,10 @@ def mcp_call(
 ) -> tuple[int, str]: ...
 
 def actions(
-    project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
+    project_dir: _Path,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def compiled_lineage(
     compiled_graph: _Path,
@@ -70,7 +78,7 @@ def malloy_resolve(
 ) -> tuple[int, str]: ...
 def transforms(
     project_dir: _Path, table: str | None = None, schema: _Path | None = None,
-    schema_text: str | None = None,
+    schema_text: str | None = None, compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def untangle(
     project_dir: _Path,
@@ -80,6 +88,8 @@ def untangle(
     generated_paths: list[str] | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
+    compare_compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -398,6 +408,7 @@ def reduce(
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def repeated_work(

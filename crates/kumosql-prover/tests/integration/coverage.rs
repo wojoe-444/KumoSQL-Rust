@@ -76,7 +76,7 @@ fn star_replace_differences_are_not_proven() {
     // not modelled: the query is refused rather than read as the input column
     for tail in ["ORDER BY x LIMIT 1", "GROUP BY x", "QUALIFY x > 1"] {
         let sql = format!("SELECT * REPLACE (x * x AS x) FROM a {tail}");
-        let r = prove(&sql, &sql);
+        let r = prove(&sql, &format!("{sql} "));
         assert!(!r.proven(), "{sql}\n{r:#?}");
     }
 }
@@ -150,7 +150,7 @@ fn full_join_using_differences_are_not_proven() {
 fn using_left_side_names_the_remedy() {
     // three tables of unknown columns: the owner of k cannot be told without a schema
     let sql = "SELECT a.x FROM a JOIN b ON a.id = b.id JOIN c USING (k)";
-    let r = prove(sql, sql);
+    let r = prove(sql, &format!("{sql} "));
     assert!(!r.proven());
     assert!(r.reason.contains("schema"), "{}", r.reason);
 }
@@ -271,7 +271,7 @@ fn the_tie_assumption_does_not_reach_volatile_calls() {
         "SELECT APPROX_COUNT_DISTINCT(x) AS n FROM a",
         "SELECT id FROM a LIMIT 3",
     ] {
-        let result = prove_ties(sql, sql);
+        let result = prove_ties(sql, &format!("{sql} "));
         assert!(!result.proven(), "{sql}\n{result:#?}");
     }
 }

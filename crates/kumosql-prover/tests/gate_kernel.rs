@@ -131,7 +131,7 @@ fn identical_statements_agree_with_the_kernel() {
         let opts = options(same);
         for sql in STATEMENTS.iter().chain(QUERIES) {
             // the debug assertion in the gate fires on any disagreement
-            let _ = prove_statements(sql, sql, &opts);
+            let _ = prove_statements(sql, &format!("{sql} "), &opts);
         }
     }
 }
@@ -183,7 +183,7 @@ fn the_kernel_decides_each_source() {
         ),
         ("EXECUTE IMMEDIATE 'SELECT 1'", "EXECUTE IMMEDIATE"),
     ] {
-        let result = prove_statements(sql, sql, &opts);
+        let result = prove_statements(sql, &format!("{sql} "), &opts);
         assert_eq!(
             result.status,
             EquivalenceStatus::Unknown,
