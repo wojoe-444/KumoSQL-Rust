@@ -1,0 +1,355 @@
+//! Re-prove the kept outputs of any edited state of a project against its base.
+//!
+//! [`verify_states`] takes two states of a Dataform project (the base, and the head: a reduction
+//! patch with a hunk removed, a hand-edited copy, another branch) and the outputs to keep. It
+//! reloads both in memory, and with the same machinery the reduction uses to re-prove its own
+//! patch it proves every kept output of the head equal to the base: the same columns in the same
+//! order and the same rows. A model the head edited is proved against its previous version with
+//! every model both sides agree on left as an opaque table (composition, see
+//! [`crate::table_minimizer::Provenance`]); a model that is the same text over equal inputs joins by
+//! congruence.
+//!
+//! The answer is one verdict per kept output: `proven`, `proven_with_assumptions` (the proof
+//! rests on something the report names), `unchanged`, `unknown` (nothing is claimed; the reason
+//! says what was missing or why the proof failed), or `missing` (the head has no such action).
+//! Nothing here reads the file system or writes; the caller supplies the files.
+
+use super::*;
+
+/// Why one output got the verdict it did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputVerdict {
+    pub model: String,
+    /// `kept` (a requested output), `checked` (a surviving table with assertions) or
+    /// `read_as_written` (a table an action kept as written reads; listed only when it fails) or
+    /// `retained_assertion` (an assertion that guards a kept input; listed only when the head lacks it).
+    pub role: &'static str,
+    /// `proven`, `proven_with_assumptions`, `unchanged`, `unknown` or `missing`.
+    pub label: &'static str,
+    pub reason: String,
+    pub assumptions: Vec<String>,
+    /// `direct` or `composed`, for a proved output.
+    pub proof: Option<String>,
+    pub chain: Vec<Value>,
+}
+
+impl OutputVerdict {
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({"model": self.model, "role": self.role, "label": self.label,
+                             "reason": self.reason, "assumptions": self.assumptions});
+        if let Some(proof) = &self.proof {
+            out["proof"] = json!(proof);
+            out["chain"] = json!(self.chain);
+        }
+        out
+    }
+
+    fn holds(&self) -> bool {
+        matches!(
+            self.label,
+            "proven" | "proven_with_assumptions" | "unchanged"
+        )
+    }
+
+    fn of(model: &str, role: &'static str, proof: &crate::table_minimizer::ProtectedProof) -> Self {
+        let label = if proof.status == "missing" {
+            "missing"
+        } else if !proof.holds() {
+            "unknown"
+        } else if proof.status == "unchanged" {
+            "unchanged"
+        } else if proof.assumptions.is_empty() {
+            "proven"
+        } else {
+            "proven_with_assumptions"
+        };
+        let json = proof.to_json();
+        OutputVerdict {
+            model: model.to_string(),
+            role,
+            label,
+            reason: proof.reason.clone(),
+            assumptions: proof.assumptions.clone(),
+            proof: json["proof"].as_str().map(str::to_string),
+            chain: json["chain"].as_array().cloned().unwrap_or_default(),
+        }
+    }
+
+    fn plain(model: &str, role: &'static str, label: &'static str, reason: &str) -> Self {
+        OutputVerdict {
+            model: model.to_string(),
+            role,
+            label,
+            reason: reason.to_string(),
+            assumptions: Vec::new(),
+            proof: None,
+            chain: Vec::new(),
+        }
+    }
+}
+
+/// The result of proving a head state against a base state.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Verification {
+    /// The kept outputs, as project keys (what `auto` and a keep file expanded to).
+    pub keep: Vec<String>,
+    /// One verdict per kept output, then per checked table and per table read as written.
+    pub outputs: Vec<OutputVerdict>,
+    /// What turns the base into the head.
+    pub files: Vec<FileChange>,
+    /// Why nothing could be proved, when the head does not load.
+    pub diagnostics: Vec<String>,
+    pub actions_base: usize,
+    pub actions_head: usize,
+    pub timed_out: bool,
+}
+
+impl Verification {
+    /// The weakest verdict: `proven`, `proven_with_assumptions` or `unknown`.
+    pub fn verdict(&self) -> &'static str {
+        if !self.diagnostics.is_empty()
+            || self.outputs.is_empty()
+            || self.outputs.iter().any(|o| !o.holds())
+        {
+            return "unknown";
+        }
+        if self
+            .outputs
+            .iter()
+            .any(|o| o.label == "proven_with_assumptions")
+        {
+            "proven_with_assumptions"
+        } else {
+            "proven"
+        }
+    }
+
+    /// Whether every output holds (the verdict is not `unknown`).
+    pub fn verified(&self) -> bool {
+        self.verdict() != "unknown"
+    }
+
+    pub fn assumptions(&self) -> Vec<String> {
+        crate::util::dedup_keep_order(self.outputs.iter().flat_map(|o| o.assumptions.clone()))
+    }
+
+    /// The patch that turns the base into the head, as one unified diff.
+    pub fn patch(&self) -> String {
+        self.files.iter().map(FileChange::diff).collect()
+    }
+}
+
+/// The additions, modifications and deletions that turn `base` into `head`.
+pub fn file_changes(
+    base: &BTreeMap<String, String>,
+    head: &BTreeMap<String, String>,
+) -> Vec<FileChange> {
+    let mut out = Vec::new();
+    for (path, before) in base {
+        match head.get(path) {
+            None => out.push(FileChange {
+                path: path.clone(),
+                action: "delete".into(),
+                before: before.clone(),
+                after: String::new(),
+            }),
+            Some(after) if after != before => out.push(FileChange {
+                path: path.clone(),
+                action: "modify".into(),
+                before: before.clone(),
+                after: after.clone(),
+            }),
+            Some(_) => {}
+        }
+    }
+    for (path, after) in head {
+        if !base.contains_key(path) {
+            out.push(FileChange {
+                path: path.clone(),
+                action: "add".into(),
+                before: String::new(),
+                after: after.clone(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Prove every kept output of `head` equal to `base`. `keep` and `options` are those of
+/// [`reduce_files`]; only the keep rules, the assertion mode, the source columns, the admission
+/// policy, the time limit and the proof cache matter here.
+pub fn verify_states(
+    base: BTreeMap<String, String>,
+    head: BTreeMap<String, String>,
+    keep: &[String],
+    options: &ReduceOptions,
+) -> Result<Verification, ReductionError> {
+    let project = load_project_with_graph(
+        base,
+        None,
+        options.compiled_graph.as_ref(),
+        options.generated_marker.as_deref(),
+    )?;
+    verify_loaded(&project, head, keep, options)
+}
+
+pub(super) fn verify_loaded(
+    project: &Project,
+    head: BTreeMap<String, String>,
+    keep: &[String],
+    options: &ReduceOptions,
+) -> Result<Verification, ReductionError> {
+    let plan = plan(project, keep, options)?;
+    let mut out = Verification {
+        keep: plan.kept.clone(),
+        files: file_changes(&project.files, &head),
+        actions_base: project.pipeline.models.len(),
+        ..Verification::default()
+    };
+    let fail_all = |out: &mut Verification, why: String| {
+        out.outputs = plan
+            .kept
+            .iter()
+            .map(|k| OutputVerdict::plain(k, "kept", "unknown", &why))
+            .collect();
+        out.diagnostics.push(why);
+    };
+    let reloaded = match load_project(head, None) {
+        Ok(p) => p,
+        Err(error) => {
+            fail_all(&mut out, format!("the head project does not load: {error}"));
+            return Ok(out);
+        }
+    };
+    out.actions_head = reloaded.pipeline.models.len();
+    let before_codes: BTreeSet<(String, String)> = project
+        .pipeline
+        .diagnostics
+        .iter()
+        .map(|d| (d.code.clone(), d.model.clone()))
+        .collect();
+    if let Some(d) = reloaded.pipeline.diagnostics.iter().find(|d| {
+        !before_codes.contains(&(d.code.clone(), d.model.clone())) && d.code != "duplicate_model"
+    }) {
+        fail_all(
+            &mut out,
+            format!(
+                "the head project has new load problems: {} in {}",
+                d.code, d.model
+            ),
+        );
+        return Ok(out);
+    }
+    let after: Vec<(String, String)> = reloaded
+        .pipeline
+        .models
+        .keys()
+        .map(|k| (k.clone(), reloaded.sql[k].clone()))
+        .collect();
+    let after_keys: BTreeSet<String> = reloaded.pipeline.models.keys().cloned().collect();
+    let protected: Vec<String> = plan
+        .protected
+        .iter()
+        .filter(|p| after_keys.contains(*p))
+        .cloned()
+        .collect();
+    let minimize = MinimizeOptions {
+        sources: plan.sources.clone(),
+        fixed: plan
+            .fixed
+            .iter()
+            .filter(|(k, _)| after_keys.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+        checked: plan
+            .checked
+            .iter()
+            .filter(|c| after_keys.contains(*c))
+            .cloned()
+            .collect(),
+        timeout: options.timeout,
+        admission: plan.admission,
+        proof_cache: plan.cache.clone(),
+        ..MinimizeOptions::default()
+    };
+    let verdicts = match verify_tables(&plan.tables, &after, &protected, &minimize) {
+        Ok(v) => v,
+        Err(error) => {
+            fail_all(
+                &mut out,
+                format!("the head project could not be checked: {error}"),
+            );
+            return Ok(out);
+        }
+    };
+    out.timed_out = verdicts
+        .values()
+        .any(|v| kumosql_prover::deadline::is_timeout_reason(&v.reason));
+    let tables: BTreeMap<&String, &String> = plan.tables.iter().map(|(k, v)| (k, v)).collect();
+    let after_map: BTreeMap<&String, &String> = after.iter().map(|(k, v)| (k, v)).collect();
+    for name in &plan.kept {
+        let verdict = if !after_keys.contains(name) {
+            OutputVerdict::plain(
+                name,
+                "kept",
+                "missing",
+                "the head project has no such action",
+            )
+        } else {
+            match verdicts.get(name) {
+                Some(proof) => OutputVerdict::of(name, "kept", proof),
+                None if plan.fixed.contains_key(name)
+                    && after_map.get(name) == tables.get(name) =>
+                {
+                    OutputVerdict::plain(
+                        name,
+                        "kept",
+                        "unchanged",
+                        "its SQL and every table it reads are as given",
+                    )
+                }
+                None => OutputVerdict::plain(
+                    name,
+                    "kept",
+                    "unknown",
+                    "the proof of this output was not attempted",
+                ),
+            }
+        };
+        out.outputs.push(verdict);
+    }
+    for name in &plan.checked {
+        if plan.kept.contains(name) || !after_keys.contains(name) {
+            continue;
+        }
+        if let Some(proof) = verdicts.get(name) {
+            out.outputs.push(OutputVerdict::of(name, "checked", proof));
+        }
+    }
+    for (name, proof) in &verdicts {
+        if plan.kept.contains(name) || plan.checked.contains(name) {
+            continue;
+        }
+        let verdict = OutputVerdict::of(name, "read_as_written", proof);
+        // only a failure matters: the tables kept as written that still hold are not outputs
+        if !verdict.holds() {
+            out.outputs.push(verdict);
+        }
+    }
+    // an assertion that guards a kept input is part of the contract: the head must still have it
+    for entry in &plan.retained_assertions {
+        let Some(model) = entry["model"].as_str() else {
+            continue;
+        };
+        if !after_keys.contains(model) {
+            out.outputs.push(OutputVerdict::plain(
+                model,
+                "retained_assertion",
+                "missing",
+                "an assertion that guards a kept input is missing from the head",
+            ));
+        }
+    }
+    Ok(out)
+}

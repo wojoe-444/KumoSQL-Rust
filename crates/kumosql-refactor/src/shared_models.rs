@@ -820,6 +820,17 @@ fn free_name(
         .ok_or_else(|| SharedModelError(format!("no free model name starting with {wanted}")))
 }
 
+/// Whether a path of a project is one the reduction reads: SQLX, SQL and JavaScript files and
+/// the Dataform settings files, outside hidden folders and `node_modules`.
+pub fn is_project_file(path: &str) -> bool {
+    let lower = path.to_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or("");
+    !path
+        .split('/')
+        .any(|part| part.starts_with('.') || part == "node_modules")
+        && (PROJECT_SUFFIXES.iter().any(|s| name.ends_with(s)) || CONFIG_FILES.contains(&name))
+}
+
 /// The Dataform files of a project folder as `{relative posix path: text}` (read only).
 pub fn read_project_files(root: &Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();

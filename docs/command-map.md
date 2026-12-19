@@ -90,6 +90,8 @@ schema` name is the first column.
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
 | `job-lineage-compare` | `kumosql job-lineage-compare` | `kumosql_api::job_lineage_compare` | `kumosql_pipeline::job_reads` | `kumosql/job-lineage-compare/v1` |
+| `verify` | `kumosql verify` | `kumosql_api::verify` | `kumosql_refactor::project_reduction` | `kumosql/verify/v1` |
+| `apply-plan` | `kumosql apply-plan` | `kumosql_api::apply_plan` | `kumosql_refactor::project_reduction` | `kumosql/apply-plan/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `assertions` | `kumosql assertions` | `kumosql_api::assertions` | `kumosql_analysis::assertion_audit` | `kumosql/assertions/v1` |
 | `usage` | `kumosql usage` | `kumosql_api::usage` | `kumosql_refactor::consumer_usage` | `kumosql/usage/v1` |
@@ -97,7 +99,7 @@ schema` name is the first column.
 | `replay` | `kumosql replay` | `kumosql_api::replay` | `kumosql_prover::record` | `kumosql/replay/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
-The request documents of `business-checks` and `cube-plan` have their own schemas in
+The request documents of `business-checks` and `cube-plan` and the plan file of `apply-plan` have their own schemas in
 `crates/kumosql-api/schemas/v1/requests/`. The `kumosql/error/v1` document of a failed run has a
 schema (`kumosql schema error`) but no command line of its own.
 
@@ -131,6 +133,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `known-differences` | A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner) |
 | `cost-stats` | A table statistics export for cost estimates: bq show --format=json output, INFORMATION_SCHEMA TABLE_STORAGE, TABLES or PARTITIONS rows, or key profiles with approx_count_distinct (CSV, a JSON array or JSON lines) |
 | `dry-run-bytes` | A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object) |
+| `reduction-plan` | A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit) to apply in memory (schema: kumosql schema apply-plan, `$defs.plan`) |
 
 ## Library modules and their commands
 
@@ -256,7 +259,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::observed_usage` | | Support module: usage facts for application views. |
 | `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |
 | `kumosql_refactor::pipeline_equivalence` | `consolidate`, `reduce` | |
-| `kumosql_refactor::project_reduction` | `reduce` | |
+| `kumosql_refactor::project_reduction` | `reduce`, `verify`, `apply-plan` | |
 | `kumosql_refactor::proposal_readiness` | | Readiness gate for proposals in an application review flow. |
 | `kumosql_refactor::query_sources` | | Support module: table reads of SQL; `lineage` and `assets` report them. |
 | `kumosql_refactor::recommendations` | | Record type for application recommendation views. |

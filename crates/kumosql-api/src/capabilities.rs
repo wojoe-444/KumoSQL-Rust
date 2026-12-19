@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 24] = [
+pub const INPUT_FORMATS: [InputFormat; 25] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -116,6 +116,10 @@ pub const INPUT_FORMATS: [InputFormat; 24] = [
     InputFormat {
         id: "dry-run-bytes",
         description: "A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object)",
+    },
+    InputFormat {
+        id: "reduction-plan",
+        description: "A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit) to apply in memory (schema: kumosql schema apply-plan, $defs.plan)",
     },
 ];
 
@@ -550,6 +554,31 @@ fn entry(command: Command) -> Option<Entry> {
             "job_lineage_compare",
             "kumosql_pipeline::job_reads",
             &["dataform-project", "table-schema", "job-lineage-table"],
+        ),
+        Command::Verify => e(
+            "verify",
+            "verify",
+            "kumosql_refactor::project_reduction",
+            &[
+                "dataform-project",
+                "git-revision",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+            ],
+        ),
+        Command::ApplyPlan => e(
+            "apply-plan",
+            "apply_plan",
+            "kumosql_refactor::project_reduction",
+            &[
+                "dataform-project",
+                "git-revision",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+                "reduction-plan",
+            ],
         ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::Assertions => e(

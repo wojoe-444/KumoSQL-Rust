@@ -864,6 +864,8 @@ CASES: list[tuple[str, Call, list[Any]]] = [
     ),
     (
         "job-lineage-compare",
+        "verify",
+        "apply-plan",
         lambda: kumosql.job_lineage_compare(
             JOB_LINEAGE / "project",
             JOB_LINEAGE / "jobs.jsonl",

@@ -1,0 +1,356 @@
+//! `kumosql verify` and `kumosql apply-plan`: re-prove an edited state of a project against its
+//! base, and stack transformations before proving the final state against the original.
+//!
+//! Both read the project states they are given (a folder, or a committed git revision read with
+//! the read-only subprocess described in [`crate::git_input`]) and write nothing. `apply-plan
+//! --write` is the one opt-in exception: it writes the proven final state into the project
+//! folder, through [`kumosql_core::fs_paths`], and only when every kept output is proved.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use kumosql_refactor::project_reduction::stack::{apply_plan as run_plan, parse_plan, PlanRun};
+use kumosql_refactor::project_reduction::verify::{verify_states, Verification};
+use kumosql_refactor::project_reduction::{AssertionMode, ReduceOptions, ReductionError};
+use kumosql_refactor::shared_models::{is_project_file, read_project_files};
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::git_input::{classify, load_side, Anchors, SnapshotSource, Spec};
+use crate::parity_analysis::{bad_args, bad_input, parse_timeout, schema_to_sources_map, FloatArg};
+use crate::{
+    display_name, load_schema, read_compiled_input, require_dir, CliError, Command, Envelope,
+    ReduceKeepArgs,
+};
+use kumosql_pipeline::SchemaFile;
+
+/// The JSON Schema (draft 2020-12) of a plan file, as shipped in
+/// `schemas/v1/requests/plan.schema.json` (and repeated under `$defs.plan` of the
+/// `apply-plan` output schema, which `kumosql schema apply-plan` prints).
+pub const PLAN_REQUEST_SCHEMA: &str = include_str!("../schemas/v1/requests/plan.schema.json");
+
+/// The largest plan file, in bytes.
+pub const MAX_PLAN_BYTES: usize = 4 * 1024 * 1024;
+
+const EVIDENCE: &str =
+    "proof: every kept output of the final state is proved equal to the same output of the original";
+
+/// What `verify` and `apply-plan` take besides the project states.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StackArgs {
+    /// Outputs to keep (`auto` and a keep file as for `reduce`).
+    pub keep: Vec<String>,
+    /// A folder inside the git repository that revisions are read from.
+    pub repo: Option<PathBuf>,
+    /// A compiled Dataform graph of the base (the original) project.
+    pub compiled: Option<PathBuf>,
+    /// A keep file, usage exports, protected patterns and `--keep-assertions strict`.
+    pub keep_args: ReduceKeepArgs,
+    /// A time limit for each proof, in seconds.
+    pub timeout_seconds: Option<FloatArg>,
+}
+
+/// The state of a project: its files, and where they came from.
+struct State {
+    files: BTreeMap<String, String>,
+    source: SnapshotSource,
+    folder: Option<PathBuf>,
+}
+
+fn read_state(
+    spec: &Path,
+    anchors: &Anchors,
+    schema: Option<&SchemaFile>,
+    role: &str,
+) -> Result<State, CliError> {
+    match classify(spec) {
+        Spec::Folder => {
+            require_dir(spec, role)?;
+            let files = read_project_files(spec);
+            if files.is_empty() {
+                return Err(bad_input(format!(
+                    "no Dataform files in the {role} {}",
+                    display_name(spec)
+                )));
+            }
+            Ok(State {
+                files,
+                source: SnapshotSource::folder(),
+                folder: Some(spec.to_path_buf()),
+            })
+        }
+        Spec::Revision { .. } => {
+            let side = load_side(spec, anchors, schema, None)?;
+            let files: BTreeMap<String, String> = side
+                .texts
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(path, _)| is_project_file(path))
+                .collect();
+            if files.is_empty() {
+                return Err(bad_input(format!(
+                    "no Dataform files in the {role} {}",
+                    display_name(spec)
+                )));
+            }
+            Ok(State {
+                files,
+                source: side.source,
+                folder: None,
+            })
+        }
+    }
+}
+
+fn options(
+    args: &StackArgs,
+    schema: Option<&SchemaFile>,
+    max_seconds: Option<FloatArg>,
+) -> Result<ReduceOptions, CliError> {
+    let timeout = parse_timeout(args.timeout_seconds, "--timeout-seconds")?;
+    let max = match max_seconds {
+        Some(v) if v.get().is_finite() && v.get() > 0.0 && v.get() <= 3600.0 => v.get(),
+        Some(_) => {
+            return Err(bad_args(
+                "--max-seconds must be a positive number up to 3600",
+            ))
+        }
+        None => 300.0,
+    };
+    Ok(ReduceOptions {
+        assertions: if args.keep_args.strict_assertions {
+            AssertionMode::Strict
+        } else {
+            AssertionMode::Guarding
+        },
+        source_columns: schema_to_sources_map(schema),
+        max_seconds: max,
+        timeout,
+        compiled_graph: args
+            .compiled
+            .as_deref()
+            .map(read_compiled_input)
+            .transpose()?,
+        generated_marker: crate::project_scan::configured_generated_marker(),
+        keep_policy: args.keep_args.policy()?,
+        ..ReduceOptions::default()
+    })
+}
+
+/// A reduction error is shown only when it names the caller's own input; anything the loaders
+/// said stays out of the document.
+fn input_error(error: ReductionError, what: &str) -> CliError {
+    let message = error.0;
+    let own = message.starts_with('\'')
+        || message.starts_with("--pin")
+        || message.starts_with("name at least one")
+        || message.starts_with("step ")
+        || message.starts_with("the plan");
+    if own {
+        bad_input(message.chars().take(300).collect::<String>())
+    } else {
+        bad_input(format!("could not {what} for this project"))
+    }
+}
+
+fn files_json(verification: &Verification) -> Vec<Value> {
+    verification
+        .files
+        .iter()
+        .map(|f| json!({"path": f.path, "action": f.action}))
+        .collect()
+}
+
+// ------------------------------------------------------------------------------------ verify
+
+/// The result of `kumosql verify`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct VerifyOutput {
+    pub base: SnapshotSource,
+    pub head: SnapshotSource,
+    pub keep: Vec<String>,
+    pub verified: bool,
+    pub verdict: String,
+    pub outputs: Vec<Value>,
+    pub assumptions: Vec<String>,
+    pub diagnostics: Vec<String>,
+    pub actions: Value,
+    pub files: Vec<Value>,
+    pub changed_files: Vec<String>,
+    pub diff: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
+    pub evidence: String,
+}
+
+/// Re-prove every kept output of `head` against `base`. Each side is a project folder or a git
+/// revision.
+pub fn verify(
+    base: &Path,
+    head: &Path,
+    args: &StackArgs,
+    schema: Option<&Path>,
+) -> Result<Envelope<VerifyOutput>, CliError> {
+    verify_with_schema(base, head, args, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn verify_with_schema(
+    base: &Path,
+    head: &Path,
+    args: &StackArgs,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<VerifyOutput>, CliError> {
+    if args.keep.is_empty() && args.keep_args.keep_file.is_none() {
+        return Err(bad_args(
+            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
+        ));
+    }
+    let options = options(args, schema, None)?;
+    let anchors = Anchors::new(args.repo.as_deref(), &[base, head]);
+    let base_state = read_state(base, &anchors, schema, "base")?;
+    let head_state = read_state(head, &anchors, schema, "head")?;
+    let verification = verify_states(base_state.files, head_state.files, &args.keep, &options)
+        .map_err(|e| input_error(e, "verify the head"))?;
+    Ok(Envelope::new(
+        Command::Verify,
+        VerifyOutput {
+            base: base_state.source,
+            head: head_state.source,
+            keep: verification.keep.clone(),
+            verified: verification.verified(),
+            verdict: verification.verdict().to_string(),
+            outputs: verification.outputs.iter().map(|o| o.to_json()).collect(),
+            assumptions: verification.assumptions(),
+            diagnostics: verification.diagnostics.clone(),
+            actions: json!({"base": verification.actions_base, "head": verification.actions_head}),
+            files: files_json(&verification),
+            changed_files: verification.files.iter().map(|f| f.path.clone()).collect(),
+            diff: verification.patch(),
+            timed_out: verification.timed_out,
+            evidence: EVIDENCE.to_string(),
+        },
+    ))
+}
+
+// ------------------------------------------------------------------------------- apply-plan
+
+/// The result of `kumosql apply-plan`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ApplyPlanOutput {
+    pub source: SnapshotSource,
+    /// Whether the final state was written into the project (only with `--write`, only when
+    /// every kept output is proved).
+    pub applied: bool,
+    pub keep: Vec<String>,
+    pub verified: bool,
+    pub verdict: String,
+    pub steps: Vec<Value>,
+    pub outputs: Vec<Value>,
+    pub assumptions: Vec<String>,
+    pub diagnostics: Vec<String>,
+    pub actions: Value,
+    pub files: Vec<Value>,
+    pub changed_files: Vec<String>,
+    pub diff: String,
+    pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
+    pub evidence: String,
+}
+
+/// Where a plan's text comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanInput {
+    File(PathBuf),
+    Text(String),
+}
+
+fn plan_text(input: &PlanInput) -> Result<String, CliError> {
+    match input {
+        PlanInput::Text(text) => Ok(text.clone()),
+        PlanInput::File(path) => crate::reduce_keep::read_text(path, "plan file"),
+    }
+}
+
+/// Apply a plan to the project in memory and prove the final state against the original. With
+/// `write` (a folder only) the proven final state is written into the folder.
+pub fn apply_plan(
+    project: &Path,
+    plan: &PlanInput,
+    args: &StackArgs,
+    max_seconds: Option<f64>,
+    write: bool,
+    schema: Option<&Path>,
+) -> Result<Envelope<ApplyPlanOutput>, CliError> {
+    apply_plan_with_schema(
+        project,
+        plan,
+        args,
+        max_seconds.map(FloatArg::from_f64).transpose()?,
+        write,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn apply_plan_with_schema(
+    project: &Path,
+    plan: &PlanInput,
+    args: &StackArgs,
+    max_seconds: Option<FloatArg>,
+    write: bool,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ApplyPlanOutput>, CliError> {
+    let text = plan_text(plan)?;
+    if text.len() > MAX_PLAN_BYTES {
+        return Err(bad_input(format!(
+            "the plan exceeds the {MAX_PLAN_BYTES}-byte limit"
+        )));
+    }
+    let document = parse_plan(&text).map_err(|e| input_error(e, "read the plan"))?;
+    if args.keep.is_empty() && document.keep.is_empty() && args.keep_args.keep_file.is_none() {
+        return Err(bad_args(
+            "give at least one --keep output (or `--keep auto`, or a --keep-file), or put `keep` in the plan",
+        ));
+    }
+    let options = options(args, schema, max_seconds)?;
+    let anchors = Anchors::new(args.repo.as_deref(), &[project]);
+    let state = read_state(project, &anchors, schema, "project")?;
+    if write && state.folder.is_none() {
+        return Err(bad_args(
+            "--write needs a project folder, not a git revision",
+        ));
+    }
+    let run: PlanRun = run_plan(state.files, &document, &args.keep, &options)
+        .map_err(|e| input_error(e, "apply the plan"))?;
+    let verification = &run.verification;
+    let mut notes = Vec::new();
+    let mut applied = false;
+    if write {
+        let folder = state.folder.as_deref().unwrap_or(project);
+        match run.apply(folder) {
+            Ok(()) => applied = true,
+            Err(error) => notes.push(error.0),
+        }
+    }
+    Ok(Envelope::new(
+        Command::ApplyPlan,
+        ApplyPlanOutput {
+            source: state.source,
+            applied,
+            keep: verification.keep.clone(),
+            verified: verification.verified(),
+            verdict: verification.verdict().to_string(),
+            steps: run.steps.iter().map(|s| s.to_json()).collect(),
+            outputs: verification.outputs.iter().map(|o| o.to_json()).collect(),
+            assumptions: verification.assumptions(),
+            diagnostics: verification.diagnostics.clone(),
+            actions: json!({"before": verification.actions_base, "after": verification.actions_head}),
+            files: files_json(verification),
+            changed_files: verification.files.iter().map(|f| f.path.clone()).collect(),
+            diff: run.patch(),
+            notes,
+            timed_out: verification.timed_out,
+            evidence: EVIDENCE.to_string(),
+        },
+    ))
+}
