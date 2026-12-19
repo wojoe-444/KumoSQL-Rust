@@ -98,7 +98,7 @@ schema` name is the first column.
 | `cache-clear` | `kumosql cache clear` | `kumosql_api::cache_clear` | `kumosql_pipeline::analysis_cache` | `kumosql/cache-clear/v1` |
 | `capabilities` | `kumosql capabilities` | `kumosql_api::capabilities` | `kumosql_api` | `kumosql/capabilities/v1` |
 
-The request documents of `business-checks` and `cube-plan` have their own schemas in
+The request documents of `business-checks` and `cube-plan`, and the `output-spec` document `cube-plan --outputs` reads, have their own schemas in
 `crates/kumosql-api/schemas/v1/requests/`. The `kumosql/error/v1` document of a failed run has a
 schema (`kumosql schema error`) but no command line of its own.
 
@@ -132,6 +132,7 @@ schema (`kumosql schema error`) but no command line of its own.
 | `known-differences` | A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner) |
 | `cost-stats` | A table statistics export for cost estimates: bq show --format=json output, INFORMATION_SCHEMA TABLE_STORAGE, TABLES or PARTITIONS rows, or key profiles with approx_count_distinct (CSV, a JSON array or JSON lines) |
 | `dry-run-bytes` | A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object) |
+| `output-spec` | An output spec (YAML or JSON, kumosql/output-spec/v1): the outputs a report needs, each a Malloy source with group-by paths, row filters and measures, or merged families; read over a Malloy model folder |
 
 ## Library modules and their commands
 
@@ -150,6 +151,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
 | `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
+| `kumosql_analysis::cube_semantic` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |
 | `kumosql_analysis::duckdb_executor` | | Runs generated SQL on a caller's DuckDB database. The command line runs no SQL. |
 | `kumosql_analysis::duplicates` | `duplicates` | |

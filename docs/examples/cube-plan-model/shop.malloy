@@ -1,0 +1,34 @@
+source: regions is bigquery.table('shop.regions') extend {
+  primary_key: region_id
+  dimension: region_name is name
+}
+
+source: customers is bigquery.table('shop.customers') extend {
+  primary_key: customer_id
+  join_one: regions with region_id
+  dimension: segment is segment_code
+}
+
+source: order_items is bigquery.table('shop.order_items')
+
+source: orders is bigquery.table('shop.orders') extend {
+  primary_key: order_id
+  join_one: customers with customer_id
+  join_many: items is order_items on order_id = items.order_id
+
+  dimension: placed_on is order_date
+
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+  measure: avg_order is revenue / order_count
+  measure: gold_revenue is amount.sum() { where: tier = 'gold' }
+  measure: units is items.qty.sum()
+  measure: avg_of_avg is avg_order.avg()
+}
+
+source: day_spine is bigquery.table('shop.day_spine') extend {
+  join_many: visits is shop_visits on shop_id = visits.shop_id and day = visits.day
+  measure: visit_count is visits.count()
+}
+
+source: shop_visits is bigquery.table('shop.visits')

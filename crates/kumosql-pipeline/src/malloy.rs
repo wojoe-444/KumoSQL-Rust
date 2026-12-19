@@ -116,6 +116,24 @@ pub(crate) const WORDS: &[&str] = &[
     "is_null",
 ];
 
+/// The `on` or `with` condition of a join as tokens, for planners that read join keys. Never
+/// serialized, and ignored when records are compared (a record read back from JSON has none).
+#[derive(Debug, Clone, Default)]
+pub struct JoinCondition {
+    /// The tokens in order (numbers are not kept).
+    pub tokens: Vec<String>,
+    /// The condition follows `with` (the joined source's primary key), not `on`.
+    pub with_key: bool,
+}
+
+impl PartialEq for JoinCondition {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for JoinCondition {}
+
 /// A join of a source.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MalloyJoin {
@@ -132,6 +150,9 @@ pub struct MalloyJoin {
     /// The ancestor source that defines the join; `None` for the source's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inherited_from: Option<String>,
+    /// The condition as tokens. Never serialized.
+    #[serde(skip)]
+    pub condition: JoinCondition,
 }
 
 /// One Malloy source.
@@ -617,6 +638,8 @@ fn read_join(entry: &mut Raw, keyword: &str, name: Option<&str>, rhs: &[Token]) 
     }
     join.columns = joined.into_iter().collect();
     join.on_columns = condition_paths(condition);
+    join.condition.tokens = condition.iter().map(|t| t.text.clone()).collect();
+    join.condition.with_key = cut < rhs.len() && rhs[cut].is("with");
     for w in references(condition) {
         if Some(w.as_str()) != name {
             entry.columns.insert(w);
@@ -1078,6 +1101,10 @@ source: q2 is q extend { where: one > 0 }
         let a = &read.sources[0];
         assert_eq!(a.joins[0].on_columns, ["c.id", "c.kind", "c_id"]);
         assert_eq!(a.joins[0].inherited_from, None);
+        // the condition is kept for planners, never serialized
+        assert_eq!(a.joins[0].condition.tokens[..4], ["c", ".", "id", "="]);
+        assert!(!a.joins[0].condition.with_key);
+        assert!(!serde_json::to_string(&read).unwrap().contains("with_key"));
         let b = &read.sources[1];
         assert_eq!(b.joins[0].inherited_from.as_deref(), Some("a"));
         assert_eq!(b.fields[0].inherited_from.as_deref(), Some("a"));

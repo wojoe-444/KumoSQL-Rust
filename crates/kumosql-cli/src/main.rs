@@ -426,9 +426,17 @@ enum Cmd {
     /// one kumosql/cube-plan-request/v1 file: roll-up proofs, SQL sketches and costs. Nothing is
     /// run.
     CubePlan {
-        /// The request JSON file, or - for stdin (up to 1 MiB).
-        #[arg(value_name = "REQUEST", default_value = "-")]
-        request: PathBuf,
+        /// The request JSON file, or - for stdin (up to 1 MiB). Optional with --outputs.
+        #[arg(value_name = "REQUEST")]
+        request: Option<PathBuf>,
+        /// An output spec (YAML or JSON, kumosql/output-spec/v1) to plan over the Malloy model
+        /// given by --model: its measures, group-by paths and joins become cubes, and the plan
+        /// reports the share of measures covered and a typed reason for each that is not.
+        #[arg(long, value_name = "FILE", requires = "model")]
+        outputs: Option<PathBuf>,
+        /// The folder of .malloy files the output spec's sources come from.
+        #[arg(long, value_name = "DIR", requires = "outputs")]
+        model: Option<PathBuf>,
         /// Contract manifest (JSON or YAML) or saved facts report supplying column-agreement join shortcuts.
         #[arg(long, value_name = "FILE")]
         contracts: Option<PathBuf>,
@@ -1411,11 +1419,33 @@ fn request(
         }
         Cmd::CubePlan {
             request,
+            outputs: Some(outputs),
+            model,
+            contracts,
+            policy,
+            cost,
+            output,
+        } => (
+            Request::CubePlanOutputs {
+                request: request.filter(|r| r.as_os_str() != "-"),
+                outputs,
+                model,
+                contracts,
+                policy,
+                cost: cost.options(),
+            },
+            output.pretty,
+        ),
+        Cmd::CubePlan {
+            request,
+            outputs: None,
+            model: _,
             contracts,
             policy,
             cost,
             output,
         } => {
+            let request = request.unwrap_or_else(|| PathBuf::from("-"));
             let request = if request.as_os_str() == "-" {
                 Request::CubePlanJson {
                     json: kumosql_cli::read_cube_plan_json(std::io::stdin().lock())?,
