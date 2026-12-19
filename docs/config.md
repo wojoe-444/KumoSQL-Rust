@@ -46,11 +46,11 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `project_dir` | path | the `PROJECT_DIR` argument of every command whose last required argument it is (`actions`, `transforms`, `facts`, `untangle`, and the parity and refactor commands that take one project folder). Commands with another required argument after it, or where the folder is an alternative to another input, still need it on the command line. |
 | `ignore` | list of globs | the project scan of every command that loads a Dataform project: folders left out on top of `node_modules` and hidden folders (see [Repository roots](cli.md#repository-roots-and-project-discovery)). Globs are relative to the project folder the command is given. |
 | `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts` and `serve` |
-| `usage` | list of paths | `untangle --usage` (the exports are read as one table) |
+| `usage` | list of paths | `untangle --usage` (the exports are read as one table) and `reduce --usage` (every table an export names stays) |
 | `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
 | `generated_marker` | string | the project scan of every command that loads a Dataform project, and `reduce` ([generated files](#generated-files)) |
 | `tag_groups` | map of name to tags | `untangle --group-by tag-group`: one group per name; a model is in the group when it has any of its tags (compared case-insensitively). Without `--group-by tag-group` it is not used. |
-| `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
+| `protected` | `{schemas: [globs], names: [globs]}` | `reduce --protect-schema` and `--protect-name`, when the flags are absent: an action whose schema or name matches a glob (case-insensitive, `*` and `?`) is never deleted or folded away. A flag replaces the whole list. |
 | `score_weights` | map of axis to number | `untangle`: a multiplier per score axis, `complexity`, `duplication`, `depth`, `wrappers`, `filter_drift` or `orphans` (default 1 for an axis not listed). The weighted axis totals add up to `total_score`; an unknown axis name, a negative or a non-finite weight is an input error. |
 | `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
 | `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
@@ -58,9 +58,6 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
-
-Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
-them yet. Other commands read their inputs from arguments only.
 
 ## Generated files
 
@@ -85,7 +82,7 @@ What the marker changes:
 When a file was used, every document gets a `config` member right after `kumosql_version`:
 
 ```json
-{"schema":"kumosql/untangle/v1","kumosql_version":"0.4.1","config":{"path":"kumosql.yaml","sha256":"..."},...}
+{"schema":"kumosql/untangle/v1","kumosql_version":"0.4.2","config":{"path":"kumosql.yaml","sha256":"..."},...}
 ```
 
 - `path` is the file's name when it was found by discovery, or the relative path given to
@@ -107,7 +104,7 @@ With `--explain`, `origins` names where each key's value came from: `file`, `fla
 
 ```console
 $ kumosql config --explain --schema other.json
-{"schema":"kumosql/config/v1","kumosql_version":"0.4.1","config":{...},"settings":{...},
+{"schema":"kumosql/config/v1","kumosql_version":"0.4.2","config":{...},"settings":{...},
  "origins":{"compiled":"default","generated_marker":"default","known_differences":"default",
  "project_dir":"file","protected":"default","schema":"flag","score_weights":"file",
  "suppressions":"default","tag_groups":"default","usage":"default","ignore":"default"}}

@@ -449,6 +449,12 @@ def reduce(
     schema_text: str | None = None,
     compiled: _Path | None = None,
     include_generated: bool = False,
+    keep_file: _Path | None = None,
+    usage: list[_Path] | None = None,
+    allow_delete: list[str] | None = None,
+    protect_schemas: list[str] | None = None,
+    protect_names: list[str] | None = None,
+    preview: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(

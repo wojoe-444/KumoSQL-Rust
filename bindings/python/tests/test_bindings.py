@@ -783,7 +783,8 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "--schema",
             METRIC_DIFF / "schema.json",
         ],
-    ),    (
+    ),
+    (
         "metric-candidates",
         lambda: kumosql.metric_candidates(
             METRIC_CANDIDATES / "project",

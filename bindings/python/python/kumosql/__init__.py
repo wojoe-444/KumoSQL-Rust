@@ -1467,15 +1467,36 @@ def reduce(
     schema_text: str | None = None,
     compiled: StrPath | None = None,
     include_generated: bool = False,
+    keep_file: StrPath | None = None,
+    usage: Sequence[StrPath] | None = None,
+    allow_delete: Sequence[str] | None = None,
+    protect_schemas: Sequence[str] | None = None,
+    protect_names: Sequence[str] | None = None,
+    preview: bool = False,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
     ``compiled`` is a ``dataform compile --json`` file; patches still edit the original ``.sqlx``.
     A file whose header marks it as generated is left as written unless ``include_generated``
     is true.
+
+    ``keep`` may contain ``"auto"``: it keeps every action that only assertions read (or nothing
+    reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
+    ``kumosql assets`` report) and every action matching ``protect_schemas`` or ``protect_names``
+    globs stays, unless ``allow_delete`` names it. ``keep_file`` reuses the ``keep_set`` of an
+    earlier result. With ``preview`` nothing is proved or patched: the result lists every planned
+    deletion and fold, grouped by reason, with its evidence.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    for name, value in (
+        ("usage", usage),
+        ("allow_delete", allow_delete),
+        ("protect_schemas", protect_schemas),
+        ("protect_names", protect_names),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
     return _document(
         _native.reduce(
             project_dir,
@@ -1490,6 +1511,12 @@ def reduce(
             *_schema_args(schema, schema_text),
             compiled,
             bool(include_generated),
+            keep_file,
+            None if usage is None else list(usage),
+            None if allow_delete is None else list(allow_delete),
+            None if protect_schemas is None else list(protect_schemas),
+            None if protect_names is None else list(protect_names),
+            bool(preview),
         )
     )
 
