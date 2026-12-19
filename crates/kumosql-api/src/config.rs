@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 14] = [
+pub const KEYS: [&str; 15] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -44,6 +44,7 @@ pub const KEYS: [&str; 14] = [
     "documented_keys",
     "metrics",
     "conventions",
+    "cost_rates",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -128,6 +129,10 @@ pub struct ProjectConfig {
     /// A local YAML convention file for new models (`shared-models --conventions`).
     #[serde(default)]
     pub conventions: Option<String>,
+    /// Measured rates for cost estimates: `slot_ms_per_gb`, `usd_per_tb`, `usd_per_slot_hour`.
+    /// A flag of the same name wins, rate by rate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_rates: Option<kumosql_analysis::cost::CostRates>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -165,6 +170,9 @@ impl LoadedConfig {
                 .map_err(|e| bad(name, &e.to_string().replace("unknown field", "unknown key")))?
         };
         crate::check_score_weights(&settings.score_weights).map_err(|detail| bad(name, &detail))?;
+        if let Some(rates) = &settings.cost_rates {
+            rates.validate().map_err(|detail| bad(name, &detail))?;
+        }
         if let Some(marker) = &settings.generated_marker {
             let limit = kumosql_pipeline::generated_files::MAX_MARKER_BYTES;
             if marker.len() > limit {
@@ -399,6 +407,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
         "conventions",
         file_or_default(from_file.conventions.is_some()),
     );
+    if from_file.cost_rates.is_some() {
+        origins.insert("cost_rates", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -520,7 +531,11 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
 
     #[test]
     fn the_key_list_matches_the_struct() {
-        let value = serde_json::to_value(ProjectConfig::default()).unwrap();
+        let full = ProjectConfig {
+            cost_rates: Some(Default::default()),
+            ..ProjectConfig::default()
+        };
+        let value = serde_json::to_value(full).unwrap();
         let mut keys: Vec<&str> = value
             .as_object()
             .unwrap()
@@ -540,6 +555,30 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             parse("# nothing\n").unwrap().settings,
             ProjectConfig::default()
         );
+    }
+
+    #[test]
+    fn cost_rates_parse_and_are_checked() {
+        let loaded = parse("cost_rates: { slot_ms_per_gb: 1500, usd_per_tb: 6.25 }\n").unwrap();
+        let rates = loaded.settings.cost_rates.unwrap();
+        assert_eq!(rates.slot_ms_per_gb, Some(1500.0));
+        assert_eq!(rates.usd_per_tb, Some(6.25));
+        assert_eq!(rates.usd_per_slot_hour, None);
+        let negative = parse("cost_rates: { usd_per_tb: -1 }\n").unwrap_err();
+        assert!(
+            negative.message.contains("cost_rates.usd_per_tb"),
+            "{negative}"
+        );
+        let unknown = parse("cost_rates: { dollars: 1 }\n").unwrap_err();
+        assert!(
+            unknown.message.contains("unknown key `dollars`"),
+            "{unknown}"
+        );
+        // the key is left out of `kumosql config` when the file sets none
+        let none = serde_json::to_value(ProjectConfig::default()).unwrap();
+        assert!(none.get("cost_rates").is_none());
+        let resolved = resolve(Some(&loaded), &ConfigOverrides::default());
+        assert_eq!(resolved.origins["cost_rates"], Origin::File);
     }
 
     #[test]

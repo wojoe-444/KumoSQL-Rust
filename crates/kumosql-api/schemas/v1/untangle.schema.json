@@ -116,6 +116,8 @@
     },
     "snapshot": { "$ref": "#/$defs/snapshotSource" },
     "compare_snapshot": { "description": "The same for the --compare project; null without it.", "oneOf": [ { "type": "null" }, { "$ref": "#/$defs/snapshotSource" } ] },
+    "model_costs": { "description": "With cost inputs: the estimated cost of each model, by model key. Scores are unchanged.", "type": "array", "items": { "$ref": "#/$defs/model_cost" } },
+    "compare_model_costs": { "description": "The same for the --compare project.", "type": "array", "items": { "$ref": "#/$defs/model_cost" } },
     "schema": { "const": "kumosql/untangle/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
@@ -168,6 +170,101 @@
     }
   },
   "$defs": {
+    "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
+    "cost_u64": {
+      "description": "A figure with its source, or the input that is missing. Never null.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "integer", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_f64": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value", "source", "basis"],
+          "additionalProperties": false,
+          "properties": {
+            "value": { "type": "number", "minimum": 0 },
+            "source": { "$ref": "#/$defs/cost_source" },
+            "basis": { "type": "string" }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["missing"],
+          "additionalProperties": false,
+          "properties": { "missing": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cost_read": {
+      "type": "object",
+      "required": ["table"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 0 },
+        "partitions": {
+          "type": "object",
+          "required": ["matched", "total"],
+          "additionalProperties": false,
+          "properties": {
+            "matched": { "type": "integer", "minimum": 0 },
+            "total": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "note": { "type": "string" }
+      }
+    },
+    "cost_estimate": {
+      "description": "Estimated bytes, slot time and money, each with its source or the missing input.",
+      "type": "object",
+      "required": ["bytes", "slot_ms", "money"],
+      "additionalProperties": false,
+      "properties": {
+        "bytes": { "$ref": "#/$defs/cost_u64" },
+        "slot_ms": { "$ref": "#/$defs/cost_u64" },
+        "money": { "$ref": "#/$defs/cost_f64" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/cost_read" } }
+      }
+    },
+    "model_cost": {
+      "type": "object",
+      "required": ["model", "bytes", "slot_ms", "money"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "bytes": { "$ref": "#/$defs/cost_u64" },
+        "slot_ms": { "$ref": "#/$defs/cost_u64" },
+        "money": { "$ref": "#/$defs/cost_f64" },
+        "reads": { "type": "array", "items": { "$ref": "#/$defs/cost_read" } }
+      }
+    },
+    "plan_cost": {
+      "type": "object",
+      "required": ["naive", "planned", "bytes_saved"],
+      "additionalProperties": false,
+      "properties": {
+        "naive": { "$ref": "#/$defs/cost_estimate" },
+        "planned": { "$ref": "#/$defs/cost_estimate" },
+        "bytes_saved": { "$ref": "#/$defs/cost_u64" }
+      }
+    },
     "cycleDetail": {
       "type": "object",
       "required": [
