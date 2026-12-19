@@ -3,6 +3,7 @@ mod congruence;
 mod costs_and_advisor;
 mod crosswalk_equivalence;
 mod deterministic_reduction;
+mod duplicate_drift;
 mod flexible_inputs;
 mod generated_files;
 mod incremental_fit;

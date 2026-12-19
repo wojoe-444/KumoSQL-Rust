@@ -28,6 +28,7 @@ use crate::equivalence::{EquivalenceResult, ProveOptions};
 use crate::error_preservation::{analyze, ErrorPreservation, PRESERVED_REASON};
 use crate::schema::DECLARED_FACTS_NOTE;
 use crate::smt::SAME_TIE_BREAKING_ASSUMPTION;
+use crate::star_columns::star_columns_subject;
 
 /// What kind of thing an assumption is, which is what an [`AssumptionPolicy`] admits by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -177,7 +178,7 @@ pub fn classify_text(text: &str) -> Assumption {
         PremiseKind::Routine
     } else if text == USING_ASSUMPTION || text == QUALIFIED_ASSUMPTION {
         PremiseKind::NameResolution
-    } else if text == DECLARED_FACTS_NOTE {
+    } else if text == DECLARED_FACTS_NOTE || star_columns_subject(text).is_some() {
         PremiseKind::DeclaredFact
     } else {
         PremiseKind::Unrecognized
@@ -211,6 +212,8 @@ fn code_and_subject(kind: PremiseKind, text: &str) -> (&'static str, Option<Stri
         PremiseKind::DeclaredType | PremiseKind::DeclaredFact => {
             if text == DECLARED_FACTS_NOTE {
                 ("declared_facts", None)
+            } else if let Some(table) = star_columns_subject(text) {
+                ("star_columns", Some(table))
             } else if text.ends_with(" has exactly its declared columns (declared)") {
                 ("declared_columns", before(" has exactly"))
             } else if text.contains(" holds exact NUMERIC values") {
@@ -413,6 +416,32 @@ fn dropped(p: &Premise) -> bool {
 }
 
 impl AssumptionReport {
+    /// Add an assumption of a layer around the prover, such as the shared column list of a star
+    /// over an undeclared table ([`crate::star_columns`]). The text must be one
+    /// [`classify_text`] types as `data` (that is how the policy and the output label it). It is
+    /// external until a policy admits it, so an unconditional proof becomes conditional on it.
+    /// A pair that is not proven keeps its outcome.
+    pub fn with_data_assumption(mut self, text: impl Into<String>) -> Self {
+        let premise = Premise {
+            kind: PremiseKind::DeclaredFact,
+            text: text.into(),
+            discharge: Discharge::External,
+        };
+        for a in [&mut self.assessment, &mut self.adjusted] {
+            if a.premises.iter().any(|p| p.text == premise.text) {
+                continue;
+            }
+            a.premises.push(premise.clone());
+            if matches!(
+                a.outcome,
+                ProofOutcome::Unconditional | ProofOutcome::Scoped
+            ) {
+                a.outcome = ProofOutcome::Conditional;
+            }
+        }
+        self
+    }
+
     /// Whether the runtime-error caveat was dropped because both queries evaluate the same
     /// potentially failing expressions over the same rows.
     pub fn error_caveat_dropped(&self) -> bool {

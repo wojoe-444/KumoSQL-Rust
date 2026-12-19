@@ -181,7 +181,7 @@ fn view_candidates(
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None, as_of=None))]
+#[pyo3(signature = (left, right, keys, ignore=vec![], include_samples=false, sample_limit=5, standalone=false, float_tolerance=1e-12, float_relative=1e-9, tolerance=None, schema=None, schema_text=None, as_of=None, known_differences=None, old_model=None, new_model=None))]
 #[allow(clippy::too_many_arguments)]
 fn reconcile_sql(
     py: Python<'_>,
@@ -198,6 +198,9 @@ fn reconcile_sql(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     as_of: Option<String>,
+    known_differences: Option<PathBuf>,
+    old_model: Option<String>,
+    new_model: Option<String>,
 ) -> (i32, String) {
     let float_tolerance = match float_arg(float_tolerance) {
         Ok(v) => v,
@@ -222,6 +225,9 @@ fn reconcile_sql(
             tolerance,
             schema,
             as_of,
+            known_differences,
+            old_model,
+            new_model,
         },
         schema_text,
     )
@@ -614,6 +620,50 @@ fn metric_diff(
 }
 
 #[pyfunction]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_candidates(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    select: Vec<String>,
+    tags: Vec<String>,
+    folders: Vec<String>,
+    candidate_threshold: Option<f64>,
+    split_threshold: Option<f64>,
+    abbreviations: Vec<String>,
+    compare_within_model: bool,
+    assume_grain: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let candidate_threshold = match opt_float_arg(candidate_threshold) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let split_threshold = match opt_float_arg(split_threshold) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    run(
+        py,
+        Request::MetricCandidates {
+            project_dir,
+            select,
+            tags,
+            folders,
+            candidate_threshold,
+            split_threshold,
+            abbreviations,
+            compare_within_model,
+            assume_grain,
+            config: None,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), top=None, tolerance=None, snapshot=None, schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn metric_proof(
@@ -644,6 +694,31 @@ fn metric_proof(
     )
 }
 
+
+#[pyfunction]
+#[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None))]
+fn duplicate_drift(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    timeout_seconds: Option<f64>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::DuplicateDrift {
+            project_dir,
+            timeout_seconds,
+            schema,
+        },
+        schema_text,
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add(
         "MAX_PARITY_INPUT_BYTES",
@@ -668,6 +743,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(advisor, m)?)?;
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
     m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(metric_proof, m)?)?;
+    m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
     Ok(())
 }

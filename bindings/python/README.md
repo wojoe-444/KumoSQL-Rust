@@ -92,9 +92,10 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `mcp_tools()` | `kumosql mcp tools` | Supported offline tools and their input schemas |
 | `capabilities()` | `kumosql capabilities` | Commands, schemas, input formats and optional features of this build |
 | `repeated_work(project_dir, ...)` | `kumosql repeated-work` | Repeated logic and repeated table scans across a Dataform project |
+| `infer_schema(project_dir, schema=None)` | `kumosql infer-schema` | Columns of undeclared source tables, derived from how the project reads them (never complete), with a read-only existence check |
 | `mcp_call(project_dir, tool, arguments=None, schema=None)` | `kumosql mcp call` | A bounded answer from one local tool. Pass arguments as a dictionary |
 | `facts(project_dir, schema=None)` | `kumosql facts` | `kumosql/facts/v1` with Dataform assertion facts and a manifest |
-| `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None, admit=None, data=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |
+| `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None, admit=None, data=None, as_of=None)` | `kumosql prove` | `kumosql/prove/v1` with equivalence status and assumptions for two inline queries |
 | `checks(contracts, schema=None)` | `kumosql checks` | `kumosql/checks/v1` with violation SQL and Dataform assertions for review |
 | `business_checks(request)` | `kumosql business-checks` | `kumosql/business-checks/v1` with one unexecuted zero-row query per join match, disjoint key, period or invoice check |
 | `cube_plan(request)` | `kumosql cube-plan` | `kumosql/cube-plan/v1` with shared intermediate cubes, each output's source and SQL sketch, and planned against naive cost |

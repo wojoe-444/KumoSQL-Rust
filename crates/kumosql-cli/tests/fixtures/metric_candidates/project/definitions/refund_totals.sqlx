@@ -1,0 +1,10 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  order_id,
+  COUNT(*) AS refund_count
+FROM ${ref("refunds")}
+GROUP BY order_id

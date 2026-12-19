@@ -81,6 +81,7 @@ __all__ = [
     "reconcile_sql",
     "fingerprint_sql",
     "key_check_sql",
+    "infer_schema",
     "join_order",
     "incremental",
     "ci_check",
@@ -91,7 +92,9 @@ __all__ = [
     "advisor",
     "metric_definition",
     "metric_diff",
+    "metric_candidates",
     "metric_proof",
+    "duplicate_drift",
     "transforms",
     "untangle",
 ]
@@ -494,6 +497,7 @@ def prove(
     schema_text: str | None = None,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
@@ -502,6 +506,11 @@ def prove(
     excluded_contracts. ``admit`` is a comma-separated list of assumption categories that
     ``admission.permitted`` may rest on (universal, execution, data, user) and ``data`` is
     refuse, authorize or require_check_sql; the default admits none.
+
+    ``assumption_sql`` holds a read-only check query per data assumption (and an explanation
+    per execution assumption); nothing is run. ``as_of`` (a timestamp, ``auto`` or ``@as_of``)
+    pins the table reads of those queries ``FOR SYSTEM_TIME AS OF`` one snapshot, as in
+    ``semantic_parity``.
     """
     return _document(
         _native.prove(
@@ -512,6 +521,7 @@ def prove(
             *_schema_args(schema, schema_text),
             admit,
             data,
+            as_of,
         )
     )
 
@@ -648,6 +658,15 @@ def untangle(
     compiled: StrPath | None = None,
     compare_compiled: StrPath | None = None,
     repo: StrPath | None = None,
+    group_by: Sequence[str] = (),
+    top: int | None = None,
+    all_findings: bool = False,
+    min_nodes: int | None = None,
+    kinds: Sequence[str] = (),
+    suppressions: StrPath | None = None,
+    today: str | None = None,
+    tag_groups: Mapping[str, Sequence[str]] | None = None,
+    score_weights: Mapping[str, float] | None = None,
 ) -> dict[str, Any]:
     """Score pipeline complexity, duplication, pure reshape wrappers and DAG tangle
     (``kumosql untangle``).
@@ -655,12 +674,25 @@ def untangle(
     ``project_dir`` and ``compare`` are each a folder or a git revision (see :func:`change_report`);
     ``repo`` is the folder inside the repository that revisions are read from.
 
+    ``group_by`` takes ``"tag"``, ``"tag-group"``, ``"folder"`` and ``"schema"`` (any number);
+    ``tag_groups`` (group name to tags) and ``score_weights`` (axis to multiplier) are the
+    ``kumosql.yaml`` keys of the same names, which Python does not read. ``top`` lists that many
+    findings (default 50), ``all_findings=True`` lists them all. ``min_nodes`` and ``kinds`` filter
+    the list, ``suppressions`` is a local YAML or JSON file, and ``today`` (``YYYY-MM-DD``) is the
+    date its expiries are compared with (default: the system date, UTC).
+
     Returns a ``kumosql/untangle/v1`` document.
     """
     if isinstance(generated_tags, str):
         raise TypeError("generated_tags must be a sequence of strings, not a single string")
     if isinstance(generated_paths, str):
         raise TypeError("generated_paths must be a sequence of strings, not a single string")
+    if isinstance(group_by, str):
+        raise TypeError("group_by must be a sequence of strings, not a single string")
+    if isinstance(kinds, str):
+        raise TypeError("kinds must be a sequence of strings, not a single string")
+    if all_findings and top is not None:
+        raise TypeError("give top or all_findings, not both")
     return _document(
         _native.untangle(
             project_dir,
@@ -672,6 +704,14 @@ def untangle(
             compiled,
             compare_compiled,
             repo,
+            list(group_by) if group_by else None,
+            0 if all_findings else top,
+            min_nodes,
+            list(kinds) if kinds else None,
+            suppressions,
+            today,
+            {k: list(v) for k, v in tag_groups.items()} if tag_groups else None,
+            dict(score_weights) if score_weights else None,
         )
     )
 
@@ -731,6 +771,9 @@ def semantic_parity(
     as_of: str | None = None,
     key: Sequence[str] = (),
     float_tolerance: str | None = None,
+    known_differences: StrPath | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> dict[str, Any]:
     """Check semantic information parity between ``legacy_sql`` and a replacement SQL query
     or ``star`` specification file (``kumosql semantic-parity``).
@@ -744,6 +787,11 @@ def semantic_parity(
     business key; ``float_tolerance`` (``"abs:1e-6"``, ``"rel:1e-6"`` or a bare absolute number,
     needs ``key``) applies to FLOAT64 and NUMERIC columns only. Without them the SQL is
     unchanged.
+
+    ``known_differences`` is a YAML or JSON file of accepted differences (see
+    ``docs/known-differences.md``): a pair that differs only inside its entries is
+    ``known_difference``, with the entry ids under ``known_differences``; ``old_model`` and
+    ``new_model`` name the models the entries' ``models`` are matched against.
 
     Returns a ``kumosql/semantic-parity/v1`` document.
     """
@@ -769,6 +817,9 @@ def semantic_parity(
             as_of,
             list(key),
             float_tolerance,
+            known_differences,
+            old_model,
+            new_model,
         )
     )
 
@@ -1135,8 +1186,15 @@ def reconcile_sql(
     schema: Schema | None = None,
     schema_text: str | None = None,
     as_of: str | None = None,
+    known_differences: StrPath | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> dict[str, Any]:
-    """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs)."""
+    """Generate read-only keyed FULL OUTER JOIN reconciliation SQL (never runs).
+
+    ``known_differences`` (a YAML or JSON file of accepted differences) makes the rows its entries
+    account for count as explained; an entry with an expected size gets a check column.
+    """
     if isinstance(keys, str) or isinstance(ignore, str):
         raise TypeError("keys and ignore must be sequences of strings")
     return _document(
@@ -1153,6 +1211,9 @@ def reconcile_sql(
             tolerance,
             *_schema_args(schema, schema_text),
             as_of,
+            known_differences,
+            old_model,
+            new_model,
         )
     )
 
@@ -1482,6 +1543,51 @@ def metric_diff(
     )
 
 
+def metric_candidates(
+    project_dir: StrPath,
+    *,
+    select: Sequence[str] = (),
+    tags: Sequence[str] = (),
+    folders: Sequence[str] = (),
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: Mapping[str, str] | None = None,
+    compare_within_model: bool = False,
+    assume_grain: Sequence[str] = (),
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Clusters of output columns that are probably the same metric, with each pair's signal breakdown.
+
+    A candidate is not a claim that the values or the definitions are equal. ``abbreviations``
+    maps a word to its expansion and is merged over the built-in list. The config file is not read
+    here: pass thresholds and abbreviations directly.
+    """
+    for name, value in (
+        ("select", select),
+        ("tags", tags),
+        ("folders", folders),
+        ("assume_grain", assume_grain),
+    ):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a sequence of strings")
+    specs = [f"{word}={expansion}" for word, expansion in (abbreviations or {}).items()]
+    return _document(
+        _native.metric_candidates(
+            project_dir,
+            list(select),
+            list(tags),
+            list(folders),
+            candidate_threshold,
+            split_threshold,
+            specs,
+            compare_within_model,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
 def metric_proof(
     project_dir: StrPath,
     *,
@@ -1518,6 +1624,29 @@ def metric_proof(
     )
 
 
+def duplicate_drift(
+    project_dir: StrPath,
+    *,
+    timeout_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """How the definitions of each table defined by more than one file compare.
+
+    Each group lists every file in load order, the kept file and the rule that picked it, and a class
+    (``identical``, ``equivalent`` or ``drifted``); drifted pairs carry a unified diff. A pair the
+    prover could not decide is drifted with ``proof`` ``unknown``, never equivalent.
+    """
+    return _document(
+        _native.duplicate_drift(
+            project_dir,
+            timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+
 def repeated_work(
     project_dir: StrPath,
     *,
@@ -1536,6 +1665,23 @@ def repeated_work(
             min_readers,
             *_schema_args(schema, schema_text),
         )
+    )
+
+
+def infer_schema(
+    project_dir: StrPath,
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Derive the columns of undeclared source tables from how a project reads them.
+
+    Each list is labeled ``inferred_from_usage`` with a confidence, is never complete, and comes
+    with a read-only SQL check that the columns exist. Tables ``schema`` already lists are not
+    inferred.
+    """
+    return _document(
+        _native.infer_schema(project_dir, *_schema_args(schema, schema_text))
     )
 
 

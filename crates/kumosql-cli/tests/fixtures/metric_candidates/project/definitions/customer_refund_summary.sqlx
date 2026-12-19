@@ -1,0 +1,10 @@
+config {
+  type: "table",
+  schema: "reporting"
+}
+
+SELECT
+  customer_id,
+  SUM(IF(status = 'refunded', 1, 0)) / COUNT(*) AS refund_pct
+FROM ${ref("orders")}
+GROUP BY customer_id

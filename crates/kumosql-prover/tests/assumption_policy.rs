@@ -285,3 +285,76 @@ fn guarded_division_keeps_the_runtime_error_caveat() {
         kumosql_prover::admission::ProofOutcome::Unconditional
     );
 }
+
+// ---------------------------------------------------------------- a star over an undeclared table
+
+#[test]
+fn the_star_assumption_is_a_data_assumption_about_the_table() {
+    use kumosql_prover::{classify_text, star_columns_text};
+    let text = star_columns_text("raw.events");
+    let item = classify_text(&text);
+    assert_eq!(item.category, AssumptionCategory::Data);
+    assert_eq!(item.code, "star_columns");
+    assert_eq!(item.subject.as_deref(), Some("raw.events"));
+    assert_eq!(item.status, AssumptionStatus::External);
+    for needle in [
+        "raw.events",
+        "same column list on both sides",
+        "at run time",
+    ] {
+        assert!(text.contains(needle), "{text}");
+    }
+}
+
+#[test]
+fn a_proof_that_needs_the_shared_list_is_conditional_until_data_is_admitted() {
+    use kumosql_prover::star_columns_text;
+    let left = "SELECT * FROM raw.events WHERE a = 1 AND b = 2";
+    let right = "SELECT * FROM raw.events WHERE b = 2 AND a = 1";
+    let options = ProveOptions::default();
+    let result = prove_equivalent(left, right, &options);
+    assert_eq!(result.status, EquivalenceStatus::Proven);
+    let report = assess_assumptions(left, right, &result, &options);
+    assert!(
+        report
+            .decide(&AssumptionPolicy::default())
+            .admission
+            .permitted
+    );
+    let report = report.with_data_assumption(star_columns_text("raw.events"));
+    // adding it twice is one assumption
+    let report = report.with_data_assumption(star_columns_text("raw.events"));
+    let star: Vec<_> = report
+        .assumptions()
+        .into_iter()
+        .filter(|a| a.code == "star_columns")
+        .collect();
+    assert_eq!(star.len(), 1);
+    let refused = report.decide(&AssumptionPolicy::default());
+    assert!(!refused.admission.permitted);
+    assert!(
+        refused.rules.contains(&"data.refuse".to_string()),
+        "{:?}",
+        refused.rules
+    );
+    let admitted = report.decide(&AssumptionPolicy::parse("data", None).unwrap());
+    assert!(admitted.admission.permitted, "{:?}", admitted.admission);
+    assert!(admitted.rules.contains(&"data.authorize".to_string()));
+    // the other categories do not admit it
+    let other = report.decide(&AssumptionPolicy::parse("universal,execution,user", None).unwrap());
+    assert!(!other.admission.permitted);
+}
+
+#[test]
+fn an_unproven_pair_keeps_its_outcome_when_the_assumption_is_added() {
+    use kumosql_prover::star_columns_text;
+    let left = "SELECT * FROM t";
+    let right = "SELECT t.* FROM t JOIN u USING (k)";
+    let options = ProveOptions::default();
+    let result = prove_equivalent(left, right, &options);
+    assert_ne!(result.status, EquivalenceStatus::Proven);
+    let plain = assess_assumptions(left, right, &result, &options);
+    let outcome = plain.outcome();
+    let with = plain.with_data_assumption(star_columns_text("t"));
+    assert_eq!(with.outcome(), outcome);
+}

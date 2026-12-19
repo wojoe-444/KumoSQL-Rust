@@ -221,7 +221,8 @@ fn config_prints_every_key_with_its_schema() {
         "project_dir: proj\ncompiled: build/compiled.json\nschema: snap.json\nusage: [exports/a.csv]\n\
 generated_marker: \"-- Generated from\"\ntag_groups: { reporting: [TAG_A, TAG_B] }\n\
 protected: { schemas: [\"reporting_*\"], names: [\"fct_*\"] }\nscore_weights: { complexity: 1, depth: 2.5 }\n\
-known_differences: docs/known_differences.yaml\n",
+suppressions: docs/suppress.yaml\nknown_differences: docs/known_differences.yaml\n\
+metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45 }\n",
     );
     let doc = valid(&repo.run("sub", &["config"]), "config");
     let settings = &doc["settings"];
@@ -231,7 +232,11 @@ known_differences: docs/known_differences.yaml\n",
     assert_eq!(settings["tag_groups"]["reporting"][1], "TAG_B");
     assert_eq!(settings["protected"]["schemas"][0], "reporting_*");
     assert_eq!(settings["score_weights"]["depth"], 2.5);
+    assert_eq!(settings["suppressions"], "docs/suppress.yaml");
     assert_eq!(settings["known_differences"], "docs/known_differences.yaml");
+    assert_eq!(settings["metrics"]["abbreviations"]["rev"], "revenue");
+    assert_eq!(settings["metrics"]["candidate_threshold"], 0.45);
+    assert!(settings["metrics"]["split_threshold"].is_null());
     assert!(doc.get("origins").is_none());
 }
 
@@ -240,7 +245,7 @@ fn explain_shows_file_flag_and_default() {
     let repo = Repo::new("explain");
     repo.write(
         "kumosql.yaml",
-        "project_dir: proj\nschema: snap.json\ntag_groups: { a: [B] }\n",
+        "project_dir: proj\nschema: snap.json\ntag_groups: { a: [B] }\nmetrics: { split_threshold: 0.7 }\n",
     );
     let run = repo.run(
         ".",
@@ -260,7 +265,9 @@ fn explain_shows_file_flag_and_default() {
     assert_eq!(origins["usage"], "flag");
     assert_eq!(origins["tag_groups"], "file");
     assert_eq!(origins["compiled"], "default");
+    assert_eq!(origins["suppressions"], "default");
     assert_eq!(origins["known_differences"], "default");
+    assert_eq!(origins["metrics"], "file");
     assert_eq!(doc["settings"]["schema"], "other.json");
     assert_eq!(doc["settings"]["project_dir"], "proj");
     // A positional PROJECT_DIR is a flag too.
@@ -397,4 +404,76 @@ fn project_commands_read_the_compiled_graph_from_the_file() {
     // config --explain reports where the value came from.
     let explained = valid(&repo.run(".", &["config", "--explain"]), "config");
     assert_eq!(explained["origins"]["compiled"], "file");
+}
+
+#[test]
+fn known_differences_key_fills_the_flag_of_semantic_parity_and_reconcile_sql() {
+    let repo = Repo::new("known");
+    repo.write("kumosql.yaml", "known_differences: docs/known.yaml\n");
+    repo.write(
+        "docs/known.yaml",
+        "- id: status_dropped\n  columns: [status]\n",
+    );
+    repo.write(
+        "other.json",
+        r#"[{"id": "other_entry", "columns": ["status"]}]"#,
+    );
+    repo.write(
+        "schema.json",
+        r#"{"proj.raw.orders": {"fields": [{"name": "id", "type": "INT64"}, {"name": "amount", "type": "FLOAT64"}, {"name": "status", "type": "STRING"}]}}"#,
+    );
+    let parity = [
+        "semantic-parity",
+        "SELECT id, amount AS net_sales, status FROM proj.raw.orders",
+        "SELECT id, amount AS net_sales FROM proj.raw.orders",
+        "--schema",
+        "schema.json",
+    ];
+    let doc = valid(&repo.run(".", &parity), "semantic-parity");
+    assert_eq!(doc["status"], "known_difference", "{doc}");
+    assert_eq!(
+        doc["known_differences"]["applied"][0]["id"],
+        "status_dropped"
+    );
+    assert_eq!(doc["config"]["path"], "kumosql.yaml");
+
+    // A flag beats the file; --no-config leaves the verdict as it was.
+    let mut flagged = parity.to_vec();
+    flagged.extend(["--known-differences", "other.json"]);
+    let doc = valid(&repo.run(".", &flagged), "semantic-parity");
+    assert_eq!(doc["known_differences"]["applied"][0]["id"], "other_entry");
+    let mut bare = vec!["--no-config"];
+    bare.extend(parity);
+    let doc = valid(&repo.run(".", &bare), "semantic-parity");
+    assert_eq!(doc["status"], "broken");
+    assert!(doc.get("known_differences").is_none());
+
+    let reconcile = [
+        "reconcile-sql",
+        "--left",
+        "proj.raw.orders",
+        "--right",
+        "SELECT id, amount, status FROM proj.raw.orders",
+        "--key",
+        "id",
+        "--schema",
+        "schema.json",
+    ];
+    let doc = valid(&repo.run(".", &reconcile), "reconcile-sql");
+    assert_eq!(
+        doc["known_differences"]["applied"][0]["id"],
+        "status_dropped"
+    );
+
+    // A file that is not valid is an input error, and the message does not repeat it.
+    repo.write(
+        "docs/known.yaml",
+        "- id: leaky\n  predicate: \"l.x = 'PRIVATE_VALUE_3'; SELECT 1\"\n",
+    );
+    let run = repo.run(".", &reconcile);
+    assert_eq!(run.code, 2, "{}", run.stdout);
+    let doc: Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(doc["error"]["kind"], "bad_input");
+    assert!(!run.stdout.contains("PRIVATE_VALUE_3"), "{}", run.stdout);
+    assert!(!run.stderr.contains("PRIVATE_VALUE_3"), "{}", run.stderr);
 }

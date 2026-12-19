@@ -13,7 +13,9 @@ generated_marker: "-- Generated from"
 tag_groups: { reporting: [TAG_A, TAG_B] }
 protected: { schemas: ["reporting_*", "*_published"], names: ["fct_*"] }
 score_weights: { complexity: 1, duplication: 1, depth: 1 }
+suppressions: docs/untangle_suppressions.yaml
 known_differences: docs/known_differences.yaml
+metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6 }
 ```
 
 Every key is optional. An empty file is valid.
@@ -46,10 +48,14 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `usage` | list of paths | `untangle --usage` (the exports are read as one table) |
 | `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
 | `generated_marker` | string | the project scan of every command that loads a Dataform project, and `reduce` ([generated files](#generated-files)) |
-| `tag_groups` | map of name to tags | (planned) |
+| `tag_groups` | map of name to tags | `untangle --group-by tag-group`: one group per name; a model is in the group when it has any of its tags (compared case-insensitively). Without `--group-by tag-group` it is not used. |
 | `protected` | `{schemas: [globs], names: [globs]}` | (planned) |
-| `score_weights` | map of axis to number | (planned) |
-| `known_differences` | path | (planned) |
+| `score_weights` | map of axis to number | `untangle`: a multiplier per score axis, `complexity`, `duplication`, `depth`, `wrappers`, `filter_drift` or `orphans` (default 1 for an axis not listed). The weighted axis totals add up to `total_score`; an unknown axis name, a negative or a non-finite weight is an input error. |
+| `suppressions` | path | `untangle --suppressions`, when the flag is absent: the flag wins. A local YAML or JSON file of finding suppressions (see [Untangle](cli.md#untangle-groups-axes-and-noise-control)). |
+| `known_differences` | path | `--known-differences` of `semantic-parity` and `reconcile-sql` (see [known differences](known-differences.md)); the flag wins |
+| `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
+
+`--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
 
 Keys marked planned are parsed and checked and appear in `kumosql config`, but no command acts on
 them yet. Other commands read their inputs from arguments only.
@@ -91,7 +97,7 @@ When a file was used, every document gets a `config` member right after `kumosql
 ## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled FILE]`
 
 Prints the resolved settings as a `kumosql/config/v1` document (`kumosql schema config`).
-`settings` holds all ten keys; a key nothing set is `null` (or an empty list or map). Values from
+`settings` holds all twelve keys; a key nothing set is `null` (or an empty list or map). Values from
 the file are shown as written (relative to the file's folder); values given as flags are shown as
 given.
 
@@ -102,7 +108,7 @@ $ kumosql config --explain --schema other.json
 {"schema":"kumosql/config/v1","kumosql_version":"0.4.1","config":{...},"settings":{...},
  "origins":{"compiled":"default","generated_marker":"default","known_differences":"default",
  "project_dir":"file","protected":"default","schema":"flag","score_weights":"file",
- "tag_groups":"default","usage":"default","ignore":"default"}}
+ "suppressions":"default","tag_groups":"default","usage":"default","ignore":"default"}}
 ```
 
 ## From Rust

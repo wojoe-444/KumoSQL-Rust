@@ -12,8 +12,8 @@ use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{
-    attach_config_ref, run_with_options, CliError, Command, ConfigOverrides, ErrorKind,
-    LoadedConfig, Output, Request, RunOptions, SqlInput,
+    attach_config_ref, run_with_options, CliError, Command, ConfigOverrides, ErrorKind, GroupBy,
+    LoadedConfig, Output, Request, RunOptions, SqlInput, UntangleOptions,
 };
 use malloy_args::{bad_args, TextArgs};
 
@@ -156,6 +156,31 @@ enum Cmd {
         /// Treat models under this path prefix as generated (repeatable).
         #[arg(long = "generated-path", value_name = "PREFIX")]
         generated_paths: Vec<String>,
+        /// Report scores and findings by tag, tag-group (the config's tag_groups), folder (the first
+        /// folder below definitions) or schema; repeatable. A model with several tags counts in
+        /// each tag and once in the totals; --compare shows per-group deltas.
+        #[arg(long = "group-by", value_name = "BY", value_parser = parse_group_by)]
+        group_by: Vec<GroupBy>,
+        /// List this many findings, highest impact first (default 50; 0 lists all). Findings not
+        /// listed are counted in findings_summary.
+        #[arg(long, value_name = "N", conflicts_with = "all")]
+        top: Option<usize>,
+        /// List every finding (same as --top 0).
+        #[arg(long)]
+        all: bool,
+        /// Hide duplicate and repeated-code findings smaller than N AST nodes.
+        #[arg(long, value_name = "N")]
+        min_nodes: Option<usize>,
+        /// List only these finding kinds (comma-separated or repeated).
+        #[arg(long, value_name = "KIND", value_delimiter = ',')]
+        kinds: Vec<String>,
+        /// A local YAML or JSON file of suppressions (by fingerprint, model pair or glob, each with
+        /// a reason and an optional expiry). Suppressed findings are counted, not listed.
+        #[arg(long, value_name = "FILE")]
+        suppressions: Option<PathBuf>,
+        /// The date suppression expiries are compared with (YYYY-MM-DD; default: today, UTC).
+        #[arg(long, value_name = "DATE")]
+        today: Option<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -243,6 +268,12 @@ enum Cmd {
         /// asked. Check it with `kumosql replay`.
         #[arg(long, value_name = "FILE")]
         record: Option<PathBuf>,
+        /// Read every table of the generated assumption checks FOR SYSTEM_TIME AS OF one
+        /// timestamp: a timestamp (2026-01-31 or 2026-01-31 10:00:00 UTC), auto
+        /// (CURRENT_TIMESTAMP(), one value per statement) or @as_of (a query parameter you bind).
+        /// The same option as reconcile-sql: run the checks at the snapshot you reconcile at.
+        #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
+        as_of: Option<String>,
     },
     /// Re-check a proof record written by `prove --record`, offline.
     Replay {
@@ -386,6 +417,15 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Derive the columns of undeclared source tables from how a Dataform project reads them,
+    /// labeled inferred_from_usage with a confidence, with a read-only SQL check that they exist.
+    InferSchema {
+        /// The Dataform project folder.
+        #[arg(value_name = "PROJECT_DIR")]
+        project_dir: PathBuf,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Find repeated logic and repeated table scans across the models of a Dataform project.
     RepeatedWork {
         /// The Dataform project folder.
@@ -528,6 +568,17 @@ struct ReconcileArgs {
     /// absolute VALUE, e.g. rel:1e-6. Columns of unknown type are compared exactly.
     #[arg(long, value_name = "abs:V|rel:V")]
     float_tolerance: Option<String>,
+    /// A YAML or JSON file of accepted differences (default: `known_differences` of
+    /// kumosql.yaml). A pair that differs only inside its entries is `known_difference`; the
+    /// entry ids are in the report. Anything outside an entry still fails.
+    #[arg(long, value_name = "FILE")]
+    known_differences: Option<PathBuf>,
+    /// The name of the old model, which entries with `models` are matched against.
+    #[arg(long, value_name = "NAME")]
+    old_model: Option<String>,
+    /// The name of the new model, which entries with `models` are matched against.
+    #[arg(long, value_name = "NAME")]
+    new_model: Option<String>,
 }
 
 impl ReconcileArgs {
@@ -536,6 +587,9 @@ impl ReconcileArgs {
             as_of: self.as_of,
             key: self.reconcile_key,
             float_tolerance: self.float_tolerance,
+            known_differences: self.known_differences,
+            old_model: self.old_model,
+            new_model: self.new_model,
         }
     }
 }
@@ -601,6 +655,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
         | Cmd::RepeatedWork { common, .. }
+        | Cmd::InferSchema { common, .. }
         | Cmd::Transforms { common, .. }
         | Cmd::Untangle { common, .. }
         | Cmd::Facts { common, .. }
@@ -689,6 +744,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
 }
 
 /// The request and `--pretty`.
+fn parse_group_by(text: &str) -> Result<GroupBy, String> {
+    text.parse()
+}
+
 fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool), CliError> {
     Ok(match command {
         #[cfg(feature = "lsp")]
@@ -785,6 +844,13 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             usage,
             generated_tags,
             generated_paths,
+            group_by,
+            top,
+            all,
+            min_nodes,
+            kinds,
+            suppressions,
+            today,
             common,
         } => (
             Request::Untangle {
@@ -796,6 +862,20 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                 usage,
                 generated_tags,
                 generated_paths,
+                options: UntangleOptions {
+                    group_by,
+                    tag_groups: config
+                        .map(|c| c.settings.tag_groups.clone())
+                        .unwrap_or_default(),
+                    score_weights: config
+                        .map(|c| c.settings.score_weights.clone())
+                        .unwrap_or_default(),
+                    top: if all { Some(0) } else { top },
+                    min_nodes,
+                    kinds,
+                    suppressions,
+                    today,
+                },
                 schema: common.schema,
             },
             common.pretty,
@@ -917,6 +997,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             schema,
             record,
+            as_of,
             admission,
         } => {
             let admission = admission.policy()?;
@@ -930,6 +1011,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     same_tie_breaking: pair.same_tie_breaking,
                     record,
                     admission,
+                    as_of,
                 },
                 pair.output.pretty,
             )
@@ -979,7 +1061,13 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             )
         }
         Cmd::Local(local) => local.request(),
-        Cmd::ParityAnalysis(cmd) => cmd.request()?,
+        Cmd::ParityAnalysis(cmd) => {
+            let (mut request, pretty) = cmd.request()?;
+            if let Request::MetricCandidates { config: loaded, .. } = &mut request {
+                *loaded = config.cloned();
+            }
+            (request, pretty)
+        }
         Cmd::Facts {
             project_dir,
             common,
@@ -1081,6 +1169,16 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                 output.pretty,
             )
         }
+        Cmd::InferSchema {
+            project_dir,
+            common,
+        } => (
+            Request::InferSchema {
+                project_dir,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
         Cmd::RepeatedWork {
             project_dir,
             min_nodes,

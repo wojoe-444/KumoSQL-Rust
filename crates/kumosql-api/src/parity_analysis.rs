@@ -30,8 +30,13 @@ use kumosql_analysis::joinorder::{
 };
 use kumosql_analysis::key_check::{plan_key_check_inputs, KeyCheckOptions};
 use kumosql_analysis::metrics::{
-    diff_metrics_with, metric_definitions, model_metric_definitions, ColumnRef, MetricDefinition,
+    ColumnRef,
+    diff_metrics_with, metric_definitions, model_metric_definitions, MetricDefinition,
     MetricDefinitionOptions, MetricDiff, MetricDiffOptions,
+};
+use kumosql_analysis::metrics::{
+    metric_candidates as discover_metric_candidates, MetricCandidateOptions, MetricCandidates,
+    MetricSelection, DEFAULT_PAIR_THRESHOLD, DEFAULT_SPLIT_THRESHOLD,
 };
 use kumosql_analysis::model_reuse::{rewrite_over_model, ReuseOptions};
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
@@ -54,6 +59,9 @@ use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use kumosql_refactor::ci_check;
 use kumosql_refactor::consolidate::{consolidate_tables, ConsolidateOptions};
 use kumosql_refactor::costs::load_jobs;
+use kumosql_refactor::duplicate_drift::{
+    duplicate_drift as compare_duplicates, DriftOptions, DriftReport,
+};
 use kumosql_refactor::incremental_fit::{
     advise_pipeline as advise_incremental_fit, report_json as incremental_fit_report_json,
     AdviseOptions as IncrementalFitOptions,
@@ -999,6 +1007,10 @@ pub struct ReconcileSqlOutput {
     pub differs: Vec<String>,
     pub comparisons: Vec<Value>,
     pub float_tolerance: (f64, f64),
+    /// What a `--known-differences` file did to the query: the entries written into it, the ones
+    /// that can match nothing here, and where each expected-size check is in the SQL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_differences: Option<kumosql_analysis::known_differences::KnownDifferenceReport>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1014,6 +1026,7 @@ pub fn reconcile_sql(
     float_relative: f64,
     tolerance: Option<&str>,
     as_of: Option<&str>,
+    known: Option<kumosql_analysis::known_differences::KnownSet>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     reconcile_sql_with_schema(
@@ -1028,6 +1041,7 @@ pub fn reconcile_sql(
         FloatArg::from_f64(float_relative)?,
         tolerance,
         as_of,
+        known,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -1045,6 +1059,7 @@ pub(crate) fn reconcile_sql_with_schema(
     float_relative: FloatArg,
     tolerance: Option<&str>,
     as_of: Option<&str>,
+    known: Option<kumosql_analysis::known_differences::KnownSet>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
     let schema = schema.ok_or_else(|| {
@@ -1068,6 +1083,7 @@ pub(crate) fn reconcile_sql_with_schema(
             .map(kumosql_prover::SnapshotPin::parse)
             .transpose()
             .map_err(|e| bad_args(e.to_string()))?,
+        known,
         ..ReconcileOptions::default()
     };
     let mut executor = SchemaExecutor::new(schema);
@@ -1095,6 +1111,7 @@ pub(crate) fn reconcile_sql_with_schema(
             differs: plan.differs,
             comparisons: plan.comparisons,
             float_tolerance: plan.float_tolerance,
+            known_differences: plan.known_report,
         },
     ))
 }
@@ -2641,6 +2658,114 @@ pub(crate) fn metric_diff_with_schema(
     ))
 }
 
+// ================================================================== metric-candidates
+
+/// What `metric-candidates` was asked, before the config file is applied.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MetricCandidateParams {
+    /// Model globs.
+    pub select: Vec<String>,
+    pub tags: Vec<String>,
+    pub folders: Vec<String>,
+    pub candidate_threshold: Option<f64>,
+    pub split_threshold: Option<f64>,
+    /// `word=expansion`.
+    pub abbreviations: Vec<String>,
+    pub compare_within_model: bool,
+    pub assume_grain: Vec<String>,
+    /// The `metrics` section of the config file, if one was used.
+    pub config: Option<crate::MetricsConfig>,
+}
+
+/// The settings a run used, after flags, the config file and the defaults were combined.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricCandidateSettings {
+    pub candidate_threshold: f64,
+    pub split_threshold: f64,
+    /// The abbreviations added to the built-in list.
+    pub abbreviations: BTreeMap<String, String>,
+    pub selection: MetricSelection,
+    pub compare_within_model: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MetricCandidatesOutput {
+    pub settings: MetricCandidateSettings,
+    #[serde(flatten)]
+    pub candidates: MetricCandidates,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// Clusters of output columns that are probably the same metric. A flag beats the config file,
+/// which beats the default.
+pub fn metric_candidates(
+    project_dir: &Path,
+    params: &MetricCandidateParams,
+    schema: Option<&Path>,
+) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+    metric_candidates_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn metric_candidates_with_schema(
+    project_dir: &Path,
+    params: &MetricCandidateParams,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
+    let file = params.config.clone().unwrap_or_default();
+    let abbreviations = if params.abbreviations.is_empty() {
+        file.abbreviations.clone()
+    } else {
+        let mut parsed = BTreeMap::new();
+        for spec in &params.abbreviations {
+            let Some((word, expansion)) = spec.split_once('=') else {
+                return Err(bad_args("--abbreviation expects WORD=EXPANSION"));
+            };
+            parsed.insert(word.trim().to_lowercase(), expansion.trim().to_lowercase());
+        }
+        parsed
+    };
+    let pair_threshold = params
+        .candidate_threshold
+        .or(file.candidate_threshold)
+        .unwrap_or(DEFAULT_PAIR_THRESHOLD);
+    // Unless somebody sets it, the split threshold follows a raised pair threshold.
+    let explicit_split = params.split_threshold.or(file.split_threshold);
+    let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
+    let pipeline = load_project(project_dir, schema)?;
+    let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
+    let options = MetricCandidateOptions {
+        selection: MetricSelection {
+            models: params.select.clone(),
+            tags: params.tags.clone(),
+            folders: params.folders.clone(),
+        },
+        pair_threshold,
+        split_threshold,
+        abbreviations: abbreviations.clone(),
+        compare_within_container: params.compare_within_model,
+        definitions: MetricDefinitionOptions {
+            declared_grains: declared,
+        },
+        ..MetricCandidateOptions::default()
+    };
+    options.validate().map_err(bad_args)?;
+    let candidates = discover_metric_candidates(&pipeline, &options);
+    Ok(Envelope::new(
+        Command::MetricCandidates,
+        MetricCandidatesOutput {
+            settings: MetricCandidateSettings {
+                candidate_threshold: pair_threshold,
+                split_threshold,
+                abbreviations,
+                selection: options.selection.clone(),
+                compare_within_model: params.compare_within_model,
+            },
+            candidates,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
 // ================================================================== metric-proof
 
 /// The body of a `kumosql/metric-proof/v1` document: the proof and what could not be read of the
@@ -2732,6 +2857,48 @@ pub(crate) fn metric_proof_with_schema(
         Command::MetricProof,
         MetricProofOutput {
             proof,
+            unread: read_gaps(&pipeline),
+        },
+    ))
+}
+
+// ============================================================ duplicate-drift
+
+/// The body of a `kumosql/duplicate-drift/v1` document: the groups and what could not be read of
+/// the project.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DuplicateDriftOutput {
+    #[serde(flatten)]
+    pub report: DriftReport,
+    pub unread: Vec<ActionUnknown>,
+}
+
+/// How the definitions of each table defined by more than one file compare: identical,
+/// equivalent or drifted, with the kept file, the rule that picked it and a diff for the drifted
+/// ones. `timeout_seconds` limits each prover call (default 30 seconds). Never writes files.
+pub fn duplicate_drift(
+    project_dir: &Path,
+    timeout_seconds: Option<f64>,
+    schema: Option<&Path>,
+) -> Result<Envelope<DuplicateDriftOutput>, CliError> {
+    duplicate_drift_with_schema(
+        project_dir,
+        timeout_seconds.map(FloatArg::from_f64).transpose()?,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+pub(crate) fn duplicate_drift_with_schema(
+    project_dir: &Path,
+    timeout_seconds: Option<FloatArg>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<DuplicateDriftOutput>, CliError> {
+    let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
+    let pipeline = load_project(project_dir, schema)?;
+    Ok(Envelope::new(
+        Command::DuplicateDrift,
+        DuplicateDriftOutput {
+            report: compare_duplicates(&pipeline, &DriftOptions { timeout }),
             unread: read_gaps(&pipeline),
         },
     ))

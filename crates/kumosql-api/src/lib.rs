@@ -49,7 +49,7 @@ use kumosql_analysis::malloy_serving::{
     check_serving_path_with_sql, ServingOptions, ServingReport,
 };
 use kumosql_analysis::untangle::{
-    diff_untangle, score_pipeline, UntangleConfig, UntangleDiff, UntangleReport, UsageTable,
+    diff_untangle, score_pipeline, UntangleDiff, UntangleReport, UsageTable,
 };
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
@@ -79,6 +79,9 @@ pub use cube_plan::{
 };
 mod config;
 pub use config::*;
+mod untangle_options;
+pub use kumosql_analysis::untangle_groups::GroupBy;
+pub use untangle_options::{check_score_weights, UntangleOptions};
 mod git_input;
 pub use git_input::SnapshotSource;
 mod project_scan;
@@ -101,7 +104,9 @@ pub use capabilities::{
     api_function, capabilities, invocation, library_module, Capabilities, CommandCapability,
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
+mod infer_schema;
 mod repeated_work;
+pub use infer_schema::{infer_schema, InferSchemaOutput};
 pub use repeated_work::{repeated_work, RepeatedWorkOutput};
 mod semantic_parity;
 pub use semantic_parity::ReconcileFlags;
@@ -179,6 +184,7 @@ pub enum Command {
     ReconcileSql,
     FingerprintSql,
     KeyCheckSql,
+    InferSchema,
     JoinOrder,
     Incremental,
     CiCheck,
@@ -189,7 +195,9 @@ pub enum Command {
     Advisor,
     MetricDefinition,
     MetricDiff,
+    MetricCandidates,
     MetricProof,
+    DuplicateDrift,
     Config,
     RepeatedWork,
     Replay,
@@ -199,7 +207,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 65] = [
+    pub const ALL: [Command; 68] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -249,6 +257,7 @@ impl Command {
         Command::ReconcileSql,
         Command::FingerprintSql,
         Command::KeyCheckSql,
+        Command::InferSchema,
         Command::JoinOrder,
         Command::Incremental,
         Command::CiCheck,
@@ -259,7 +268,9 @@ impl Command {
         Command::Advisor,
         Command::MetricDefinition,
         Command::MetricDiff,
+        Command::MetricCandidates,
         Command::MetricProof,
+        Command::DuplicateDrift,
         Command::Config,
         Command::RepeatedWork,
         Command::Replay,
@@ -319,6 +330,7 @@ impl Command {
             Command::ReconcileSql => "reconcile-sql",
             Command::FingerprintSql => "fingerprint-sql",
             Command::KeyCheckSql => "key-check-sql",
+            Command::InferSchema => "infer-schema",
             Command::JoinOrder => "join-order",
             Command::Incremental => "incremental",
             Command::CiCheck => "ci-check",
@@ -329,7 +341,9 @@ impl Command {
             Command::Advisor => "advisor",
             Command::MetricDefinition => "metric-definition",
             Command::MetricDiff => "metric-diff",
+            Command::MetricCandidates => "metric-candidates",
             Command::MetricProof => "metric-proof",
+            Command::DuplicateDrift => "duplicate-drift",
             Command::Config => "config",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
@@ -395,6 +409,7 @@ impl Command {
             Command::ReconcileSql => "kumosql/reconcile-sql/v1",
             Command::FingerprintSql => "kumosql/fingerprint-sql/v1",
             Command::KeyCheckSql => "kumosql/key-check-sql/v1",
+            Command::InferSchema => "kumosql/infer-schema/v1",
             Command::JoinOrder => "kumosql/join-order/v1",
             Command::Incremental => "kumosql/incremental/v1",
             Command::CiCheck => "kumosql/ci-check/v1",
@@ -405,7 +420,9 @@ impl Command {
             Command::Advisor => "kumosql/advisor/v1",
             Command::MetricDefinition => "kumosql/metric-definition/v1",
             Command::MetricDiff => "kumosql/metric-diff/v1",
+            Command::MetricCandidates => "kumosql/metric-candidates/v1",
             Command::MetricProof => "kumosql/metric-proof/v1",
+            Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::Config => "kumosql/config/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
@@ -470,6 +487,7 @@ impl Command {
             Command::ReconcileSql => include_str!("../schemas/v1/reconcile-sql.schema.json"),
             Command::FingerprintSql => include_str!("../schemas/v1/fingerprint-sql.schema.json"),
             Command::KeyCheckSql => include_str!("../schemas/v1/key-check-sql.schema.json"),
+            Command::InferSchema => include_str!("../schemas/v1/infer-schema.schema.json"),
             Command::JoinOrder => include_str!("../schemas/v1/join-order.schema.json"),
             Command::Incremental => include_str!("../schemas/v1/incremental.schema.json"),
             Command::CiCheck => include_str!("../schemas/v1/ci-check.schema.json"),
@@ -482,7 +500,13 @@ impl Command {
                 include_str!("../schemas/v1/metric-definition.schema.json")
             }
             Command::MetricDiff => include_str!("../schemas/v1/metric-diff.schema.json"),
+            Command::MetricCandidates => {
+                include_str!("../schemas/v1/metric-candidates.schema.json")
+            }
             Command::MetricProof => include_str!("../schemas/v1/metric-proof.schema.json"),
+            Command::DuplicateDrift => {
+                include_str!("../schemas/v1/duplicate-drift.schema.json")
+            }
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
@@ -565,6 +589,19 @@ pub struct TransformsOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
     pub resolution: InputResolution,
+    /// Where each source table's column list came from (declared, a warehouse snapshot, or
+    /// inferred from usage, which is never complete and never expands a `*`).
+    pub column_lists: Vec<kumosql_pipeline::schema_infer::ColumnList>,
+}
+
+/// The cycle report of an untangle run: true cycles apart from benign patterns.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UntangleCycles {
+    pub true_cycles: Vec<kumosql_pipeline::cycles::Cycle>,
+    pub benign: Vec<kumosql_pipeline::cycles::Cycle>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub capped: Vec<kumosql_pipeline::cycles::CappedComponent>,
+    pub limits: kumosql_pipeline::cycles::CycleLimits,
 }
 
 /// `kumosql untangle`: the untangling score report, optional comparison snapshot and diff, and
@@ -581,6 +618,10 @@ pub struct UntangleOutput {
     pub compare_unread: Vec<ActionUnknown>,
     /// How many actions of `project_dir` were resolved from a compiled graph and how many from
     /// raw files.
+    /// Dependency cycles of `project_dir` with edges, origins and classes; absent when there are
+    /// none. It adds to the report and changes no score or finding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycles: Option<UntangleCycles>,
     pub resolution: InputResolution,
     /// The same for `--compare`; absent without it.
     pub compare_resolution: Option<InputResolution>,
@@ -938,6 +979,7 @@ fn transforms_with_schema(
             unknown: report.unknown,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
+            column_lists: kumosql_pipeline::schema_infer::column_lists(&pipeline, schema),
         },
     ))
 }
@@ -952,6 +994,7 @@ pub fn untangle(
     generated_tags: &[String],
     generated_paths: &[String],
     schema: Option<&Path>,
+    options: &UntangleOptions,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
     let usage: Vec<&Path> = usage.into_iter().collect();
     untangle_with_schema(
@@ -963,6 +1006,7 @@ pub fn untangle(
         &usage,
         generated_tags,
         generated_paths,
+        options,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -977,8 +1021,10 @@ fn untangle_with_schema(
     usage: &[&Path],
     generated_tags: &[String],
     generated_paths: &[String],
+    options: &UntangleOptions,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
+    let prepared = options.prepare(generated_tags, generated_paths)?;
     // Several usage exports are one table: their rows are added together.
     let mut loaded_usage: Option<UsageTable> = None;
     for path in usage {
@@ -997,11 +1043,7 @@ fn untangle_with_schema(
             None => loaded_usage = Some(table),
         }
     }
-    let mut config = UntangleConfig::default();
-    config.generated_tags.extend(generated_tags.iter().cloned());
-    config
-        .generated_paths
-        .extend(generated_paths.iter().cloned());
+    let config = &prepared.config;
 
     let anchors = git_input::Anchors::new(
         repo,
@@ -1011,9 +1053,18 @@ fn untangle_with_schema(
     );
     let base_side = git_input::load_side(project_dir, &anchors, schema, compiled)?;
     let pipeline = base_side.pipeline;
-    let report = score_pipeline(&pipeline, &config, loaded_usage.as_ref());
+    let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
     let unread = read_gaps(&pipeline);
     let resolution = pipeline.input_resolution();
+    let cycles = {
+        let found = pipeline.cycle_report();
+        (!found.is_empty()).then_some(UntangleCycles {
+            true_cycles: found.cycles,
+            benign: found.benign,
+            capped: found.capped,
+            limits: found.limits,
+        })
+    };
 
     let (compare_report, diff, compare_unread, compare_resolution, compare_snapshot) =
         match compare_dir {
@@ -1021,8 +1072,10 @@ fn untangle_with_schema(
                 let head_side = git_input::load_side(head_dir, &anchors, schema, compare_compiled)?;
                 let head_source = head_side.source;
                 let head_pipeline = head_side.pipeline;
-                let head_report = score_pipeline(&head_pipeline, &config, loaded_usage.as_ref());
+                let mut head_report = score_pipeline(&head_pipeline, config, loaded_usage.as_ref());
+                // The diff reads the full reports; only the listed findings are cut.
                 let delta = diff_untangle(&report, &head_report);
+                prepared.apply(&mut head_report);
                 let head_unread = read_gaps(&head_pipeline);
                 let head_resolution = head_pipeline.input_resolution();
                 (
@@ -1035,6 +1088,7 @@ fn untangle_with_schema(
             }
             None => (None, None, Vec::new(), None, None),
         };
+    prepared.apply(&mut report);
 
     Ok(Envelope::new(
         Command::Untangle,
@@ -1044,6 +1098,7 @@ fn untangle_with_schema(
             diff,
             unread,
             compare_unread,
+            cycles,
             resolution,
             compare_resolution,
             snapshot: base_side.source,
@@ -1294,6 +1349,8 @@ pub enum Request {
         usage: Vec<PathBuf>,
         generated_tags: Vec<String>,
         generated_paths: Vec<String>,
+        /// Grouping, axis weights and noise control.
+        options: UntangleOptions,
         schema: Option<PathBuf>,
     },
     Serve {
@@ -1382,6 +1439,12 @@ pub enum Request {
         /// Optional Cargo features the host was built with (for example `lsp`).
         features: Vec<String>,
     },
+    /// Derive the columns of undeclared source tables from how the project reads them.
+    InferSchema {
+        project_dir: PathBuf,
+        /// Tables already known: they are not inferred.
+        schema: Option<PathBuf>,
+    },
     RepeatedWork {
         project_dir: PathBuf,
         min_nodes: usize,
@@ -1409,6 +1472,9 @@ pub enum Request {
         /// Write a replayable proof record here (it holds both queries). Nothing is written when
         /// `None`.
         record: Option<PathBuf>,
+        /// `--as-of`: pin every table read of the assumption checks `FOR SYSTEM_TIME AS OF` one
+        /// timestamp (`auto`, `@as_of` or a timestamp), as `reconcile-sql` does.
+        as_of: Option<String>,
     },
     /// Re-check a proof record offline.
     Replay {
@@ -1521,6 +1587,13 @@ pub enum Request {
         /// `--as-of`: read every base table `FOR SYSTEM_TIME AS OF` one timestamp (`auto`, `@as_of` or a
         /// timestamp).
         as_of: Option<String>,
+        /// `--known-differences`: a YAML or JSON file of accepted differences. Rows its entries
+        /// account for count as explained; an entry with an expected size gets a check column.
+        known_differences: Option<PathBuf>,
+        /// `--old-model` and `--new-model`: the names the entries' `models` are matched against
+        /// (default: the table names of `left` and `right`).
+        old_model: Option<String>,
+        new_model: Option<String>,
         schema: Option<PathBuf>,
     },
     FingerprintSql {
@@ -1647,6 +1720,24 @@ pub enum Request {
         markdown: bool,
         schema: Option<PathBuf>,
     },
+    /// `kumosql metric-candidates`: clusters of metrics that are probably the same metric.
+    MetricCandidates {
+        project_dir: PathBuf,
+        /// Model globs, tags and project folders that narrow the models compared.
+        select: Vec<String>,
+        tags: Vec<String>,
+        folders: Vec<String>,
+        /// Flags beat the config file's `metrics` section, which beats the defaults.
+        candidate_threshold: Option<FloatArg>,
+        split_threshold: Option<FloatArg>,
+        /// `word=expansion`; a non-empty list replaces the config file's whole list.
+        abbreviations: Vec<String>,
+        compare_within_model: bool,
+        assume_grain: Vec<String>,
+        /// The loaded config file, for its `metrics` section.
+        config: Option<LoadedConfig>,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql metric-proof`: whether two output columns hold the same metric, proven under
     /// listed facts or refuted with source rows, with the SQL that sizes the gap (never run).
     /// `left` and `right` are `model.column`; `tolerance` is `abs:V`, `rel:V` or a number;
@@ -1659,6 +1750,14 @@ pub enum Request {
         top: Option<usize>,
         tolerance: Option<String>,
         snapshot: Option<String>,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql duplicate-drift`: how the definitions of a table defined by more than one file
+    /// compare (identical, equivalent or drifted, with a diff). `timeout_seconds` limits each
+    /// prover call.
+    DuplicateDrift {
+        project_dir: PathBuf,
+        timeout_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
@@ -1789,6 +1888,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::TableProfile { schema, .. }
         | Request::Duplicates { schema, .. }
         | Request::RepeatedWork { schema, .. }
+        | Request::InferSchema { schema, .. }
         | Request::Overlap { schema, .. }
         | Request::Rollups { schema, .. }
         | Request::ModelReuse { schema, .. }
@@ -1805,7 +1905,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Advisor { schema, .. }
         | Request::MetricDefinition { schema, .. }
         | Request::MetricDiff { schema, .. }
-        | Request::MetricProof { schema, .. } => schema.as_deref(),
+        | Request::MetricCandidates { schema, .. }
+        | Request::MetricProof { schema, .. }
+        | Request::DuplicateDrift { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -1939,6 +2041,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             usage,
             generated_tags,
             generated_paths,
+            options,
             ..
         } => Output::document(
             untangle_with_schema(
@@ -1950,6 +2053,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
                 generated_tags,
                 generated_paths,
+                options,
                 schema,
             ),
             pretty,
@@ -2058,6 +2162,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             record,
             admission,
+            as_of,
             ..
         } => Output::document(
             proofs::prove_recording_with_schema(
@@ -2068,6 +2173,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 schema,
                 record.as_deref(),
                 admission,
+                as_of.as_deref(),
             ),
             pretty,
         ),
@@ -2153,6 +2259,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             parity_analysis::duplicates_with_schema(project_dir, *min_nodes, *threshold, schema),
+            pretty,
+        ),
+        Request::InferSchema { project_dir, .. } => Output::document(
+            infer_schema::infer_schema_with_schema(project_dir, schema),
             pretty,
         ),
         Request::RepeatedWork {
@@ -2257,22 +2367,34 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             float_relative,
             tolerance,
             as_of,
+            known_differences,
+            old_model,
+            new_model,
             ..
         } => Output::document(
-            parity_analysis::reconcile_sql_with_schema(
-                left,
-                right,
-                keys,
-                ignore,
-                *include_samples,
-                *sample_limit,
-                *standalone,
-                *float_tolerance,
-                *float_relative,
-                tolerance.as_deref(),
-                as_of.as_deref(),
-                schema,
-            ),
+            known_differences
+                .as_deref()
+                .map(|path| {
+                    semantic_parity::load_known(path, old_model.as_deref(), new_model.as_deref())
+                })
+                .transpose()
+                .and_then(|known| {
+                    parity_analysis::reconcile_sql_with_schema(
+                        left,
+                        right,
+                        keys,
+                        ignore,
+                        *include_samples,
+                        *sample_limit,
+                        *standalone,
+                        *float_tolerance,
+                        *float_relative,
+                        tolerance.as_deref(),
+                        as_of.as_deref(),
+                        known,
+                        schema,
+                    )
+                }),
             pretty,
         ),
         Request::FingerprintSql {
@@ -2532,6 +2654,36 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 other => Output::document(other, pretty),
             }
         }
+        Request::MetricCandidates {
+            project_dir,
+            select,
+            tags,
+            folders,
+            candidate_threshold,
+            split_threshold,
+            abbreviations,
+            compare_within_model,
+            assume_grain,
+            config,
+            ..
+        } => Output::document(
+            parity_analysis::metric_candidates_with_schema(
+                project_dir,
+                &parity_analysis::MetricCandidateParams {
+                    select: select.clone(),
+                    tags: tags.clone(),
+                    folders: folders.clone(),
+                    candidate_threshold: candidate_threshold.map(FloatArg::get),
+                    split_threshold: split_threshold.map(FloatArg::get),
+                    abbreviations: abbreviations.clone(),
+                    compare_within_model: *compare_within_model,
+                    assume_grain: assume_grain.clone(),
+                    config: config.as_ref().map(|c| c.settings.metrics.clone()),
+                },
+                schema,
+            ),
+            pretty,
+        ),
         Request::MetricProof {
             project_dir,
             left,
@@ -2552,6 +2704,14 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 snapshot.as_deref(),
                 schema,
             ),
+            pretty,
+        ),
+        Request::DuplicateDrift {
+            project_dir,
+            timeout_seconds,
+            ..
+        } => Output::document(
+            parity_analysis::duplicate_drift_with_schema(project_dir, *timeout_seconds, schema),
             pretty,
         ),
         Request::Config {

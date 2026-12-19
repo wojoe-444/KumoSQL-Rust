@@ -13,7 +13,11 @@ mod malloy_text;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
-use kumosql_api::{CliError, Command, ErrorKind, Output, Request, SqlInput};
+use std::collections::BTreeMap;
+
+use kumosql_api::{
+    CliError, Command, ErrorKind, GroupBy, Output, Request, SqlInput, UntangleOptions,
+};
 use pyo3::prelude::*;
 
 mod discovery;
@@ -148,7 +152,7 @@ fn transforms(
 
 /// `kumosql untangle`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None, repo=None))]
+#[pyo3(signature = (project_dir, compare=None, usage=None, generated_tags=None, generated_paths=None, schema=None, schema_text=None, compiled=None, compare_compiled=None, repo=None, group_by=None, top=None, min_nodes=None, kinds=None, suppressions=None, today=None, tag_groups=None, score_weights=None))]
 #[allow(clippy::too_many_arguments)]
 fn untangle(
     py: Python<'_>,
@@ -162,7 +166,35 @@ fn untangle(
     compiled: Option<PathBuf>,
     compare_compiled: Option<PathBuf>,
     repo: Option<PathBuf>,
+    group_by: Option<Vec<String>>,
+    top: Option<usize>,
+    min_nodes: Option<usize>,
+    kinds: Option<Vec<String>>,
+    suppressions: Option<PathBuf>,
+    today: Option<String>,
+    tag_groups: Option<BTreeMap<String, Vec<String>>>,
+    score_weights: Option<BTreeMap<String, f64>>,
 ) -> (i32, String) {
+    let mut groupings = Vec::new();
+    for name in group_by.unwrap_or_default() {
+        match name.parse::<GroupBy>() {
+            Ok(by) => groupings.push(by),
+            Err(message) => {
+                let output = Output::error(&CliError::new(ErrorKind::BadArguments, message), false);
+                return (output.exit_code, output.stdout);
+            }
+        }
+    }
+    let options = UntangleOptions {
+        group_by: groupings,
+        tag_groups: tag_groups.unwrap_or_default(),
+        score_weights: score_weights.unwrap_or_default(),
+        top,
+        min_nodes,
+        kinds: kinds.unwrap_or_default(),
+        suppressions,
+        today,
+    };
     run(
         py,
         Request::Untangle {
@@ -174,6 +206,7 @@ fn untangle(
             usage: usage.into_iter().collect(),
             generated_tags: generated_tags.unwrap_or_default(),
             generated_paths: generated_paths.unwrap_or_default(),
+            options,
             schema,
         },
         schema_text,
@@ -454,7 +487,7 @@ fn business_checks_json(py: Python<'_>, json: String) -> (i32, String) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None, admit=None, data=None))]
+#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None, admit=None, data=None, as_of=None))]
 #[allow(clippy::too_many_arguments)]
 fn prove(
     py: Python<'_>,
@@ -466,6 +499,7 @@ fn prove(
     schema_text: Option<String>,
     admit: Option<String>,
     data: Option<String>,
+    as_of: Option<String>,
 ) -> (i32, String) {
     let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
         Ok(policy) => policy,
@@ -481,6 +515,7 @@ fn prove(
             same_tie_breaking,
             record: None,
             admission,
+            as_of,
         },
         schema_text,
     )
@@ -488,7 +523,7 @@ fn prove(
 
 /// `kumosql semantic-parity`: `(exit_status, json_text)`.
 #[pyfunction]
-#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None, as_of=None, reconcile_key=vec![], float_tolerance=None))]
+#[pyo3(signature = (legacy_sql, replacement_sql=None, columns=None, star=None, workbook=None, contracts=None, schema=None, schema_text=None, same_tie_breaking=false, congruence=false, shared_choice=false, admit=None, data=None, as_of=None, reconcile_key=vec![], float_tolerance=None, known_differences=None, old_model=None, new_model=None))]
 #[allow(clippy::too_many_arguments)]
 fn semantic_parity(
     py: Python<'_>,
@@ -508,6 +543,9 @@ fn semantic_parity(
     as_of: Option<String>,
     reconcile_key: Vec<String>,
     float_tolerance: Option<String>,
+    known_differences: Option<PathBuf>,
+    old_model: Option<String>,
+    new_model: Option<String>,
 ) -> (i32, String) {
     let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
         Ok(policy) => policy,
@@ -531,6 +569,9 @@ fn semantic_parity(
                 as_of,
                 key: reconcile_key,
                 float_tolerance,
+                known_differences,
+                old_model,
+                new_model,
             },
         },
         schema_text,

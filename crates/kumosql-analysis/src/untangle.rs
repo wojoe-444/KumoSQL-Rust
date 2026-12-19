@@ -40,7 +40,14 @@ use serde_json::Value;
 
 use crate::duplicates::{duplicate_selects, near_duplicate_selects};
 use crate::expression_search::{build_index, canonical_root};
+use crate::sqlutil::digest16;
 use crate::sqlutil::select_sites;
+use crate::untangle_drift::{classify_branches, drift_pair, DiamondDrift};
+use crate::untangle_groups::{
+    axis_of_kind, axis_reports, axis_weight, build_groupings, diff_groups, groups_of,
+    model_axis_scores, AxisReport, GroupBy, GroupDelta, GroupingReport,
+};
+use crate::untangle_noise::{FindingsSummary, SuppressionReport};
 use crate::view_candidates::{mine as mine_view_candidates, MAX_TABLES as VIEW_MAX_TABLES};
 
 /// Maximum accepted byte length of a usage CSV or JSON file.
@@ -656,6 +663,16 @@ pub struct UntangleConfig {
     pub generated_models: BTreeSet<String>,
     #[serde(default)]
     pub endpoint_models: BTreeSet<String>,
+    /// Named groups of tags (`tag-group` grouping).
+    #[serde(default)]
+    pub tag_groups: BTreeMap<String, Vec<String>>,
+    /// Multiplier per score axis (see [`crate::untangle_groups::AXES`]); an axis not listed
+    /// counts once. The weighted axes add up to `total_score`.
+    #[serde(default)]
+    pub score_weights: BTreeMap<String, f64>,
+    /// Groupings to report, in order.
+    #[serde(default)]
+    pub group_by: Vec<GroupBy>,
 }
 
 /// Sub-component breakdown of duplication penalties.
@@ -751,6 +768,78 @@ pub struct UntangleFinding {
     pub penalty: f64,
     pub models: Vec<String>,
     pub detail: String,
+    /// A stable id: 16 hex characters derived from the kind, the normalized SQL the finding is
+    /// about (never raw text or line numbers) and the model keys. Reformatting a model keeps it.
+    #[serde(default)]
+    pub fingerprint: String,
+    /// The score axis the penalty belongs to.
+    #[serde(default)]
+    pub axis: String,
+    /// Size in AST nodes of the duplicated SELECT or expression, when the finding has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<usize>,
+    /// Impact rank key: size (nodes, or 1) x copies (models) x readers (1 + models downstream).
+    #[serde(default)]
+    pub impact: f64,
+    /// Where the copies are: one entry per model and place.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sites: Vec<FindingSite>,
+    /// The groups of the finding's models, per grouping (`--group-by`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub groups: BTreeMap<String, Vec<String>>,
+    /// For `diamond_drift`: the branch pairs, how their filters differ and checked examples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<DiamondDrift>,
+}
+
+/// One place a finding's repeated code sits.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FindingSite {
+    pub model: String,
+    /// `column 3`, `WHERE`, `query`, `cte:name` ... (not a line number).
+    pub place: String,
+    /// How many times the code occurs at this place.
+    pub count: usize,
+}
+
+/// Every finding kind.
+pub const FINDING_KINDS: [&str; 10] = [
+    "exact_duplicate",
+    "near_duplicate",
+    "repeated_expression",
+    "repeated_case_ladder",
+    "shared_join_shape",
+    "wrapper_model",
+    "report_chain",
+    "diamond_drift",
+    "excess_depth",
+    "orphan_model",
+];
+
+impl UntangleFinding {
+    /// A finding. `key` is the normalized text the finding is about (empty when the kind and the
+    /// models say it all).
+    fn new(kind: &str, penalty: f64, models: Vec<String>, detail: String, key: &str) -> Self {
+        let fingerprint = finding_fingerprint(kind, key, &models);
+        UntangleFinding {
+            kind: kind.to_string(),
+            penalty,
+            models,
+            detail,
+            fingerprint,
+            axis: axis_of_kind(kind).to_string(),
+            nodes: None,
+            impact: 0.0,
+            sites: Vec::new(),
+            groups: BTreeMap::new(),
+            drift: None,
+        }
+    }
+}
+
+/// The stable id of a finding: a digest of its kind, the normalized `key` and its model keys.
+pub fn finding_fingerprint(kind: &str, key: &str, models: &[String]) -> String {
+    digest16(&format!("{kind}\u{0}{key}\u{0}{}", models.join("\u{1}")))
 }
 
 /// An analysis gap where part of a model could not be scored directly.
@@ -771,6 +860,19 @@ pub struct UntangleReport {
     pub findings: Vec<UntangleFinding>,
     pub usage_rollup: Option<UsageRollupReport>,
     pub unknown: Vec<UntangleUnknown>,
+    /// The score axes with a total and a per-model share each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub axes: Vec<AxisReport>,
+    /// One entry per `group_by` grouping.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<GroupingReport>,
+    /// How many findings there are and how many each filter hid (set by
+    /// [`crate::untangle_noise::apply_noise_control`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings_summary: Option<FindingsSummary>,
+    /// What became of each suppression (when a suppression file was given).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suppressions: Option<SuppressionReport>,
 }
 
 /// Per-component score deltas (`after - before`).
@@ -805,6 +907,9 @@ pub struct UntangleDiff {
     pub regressed_models: Vec<ModelDelta>,
     pub added_models: Vec<String>,
     pub removed_models: Vec<String>,
+    /// Per-group changes, largest absolute change first (with `group_by`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_deltas: Vec<GroupDelta>,
 }
 
 // ------------------------------------------------------------------ classification helpers
@@ -1279,6 +1384,17 @@ impl ReadGraph {
     }
 }
 
+/// Branch pairs of one (model, ancestor) diamond while they are collected.
+#[derive(Default)]
+struct DiamondAcc {
+    branch_pairs: usize,
+    pairs: Vec<crate::untangle_drift::DriftPair>,
+    /// Models of the first drifted pair (what the fingerprint is made from).
+    first_models: Vec<String>,
+    /// Ancestor and every branch of a drifted pair.
+    models: BTreeSet<String>,
+}
+
 fn branch_filters(
     pipeline: &Pipeline,
     path_nodes: &BTreeSet<String>,
@@ -1320,6 +1436,35 @@ fn branch_filters(
         }
     }
     Some(out)
+}
+
+/// Collapse `(model, place)` pairs into sites with a count, sorted.
+fn sites_of(places: impl Iterator<Item = (String, String)>) -> Vec<FindingSite> {
+    let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for p in places {
+        *counts.entry(p).or_insert(0) += 1;
+    }
+    counts
+        .into_iter()
+        .map(|((model, place), count)| FindingSite {
+            model,
+            place,
+            count,
+        })
+        .collect()
+}
+
+/// AST node count of an expression given as text; `fallback` when it does not parse.
+fn expr_nodes(text: &str, fallback: usize) -> usize {
+    let wrapped = format!("SELECT 1 WHERE {text}");
+    if let Ok(query) = parse_query(&wrapped) {
+        if let SetExpr::Select(sel) = &query.body {
+            if let Some(expr) = &sel.where_clause {
+                return kumosql_pipeline::sqlutil::node_count(expr);
+            }
+        }
+    }
+    fallback
 }
 
 // ------------------------------------------------------------------ scoring
@@ -1413,12 +1558,22 @@ pub fn score_pipeline(
         let size_factor = 1.0 + (group.node_count as f64 / 20.0).min(3.0);
         let penalty = round4(weights.duplication_weight * extra * size_factor);
         dup_breakdown.exact_duplicates += penalty;
-        findings.push(UntangleFinding {
-            kind: "exact_duplicate".to_string(),
+        let mut finding = UntangleFinding::new(
+            "exact_duplicate",
             penalty,
-            models: models.into_iter().collect(),
-            detail: format!("exact duplicate SELECT ({} AST nodes)", group.node_count),
-        });
+            models.into_iter().collect(),
+            format!("exact duplicate SELECT ({} AST nodes)", group.node_count),
+            &group.fingerprint,
+        );
+        finding.nodes = Some(group.node_count);
+        finding.sites = sites_of(
+            group
+                .occurrences
+                .iter()
+                .filter(|o| scored_set.contains(&o.model))
+                .map(|o| (o.model.clone(), o.location.clone())),
+        );
+        findings.push(finding);
     }
     dup_breakdown.exact_duplicates = round4(dup_breakdown.exact_duplicates);
 
@@ -1440,21 +1595,27 @@ pub fn score_pipeline(
         let sim_factor = 1.0 + (min_sim * 0.5);
         let penalty = round4(weights.duplication_weight * 0.75 * extra * sim_factor);
         dup_breakdown.near_duplicates += penalty;
-        findings.push(UntangleFinding {
-            kind: "near_duplicate".to_string(),
+        // The key is the cluster kind only: a near-duplicate pair stays the same finding while
+        // its copies drift, so a suppression of it keeps matching.
+        let mut finding = UntangleFinding::new(
+            "near_duplicate",
             penalty,
-            models: models.into_iter().collect(),
-            detail: format!(
+            models.into_iter().collect(),
+            format!(
                 "near-duplicate cluster ({}, min similarity {:.3})",
                 cluster.kind, min_sim
             ),
-        });
+            &cluster.kind,
+        );
+        finding.nodes = Some(cluster.representative.node_count);
+        findings.push(finding);
     }
     dup_breakdown.near_duplicates = round4(dup_breakdown.near_duplicates);
 
     let expr_index = build_index(pipeline, None);
     let mut ladder_exact_hashes: BTreeSet<String> = BTreeSet::new();
     let mut ladders_by_sig: BTreeMap<String, (BTreeSet<String>, usize)> = BTreeMap::new();
+    let mut ladder_text: BTreeMap<String, String> = BTreeMap::new();
     for occ in &expr_index.ladders {
         ladder_exact_hashes.insert(occ.exact.clone());
         if !scored_set.contains(&occ.model) {
@@ -1465,6 +1626,11 @@ pub fn score_pipeline(
                 .entry(ladder.signature.clone())
                 .or_insert_with(|| (BTreeSet::new(), ladder.branches.len()));
             entry.0.insert(occ.model.clone());
+            if let Some(text) = &occ.text {
+                ladder_text
+                    .entry(ladder.signature.clone())
+                    .or_insert_with(|| text.clone());
+            }
         }
     }
     for (sig, (models, branches)) in ladders_by_sig {
@@ -1478,15 +1644,30 @@ pub fn score_pipeline(
         let branch_factor = 1.0 + (branches as f64 * 0.1).min(2.0);
         let penalty = round4(weights.duplication_weight * 0.6 * extra * branch_factor);
         dup_breakdown.repeated_case_ladders += penalty;
-        findings.push(UntangleFinding {
-            kind: "repeated_case_ladder".to_string(),
+        let mut finding = UntangleFinding::new(
+            "repeated_case_ladder",
             penalty,
-            models: models.into_iter().collect(),
-            detail: format!("repeated CASE/crosswalk ladder (sig {sig}, {branches} branches)"),
-        });
+            models.into_iter().collect(),
+            format!("repeated CASE/crosswalk ladder (sig {sig}, {branches} branches)"),
+            &sig,
+        );
+        finding.nodes = Some(expr_nodes(
+            ladder_text.get(&sig).map(String::as_str).unwrap_or(""),
+            branches * 3 + 1,
+        ));
+        finding.sites = sites_of(
+            expr_index
+                .ladders
+                .iter()
+                .filter(|o| scored_set.contains(&o.model))
+                .filter(|o| o.ladder.as_ref().is_some_and(|l| l.signature == sig))
+                .map(|o| (o.model.clone(), o.place.clone())),
+        );
+        findings.push(finding);
     }
     dup_breakdown.repeated_case_ladders = round4(dup_breakdown.repeated_case_ladders);
 
+    let mut expr_candidates: Vec<(UntangleFinding, String)> = Vec::new();
     for (hash, occs) in &expr_index.exact {
         if ladder_exact_hashes.contains(hash) {
             continue;
@@ -1510,13 +1691,60 @@ pub fn score_pipeline(
             continue;
         }
         let penalty = round4(weights.duplication_weight * 0.25 * extra);
-        dup_breakdown.repeated_expressions += penalty;
-        findings.push(UntangleFinding {
-            kind: "repeated_expression".to_string(),
+        // One finding per expression: its sites list every model and place it occurs at.
+        let mut finding = UntangleFinding::new(
+            "repeated_expression",
             penalty,
-            models: models.into_iter().collect(),
-            detail: format!("repeated non-trivial expression (hash {hash})"),
+            models.into_iter().collect(),
+            format!("repeated non-trivial expression (hash {hash})"),
+            hash,
+        );
+        finding.nodes = Some(expr_nodes(text, text.split_whitespace().count().max(1)));
+        finding.sites = sites_of(
+            occs.iter()
+                .filter(|o| scored_set.contains(&o.model))
+                .map(|o| (o.model.clone(), o.place.clone())),
+        );
+        expr_candidates.push((finding, text.to_string()));
+    }
+    // A small expression that only occurs inside a larger repeated one (same models and places)
+    // is the same repetition: report it once, as the larger expression, and charge it once.
+    expr_candidates.sort_by(|a, b| {
+        b.0.nodes
+            .cmp(&a.0.nodes)
+            .then_with(|| a.0.fingerprint.cmp(&b.0.fingerprint))
+    });
+    let mut kept: Vec<(UntangleFinding, String, usize)> = Vec::new();
+    for (finding, text) in expr_candidates {
+        let places: BTreeSet<(&str, &str)> = finding
+            .sites
+            .iter()
+            .map(|s| (s.model.as_str(), s.place.as_str()))
+            .collect();
+        let parent = kept.iter_mut().find(|(k, k_text, _)| {
+            k.nodes > finding.nodes
+                && k_text.contains(text.as_str())
+                && k.sites
+                    .iter()
+                    .map(|s| (s.model.as_str(), s.place.as_str()))
+                    .collect::<BTreeSet<_>>()
+                    == places
         });
+        match parent {
+            Some((_, _, covered)) => *covered += 1,
+            None => kept.push((finding, text, 0)),
+        }
+    }
+    for (mut finding, _, covered) in kept {
+        if covered > 0 {
+            finding.detail = format!(
+                "{}; also covers {covered} smaller repeated sub-expression{}",
+                finding.detail,
+                if covered == 1 { "" } else { "s" }
+            );
+        }
+        dup_breakdown.repeated_expressions += finding.penalty;
+        findings.push(finding);
     }
     dup_breakdown.repeated_expressions = round4(dup_breakdown.repeated_expressions);
 
@@ -1550,6 +1778,7 @@ pub fn score_pipeline(
     }
     for candidate in mine_view_candidates(&view_queries, &view_schema, 2, VIEW_MAX_TABLES) {
         let size = candidate.size();
+        let shape_key = serde_json::to_string(&candidate.shape).unwrap_or_default();
         let models: BTreeSet<String> = candidate
             .queries
             .into_iter()
@@ -1564,12 +1793,13 @@ pub fn score_pipeline(
         }
         let penalty = round4(weights.duplication_weight * 0.5 * extra * (size - 1) as f64);
         dup_breakdown.shared_join_shapes += penalty;
-        findings.push(UntangleFinding {
-            kind: "shared_join_shape".to_string(),
+        findings.push(UntangleFinding::new(
+            "shared_join_shape",
             penalty,
-            models: models.into_iter().collect(),
-            detail: format!("shared {size}-table join shape"),
-        });
+            models.into_iter().collect(),
+            format!("shared {size}-table join shape"),
+            &shape_key,
+        ));
     }
     dup_breakdown.shared_join_shapes = round4(dup_breakdown.shared_join_shapes);
 
@@ -1592,16 +1822,17 @@ pub fn score_pipeline(
             wrappers_total += penalty;
             wrapper_penalties.insert(table.table.clone(), penalty);
             let input_count = table.inputs.data_inputs.len() + table.inputs.label_lookups.len();
-            findings.push(UntangleFinding {
-                kind: "wrapper_model".to_string(),
+            findings.push(UntangleFinding::new(
+                "wrapper_model",
                 penalty,
-                models: vec![table.table.clone()],
-                detail: format!(
+                vec![table.table.clone()],
+                format!(
                     "pure reshape/pass-through model ({} columns, {} inputs)",
                     table.columns.len(),
                     input_count
                 ),
-            });
+                "",
+            ));
         }
     }
     wrappers_total = round4(wrappers_total);
@@ -1637,12 +1868,13 @@ pub fn score_pipeline(
                 let mult = role_multiplier(generated_map[key], weights);
                 let penalty = round4(weights.chain_weight * mult);
                 tangle_breakdown.report_chains += penalty;
-                findings.push(UntangleFinding {
-                    kind: "report_chain".to_string(),
+                findings.push(UntangleFinding::new(
+                    "report_chain",
                     penalty,
-                    models: vec![parent.clone(), key.clone()],
-                    detail: format!("report-like model '{key}' reads report-like model '{parent}'"),
-                });
+                    vec![parent.clone(), key.clone()],
+                    format!("report-like model '{key}' reads report-like model '{parent}'"),
+                    "",
+                ));
             }
         }
     }
@@ -1656,15 +1888,16 @@ pub fn score_pipeline(
             let mult = role_multiplier(generated_map[key], weights);
             let penalty = round4(weights.depth_weight * excess * mult);
             tangle_breakdown.excess_depth += penalty;
-            findings.push(UntangleFinding {
-                kind: "excess_depth".to_string(),
+            findings.push(UntangleFinding::new(
+                "excess_depth",
                 penalty,
-                models: vec![key.clone()],
-                detail: format!(
+                vec![key.clone()],
+                format!(
                     "DAG depth {depth} exceeds threshold {}",
                     weights.depth_threshold
                 ),
-            });
+                "",
+            ));
         }
     }
     tangle_breakdown.excess_depth = round4(tangle_breakdown.excess_depth);
@@ -1678,7 +1911,7 @@ pub fn score_pipeline(
         .collect();
     let mut anc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut desc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut reported_diamonds: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut diamonds: BTreeMap<(String, String), DiamondAcc> = BTreeMap::new();
 
     for key in &scored_keys {
         let Some(direct_parents_set) = read_graph.upstream.get(key) else {
@@ -1722,9 +1955,6 @@ pub fn score_pipeline(
                     .collect();
 
                 for ancestor in lcas {
-                    if reported_diamonds.contains(&(key.clone(), ancestor.clone())) {
-                        continue;
-                    }
                     let desc = &desc_cache[&ancestor];
                     let path1: BTreeSet<String> = desc.intersection(a1).cloned().collect();
                     let path2: BTreeSet<String> = desc.intersection(a2).cloned().collect();
@@ -1734,38 +1964,62 @@ pub fn score_pipeline(
                     ) else {
                         continue;
                     };
-                    if f1 != f2 {
-                        reported_diamonds.insert((key.clone(), ancestor.clone()));
-                        let mult = role_multiplier(generated_map[key], weights);
-                        let penalty = round4(weights.diamond_drift_weight * mult);
-                        tangle_breakdown.diamond_drift += penalty;
-                        let mut diamond_models = BTreeSet::new();
-                        diamond_models.insert(ancestor.clone());
-                        diamond_models.insert(u1.clone());
-                        diamond_models.insert(u2.clone());
-                        diamond_models.insert(key.clone());
-                        let f1_desc = if f1.is_empty() {
-                            "<unfiltered>".to_string()
-                        } else {
-                            f1.iter().cloned().collect::<Vec<_>>().join(" AND ")
-                        };
-                        let f2_desc = if f2.is_empty() {
-                            "<unfiltered>".to_string()
-                        } else {
-                            f2.iter().cloned().collect::<Vec<_>>().join(" AND ")
-                        };
-                        findings.push(UntangleFinding {
-                            kind: "diamond_drift".to_string(),
-                            penalty,
-                            models: diamond_models.into_iter().collect(),
-                            detail: format!(
-                                "diamond from '{ancestor}' into '{key}' via '{u1}' ({f1_desc}) and '{u2}' ({f2_desc})"
-                            ),
-                        });
+                    let acc = diamonds.entry((key.clone(), ancestor.clone())).or_default();
+                    acc.branch_pairs += 1;
+                    let verdict = classify_branches(&f1, &f2);
+                    if let Some(pair) = drift_pair((u1, &f1), (u2, &f2), verdict) {
+                        if acc.first_models.is_empty() {
+                            acc.first_models = [&ancestor, u1, u2, key]
+                                .into_iter()
+                                .cloned()
+                                .collect::<BTreeSet<_>>()
+                                .into_iter()
+                                .collect();
+                        }
+                        acc.models
+                            .extend([ancestor.clone(), u1.clone(), u2.clone()]);
+                        acc.pairs.push(pair);
                     }
                 }
             }
         }
+    }
+    for ((key, ancestor), acc) in diamonds {
+        if acc.pairs.is_empty() {
+            continue;
+        }
+        let mult = role_multiplier(generated_map[&key], weights);
+        let penalty = round4(weights.diamond_drift_weight * mult);
+        tangle_breakdown.diamond_drift += penalty;
+        let summary: Vec<String> = acc
+            .pairs
+            .iter()
+            .map(|p| format!("'{}' vs '{}' ({})", p.first, p.second, p.relation))
+            .collect();
+        // The fingerprint stays that of the first drifted pair; the models list every branch.
+        let mut finding = UntangleFinding::new(
+            "diamond_drift",
+            penalty,
+            acc.first_models,
+            format!(
+                "diamond from '{ancestor}' into '{key}': {} of {} branch pairs filter differently: {}",
+                acc.pairs.len(),
+                acc.branch_pairs,
+                summary.join(", ")
+            ),
+            &format!("{ancestor}->{key}"),
+        );
+        let mut all = acc.models;
+        all.insert(key.clone());
+        finding.models = all.into_iter().collect();
+        finding.drift = Some(DiamondDrift {
+            model: key.clone(),
+            ancestor: ancestor.clone(),
+            branch_pairs: acc.branch_pairs,
+            drifted_pairs: acc.pairs.len(),
+            pairs: acc.pairs,
+        });
+        findings.push(finding);
     }
     tangle_breakdown.diamond_drift = round4(tangle_breakdown.diamond_drift);
 
@@ -1783,12 +2037,13 @@ pub fn score_pipeline(
                 let mult = role_multiplier(generated_map[key], weights);
                 let penalty = round4(weights.orphan_weight * mult);
                 tangle_breakdown.orphans += penalty;
-                findings.push(UntangleFinding {
-                    kind: "orphan_model".to_string(),
+                findings.push(UntangleFinding::new(
+                    "orphan_model",
                     penalty,
-                    models: vec![key.clone()],
-                    detail: format!("model '{key}' has zero direct and rolled-up usage"),
-                });
+                    vec![key.clone()],
+                    format!("model '{key}' has zero direct and rolled-up usage"),
+                    "",
+                ));
             }
         }
     }
@@ -1819,9 +2074,47 @@ pub fn score_pipeline(
         })
         .collect();
 
+    // Impact: size x copies x readers. Readers are the model itself plus every model that reads
+    // (directly or not) one of the finding's models.
+    let mut readers_of: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for f in &mut findings {
+        let mut readers: BTreeSet<String> = BTreeSet::new();
+        for m in &f.models {
+            let down = readers_of
+                .entry(m.clone())
+                .or_insert_with(|| read_graph.descendants_exclusive(m));
+            readers.extend(down.iter().cloned());
+        }
+        for m in &f.models {
+            readers.remove(m);
+        }
+        let (size, exposure) = match &f.drift {
+            // Drift: the drifted branch pairs, scaled by how much the model is used.
+            Some(d) => (
+                d.drifted_pairs.max(1),
+                usage_rollup
+                    .as_ref()
+                    .and_then(|u| u.models.get(&d.model))
+                    .map_or(0, |mu| {
+                        let m = &mu.rolled_up;
+                        m.query_count
+                            .saturating_add(m.report_views)
+                            .saturating_add(m.dashboard_views)
+                    }),
+            ),
+            None => (f.nodes.unwrap_or(1), 0),
+        };
+        f.impact = round4(
+            size as f64
+                * f.models.len().max(1) as f64
+                * (1 + readers.len()) as f64
+                * (1.0 + exposure as f64),
+        );
+    }
     findings.sort_by(|a, b| {
-        b.penalty
-            .total_cmp(&a.penalty)
+        b.impact
+            .total_cmp(&a.impact)
+            .then_with(|| b.penalty.total_cmp(&a.penalty))
             .then_with(|| a.kind.cmp(&b.kind))
             .then_with(|| a.models.cmp(&b.models))
             .then_with(|| a.detail.cmp(&b.detail))
@@ -1836,11 +2129,58 @@ pub fn score_pipeline(
         dag_tangle: dag_tangle_total,
         dag_tangle_breakdown: tangle_breakdown,
     };
+    // Axes: each total is the sum of its findings (complexity: of the model scores).
+    let axis_totals: BTreeMap<&'static str, f64> = BTreeMap::from([
+        ("complexity", components.complexity),
+        ("duplication", components.duplication),
+        (
+            "depth",
+            components.dag_tangle_breakdown.report_chains
+                + components.dag_tangle_breakdown.excess_depth,
+        ),
+        ("wrappers", components.wrappers),
+        (
+            "filter_drift",
+            components.dag_tangle_breakdown.diamond_drift,
+        ),
+        ("orphans", components.dag_tangle_breakdown.orphans),
+    ]);
     let total_score = round4(
-        components.complexity
-            + components.duplication
-            + components.wrappers
-            + components.dag_tangle,
+        axis_totals
+            .iter()
+            .map(|(axis, total)| total * axis_weight(&config.score_weights, axis))
+            .sum(),
+    );
+    let per_model = model_axis_scores(&models, &findings);
+    let axes = axis_reports(&per_model, &axis_totals, &config.score_weights);
+
+    let mut group_by: Vec<GroupBy> = Vec::new();
+    for by in &config.group_by {
+        if !group_by.contains(by) {
+            group_by.push(*by);
+        }
+    }
+    let membership: Vec<BTreeMap<String, Vec<String>>> = group_by
+        .iter()
+        .map(|by| {
+            scored_keys
+                .iter()
+                .map(|k| {
+                    (
+                        k.clone(),
+                        groups_of(&pipeline.models[k], *by, &config.tag_groups),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    let groups = build_groupings(
+        &group_by,
+        &membership,
+        &per_model,
+        &config.score_weights,
+        total_score,
+        &mut findings,
     );
 
     UntangleReport {
@@ -1849,6 +2189,10 @@ pub fn score_pipeline(
         weights: weights.clone(),
         models,
         findings,
+        axes,
+        groups,
+        findings_summary: None,
+        suppressions: None,
         usage_rollup,
         unknown,
     }
@@ -1948,6 +2292,7 @@ pub fn diff_untangle(before: &UntangleReport, after: &UntangleReport) -> Untangl
         regressed_models,
         added_models,
         removed_models,
+        group_deltas: diff_groups(&before.groups, &after.groups),
     }
 }
 
@@ -2361,6 +2706,160 @@ JOIN ${ref("branch_b")} AS b ON a.customer_id = b.customer_id"#,
         );
     }
 
+    /// A diamond over `shop.orders` whose branches filter with `f1` and `f2`.
+    fn diamond_with(f1: &str, f2: &str) -> Pipeline {
+        let branch = |name: &str, alias: &str, filter: &str| {
+            (
+                format!("definitions/{name}.sqlx"),
+                format!(
+                    "config {{ type: \"table\" }}\nSELECT customer_id, amount\nFROM ${{ref(\"orders\")}} AS {alias}\nWHERE {filter}"
+                ),
+            )
+        };
+        let files = [
+            (
+                "workflow_settings.yaml".to_string(),
+                "defaultProject: p\ndefaultDataset: d\n".to_string(),
+            ),
+            (
+                "definitions/orders.sqlx".to_string(),
+                r#"config { type: "declaration", schema: "raw", name: "orders" }"#.to_string(),
+            ),
+            branch("branch_a", "o", &f1.replace("{t}", "o")),
+            branch("branch_b", "ord", &f2.replace("{t}", "ord")),
+            (
+                "definitions/customer_summary.sqlx".to_string(),
+                "config { type: \"table\" }\nSELECT a.customer_id, a.amount, b.amount AS other\nFROM ${ref(\"branch_a\")} AS a\nJOIN ${ref(\"branch_b\")} AS b ON a.customer_id = b.customer_id".to_string(),
+            ),
+        ];
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        project(&refs)
+    }
+
+    fn drift_of(f1: &str, f2: &str) -> Option<crate::untangle_drift::DiamondDrift> {
+        let report = score_pipeline(&diamond_with(f1, f2), &UntangleConfig::default(), None);
+        report
+            .findings
+            .into_iter()
+            .find(|f| f.kind == "diamond_drift")
+            .map(|f| f.drift.expect("drift detail"))
+    }
+
+    #[test]
+    fn diamond_alias_and_formatting_differences_give_no_finding() {
+        for (f1, f2) in [
+            (
+                "{t}.status = 'paid' AND {t}.amount > 0",
+                "0 < {t}.amount   AND\n  'paid' = {t}.status",
+            ),
+            ("{t}.status = 'paid'", "(({t}.status) = 'paid')"),
+            ("{t}.amount > 0 AND {t}.amount > 0", "{t}.amount > 0"),
+            ("{t}.amount > 0 AND {t}.amount > -1", "{t}.amount > 0"),
+        ] {
+            assert!(drift_of(f1, f2).is_none(), "{f1} vs {f2}");
+        }
+    }
+
+    #[test]
+    fn diamond_subset_names_differing_predicate_and_example() {
+        let d = drift_of("{t}.status IN ('a', 'b')", "{t}.status = 'a'").expect("drift");
+        assert!(d.model.ends_with("customer_summary") && d.ancestor.ends_with("orders"));
+        assert_eq!((d.branch_pairs, d.drifted_pairs), (1, 1));
+        let p = &d.pairs[0];
+        assert_eq!(p.relation, "subset");
+        assert_eq!(p.narrower.as_deref(), Some("p.d.branch_b"));
+        assert_eq!(p.first_only, vec!["status IN ('a', 'b')".to_string()]);
+        assert_eq!(p.second_only, vec!["status = 'a'".to_string()]);
+        assert_eq!(p.examples.len(), 1);
+        assert_eq!(p.examples[0].admitted_by, "p.d.branch_a");
+        assert_eq!(p.examples[0].dropped_by, "p.d.branch_b");
+        assert_eq!(p.examples[0].values["status"], "'b'");
+    }
+
+    #[test]
+    fn diamond_disjoint_and_conflicting_and_undecided() {
+        let d = drift_of("{t}.status = 'paid'", "{t}.status = 'refunded'").expect("drift");
+        assert_eq!(d.pairs[0].relation, "disjoint");
+        assert!(d.pairs[0].examples.is_empty());
+
+        let d = drift_of("{t}.amount > 5", "{t}.amount < 10").expect("drift");
+        let p = &d.pairs[0];
+        assert_eq!(p.relation, "conflicting");
+        assert_eq!(p.examples.len(), 2);
+        assert_ne!(p.examples[0].admitted_by, p.examples[1].admitted_by);
+        let d = drift_of("LOWER({t}.note) = 'x'", "UPPER({t}.note) = 'x'").expect("drift");
+        let p = &d.pairs[0];
+        assert_eq!(p.relation, "undecided");
+        assert!(p.examples.is_empty() && p.narrower.is_none() && p.note.is_some());
+        assert!(d.pairs[0].examples.is_empty() || d.pairs[0].relation == "conflicting");
+    }
+
+    #[test]
+    fn diamond_fingerprint_is_kind_key_and_models() {
+        let report = score_pipeline(
+            &diamond_with("{t}.status = 'paid'", "{t}.status = 'refunded'"),
+            &UntangleConfig::default(),
+            None,
+        );
+        let f = report
+            .findings
+            .iter()
+            .find(|f| f.kind == "diamond_drift")
+            .unwrap();
+        let d = f.drift.as_ref().unwrap();
+        assert_eq!(
+            f.fingerprint,
+            finding_fingerprint(
+                "diamond_drift",
+                &format!("{}->{}", d.ancestor, d.model),
+                &f.models
+            )
+        );
+    }
+
+    #[test]
+    fn diamond_groups_branch_pairs_per_model_and_ancestor() {
+        let branch = |name: &str, filter: &str| {
+            (
+                format!("definitions/{name}.sqlx"),
+                format!(
+                    "config {{ type: \"table\" }}\nSELECT customer_id, amount\nFROM ${{ref(\"orders\")}} AS o\nWHERE {filter}"
+                ),
+            )
+        };
+        let files = [
+            ("workflow_settings.yaml".to_string(), "defaultProject: p\ndefaultDataset: d\n".to_string()),
+            (
+                "definitions/orders.sqlx".to_string(),
+                r#"config { type: "declaration", schema: "raw", name: "orders" }"#.to_string(),
+            ),
+            branch("b1", "o.status = 'paid'"),
+            branch("b2", "'paid' = o.status"),
+            branch("b3", "o.status = 'refunded'"),
+            (
+                "definitions/summary.sqlx".to_string(),
+                "config { type: \"table\" }\nSELECT a.customer_id\nFROM ${ref(\"b1\")} AS a\nJOIN ${ref(\"b2\")} AS b ON a.customer_id = b.customer_id\nJOIN ${ref(\"b3\")} AS c ON a.customer_id = c.customer_id".to_string(),
+            ),
+        ];
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let report = score_pipeline(&project(&refs), &UntangleConfig::default(), None);
+        let found: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.kind == "diamond_drift")
+            .collect();
+        assert_eq!(found.len(), 1, "one finding per model and ancestor");
+        let d = found[0].drift.as_ref().unwrap();
+        // b1/b2 are the same filter; each differs from b3.
+        assert_eq!((d.branch_pairs, d.drifted_pairs), (3, 2));
+        assert!(d.pairs.iter().all(|p| p.relation == "disjoint"));
+    }
     #[test]
     fn wrapper_detection_uses_transforms_and_exempts_endpoints_and_generated() {
         let pipe = project(&[
@@ -2546,5 +3045,482 @@ SELECT order_date, SUM(amount) AS revenue FROM ${ref("orders")} GROUP BY order_d
         assert!(!self_diff.improved);
         assert!(self_diff.improved_models.is_empty());
         assert!(self_diff.regressed_models.is_empty());
+    }
+
+    // ---------------------------------------------------------- groups, noise, fingerprints
+
+    use crate::untangle_groups::{GroupBy, AXES};
+    use crate::untangle_noise::{apply_noise_control, parse_date, NoiseOptions, SuppressionFile};
+
+    const SETTINGS: (&str, &str) = (
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: d\n",
+    );
+    const ORDERS: (&str, &str) = (
+        "definitions/orders.sqlx",
+        r#"config { type: "declaration", schema: "raw", name: "orders" }"#,
+    );
+    const SALES_B: (&str, &str) = (
+        "definitions/marts/sales_b.sqlx",
+        r#"config { type: "table", tags: ["finance"] }
+SELECT customer_id, SUM(amount) AS revenue, COALESCE(NULLIF(TRIM(region), ''), 'unknown') AS region_clean
+FROM ${ref("orders")}
+WHERE status = 'paid'
+GROUP BY customer_id, region"#,
+    );
+    const OPS: (&str, &str) = (
+        "definitions/ops/ops_rollup.sqlx",
+        r#"config { type: "table", tags: ["ops"] }
+SELECT customer_id, COALESCE(NULLIF(TRIM(region), ''), 'unknown') AS region_clean
+FROM ${ref("orders")}"#,
+    );
+
+    fn sales_a(sql: &str) -> (String, String) {
+        (
+            "definitions/staging/sales_a.sqlx".to_string(),
+            format!("config {{ type: \"table\", tags: [\"finance\", \"daily\"] }}\n{sql}"),
+        )
+    }
+
+    fn dup_project(a_sql: &str) -> Pipeline {
+        let a = sales_a(a_sql);
+        project(&[SETTINGS, ORDERS, (&a.0, &a.1), SALES_B, OPS])
+    }
+
+    const A_PLAIN: &str = "SELECT customer_id, SUM(amount) AS revenue, COALESCE(NULLIF(TRIM(region), ''), 'unknown') AS region_clean\nFROM ${ref(\"orders\")}\nWHERE status = 'paid'\nGROUP BY customer_id, region";
+
+    fn fingerprints(report: &UntangleReport) -> BTreeMap<String, String> {
+        report
+            .findings
+            .iter()
+            .map(|f| {
+                (
+                    format!("{}|{}", f.kind, f.models.join(",")),
+                    f.fingerprint.clone(),
+                )
+            })
+            .collect()
+    }
+
+    fn options(top: Option<usize>, today: &str) -> NoiseOptions<'static> {
+        NoiseOptions {
+            top,
+            min_nodes: 0,
+            kinds: BTreeSet::new(),
+            suppressions: None,
+            today: parse_date(today).unwrap(),
+        }
+    }
+
+    #[test]
+    fn fingerprints_survive_formatting_changes() {
+        let plain = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let reformatted = "/* the daily numbers */\nselect   customer_id,\n   sum( amount )   as revenue,\n   coalesce( nullif( trim( region ), '' ),  'unknown' ) as region_clean -- cleaned\n  from ${ref(\"orders\")}\n\n where status   =  'paid'\n group by customer_id,\n region";
+        let again = score_pipeline(&dup_project(reformatted), &UntangleConfig::default(), None);
+        let before = fingerprints(&plain);
+        assert!(
+            before.keys().any(|k| k.starts_with("exact_duplicate")),
+            "{before:?}"
+        );
+        assert!(before.keys().any(|k| k.starts_with("repeated_expression")));
+        assert_eq!(before, fingerprints(&again));
+        for f in &plain.findings {
+            assert_eq!(f.fingerprint.len(), 16);
+        }
+        // A real change of the SQL changes the fingerprint of the duplicate.
+        let changed = A_PLAIN.replace("'paid'", "'open'");
+        let other = score_pipeline(&dup_project(&changed), &UntangleConfig::default(), None);
+        assert_ne!(before, fingerprints(&other));
+    }
+
+    #[test]
+    fn repeated_expression_is_one_finding_listing_its_sites() {
+        let report = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let found: Vec<&UntangleFinding> = report
+            .findings
+            .iter()
+            .filter(|f| f.kind == "repeated_expression")
+            .collect();
+        let coalesce: Vec<_> = found
+            .iter()
+            .filter(|f| f.sites.iter().any(|s| s.model == "p.d.ops_rollup"))
+            .collect();
+        assert_eq!(coalesce.len(), 1, "{found:?}");
+        let sites: Vec<&str> = coalesce[0].sites.iter().map(|s| s.model.as_str()).collect();
+        assert_eq!(sites, vec!["p.d.ops_rollup", "p.d.sales_a", "p.d.sales_b"]);
+        assert!(coalesce[0].nodes.unwrap() >= 5);
+        assert!(
+            coalesce[0].detail.contains("also covers 2"),
+            "{}",
+            coalesce[0].detail
+        );
+        assert!(coalesce[0].impact > 0.0);
+    }
+
+    #[test]
+    fn findings_are_ranked_by_impact_with_readers() {
+        let report = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let impacts: Vec<f64> = report.findings.iter().map(|f| f.impact).collect();
+        let mut sorted = impacts.clone();
+        sorted.sort_by(|a, b| b.total_cmp(a));
+        assert_eq!(impacts, sorted);
+        // size x copies x readers: a duplicate read by a downstream model ranks higher.
+        let a = sales_a(A_PLAIN);
+        let reader = (
+            "definitions/marts/reader.sqlx",
+            r#"config { type: "table" } SELECT customer_id FROM ${ref("sales_a")}"#,
+        );
+        let with_reader = project(&[SETTINGS, ORDERS, (&a.0, &a.1), SALES_B, OPS, reader]);
+        let r2 = score_pipeline(&with_reader, &UntangleConfig::default(), None);
+        let dup = |r: &UntangleReport| {
+            r.findings
+                .iter()
+                .find(|f| f.kind == "exact_duplicate")
+                .unwrap()
+                .impact
+        };
+        assert!(dup(&r2) > dup(&report));
+        let f = r2
+            .findings
+            .iter()
+            .find(|f| f.kind == "exact_duplicate")
+            .unwrap();
+        assert_eq!(f.impact, round4(f.nodes.unwrap() as f64 * 2.0 * 2.0));
+    }
+
+    #[test]
+    fn groups_count_a_model_in_each_tag_and_once_in_totals() {
+        let cfg = UntangleConfig {
+            group_by: vec![
+                GroupBy::Tag,
+                GroupBy::Folder,
+                GroupBy::Schema,
+                GroupBy::TagGroup,
+            ],
+            tag_groups: BTreeMap::from([("money".to_string(), vec!["FINANCE".to_string()])]),
+            ..UntangleConfig::default()
+        };
+        let report = score_pipeline(&dup_project(A_PLAIN), &cfg, None);
+        let tags = report.groups.iter().find(|g| g.by == "tag").unwrap();
+        let by_name: BTreeMap<&str, &crate::untangle_groups::GroupEntry> =
+            tags.groups.iter().map(|g| (g.group.as_str(), g)).collect();
+        // sales_a has two tags (finance, daily); sales_b one (finance); ops_rollup one.
+        assert_eq!(by_name["finance"].models, 2);
+        assert_eq!(by_name["daily"].models, 1);
+        assert_eq!(by_name["ops"].models, 1);
+        assert_eq!(tags.total_models, 3);
+        assert_eq!(tags.total_models, report.models.len());
+        // Totals are not inflated: the report total is the same with and without grouping.
+        let plain = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        assert_eq!(report.total_score, plain.total_score);
+        // The model that is in two groups counts fully in both.
+        let a_score = {
+            let per = crate::untangle_groups::model_axis_scores(&report.models, &report.findings);
+            AXES.iter()
+                .map(|a| per[a].get("p.d.sales_a").copied().unwrap_or(0.0))
+                .sum::<f64>()
+        };
+        assert!(by_name["daily"].score >= round4(a_score) - 0.001);
+        assert!(by_name["daily"].score > 0.0);
+        // Every finding is attributed to its groups, for every grouping.
+        for f in &report.findings {
+            for by in ["tag", "folder", "schema", "tag-group"] {
+                assert!(f.groups.contains_key(by), "{} lacks {by}", f.kind);
+            }
+        }
+        let dup = report
+            .findings
+            .iter()
+            .find(|f| f.kind == "exact_duplicate")
+            .unwrap();
+        assert_eq!(dup.groups["tag"], vec!["daily", "finance"]);
+        assert_eq!(dup.groups["folder"], vec!["marts", "staging"]);
+        assert_eq!(dup.groups["tag-group"], vec!["money"]);
+        let folders = report.groups.iter().find(|g| g.by == "folder").unwrap();
+        let names: BTreeSet<&str> = folders.groups.iter().map(|g| g.group.as_str()).collect();
+        assert_eq!(names, BTreeSet::from(["marts", "ops", "staging"]));
+        let schemas = report.groups.iter().find(|g| g.by == "schema").unwrap();
+        assert_eq!(schemas.groups.len(), 1);
+        assert_eq!(schemas.groups[0].models, 3);
+        // Groups are listed largest first.
+        let scores: Vec<f64> = tags.groups.iter().map(|g| g.score).collect();
+        let mut sorted = scores.clone();
+        sorted.sort_by(|a, b| b.total_cmp(a));
+        assert_eq!(scores, sorted);
+    }
+
+    #[test]
+    fn models_without_a_tag_fall_in_the_none_group() {
+        let cfg = UntangleConfig {
+            group_by: vec![GroupBy::Tag],
+            ..UntangleConfig::default()
+        };
+        let p = project(&[
+            SETTINGS,
+            ORDERS,
+            (
+                "definitions/plain.sqlx",
+                r#"config { type: "table" } SELECT id FROM ${ref("orders")}"#,
+            ),
+        ]);
+        let report = score_pipeline(&p, &cfg, None);
+        assert_eq!(report.groups[0].groups[0].group, "(none)");
+    }
+
+    #[test]
+    fn axes_have_totals_and_per_model_shares_and_weights_scale_the_total() {
+        let report = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        assert_eq!(report.axes.len(), AXES.len());
+        let sum: f64 = report.axes.iter().map(|a| a.weighted_total).sum();
+        assert!((sum - report.total_score).abs() < 0.001);
+        for axis in &report.axes {
+            if axis.total > 0.0 {
+                let shares: f64 = axis.models.iter().map(|m| m.share).sum();
+                assert!((shares - 1.0).abs() < 0.01, "{}: {shares}", axis.axis);
+                let own: f64 = axis.models.iter().map(|m| m.score).sum();
+                assert!((own - axis.total).abs() < 0.01, "{}", axis.axis);
+            }
+        }
+        let dup = report
+            .axes
+            .iter()
+            .find(|a| a.axis == "duplication")
+            .unwrap();
+        assert!(dup.total > 0.0);
+        let weighted = score_pipeline(
+            &dup_project(A_PLAIN),
+            &UntangleConfig {
+                score_weights: BTreeMap::from([
+                    ("duplication".to_string(), 3.0),
+                    ("complexity".to_string(), 0.0),
+                ]),
+                ..UntangleConfig::default()
+            },
+            None,
+        );
+        let expect = round4(dup.total * 3.0 + report.components.wrappers);
+        assert_eq!(weighted.total_score, expect);
+        assert_eq!(weighted.components, report.components);
+        let w = weighted
+            .axes
+            .iter()
+            .find(|a| a.axis == "duplication")
+            .unwrap();
+        assert_eq!(w.weight, 3.0);
+        assert_eq!(w.weighted_total, round4(dup.total * 3.0));
+    }
+
+    #[test]
+    fn group_deltas_are_sorted_by_the_size_of_the_change() {
+        let cfg = UntangleConfig {
+            group_by: vec![GroupBy::Folder],
+            ..UntangleConfig::default()
+        };
+        let before = score_pipeline(&dup_project(A_PLAIN), &cfg, None);
+        // After: the staging copy is removed (staging group disappears, marts improves) and a
+        // large new model lands in a new folder.
+        let big = (
+            "definitions/new_area/big.sqlx",
+            r#"config { type: "table" }
+SELECT a.customer_id,
+  CASE WHEN a.amount > 500 THEN 'large' WHEN a.amount > 100 THEN 'medium' ELSE 'small' END AS tier,
+  SUM(a.amount) OVER (PARTITION BY a.customer_id ORDER BY a.created_at) AS running
+FROM ${ref("orders")} AS a
+JOIN ${ref("orders")} AS b ON a.order_id = b.order_id
+WHERE a.status = 'paid' AND b.region IN ('US', 'EU')"#,
+        );
+        let after_p = project(&[SETTINGS, ORDERS, SALES_B, OPS, big]);
+        let after = score_pipeline(&after_p, &cfg, None);
+        let diff = diff_untangle(&before, &after);
+        assert!(!diff.group_deltas.is_empty());
+        let sizes: Vec<f64> = diff.group_deltas.iter().map(|d| d.delta.abs()).collect();
+        let mut sorted = sizes.clone();
+        sorted.sort_by(|a, b| b.total_cmp(a));
+        assert_eq!(sizes, sorted);
+        let by: BTreeMap<&str, &crate::untangle_groups::GroupDelta> = diff
+            .group_deltas
+            .iter()
+            .map(|d| (d.group.as_str(), d))
+            .collect();
+        assert!(by["staging"].delta < 0.0);
+        assert_eq!(by["staging"].after_models, 0);
+        assert!(by["new_area"].delta > 0.0);
+        assert_eq!(by["new_area"].before_models, 0);
+        // Deterministic.
+        assert_eq!(diff, diff_untangle(&before, &after));
+        // Without a grouping there are no group deltas.
+        let plain = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        assert!(diff_untangle(&plain, &plain).group_deltas.is_empty());
+    }
+
+    #[test]
+    fn top_n_hides_and_counts_what_it_cuts() {
+        let full = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let n = full.findings.len();
+        assert!(n >= 2, "{n}");
+        let mut all = full.clone();
+        apply_noise_control(&mut all, &options(None, "2026-12-19"));
+        assert_eq!(all.findings, full.findings);
+        let s = all.findings_summary.as_ref().unwrap();
+        assert_eq!((s.total, s.shown, s.hidden_by_top, s.top), (n, n, 0, None));
+
+        let mut top = full.clone();
+        apply_noise_control(&mut top, &options(Some(1), "2026-12-19"));
+        assert_eq!(top.findings, full.findings[..1].to_vec());
+        let s = top.findings_summary.as_ref().unwrap();
+        assert_eq!(
+            (s.total, s.shown, s.hidden_by_top, s.top),
+            (n, 1, n - 1, Some(1))
+        );
+        assert_eq!(
+            s.total,
+            s.shown + s.hidden_by_filters + s.suppressed + s.hidden_by_top
+        );
+        let by_kind_total: usize = s.by_kind.iter().map(|k| k.total).sum();
+        let by_kind_shown: usize = s.by_kind.iter().map(|k| k.shown).sum();
+        let by_kind_top: usize = s.by_kind.iter().map(|k| k.hidden_by_top).sum();
+        assert_eq!((by_kind_total, by_kind_shown, by_kind_top), (n, 1, n - 1));
+        // The score does not change.
+        assert_eq!(top.total_score, full.total_score);
+    }
+
+    #[test]
+    fn kinds_and_min_nodes_filter_and_are_counted() {
+        let full = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let mut only = full.clone();
+        let mut opts = options(None, "2026-12-19");
+        opts.kinds = BTreeSet::from(["exact_duplicate".to_string()]);
+        apply_noise_control(&mut only, &opts);
+        assert!(only.findings.iter().all(|f| f.kind == "exact_duplicate"));
+        let s = only.findings_summary.as_ref().unwrap();
+        assert_eq!(
+            s.hidden_by_filters,
+            full.findings.len() - only.findings.len()
+        );
+        assert_eq!(s.total, full.findings.len());
+
+        let mut big = full.clone();
+        let mut opts = options(None, "2026-12-19");
+        opts.min_nodes = 1000;
+        apply_noise_control(&mut big, &opts);
+        // Findings with a size are hidden; the ones without a size stay.
+        assert!(big.findings.iter().all(|f| f.nodes.is_none()));
+        let sized = full.findings.iter().filter(|f| f.nodes.is_some()).count();
+        assert!(sized > 0);
+        assert_eq!(
+            big.findings_summary.as_ref().unwrap().hidden_by_filters,
+            sized
+        );
+    }
+
+    #[test]
+    fn suppressions_match_by_fingerprint_models_and_glob_and_are_counted() {
+        let full = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let dup = full
+            .findings
+            .iter()
+            .find(|f| f.kind == "exact_duplicate")
+            .unwrap();
+        let file = SuppressionFile::parse(&format!(
+            "suppressions:\n  - fingerprint: {}\n    reason: deliberate mirror\n  - models: [p.d.ops_rollup, p.d.sales_b]\n    kind: repeated_expression\n    reason: two audiences\n  - glob: \"p.d.nothing_*\"\n    reason: stale entry\n",
+            dup.fingerprint
+        ))
+        .unwrap();
+        let mut report = full.clone();
+        let mut opts = options(None, "2026-12-19");
+        opts.suppressions = Some(&file);
+        apply_noise_control(&mut report, &opts);
+        assert!(report
+            .findings
+            .iter()
+            .all(|f| f.fingerprint != dup.fingerprint));
+        let s = report.findings_summary.as_ref().unwrap();
+        assert!(s.suppressed >= 2, "{s:?}");
+        assert_eq!(
+            s.total,
+            s.shown + s.hidden_by_filters + s.suppressed + s.hidden_by_top
+        );
+        let sup = report.suppressions.as_ref().unwrap();
+        assert_eq!(sup.today, "2026-12-19");
+        let statuses: Vec<&str> = sup.entries.iter().map(|e| e.status.as_str()).collect();
+        assert_eq!(statuses, vec!["applied", "applied", "unmatched"]);
+        assert_eq!((sup.applied, sup.expired, sup.unmatched), (2, 0, 1));
+        // A glob that covers every model of a finding.
+        let glob = SuppressionFile::parse(
+            "suppressions:\n  - glob: \"p.d.s*\"\n    reason: sales models\n",
+        )
+        .unwrap();
+        let mut by_glob = full.clone();
+        let mut opts = options(None, "2026-12-19");
+        opts.suppressions = Some(&glob);
+        apply_noise_control(&mut by_glob, &opts);
+        assert!(by_glob
+            .findings
+            .iter()
+            .all(|f| !f.models.iter().all(|m| m.starts_with("p.d.s"))));
+        assert!(by_glob.findings_summary.as_ref().unwrap().suppressed > 0);
+    }
+
+    #[test]
+    fn expired_suppressions_are_reported_and_not_applied() {
+        let full = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let dup = full
+            .findings
+            .iter()
+            .find(|f| f.kind == "exact_duplicate")
+            .unwrap();
+        let file = SuppressionFile::parse(&format!(
+            "suppressions:\n  - fingerprint: {}\n    reason: until the merge\n    expires: 2026-12-18\n",
+            dup.fingerprint
+        ))
+        .unwrap();
+        // The day after the expiry: reported as expired, the finding is listed again.
+        let mut late = full.clone();
+        let mut opts = options(None, "2026-12-19");
+        opts.suppressions = Some(&file);
+        apply_noise_control(&mut late, &opts);
+        assert!(late
+            .findings
+            .iter()
+            .any(|f| f.fingerprint == dup.fingerprint));
+        let sup = late.suppressions.as_ref().unwrap();
+        assert_eq!((sup.applied, sup.expired), (0, 1));
+        assert_eq!(sup.entries[0].status, "expired");
+        assert_eq!(sup.entries[0].expires.as_deref(), Some("2026-12-18"));
+        assert_eq!(sup.entries[0].matched_findings, 1);
+        assert_eq!(late.findings_summary.as_ref().unwrap().suppressed, 0);
+        // On the expiry day itself it still applies; the clock is only the parameter.
+        let mut on_day = full.clone();
+        let mut opts = options(None, "2026-12-18");
+        opts.suppressions = Some(&file);
+        apply_noise_control(&mut on_day, &opts);
+        assert!(on_day
+            .findings
+            .iter()
+            .all(|f| f.fingerprint != dup.fingerprint));
+        assert_eq!(on_day.suppressions.as_ref().unwrap().expired, 0);
+    }
+
+    #[test]
+    fn suppression_by_fingerprint_survives_reformatting() {
+        let plain = score_pipeline(&dup_project(A_PLAIN), &UntangleConfig::default(), None);
+        let dup = plain
+            .findings
+            .iter()
+            .find(|f| f.kind == "exact_duplicate")
+            .unwrap();
+        let file = SuppressionFile::parse(&format!(
+            "suppressions:\n  - fingerprint: {}\n    reason: mirror\n",
+            dup.fingerprint
+        ))
+        .unwrap();
+        let reformatted = "select customer_id, sum(amount) as revenue,\n  coalesce(nullif(trim(region), ''), 'unknown') as region_clean\nfrom ${ref(\"orders\")} where status = 'paid'\ngroup by customer_id, region -- same thing";
+        let mut report =
+            score_pipeline(&dup_project(reformatted), &UntangleConfig::default(), None);
+        let mut opts = options(None, "2026-12-19");
+        opts.suppressions = Some(&file);
+        apply_noise_control(&mut report, &opts);
+        assert!(report.findings.iter().all(|f| f.kind != "exact_duplicate"));
+        assert_eq!(report.suppressions.as_ref().unwrap().applied, 1);
     }
 }

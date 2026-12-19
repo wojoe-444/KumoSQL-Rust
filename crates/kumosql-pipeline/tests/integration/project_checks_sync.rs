@@ -54,6 +54,7 @@ fn the_new_checks_are_listed_in_order() {
             "partition_not_pruned",
             "partition_check_incomplete",
             "ratio_reaggregated",
+            "join_key_type_mismatch",
             "definition_conflicts",
         ]
     );

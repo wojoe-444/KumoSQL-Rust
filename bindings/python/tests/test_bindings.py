@@ -45,9 +45,12 @@ REPRESENTATIVE = (PROOFS / "representative.sql").read_text(encoding="utf-8").str
 PARITY = FIXTURES / "parity_analysis"
 METRICS = FIXTURES / "metrics"
 METRIC_DIFF = FIXTURES / "metric_diff"
+METRIC_CANDIDATES = FIXTURES / "metric_candidates"
 METRIC_PROOF = FIXTURES / "metric_proof"
+DUPLICATE_DRIFT = FIXTURES / "duplicate_drift"
 PARITY_PROJECT = PARITY / "project"
 PARITY_SCHEMA = PARITY / "schema.json"
+PARITY_KNOWN = PARITY / "known_differences.yaml"
 PARITY_WORKLOAD = PARITY / "workload.json"
 PARITY_STATS = PARITY / "stats.json"
 PARITY_TABLES = PARITY / "tables.json"
@@ -404,6 +407,21 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["untangle", DATAFORM, "--generated-tag", "gen", "--generated-path", "definitions/gen/", "--schema", SCHEMA],
     ),
     (
+        "untangle-groups-and-noise",
+        lambda: kumosql.untangle(
+            DATAFORM,
+            group_by=("tag", "folder"),
+            top=5,
+            min_nodes=1,
+            kinds=("exact_duplicate", "wrapper_model"),
+            today="2026-12-19",
+        ),
+        [
+            "untangle", DATAFORM, "--group-by", "tag", "--group-by", "folder", "--top", "5",
+            "--min-nodes", "1", "--kinds", "exact_duplicate,wrapper_model", "--today", "2026-12-19",
+        ],
+    ),
+    (
         "semantic-parity-inline",
         lambda: kumosql.semantic_parity(
             "SELECT order_id, amount FROM orders",
@@ -416,6 +434,24 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "SELECT order_id, amount, note FROM orders",
             "--columns",
             "order_id,amount",
+        ],
+    ),
+    (
+        "semantic-parity-known-differences",
+        lambda: kumosql.semantic_parity(
+            "SELECT id, amount, status FROM proj.raw.orders",
+            "SELECT id, amount FROM proj.raw.orders",
+            schema=PARITY_SCHEMA,
+            known_differences=PARITY_KNOWN,
+        ),
+        [
+            "semantic-parity",
+            "SELECT id, amount, status FROM proj.raw.orders",
+            "SELECT id, amount FROM proj.raw.orders",
+            "--schema",
+            PARITY_SCHEMA,
+            "--known-differences",
+            PARITY_KNOWN,
         ],
     ),
     (
@@ -471,6 +507,7 @@ CASES: list[tuple[str, Call, list[Any]]] = [
     ("mcp-tools", kumosql.mcp_tools, ["mcp", "tools"]),
     ("capabilities", kumosql.capabilities, ["capabilities"]),
     ("repeated-work", lambda: kumosql.repeated_work(DATAFORM), ["repeated-work", DATAFORM]),
+    ("infer-schema", lambda: kumosql.infer_schema(DATAFORM), ["infer-schema", DATAFORM]),
     (
         "mcp-call",
         lambda: kumosql.mcp_call(DATAFORM, "list_tables"),
@@ -741,6 +778,24 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "--schema",
             METRIC_DIFF / "schema.json",
         ],
+    ),    (
+        "metric-candidates",
+        lambda: kumosql.metric_candidates(
+            METRIC_CANDIDATES / "project",
+            abbreviations={"rev": "revenue"},
+            candidate_threshold=0.4,
+            schema=METRIC_CANDIDATES / "schema.json",
+        ),
+        [
+            "metric-candidates",
+            METRIC_CANDIDATES / "project",
+            "--abbreviation",
+            "rev=revenue",
+            "--candidate-threshold",
+            "0.4",
+            "--schema",
+            METRIC_CANDIDATES / "schema.json",
+        ],
     ),
     (
         "metric-proof",
@@ -765,6 +820,19 @@ CASES: list[tuple[str, Call, list[Any]]] = [
             "abs:0.5",
             "--schema",
             METRIC_PROOF / "schema.json",
+        ],
+    ),
+    (
+        "duplicate-drift",
+        lambda: kumosql.duplicate_drift(
+            DUPLICATE_DRIFT / "project",
+            schema=DUPLICATE_DRIFT / "schema.json",
+        ),
+        [
+            "duplicate-drift",
+            DUPLICATE_DRIFT / "project",
+            "--schema",
+            DUPLICATE_DRIFT / "schema.json",
         ],
     ),
 ]
@@ -881,7 +949,7 @@ ERROR_CASES: list[tuple[str, str, Call, list[Any]]] = [
         "bad_arguments",
         lambda: kumosql.containment(PROFILES, "nope.x", "regions.code"),
         ["containment", PROFILES, "nope.x", "regions.code"],
-]
+    ),
 ]
 
 
@@ -1158,6 +1226,7 @@ def test_json_schema_returns_dicts() -> None:
         "reconcile-sql",
         "fingerprint-sql",
         "key-check-sql",
+        "infer-schema",
         "join-order",
         "incremental",
         "ci-check",
@@ -1168,7 +1237,9 @@ def test_json_schema_returns_dicts() -> None:
         "advisor",
         "metric-definition",
         "metric-diff",
+        "metric-candidates",
         "metric-proof",
+        "duplicate-drift",
         "config",
         "repeated-work",
         "replay",

@@ -40,6 +40,7 @@
     "method": {"type": ["string", "null"]},
     "assumptions": {"type": "array", "items": {"type": "string"}},
     "assumption_details": {"type": "array", "items": {"$ref": "#/$defs/assumption"}},
+    "assumption_sql": {"type": "array", "items": {"$ref": "#/$defs/assumption_check"}},
     "error_preservation": {"$ref": "#/$defs/error_preservation"},
     "conditions": {"type": "array", "items": {"$ref": "#/$defs/condition"}},
     "timed_out": {"type": "boolean"},
@@ -103,6 +104,27 @@
         "status": {"enum": ["input", "proved", "scope", "external"]},
         "by": {"type": "string"}
       }
+    },
+    "assumption_check": {
+      "description": "A read-only check of one data assumption (a query that returns no rows, or a zero count, when it holds) or an explanation of why there is none. Linked to the assumption by code, subject and text. KumoSQL never runs it.",
+      "type": "object",
+      "required": ["code", "subject", "category", "text", "pinned"],
+      "additionalProperties": false,
+      "properties": {
+        "code": {"type": "string"},
+        "subject": {"type": ["string", "null"]},
+        "category": {"enum": ["data", "execution"]},
+        "text": {"type": "string"},
+        "sql": {"type": "string", "minLength": 1},
+        "expect": {"enum": ["no_rows", "zero_violations"]},
+        "explanation": {"type": "string", "minLength": 1},
+        "pinned": {"type": "boolean"},
+        "pin_note": {"type": "string"}
+      },
+      "oneOf": [
+        {"required": ["sql", "expect"], "not": {"required": ["explanation"]}},
+        {"required": ["explanation"], "not": {"anyOf": [{"required": ["sql"]}, {"required": ["expect"]}]}}
+      ]
     },
     "error_preservation": {
       "type": "object",

@@ -92,6 +92,14 @@ def untangle(
     compiled: _Path | None = None,
     compare_compiled: _Path | None = None,
     repo: _Path | None = None,
+    group_by: list[str] | None = None,
+    top: int | None = None,
+    min_nodes: int | None = None,
+    kinds: list[str] | None = None,
+    suppressions: _Path | None = None,
+    today: str | None = None,
+    tag_groups: dict[str, list[str]] | None = None,
+    score_weights: dict[str, float] | None = None,
 ) -> tuple[int, str]: ...
 def serve(
     run_file: _Path,
@@ -145,6 +153,7 @@ def prove(
     schema_text: str | None = None,
     admit: str | None = None,
     data: str | None = None,
+    as_of: str | None = None,
 ) -> tuple[int, str]: ...
 def semantic_parity(
     legacy_sql: str,
@@ -163,6 +172,9 @@ def semantic_parity(
     as_of: str | None = None,
     reconcile_key: list[str] = ...,
     float_tolerance: str | None = None,
+    known_differences: _Path | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> tuple[int, str]: ...
 def check(sql: str) -> tuple[int, str]: ...
 def lineage(sql: str) -> tuple[int, str]: ...
@@ -331,6 +343,9 @@ def reconcile_sql(
     schema: _Path | None = None,
     schema_text: str | None = None,
     as_of: str | None = None,
+    known_differences: _Path | None = None,
+    old_model: str | None = None,
+    new_model: str | None = None,
 ) -> tuple[int, str]: ...
 def fingerprint_sql(
     project_dir: _Path | None = None,
@@ -429,6 +444,11 @@ def reduce(
     include_generated: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
+def infer_schema(
+    project_dir: _Path,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def repeated_work(
     project_dir: _Path,
     min_nodes: int = 12,
@@ -456,10 +476,15 @@ def metric_definition(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
-def metric_diff(
+def metric_candidates(
     project_dir: _Path,
-    left: str,
-    right: str,
+    select: list[str] = ...,
+    tags: list[str] = ...,
+    folders: list[str] = ...,
+    candidate_threshold: float | None = None,
+    split_threshold: float | None = None,
+    abbreviations: list[str] = ...,
+    compare_within_model: bool = False,
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
@@ -472,6 +497,20 @@ def metric_proof(
     top: int | None = None,
     tolerance: str | None = None,
     snapshot: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def metric_diff(
+    project_dir: _Path,
+    left: str,
+    right: str,
+    assume_grain: list[str] = ...,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def duplicate_drift(
+    project_dir: _Path,
+    timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

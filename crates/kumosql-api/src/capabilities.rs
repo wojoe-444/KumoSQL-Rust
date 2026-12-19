@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 17] = [
+pub const INPUT_FORMATS: [InputFormat; 19] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -39,7 +39,7 @@ pub const INPUT_FORMATS: [InputFormat; 17] = [
     },
     InputFormat {
         id: "table-schema",
-        description: "Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines)",
+        description: "Table schemas as CREATE TABLE DDL, JSON or YAML table metadata, or INFORMATION_SCHEMA.COLUMNS rows (CSV, JSON, JSON lines); a table may carry column_source (declared, snapshot, inferred_from_usage)",
     },
     InputFormat {
         id: "contracts",
@@ -70,6 +70,10 @@ pub const INPUT_FORMATS: [InputFormat; 17] = [
         description: "A table usage file (CSV or JSON)",
     },
     InputFormat {
+        id: "suppressions-file",
+        description: "A file of finding suppressions (YAML or JSON), each by fingerprint, model pair or glob with a reason and an optional expiry date",
+    },
+    InputFormat {
         id: "tableau-workbook",
         description: "A Tableau .twb or .twbx workbook, or a JSON column list",
     },
@@ -88,6 +92,10 @@ pub const INPUT_FORMATS: [InputFormat; 17] = [
     InputFormat {
         id: "git-revision",
         description: "A git revision of a local repository (a branch, tag, commit id or origin/main), read read-only from the object store in place of a project folder",
+    },
+    InputFormat {
+        id: "known-differences",
+        description: "A YAML or JSON file of accepted differences between an old and a new model (id, models, columns, predicate, expected size, reason, owner)",
     },
 ];
 
@@ -154,6 +162,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "git-revision",
                 "compiled-graph-json",
                 "usage-table",
+                "suppressions-file",
                 "table-schema",
             ],
         ),
@@ -256,6 +265,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "tableau-workbook",
                 "contracts",
                 "table-schema",
+                "known-differences",
             ],
         ),
         Command::SqlComplexity => e(
@@ -384,7 +394,7 @@ fn entry(command: Command) -> Option<Entry> {
             "reconcile-sql",
             "reconcile_sql",
             "kumosql_analysis::reconcile",
-            &["sql", "table-schema"],
+            &["sql", "table-schema", "known-differences"],
         ),
         Command::FingerprintSql => e(
             "fingerprint-sql",
@@ -397,6 +407,12 @@ fn entry(command: Command) -> Option<Entry> {
             "key_check_sql",
             "kumosql_analysis::key_check",
             &["sql", "table-schema"],
+        ),
+        Command::InferSchema => e(
+            "infer-schema",
+            "infer_schema",
+            "kumosql_pipeline::schema_infer",
+            &["dataform-project", "table-schema"],
         ),
         Command::JoinOrder => e(
             "join-order",
@@ -463,10 +479,22 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_analysis::metrics",
             &["dataform-project", "table-schema"],
         ),
+        Command::MetricCandidates => e(
+            "metric-candidates",
+            "metric_candidates",
+            "kumosql_analysis::metrics",
+            &["dataform-project", "table-schema"],
+        ),
         Command::MetricProof => e(
             "metric-proof",
             "metric_proof",
             "kumosql_refactor::metric_proof",
+            &["dataform-project", "table-schema"],
+        ),
+        Command::DuplicateDrift => e(
+            "duplicate-drift",
+            "duplicate_drift",
+            "kumosql_refactor::duplicate_drift",
             &["dataform-project", "table-schema"],
         ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),

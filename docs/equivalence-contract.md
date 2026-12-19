@@ -250,6 +250,7 @@ Evidence mode and scope are two separate labels. Record both.
 | `the relations a statement reads are tables, or views whose bodies are deterministic ...` (`VIEWS_PREMISE`) | A statement reads no view whose body is nondeterministic. Recorded by statement proofs when the schema does not say whether a relation is a table or a view. | Record each relation's kind and view body in the schema. |
 | `+, - and * are exact ...`, operand, order and fixed-point texts (`exact.rs`) | No rounding, no overflow, undeclared operands exact. Opt-in through `SmtOptions` only. | Declared exact types plus a proof of no overflow in every intermediate. Never by the option. |
 | `... has exactly its declared columns (declared)`, `... holds ... values (declared type)` | Column lists and operand types come from the supplied schema. A join proof records the key and probe types separately after checking comparison compatibility. | Match each premise against the bound schema. |
+| `<table> has the same column list on both sides (SELECT * reads it from the warehouse at run time; no columns are declared)` (`kumosql_prover::star_columns`) | A `*` over a table with no declared columns is compared as one opaque, ordered column list, never expanded. The two queries read the table through the same star forms (`*` or `t.*`, with the same `EXCEPT`/`REPLACE`), and the table keeps one column list between the two runs. Recorded by `prove` as the `data` assumption `star_columns` with the table as subject; a policy that admits `data` accepts it. A pair whose stars differ (`*` against `* EXCEPT (x)`, a star on one side only), or whose star depends on the column list (`USING` or `NATURAL` join, `UNION ... BY NAME`, `GROUP BY ALL`, `SELECT AS STRUCT`, `PIVOT`), is not proven this way: the result is `unknown` with the code `missing_schema`. Columns inferred from usage are never declared columns. | Declare the table's columns (a schema or an `INFORMATION_SCHEMA.COLUMNS` snapshot), or list the columns. |
 | `(declared ...)` fact texts, `declared keys and NOT NULL columns hold in the data ...` | Declared facts hold in the data. | Admission by an authorizing policy (see the modes). |
 | `<column> compares by exact value: binary collation, no FLOAT64 (assumed; its type does not say)` (`EXACT_VALUE_PREMISE`), `<column> holds STRING values compared by binary collation (declared type; no other collation declared)` (`BINARY_COLLATION_PREMISE`) | A unique key or grouping column whose type does not exclude a coarser grouping groups by value identity: `DISTINCT` and `GROUP BY` do not merge `'A'` and `'a'` or `0.0` and `-0.0` (F-01). Recorded when `DISTINCT` is dropped over a key, or a functional-dependency rewrite groups by the column. Not recognized by admission, so it fails closed even under an authorizing policy. | Declare the column's exact type. `FLOAT64`, `INTERVAL` or a non-binary `COLLATE` in the declared type refuses the rule instead. |
 | `columns joined with USING have the same type on both sides` (`USING_ASSUMPTION`), `a qualified name x.c reads the table aliased x ...` (`QUALIFIED_ASSUMPTION`) | Name and type resolution the schema did not settle. | Supply the missing column lists and types. |
@@ -406,7 +407,7 @@ has `by`). The free-text `assumptions` lists stay as they were.
 | --- | --- | --- |
 | `universal` | Only inputs on which both queries succeed are compared; runtime errors are not modeled | `runtime_errors`, `closed_evaluation` |
 | `execution` | How BigQuery runs the queries | `deterministic_routines`, `same_tie_breaking`, `float_aggregation_order`, `exact_arithmetic`, `sqlx_literal_refs` |
-| `data` | What the data and declarations say | `declared_columns`, `declared_type`, `exact_numeric_type`, `not_null`, `not_nan`, `unique_key`, `foreign_key`, `declared_fact`, `declared_facts`, `no_nan`, `using_column_types`, `qualified_name_resolution`, `contract_declaration`, `join_one_unique`, `one_hot_exclusive`, `pivot_non_null` |
+| `data` | What the data and declarations say | `declared_columns`, `star_columns`, `declared_type`, `exact_numeric_type`, `not_null`, `not_nan`, `unique_key`, `foreign_key`, `declared_fact`, `declared_facts`, `no_nan`, `using_column_types`, `qualified_name_resolution`, `contract_declaration`, `join_one_unique`, `one_hot_exclusive`, `pivot_non_null` |
 | `user` | A text the prover does not recognize (`unclassified`), or a replacement synthesized but not proved (`unverified_derivation`) | `unclassified`, `unverified_derivation` |
 
 `AssumptionPolicy` admits by category and is a plain typed value, so a
@@ -439,6 +440,54 @@ let decision = report.decide(&policy); // decision.admission, decision.rules
   `proof.timed_out`, `proof.inconclusive`, `scope.limited`,
   `premise.external`, `check.refused`. JSON output carries them as
   `admission_rules`.
+
+### Check SQL for data assumptions
+
+`prove` writes `assumption_sql` next to `assumption_details`: one entry per `data`
+assumption (and per `execution` assumption), linked to it by `code`, `subject`
+and `text`. An entry carries either `sql` (one read-only query, with `expect`
+saying what it returns when the assumption holds) or an `explanation` that says
+why no query can state it. Every statement passes `validate_readonly_query`.
+KumoSQL never runs it: run it yourself, and rerun with `--admit data` or
+`--data authorize` once it passes. The field is absent when the proof rests on
+neither category.
+
+| code | statement | holds when |
+| --- | --- | --- |
+| `declared_columns` | `INFORMATION_SCHEMA.COLUMNS` of the table's dataset against the declared list: rows `missing` and `undeclared` | no rows |
+| `declared_type`, `exact_numeric_type` | `INFORMATION_SCHEMA.COLUMNS`: the column exists with another type | no rows |
+| `unique_key` | key groups with more than one row | `violations` is 0 |
+| `not_null` | rows where the column is `NULL` | `violations` is 0 |
+| `not_nan` | rows where the column is `NaN` | `violations` is 0 |
+| `foreign_key` | rows with a non-`NULL` key and no parent row (anti-join) | `violations` is 0 |
+| `contract_declaration` | as `unique_key`, `not_null` or `foreign_key`, built from the parts of the contract fact | `violations` is 0 |
+| `star_columns` | explained | not checkable |
+
+* `star_columns` states that both queries see one column list for a table whose
+  columns nobody declared. That is a property of how two reads relate, not of
+  the table, so no query over one table can check it. Declare the columns (a
+  schema entry) to turn it into a `declared_columns` check. Run the
+  reconciliation at one snapshot (`--as-of`) so both sides read the same list.
+* Every other `data` code (`declared_fact` for shapes such as a scoped key,
+  `declared_facts`, `no_nan`, name resolution, parity assumptions) gets an
+  explanation with its reason, never a silent skip, and a test lists every
+  data code. A `contract_declaration` whose fact is not a key, NOT NULL or
+  inclusion is explained the same way; those that are get a subject.
+* A table with no dataset (`orders` alone) has no `INFORMATION_SCHEMA` view to
+  read, so its column checks are explained.
+* `--as-of <TIMESTAMP|auto|@as_of>` (the same option and the same `SnapshotPin`
+  as `reconcile-sql`) adds `FOR SYSTEM_TIME AS OF` to every base-table read of
+  the statements, so a check and the reconciliation it supports see one
+  snapshot; `pinned` says whether the statement carries it. `INFORMATION_SCHEMA`
+  views are not covered by time travel: those statements stay `pinned: false`
+  with a `pin_note`. A snapshot that cannot be applied turns the entry into an
+  explanation.
+* Statements hold identifiers from the assumption and the declared schema, never
+  data values. A name with a backtick, quote, backslash or control character
+  (including a line break) is refused with an explanation rather than escaped.
+* `query-containment` and `semantic-parity` list `assumption_details` but do not
+  carry `assumption_sql` in this version: the column lists and contract facts
+  the checks need are only at hand where `prove` assembles them.
 
 ### Error preservation
 

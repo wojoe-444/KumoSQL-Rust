@@ -1,0 +1,10 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  customer_id,
+  COUNT(*) AS session_count
+FROM ${ref("sessions")}
+GROUP BY customer_id
