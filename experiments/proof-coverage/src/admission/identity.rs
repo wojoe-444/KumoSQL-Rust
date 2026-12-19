@@ -357,13 +357,13 @@ pub fn run() -> Result<()> {
         ),
     )?;
     // The public entry points only attach a typed reason to an unknown result: `settle` never
-    // changes a status, so the verdict of `prove_equivalent_inner` is the public verdict.
+    // changes a status, so the verdict of `prove_pair` is the public verdict.
     pin(
         &equivalence,
         "",
         syn::parse_quote!(
             fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
-                let result = prove_equivalent_inner(left, right, opts);
+                let result = prove_pair(left, right, opts);
                 settle(result, left, right, opts.extended_syntax)
             }
         ),
@@ -394,11 +394,7 @@ pub fn run() -> Result<()> {
         &equivalence,
         "",
         syn::parse_quote!(
-            fn prove_equivalent_inner(
-                left: &str,
-                right: &str,
-                opts: &ProveOptions,
-            ) -> EquivalenceResult {
+            fn prove_pair(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
                 let (left, right) = match Input::pair(left, right) {
                     Ok(pair) => pair,
                     Err(reason) => return EquivalenceResult::unsupported(reason),

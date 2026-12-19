@@ -323,11 +323,11 @@ fn bound_options(input: &Input, opts: &ProveOptions) -> Option<ProveOptions> {
 /// sources are not special-cased here; reports apply [`EquivalenceResult::reflexive`] (see
 /// [`IDENTICAL_SOURCE_PREMISE`]).
 pub fn prove_equivalent(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
-    let result = prove_equivalent_inner(left, right, opts);
+    let result = prove_pair(left, right, opts);
     settle(result, left, right, opts.extended_syntax)
 }
 
-fn prove_equivalent_inner(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
+fn prove_pair(left: &str, right: &str, opts: &ProveOptions) -> EquivalenceResult {
     let (left, right) = match Input::pair(left, right) {
         Ok(pair) => pair,
         Err(reason) => return EquivalenceResult::unsupported(reason),
