@@ -15,6 +15,15 @@ pub enum MetricDiffFormat {
     Markdown,
 }
 
+/// The value of `reduce --keep-assertions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum KeepAssertionsMode {
+    /// The default: an assertion goes only when it checks nothing a kept action reads.
+    Guarding,
+    /// Never drop any assertion.
+    Strict,
+}
+
 fn bad_args(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadArguments, message)
 }
@@ -459,9 +468,12 @@ pub enum ParityAnalysis {
         /// nothing. Add --no-rewrite to skip the rewrite search and plan deletions only.
         #[arg(long)]
         preview: bool,
-        /// Keep assertions over surviving tables.
-        #[arg(long)]
-        keep_assertions: bool,
+        /// Assertions: an assertion stays when it checks a table a kept action reads (directly or
+        /// through actions the reduction folds), and the output lists what kept each and why each
+        /// other one went. `--keep-assertions strict` never drops any assertion. The bare flag
+        /// means the default.
+        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
+        keep_assertions: Option<KeepAssertionsMode>,
         /// Require every surviving table to remain proved equal.
         #[arg(long)]
         strict: bool,
@@ -1164,7 +1176,7 @@ impl ParityAnalysis {
                     project_dir,
                     compiled,
                     keep,
-                    keep_assertions,
+                    keep_assertions: keep_assertions.is_some(),
                     strict,
                     no_rewrite,
                     no_factor,
@@ -1180,6 +1192,7 @@ impl ParityAnalysis {
                         allow_delete,
                         protect_schemas,
                         protect_names,
+                        strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
                         preview,
                     },
                     schema: common.schema,
