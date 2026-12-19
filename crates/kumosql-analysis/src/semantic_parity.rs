@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kumosql_prover::{
-    prove_equivalent, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+    prove_equivalent, AdmissionPolicy, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
 };
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::expr_to_sql;
@@ -2112,26 +2112,28 @@ fn finish(
         ..ProveOptions::default()
     };
     let result = prove_equivalent(&left, &right, &opts);
-    let status = match result.status {
-        EquivalenceStatus::Proven => "proven",
-        EquivalenceStatus::NotEquivalent => "not_equivalent",
-        EquivalenceStatus::Unknown => "unknown",
-    };
+    // The label mirrors the prover's own serialization; the verdict below reads only the
+    // admission decision.
+    let status = serde_json::to_value(result.status)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_else(|| "unknown".into());
     report.proof = Some(ParityProof {
-        status: status.into(),
+        status,
         method: result.proof_method.clone(),
         assumptions: result.assumptions.clone(),
         timed_out: result.timed_out,
     });
-    match result.status {
-        EquivalenceStatus::Proven if report.assumptions.is_empty() => {
-            report.verdict = Verdict::Parity;
-            report.reason = "the prover confirms that the derivation over the candidate returns the legacy table".into();
-        }
-        EquivalenceStatus::NotEquivalent => {
-            report.verdict = Verdict::Unknown;
-            report.reason = "the derivation was built by the parity rules, but the prover reports a difference; run the reconciliation SQL".into();
-        }
-        _ => {}
+    // `parity` is claimed only when the admission policy trusts the proof: an unconditional
+    // proof whose premises are discharged. Declared keys and columns authorize nothing here.
+    let admission = result.admission(&left, &right, &opts, &AdmissionPolicy::default());
+    if admission.permitted && report.assumptions.is_empty() {
+        report.verdict = Verdict::Parity;
+        report.reason =
+            "the prover confirms that the derivation over the candidate returns the legacy table"
+                .into();
+    } else if result.status == EquivalenceStatus::NotEquivalent {
+        report.verdict = Verdict::Unknown;
+        report.reason = "the derivation was built by the parity rules, but the prover reports a difference; run the reconciliation SQL".into();
     }
 }
