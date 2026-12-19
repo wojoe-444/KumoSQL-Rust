@@ -50,7 +50,7 @@ mutual
 inductive ClosedKernel.CExpr where
   | Null : ClosedKernel.CExpr
   | Bool : Bool → ClosedKernel.CExpr
-  | Int : String → ClosedKernel.CExpr
+  | Int : Int64 → ClosedKernel.CExpr
   | Str : String → ClosedKernel.CExpr
   | Column : (List String) → ClosedKernel.CExpr
   | Neg : ClosedKernel.CExpr → ClosedKernel.CExpr
@@ -62,7 +62,7 @@ end
 deriving instance DecidableEq for ClosedKernel.CExpr
 
 inductive ClosedKernel.CItem where
-  | Expr : String → ClosedKernel.CExpr → ClosedKernel.CItem
+  | Expr : (Option String) → ClosedKernel.CExpr → ClosedKernel.CItem
   | Star : ClosedKernel.CItem
 deriving DecidableEq
 
@@ -73,6 +73,7 @@ inductive ClosedKernel.CSelect where
   | mk («from» : (List ClosedKernel.CSource)) (filter : (Option ClosedKernel.CExpr)) (items : (List ClosedKernel.CItem)) : ClosedKernel.CSelect
 inductive ClosedKernel.CQuery where
   | Select : ClosedKernel.CSelect → ClosedKernel.CQuery
+  | Paren : ClosedKernel.CQuery → ClosedKernel.CQuery
   | UnionAll : ClosedKernel.CQuery → ClosedKernel.CQuery → ClosedKernel.CQuery
 end
 
@@ -93,57 +94,162 @@ def ClosedKernel.CSelect.filter : ClosedKernel.CSelect → (Option ClosedKernel.
 def ClosedKernel.CSelect.items : ClosedKernel.CSelect → (List ClosedKernel.CItem)
   | ClosedKernel.CSelect.mk _ _ x => x
 
-structure ClosedKernel.CColumn where
-  name : String
-  ty : ClosedKernel.CType
-deriving DecidableEq
-
-structure ClosedKernel.Scope where
+structure ClosedKernel.TypeSource where
   alias : (Option String)
-  names : (List String)
+  cols : (List ((Option String) × ClosedKernel.CType))
 deriving DecidableEq
 
-structure ClosedKernel.Relation where
-  names : (List String)
-  rows : (List (List ClosedKernel.CValue))
+structure ClosedKernel.RowSource where
+  alias : (Option String)
+  cols : (List ((Option String) × ClosedKernel.CValue))
 deriving DecidableEq
 
-abbrev ClosedKernel.Env := (List (List ClosedKernel.CValue))
+abbrev ClosedKernel.Env := (List ClosedKernel.RowSource)
 
-def ClosedKernel.column_hits (names : (List String)) (column : String) : (List Nat) :=
-  Rust.collect (Rust.map (Rust.filter (Rust.enumerate (Rust.iter names)) (fun (_, n) =>
-             (n == column))) (fun (i, _) =>
-          i))
+def ClosedKernel.named (name : (Option String)) (wanted : String) : Bool :=
+  ((Rust.as_deref name) == (some wanted))
 
-def ClosedKernel.resolve (scopes : (List ClosedKernel.Scope)) (parts : (List String)) : (Option (Nat × Nat)) :=
+mutual
+def ClosedKernel.query_names (q : ClosedKernel.CQuery) : (List (Option String)) :=
+  match q with
+  | ClosedKernel.CQuery.Select s =>
+      (match s with
+       | ClosedKernel.CSelect.mk «from» _ items =>
+           let star := ClosedKernel.from_names «from»;
+           Rust.collect (Rust.flat_map (Rust.iter items) (fun i =>
+                   (match i with
+                    | ClosedKernel.CItem.Expr name _ =>
+                        [(Rust.clone name)]
+                    | ClosedKernel.CItem.Star =>
+                        Rust.clone star))))
+  | ClosedKernel.CQuery.Paren inner =>
+      ClosedKernel.query_names inner
+  | ClosedKernel.CQuery.UnionAll left _ =>
+      ClosedKernel.query_names left
+termination_by structural q
+
+def ClosedKernel.from_names («from» : (List ClosedKernel.CSource)) : (List (Option String)) :=
+  match «from» with
+  | [] =>
+      []
+  | first :: rest =>
+      (match first with
+       | ClosedKernel.CSource.mk _ query =>
+           let head := ClosedKernel.query_names query;
+           let tail := ClosedKernel.from_names rest;
+           Rust.collect (Rust.chain (Rust.into_iter head) tail))
+termination_by structural «from»
+
+end
+
+mutual
+def ClosedKernel.from_aliases («from» : (List ClosedKernel.CSource)) : (List String) :=
+  match «from» with
+  | [] =>
+      []
+  | first :: rest =>
+      let tail := ClosedKernel.from_aliases rest;
+      (match first.alias with
+       | some a =>
+           Rust.collect (Rust.chain (Rust.into_iter [(Rust.clone a)]) tail)
+       | none =>
+           tail)
+termination_by structural «from»
+
+end
+
+mutual
+def ClosedKernel.all_distinct (names : (List String)) : Bool :=
+  match names with
+  | [] =>
+      true
+  | first :: rest =>
+      ((!(Rust.contains rest first)) && (ClosedKernel.all_distinct rest))
+termination_by structural names
+
+end
+
+def ClosedKernel.type_hits (s : ClosedKernel.TypeSource) (column : String) : (List ClosedKernel.CType) :=
+  Rust.collect (Rust.map (Rust.filter (Rust.iter s.cols) (fun (n, _) =>
+             ClosedKernel.named n column)) (fun (_, t) =>
+          t))
+
+def ClosedKernel.type_has_column (s : ClosedKernel.TypeSource) (column : String) : Bool :=
+  Rust.any (Rust.iter s.cols) (fun (n, _) =>
+       ClosedKernel.named n column)
+
+def ClosedKernel.resolve_type (scope : (List ClosedKernel.TypeSource)) (parts : (List String)) : (Option ClosedKernel.CType) :=
   match parts with
-  | [alias, column] =>
-      let owners : (List Nat) := Rust.collect (Rust.map (Rust.filter (Rust.enumerate (Rust.iter scopes)) (fun (_, s) =>
-                   ((Rust.as_ref s.alias) == (some alias)))) (fun (i, _) =>
-                i));
-      (match (Rust.as_slice owners) with
-       | [owner] =>
-           (match (Rust.get scopes owner) with
-            | some «?1» =>
-                let scope := «?1»;
-                (match (Rust.as_slice (ClosedKernel.column_hits scope.names column)) with
-                 | [hit] =>
-                     some (owner, hit)
-                 | _ =>
-                     none)
-            | none =>
-                none)
-       | _ =>
-           none)
   | [column] =>
-      let hits : (List (Nat × Nat)) := Rust.collect (Rust.flat_map (Rust.enumerate (Rust.iter scopes)) (fun (i, s) =>
-                Rust.map (Rust.into_iter (ClosedKernel.column_hits s.names column)) (fun c =>
-                     (i, c))));
-      (match (Rust.as_slice hits) with
-       | [hit] =>
-           some hit
-       | _ =>
-           none)
+      if Rust.any (Rust.iter scope) (fun s =>
+              ClosedKernel.named s.alias column) then
+        none
+      else
+        let hits : (List ClosedKernel.CType) := Rust.collect (Rust.flat_map (Rust.iter scope) (fun s =>
+                  ClosedKernel.type_hits s column));
+        (match (Rust.as_slice hits) with
+         | [t] =>
+             some t
+         | _ =>
+             none)
+  | [alias, column] =>
+      if Rust.any (Rust.iter scope) (fun s =>
+              ClosedKernel.type_has_column s alias) then
+        none
+      else
+        let owners : (List ClosedKernel.TypeSource) := Rust.collect (Rust.filter (Rust.iter scope) (fun s =>
+                  ClosedKernel.named s.alias alias));
+        (match (Rust.as_slice owners) with
+         | [owner] =>
+             (match (Rust.as_slice (ClosedKernel.type_hits owner column)) with
+              | [t] =>
+                  some t
+              | _ =>
+                  none)
+         | _ =>
+             none)
+  | _ =>
+      none
+
+def ClosedKernel.value_hits (s : ClosedKernel.RowSource) (column : String) : (List ClosedKernel.CValue) :=
+  Rust.collect (Rust.map (Rust.filter (Rust.iter s.cols) (fun (n, _) =>
+             ClosedKernel.named n column)) (fun (_, v) =>
+          Rust.clone v))
+
+def ClosedKernel.value_has_column (s : ClosedKernel.RowSource) (column : String) : Bool :=
+  Rust.any (Rust.iter s.cols) (fun (n, _) =>
+       ClosedKernel.named n column)
+
+def ClosedKernel.resolve_value (env : (List ClosedKernel.RowSource)) (parts : (List String)) : (Option ClosedKernel.CValue) :=
+  match parts with
+  | [column] =>
+      if Rust.any (Rust.iter env) (fun s =>
+              ClosedKernel.named s.alias column) then
+        none
+      else
+        let hits : (List ClosedKernel.CValue) := Rust.collect (Rust.flat_map (Rust.iter env) (fun s =>
+                  ClosedKernel.value_hits s column));
+        (match (Rust.as_slice hits) with
+         | [v] =>
+             some (Rust.clone v)
+         | _ =>
+             none)
+  | [alias, column] =>
+      if Rust.any (Rust.iter env) (fun s =>
+              ClosedKernel.value_has_column s alias) then
+        none
+      else
+        let owners : (List ClosedKernel.RowSource) := Rust.collect (Rust.filter (Rust.iter env) (fun s =>
+                  ClosedKernel.named s.alias alias));
+        (match (Rust.as_slice owners) with
+         | [owner] =>
+             (match (Rust.as_slice (ClosedKernel.value_hits owner column)) with
+              | [v] =>
+                  some (Rust.clone v)
+              | _ =>
+                  none)
+         | _ =>
+             none)
   | _ =>
       none
 
@@ -166,6 +272,14 @@ def ClosedKernel.unify (a : ClosedKernel.CType) (b : ClosedKernel.CType) : (Opti
          | _, _ =>
              none)
 
+def ClosedKernel.supertype (a : ClosedKernel.CType) (b : ClosedKernel.CType) : (Option ClosedKernel.CType) :=
+  match (ClosedKernel.unify a b) with
+  | some «?1» =>
+      let t := «?1»;
+      some (ClosedKernel.finalized t)
+  | none =>
+      none
+
 def ClosedKernel.numeric (t : ClosedKernel.CType) : Bool :=
   match t with
   | ClosedKernel.CType.Int64 | ClosedKernel.CType.Null =>
@@ -180,15 +294,6 @@ def ClosedKernel.boolean (t : ClosedKernel.CType) : Bool :=
   | _ =>
       false
 
-def ClosedKernel.type_at (types : (List (List ClosedKernel.CType))) («at» : (Nat × Nat)) : (Option ClosedKernel.CType) :=
-  let (source, column) := «at»;
-  (match (Rust.get types source) with
-   | some «?1» =>
-       let cells := «?1»;
-       Rust.copied (Rust.get cells column)
-   | none =>
-       none)
-
 def ClosedKernel.binary_type (op : ClosedKernel.CBinOp) (lt : ClosedKernel.CType) (rt : ClosedKernel.CType) : (Option ClosedKernel.CType) :=
   match op with
   | ClosedKernel.CBinOp.Add | ClosedKernel.CBinOp.Sub | ClosedKernel.CBinOp.Mul =>
@@ -200,7 +305,7 @@ def ClosedKernel.binary_type (op : ClosedKernel.CBinOp) (lt : ClosedKernel.CType
            ClosedKernel.CType.Bool)
 
 mutual
-def ClosedKernel.infer_expr (e : ClosedKernel.CExpr) (scopes : (List ClosedKernel.Scope)) (types : (List (List ClosedKernel.CType))) : (Option ClosedKernel.CType) :=
+def ClosedKernel.infer_expr (e : ClosedKernel.CExpr) (scope : (List ClosedKernel.TypeSource)) : (Option ClosedKernel.CType) :=
   match e with
   | ClosedKernel.CExpr.Null =>
       some ClosedKernel.CType.Null
@@ -211,40 +316,35 @@ def ClosedKernel.infer_expr (e : ClosedKernel.CExpr) (scopes : (List ClosedKerne
   | ClosedKernel.CExpr.Str _ =>
       some ClosedKernel.CType.Str
   | ClosedKernel.CExpr.Column parts =>
-      (match (ClosedKernel.resolve scopes parts) with
-       | some «?1» =>
-           let «at» := «?1»;
-           ClosedKernel.type_at types «at»
-       | none =>
-           none)
+      ClosedKernel.resolve_type scope parts
   | ClosedKernel.CExpr.Neg inner =>
-      (match (ClosedKernel.infer_expr inner scopes types) with
-       | some «?2» =>
-           let t := «?2»;
+      (match (ClosedKernel.infer_expr inner scope) with
+       | some «?1» =>
+           let t := «?1»;
            Rust.then_some (ClosedKernel.numeric t) ClosedKernel.CType.Int64
        | none =>
            none)
   | ClosedKernel.CExpr.Not inner =>
-      (match (ClosedKernel.infer_expr inner scopes types) with
-       | some «?3» =>
-           let t := «?3»;
+      (match (ClosedKernel.infer_expr inner scope) with
+       | some «?2» =>
+           let t := «?2»;
            Rust.then_some (ClosedKernel.boolean t) ClosedKernel.CType.Bool
        | none =>
            none)
   | ClosedKernel.CExpr.IsNull inner _ =>
-      (match (ClosedKernel.infer_expr inner scopes types) with
-       | some «?4» =>
-           let _ := «?4»;
+      (match (ClosedKernel.infer_expr inner scope) with
+       | some «?3» =>
+           let _ := «?3»;
            some ClosedKernel.CType.Bool
        | none =>
            none)
   | ClosedKernel.CExpr.Binary left op right =>
-      (match (ClosedKernel.infer_expr left scopes types) with
-       | some «?5» =>
-           let lt := «?5»;
-           (match (ClosedKernel.infer_expr right scopes types) with
-            | some «?6» =>
-                let rt := «?6»;
+      (match (ClosedKernel.infer_expr left scope) with
+       | some «?4» =>
+           let lt := «?4»;
+           (match (ClosedKernel.infer_expr right scope) with
+            | some «?5» =>
+                let rt := «?5»;
                 ClosedKernel.binary_type op lt rt
             | none =>
                 none)
@@ -254,42 +354,33 @@ termination_by structural e
 
 end
 
-def ClosedKernel.scope_of (alias : (Option String)) (columns : (List ClosedKernel.CColumn)) : ClosedKernel.Scope :=
-  ClosedKernel.Scope.mk (Rust.clone alias) (Rust.collect (Rust.map (Rust.iter columns) (fun c =>
-             Rust.clone c.name)))
-
-def ClosedKernel.item_columns (item : ClosedKernel.CItem) (scopes : (List ClosedKernel.Scope)) (types : (List (List ClosedKernel.CType))) : (Option (List ClosedKernel.CColumn)) :=
-  match item with
-  | ClosedKernel.CItem.Expr name e =>
-      (match (ClosedKernel.infer_expr e scopes types) with
-       | some «?1» =>
-           let ty := «?1»;
-           some [(ClosedKernel.CColumn.mk (Rust.clone name) ty)]
-       | none =>
-           none)
-  | ClosedKernel.CItem.Star =>
-      if Rust.is_empty scopes then
-        none
-      else
-        some (Rust.collect (Rust.flat_map (Rust.zip (Rust.iter scopes) types) (fun (s, ts) =>
-                   Rust.map (Rust.zip (Rust.iter s.names) ts) (fun (n, t) =>
-                        ClosedKernel.CColumn.mk (Rust.clone n) t))))
+def ClosedKernel.star_types (scope : (List ClosedKernel.TypeSource)) : (List ClosedKernel.CType) :=
+  Rust.collect (Rust.flat_map (Rust.iter scope) (fun s =>
+          Rust.map (Rust.iter s.cols) (fun (_, t) =>
+               t)))
 
 mutual
-def ClosedKernel.infer_items (items : (List ClosedKernel.CItem)) (scopes : (List ClosedKernel.Scope)) (types : (List (List ClosedKernel.CType))) : (Option (List ClosedKernel.CColumn)) :=
+def ClosedKernel.infer_items (items : (List ClosedKernel.CItem)) (scope : (List ClosedKernel.TypeSource)) : (Option (List ClosedKernel.CType)) :=
   match items with
   | [] =>
       some []
-  | item :: rest =>
-      (match (ClosedKernel.item_columns item scopes types) with
+  | (ClosedKernel.CItem.Expr _ e) :: rest =>
+      (match (ClosedKernel.infer_expr e scope) with
        | some «?1» =>
-           let head := «?1»;
-           (match (ClosedKernel.infer_items rest scopes types) with
+           let t := «?1»;
+           (match (ClosedKernel.infer_items rest scope) with
             | some «?2» =>
                 let tail := «?2»;
-                some (Rust.collect (Rust.chain (Rust.into_iter head) tail))
+                some (Rust.collect (Rust.chain (Rust.into_iter [t]) tail))
             | none =>
                 none)
+       | none =>
+           none)
+  | ClosedKernel.CItem.Star :: rest =>
+      (match (ClosedKernel.infer_items rest scope) with
+       | some «?3» =>
+           let tail := «?3»;
+           some (Rust.collect (Rust.chain (Rust.into_iter (ClosedKernel.star_types scope)) tail))
        | none =>
            none)
 termination_by structural items
@@ -297,30 +388,30 @@ termination_by structural items
 end
 
 mutual
-def ClosedKernel.merge_columns (l : (List ClosedKernel.CColumn)) (r : (List ClosedKernel.CColumn)) : (Option (List ClosedKernel.CColumn)) :=
-  match l, r with
+def ClosedKernel.supertypes (a : (List ClosedKernel.CType)) (b : (List ClosedKernel.CType)) : (Option (List ClosedKernel.CType)) :=
+  match a, b with
   | [], [] =>
       some []
-  | a :: ls, b :: rs =>
-      (match (ClosedKernel.unify a.ty b.ty) with
+  | x :: xs, y :: ys =>
+      (match (ClosedKernel.supertype x y) with
        | some «?1» =>
-           let ty := «?1»;
-           (match (ClosedKernel.merge_columns ls rs) with
+           let t := «?1»;
+           (match (ClosedKernel.supertypes xs ys) with
             | some «?2» =>
                 let tail := «?2»;
-                some (Rust.collect (Rust.chain (Rust.into_iter [(ClosedKernel.CColumn.mk (Rust.clone a.name) ty)]) tail))
+                some (Rust.collect (Rust.chain (Rust.into_iter [t]) tail))
             | none =>
                 none)
        | none =>
            none)
   | _, _ =>
       none
-termination_by structural l
+termination_by structural a
 
 end
 
 mutual
-def ClosedKernel.infer_sources («from» : (List ClosedKernel.CSource)) : (Option (List (ClosedKernel.Scope × (List ClosedKernel.CType)))) :=
+def ClosedKernel.infer_sources («from» : (List ClosedKernel.CSource)) : (Option (List ClosedKernel.TypeSource)) :=
   match «from» with
   | [] =>
       some []
@@ -329,54 +420,66 @@ def ClosedKernel.infer_sources («from» : (List ClosedKernel.CSource)) : (Optio
        | ClosedKernel.CSource.mk alias query =>
            (match (ClosedKernel.infer_query query) with
             | some «?1» =>
-                let columns := «?1»;
+                let types := «?1»;
                 (match (ClosedKernel.infer_sources rest) with
                  | some «?2» =>
                      let tail := «?2»;
-                     let types : (List ClosedKernel.CType) := Rust.collect (Rust.map (Rust.iter columns) (fun c =>
-                               c.ty));
-                     some (Rust.collect (Rust.chain (Rust.into_iter [((ClosedKernel.scope_of alias columns), types)]) tail))
+                     let cols : (List ((Option String) × ClosedKernel.CType)) := Rust.collect (Rust.zip (Rust.into_iter (ClosedKernel.query_names query)) (Rust.map (Rust.into_iter types) ClosedKernel.finalized));
+                     let source := ClosedKernel.TypeSource.mk (Rust.clone alias) cols;
+                     some (Rust.collect (Rust.chain (Rust.into_iter [source]) tail))
                  | none =>
                      none)
             | none =>
                 none))
 termination_by structural «from»
 
-def ClosedKernel.infer_query (q : ClosedKernel.CQuery) : (Option (List ClosedKernel.CColumn)) :=
+def ClosedKernel.infer_query (q : ClosedKernel.CQuery) : (Option (List ClosedKernel.CType)) :=
   match q with
   | ClosedKernel.CQuery.Select s =>
       (match s with
        | ClosedKernel.CSelect.mk «from» filter items =>
-           (match (ClosedKernel.infer_sources «from») with
-            | some «?1» =>
-                let sources := «?1»;
-                let scopes : (List ClosedKernel.Scope) := Rust.collect (Rust.map (Rust.iter sources) (fun (sc, _) =>
-                          Rust.clone sc));
-                let types : (List (List ClosedKernel.CType)) := Rust.collect (Rust.map (Rust.iter sources) (fun (_, ts) =>
-                          Rust.clone ts));
-                (match filter with
-                 | some f =>
-                     (match (ClosedKernel.infer_expr f scopes types) with
-                      | some «?2» =>
-                          let t := «?2»;
-                          if !(ClosedKernel.boolean t) then
-                            none
-                          else
-                            ClosedKernel.infer_items items scopes types
-                      | none =>
-                          none)
-                 | _ =>
-                     ClosedKernel.infer_items items scopes types)
-            | none =>
-                none))
+           let no_from := ((Rust.is_empty «from») && ((Rust.is_some filter) || (Rust.any (Rust.iter items) (fun i =>
+                     (match i with
+                      | ClosedKernel.CItem.Star =>
+                          true
+                      | _ =>
+                          false)))));
+           if (((Rust.is_empty items) || no_from) || (!(ClosedKernel.all_distinct (ClosedKernel.from_aliases «from»)))) then
+             none
+           else
+             (match (ClosedKernel.infer_sources «from») with
+              | some «?1» =>
+                  let scope := «?1»;
+                  (match filter with
+                   | some f =>
+                       (match (ClosedKernel.infer_expr f scope) with
+                        | some «?2» =>
+                            let t := «?2»;
+                            if !(ClosedKernel.boolean t) then
+                              none
+                            else
+                              ClosedKernel.infer_items items scope
+                        | none =>
+                            none)
+                   | _ =>
+                       ClosedKernel.infer_items items scope)
+              | none =>
+                  none))
+  | ClosedKernel.CQuery.Paren inner =>
+      (match (ClosedKernel.infer_query inner) with
+       | some «?3» =>
+           let types := «?3»;
+           some (Rust.collect (Rust.map (Rust.into_iter types) ClosedKernel.finalized))
+       | none =>
+           none)
   | ClosedKernel.CQuery.UnionAll left right =>
       (match (ClosedKernel.infer_query left) with
-       | some «?3» =>
-           let lc := «?3»;
+       | some «?4» =>
+           let a := «?4»;
            (match (ClosedKernel.infer_query right) with
-            | some «?4» =>
-                let rc := «?4»;
-                ClosedKernel.merge_columns lc rc
+            | some «?5» =>
+                let b := «?5»;
+                ClosedKernel.supertypes a b
             | none =>
                 none)
        | none =>
@@ -423,7 +526,7 @@ def ClosedKernel.digit_value (c : Char) : (Option Int64) :=
       none
 
 mutual
-def ClosedKernel.parse_digits (chars : (List Char)) (radix : Int64) (negative : Bool) (acc : Int64) : (Option Int64) :=
+def ClosedKernel.parse_digits (chars : (List Char)) (radix : Int64) (acc : Int64) : (Option Int64) :=
   match chars with
   | [] =>
       some acc
@@ -437,13 +540,10 @@ def ClosedKernel.parse_digits (chars : (List Char)) (radix : Int64) (negative : 
              (match (Rust.checked_mul acc radix) with
               | some «?2» =>
                   let shifted := «?2»;
-                  (match (if negative then
-                            Rust.checked_sub shifted d
-                          else
-                            Rust.checked_add shifted d) with
+                  (match (Rust.checked_add shifted d) with
                    | some «?3» =>
                        let next := «?3»;
-                       ClosedKernel.parse_digits rest radix negative next
+                       ClosedKernel.parse_digits rest radix next
                    | none =>
                        none)
               | none =>
@@ -455,15 +555,10 @@ termination_by structural chars
 end
 
 def ClosedKernel.parse_radix (chars : (List Char)) (radix : Int64) : (Option Int64) :=
-  match chars with
-  | [] | ['+'] | ['-'] =>
-      none
-  | '+' :: rest =>
-      ClosedKernel.parse_digits rest radix false 0
-  | '-' :: rest =>
-      ClosedKernel.parse_digits rest radix true 0
-  | _ =>
-      ClosedKernel.parse_digits chars radix false 0
+  if Rust.is_empty chars then
+    none
+  else
+    ClosedKernel.parse_digits chars radix 0
 
 def ClosedKernel.parse_int_literal (text : String) : (Option Int64) :=
   let hex := Rust.or_else (Rust.strip_prefix text "0x") (fun () =>
@@ -475,15 +570,6 @@ def ClosedKernel.parse_int_literal (text : String) : (Option Int64) :=
    | none =>
        let chars : (List Char) := Rust.collect (Rust.chars text);
        ClosedKernel.parse_radix chars 10)
-
-def ClosedKernel.value_at (row : (List (List ClosedKernel.CValue))) («at» : (Nat × Nat)) : (Option ClosedKernel.CValue) :=
-  let (source, column) := «at»;
-  (match (Rust.get row source) with
-   | some «?1» =>
-       let cells := «?1»;
-       Rust.cloned (Rust.get cells column)
-   | none =>
-       none)
 
 def ClosedKernel.truth (v : ClosedKernel.CValue) : (Option (Option Bool)) :=
   match v with
@@ -514,8 +600,6 @@ def ClosedKernel.not (v : ClosedKernel.CValue) : (Option ClosedKernel.CValue) :=
 
 def ClosedKernel.arith (op : ClosedKernel.CBinOp) (a : ClosedKernel.CValue) (b : ClosedKernel.CValue) : (Option ClosedKernel.CValue) :=
   match a, b with
-  | ClosedKernel.CValue.Null, _ | _, ClosedKernel.CValue.Null =>
-      some ClosedKernel.CValue.Null
   | ClosedKernel.CValue.Int x, ClosedKernel.CValue.Int y =>
       (match op with
        | ClosedKernel.CBinOp.Add =>
@@ -526,6 +610,8 @@ def ClosedKernel.arith (op : ClosedKernel.CBinOp) (a : ClosedKernel.CValue) (b :
            Rust.map (Rust.checked_mul x y) ClosedKernel.CValue.Int
        | _ =>
            none)
+  | ClosedKernel.CValue.Null, ClosedKernel.CValue.Null | ClosedKernel.CValue.Null, ClosedKernel.CValue.Int _ | ClosedKernel.CValue.Int _, ClosedKernel.CValue.Null =>
+      some ClosedKernel.CValue.Null
   | _, _ =>
       none
 
@@ -649,56 +735,46 @@ def ClosedKernel.binary (op : ClosedKernel.CBinOp) (a : ClosedKernel.CValue) (b 
       ClosedKernel.compare_values op a b
 
 mutual
-def ClosedKernel.eval_expr (e : ClosedKernel.CExpr) (scopes : (List ClosedKernel.Scope)) (row : (List (List ClosedKernel.CValue))) : (Option ClosedKernel.CValue) :=
+def ClosedKernel.eval_expr (e : ClosedKernel.CExpr) (env : (List ClosedKernel.RowSource)) : (Option ClosedKernel.CValue) :=
   match e with
   | ClosedKernel.CExpr.Null =>
       some ClosedKernel.CValue.Null
   | ClosedKernel.CExpr.Bool b =>
       some (ClosedKernel.CValue.Bool b)
-  | ClosedKernel.CExpr.Int text =>
-      (match (ClosedKernel.parse_int_literal text) with
-       | some «?1» =>
-           let i := «?1»;
-           some (ClosedKernel.CValue.Int i)
-       | none =>
-           none)
+  | ClosedKernel.CExpr.Int i =>
+      some (ClosedKernel.CValue.Int i)
   | ClosedKernel.CExpr.Str s =>
       some (ClosedKernel.CValue.Str (Rust.clone s))
   | ClosedKernel.CExpr.Column parts =>
-      (match (ClosedKernel.resolve scopes parts) with
-       | some «?2» =>
-           let «at» := «?2»;
-           ClosedKernel.value_at row «at»
-       | none =>
-           none)
+      ClosedKernel.resolve_value env parts
   | ClosedKernel.CExpr.Neg inner =>
-      (match (ClosedKernel.eval_expr inner scopes row) with
-       | some «?3» =>
-           let v := «?3»;
+      (match (ClosedKernel.eval_expr inner env) with
+       | some «?1» =>
+           let v := «?1»;
            ClosedKernel.negate v
        | none =>
            none)
   | ClosedKernel.CExpr.Not inner =>
-      (match (ClosedKernel.eval_expr inner scopes row) with
-       | some «?4» =>
-           let v := «?4»;
+      (match (ClosedKernel.eval_expr inner env) with
+       | some «?2» =>
+           let v := «?2»;
            ClosedKernel.not v
        | none =>
            none)
   | ClosedKernel.CExpr.IsNull inner negated =>
-      (match (ClosedKernel.eval_expr inner scopes row) with
-       | some «?5» =>
-           let v := «?5»;
+      (match (ClosedKernel.eval_expr inner env) with
+       | some «?3» =>
+           let v := «?3»;
            some (ClosedKernel.CValue.Bool ((v == ClosedKernel.CValue.Null) != negated))
        | none =>
            none)
   | ClosedKernel.CExpr.Binary left op right =>
-      (match (ClosedKernel.eval_expr left scopes row) with
-       | some «?6» =>
-           let a := «?6»;
-           (match (ClosedKernel.eval_expr right scopes row) with
-            | some «?7» =>
-                let b := «?7»;
+      (match (ClosedKernel.eval_expr left env) with
+       | some «?4» =>
+           let a := «?4»;
+           (match (ClosedKernel.eval_expr right env) with
+            | some «?5» =>
+                let b := «?5»;
                 ClosedKernel.binary op a b
             | none =>
                 none)
@@ -708,12 +784,42 @@ termination_by structural e
 
 end
 
-def ClosedKernel.passes (filter : (Option ClosedKernel.CExpr)) (scopes : (List ClosedKernel.Scope)) (row : (List (List ClosedKernel.CValue))) : (Option Bool) :=
+mutual
+def ClosedKernel.column_free (e : ClosedKernel.CExpr) : Bool :=
+  match e with
+  | ClosedKernel.CExpr.Column _ =>
+      false
+  | ClosedKernel.CExpr.Neg inner | ClosedKernel.CExpr.Not inner | ClosedKernel.CExpr.IsNull inner _ =>
+      ClosedKernel.column_free inner
+  | ClosedKernel.CExpr.Binary left _ right =>
+      ((ClosedKernel.column_free left) && (ClosedKernel.column_free right))
+  | _ =>
+      true
+termination_by structural e
+
+end
+
+mutual
+def ClosedKernel.constants_ok (e : ClosedKernel.CExpr) : Bool :=
+  let here := ((!(ClosedKernel.column_free e)) || (Rust.is_some (ClosedKernel.eval_expr e [])));
+  let below := (match e with
+     | ClosedKernel.CExpr.Neg inner | ClosedKernel.CExpr.Not inner | ClosedKernel.CExpr.IsNull inner _ =>
+         ClosedKernel.constants_ok inner
+     | ClosedKernel.CExpr.Binary left _ right =>
+         ((ClosedKernel.constants_ok left) && (ClosedKernel.constants_ok right))
+     | _ =>
+         true);
+  (here && below)
+termination_by structural e
+
+end
+
+def ClosedKernel.passes (filter : (Option ClosedKernel.CExpr)) (env : (List ClosedKernel.RowSource)) : (Option Bool) :=
   match filter with
   | none =>
       some true
   | some f =>
-      (match (ClosedKernel.eval_expr f scopes row) with
+      (match (ClosedKernel.eval_expr f env) with
        | some «?1» =>
            let v := «?1»;
            (match (ClosedKernel.truth v) with
@@ -725,65 +831,33 @@ def ClosedKernel.passes (filter : (Option ClosedKernel.CExpr)) (scopes : (List C
        | none =>
            none)
 
-mutual
-def ClosedKernel.keep_rows (filter : (Option ClosedKernel.CExpr)) (scopes : (List ClosedKernel.Scope)) (rows : (List ClosedKernel.Env)) : (Option (List ClosedKernel.Env)) :=
-  match rows with
-  | [] =>
-      some []
-  | row :: rest =>
-      (match (ClosedKernel.passes filter scopes row) with
-       | some «?1» =>
-           let keep := «?1»;
-           (match (ClosedKernel.keep_rows filter scopes rest) with
-            | some «?2» =>
-                let tail := «?2»;
-                if keep then
-                  some (Rust.collect (Rust.chain (Rust.into_iter [(Rust.clone row)]) tail))
-                else
-                  some tail
-            | none =>
-                none)
-       | none =>
-           none)
-termination_by structural rows
-
-end
-
-def ClosedKernel.item_names (item : ClosedKernel.CItem) (scopes : (List ClosedKernel.Scope)) : (List String) :=
-  match item with
-  | ClosedKernel.CItem.Expr name _ =>
-      [(Rust.clone name)]
-  | ClosedKernel.CItem.Star =>
-      Rust.collect (Rust.flat_map (Rust.iter scopes) (fun s =>
-              Rust.clone s.names))
-
-def ClosedKernel.item_values (item : ClosedKernel.CItem) (scopes : (List ClosedKernel.Scope)) (row : (List (List ClosedKernel.CValue))) : (Option (List ClosedKernel.CValue)) :=
-  match item with
-  | ClosedKernel.CItem.Expr _ e =>
-      (match (ClosedKernel.eval_expr e scopes row) with
-       | some «?1» =>
-           let v := «?1»;
-           some [v]
-       | none =>
-           none)
-  | ClosedKernel.CItem.Star =>
-      some (Rust.concat row)
+def ClosedKernel.star_values (env : (List ClosedKernel.RowSource)) : (List ClosedKernel.CValue) :=
+  Rust.collect (Rust.flat_map (Rust.iter env) (fun s =>
+          Rust.map (Rust.iter s.cols) (fun (_, v) =>
+               Rust.clone v)))
 
 mutual
-def ClosedKernel.project_row (items : (List ClosedKernel.CItem)) (scopes : (List ClosedKernel.Scope)) (row : (List (List ClosedKernel.CValue))) : (Option (List ClosedKernel.CValue)) :=
+def ClosedKernel.project (items : (List ClosedKernel.CItem)) (env : (List ClosedKernel.RowSource)) : (Option (List ClosedKernel.CValue)) :=
   match items with
   | [] =>
       some []
-  | item :: rest =>
-      (match (ClosedKernel.item_values item scopes row) with
+  | (ClosedKernel.CItem.Expr _ e) :: rest =>
+      (match (ClosedKernel.eval_expr e env) with
        | some «?1» =>
-           let head := «?1»;
-           (match (ClosedKernel.project_row rest scopes row) with
+           let v := «?1»;
+           (match (ClosedKernel.project rest env) with
             | some «?2» =>
                 let tail := «?2»;
-                some (Rust.collect (Rust.chain (Rust.into_iter head) tail))
+                some (Rust.collect (Rust.chain (Rust.into_iter [v]) tail))
             | none =>
                 none)
+       | none =>
+           none)
+  | ClosedKernel.CItem.Star :: rest =>
+      (match (ClosedKernel.project rest env) with
+       | some «?3» =>
+           let tail := «?3»;
+           some (Rust.collect (Rust.chain (Rust.into_iter (ClosedKernel.star_values env)) tail))
        | none =>
            none)
 termination_by structural items
@@ -791,96 +865,99 @@ termination_by structural items
 end
 
 mutual
-def ClosedKernel.project_rows (items : (List ClosedKernel.CItem)) (scopes : (List ClosedKernel.Scope)) (rows : (List ClosedKernel.Env)) : (Option (List (List ClosedKernel.CValue))) :=
-  match rows with
+def ClosedKernel.select_rows (filter : (Option ClosedKernel.CExpr)) (items : (List ClosedKernel.CItem)) (envs : (List ClosedKernel.Env)) : (Option (List (List ClosedKernel.CValue))) :=
+  match envs with
   | [] =>
       some []
-  | row :: rest =>
-      (match (ClosedKernel.project_row items scopes row) with
+  | env :: rest =>
+      (match (ClosedKernel.passes filter env) with
        | some «?1» =>
-           let head := «?1»;
-           (match (ClosedKernel.project_rows items scopes rest) with
+           let keep := «?1»;
+           (match (ClosedKernel.project items env) with
             | some «?2» =>
-                let tail := «?2»;
-                some (Rust.collect (Rust.chain (Rust.into_iter [head]) tail))
+                let row := «?2»;
+                (match (ClosedKernel.select_rows filter items rest) with
+                 | some «?3» =>
+                     let tail := «?3»;
+                     if keep then
+                       some (Rust.collect (Rust.chain (Rust.into_iter [row]) tail))
+                     else
+                       some tail
+                 | none =>
+                     none)
             | none =>
                 none)
        | none =>
            none)
-termination_by structural rows
+termination_by structural envs
 
 end
 
-def ClosedKernel.snoc (env : (List (List ClosedKernel.CValue))) (cells : (List ClosedKernel.CValue)) : ClosedKernel.Env :=
-  let out := Rust.to_vec env;
-  let out := Rust.push out (Rust.to_vec cells);
-  out
+def ClosedKernel.row_source (alias : (Option String)) (names : (List (Option String))) (row : (List ClosedKernel.CValue)) : ClosedKernel.RowSource :=
+  ClosedKernel.RowSource.mk (Rust.clone alias) (Rust.collect (Rust.zip (Rust.cloned (Rust.iter names)) (Rust.cloned (Rust.iter row))))
 
-def ClosedKernel.product (acc : (List ClosedKernel.Env)) (rows : (List (List ClosedKernel.CValue))) : (List ClosedKernel.Env) :=
-  Rust.collect (Rust.flat_map (Rust.iter acc) (fun a =>
-          Rust.map (Rust.iter rows) (fun r =>
-               ClosedKernel.snoc a r)))
+def ClosedKernel.prepend (source : ClosedKernel.RowSource) (env : (List ClosedKernel.RowSource)) : ClosedKernel.Env :=
+  Rust.collect (Rust.chain (Rust.into_iter [source]) (Rust.cloned (Rust.iter env)))
 
 mutual
-def ClosedKernel.eval_sources («from» : (List ClosedKernel.CSource)) : (Option (List (ClosedKernel.Scope × (List (List ClosedKernel.CValue))))) :=
+def ClosedKernel.eval_from («from» : (List ClosedKernel.CSource)) : (Option (List ClosedKernel.Env)) :=
   match «from» with
   | [] =>
-      some []
+      some [[]]
   | first :: rest =>
       (match first with
        | ClosedKernel.CSource.mk alias query =>
            (match (ClosedKernel.eval_query query) with
             | some «?1» =>
-                let rel := «?1»;
-                (match (ClosedKernel.eval_sources rest) with
+                let rows := «?1»;
+                (match (ClosedKernel.eval_from rest) with
                  | some «?2» =>
-                     let tail := «?2»;
-                     let scope := ClosedKernel.Scope.mk (Rust.clone alias) rel.names;
-                     some (Rust.collect (Rust.chain (Rust.into_iter [(scope, rel.rows)]) tail))
+                     let envs := «?2»;
+                     let names := ClosedKernel.query_names query;
+                     some (Rust.collect (Rust.flat_map (Rust.iter rows) (fun row =>
+                                Rust.map (Rust.iter envs) (fun env =>
+                                     ClosedKernel.prepend (ClosedKernel.row_source alias names row) env))))
                  | none =>
                      none)
             | none =>
                 none))
 termination_by structural «from»
 
-def ClosedKernel.eval_query (q : ClosedKernel.CQuery) : (Option ClosedKernel.Relation) :=
+def ClosedKernel.eval_query (q : ClosedKernel.CQuery) : (Option (List (List ClosedKernel.CValue))) :=
   match q with
   | ClosedKernel.CQuery.Select s =>
       (match s with
        | ClosedKernel.CSelect.mk «from» filter items =>
-           (match (ClosedKernel.eval_sources «from») with
+           (match (ClosedKernel.eval_from «from») with
             | some «?1» =>
-                let sources := «?1»;
-                let scopes : (List ClosedKernel.Scope) := Rust.collect (Rust.map (Rust.iter sources) (fun (sc, _) =>
-                          Rust.clone sc));
-                let rows := Rust.fold (Rust.iter sources) [[]] (fun acc (_, rs) =>
-                       ClosedKernel.product acc rs);
-                (match (ClosedKernel.keep_rows filter scopes rows) with
-                 | some «?2» =>
-                     let kept := «?2»;
-                     let names : (List String) := Rust.collect (Rust.flat_map (Rust.iter items) (fun i =>
-                               ClosedKernel.item_names i scopes));
-                     (match (ClosedKernel.project_rows items scopes kept) with
-                      | some «?3» =>
-                          let out := «?3»;
-                          some (ClosedKernel.Relation.mk names out)
-                      | none =>
-                          none)
-                 | none =>
-                     none)
-            | none =>
-                none))
-  | ClosedKernel.CQuery.UnionAll left right =>
-      (match (ClosedKernel.eval_query left) with
-       | some «?4» =>
-           let a := «?4»;
-           (match (ClosedKernel.eval_query right) with
-            | some «?5» =>
-                let b := «?5»;
-                if ((Rust.len a.names) != (Rust.len b.names)) then
+                let envs := «?1»;
+                let filter_ok := (match filter with
+                   | some f =>
+                       ClosedKernel.constants_ok f
+                   | none =>
+                       true);
+                let items_ok := Rust.all (Rust.iter items) (fun i =>
+                       (match i with
+                        | ClosedKernel.CItem.Expr _ e =>
+                            ClosedKernel.constants_ok e
+                        | ClosedKernel.CItem.Star =>
+                            true));
+                if !(filter_ok && items_ok) then
                   none
                 else
-                  some (ClosedKernel.Relation.mk a.names (Rust.collect (Rust.chain (Rust.into_iter a.rows) b.rows)))
+                  ClosedKernel.select_rows filter items envs
+            | none =>
+                none))
+  | ClosedKernel.CQuery.Paren inner =>
+      ClosedKernel.eval_query inner
+  | ClosedKernel.CQuery.UnionAll left right =>
+      (match (ClosedKernel.eval_query left) with
+       | some «?2» =>
+           let a := «?2»;
+           (match (ClosedKernel.eval_query right) with
+            | some «?3» =>
+                let b := «?3»;
+                some (Rust.collect (Rust.chain (Rust.into_iter a) b))
             | none =>
                 none)
        | none =>
@@ -900,14 +977,10 @@ def ClosedKernel.same_bag (a : (List (List ClosedKernel.CValue))) (b : (List (Li
 def ClosedKernel.decide (l : ClosedKernel.CQuery) (r : ClosedKernel.CQuery) (compare_names : Bool) : (Option Nat) :=
   match (ClosedKernel.infer_query l) with
   | some «?1» =>
-      let lc := «?1»;
+      let lt : (List ClosedKernel.CType) := Rust.collect (Rust.map (Rust.into_iter «?1») ClosedKernel.finalized);
       (match (ClosedKernel.infer_query r) with
        | some «?2» =>
-           let rc := «?2»;
-           let lt : (List ClosedKernel.CType) := Rust.collect (Rust.map (Rust.iter lc) (fun c =>
-                     ClosedKernel.finalized c.ty));
-           let rt : (List ClosedKernel.CType) := Rust.collect (Rust.map (Rust.iter rc) (fun c =>
-                     ClosedKernel.finalized c.ty));
+           let rt : (List ClosedKernel.CType) := Rust.collect (Rust.map (Rust.into_iter «?2») ClosedKernel.finalized);
            if (lt != rt) then
              none
            else
@@ -917,13 +990,13 @@ def ClosedKernel.decide (l : ClosedKernel.CQuery) (r : ClosedKernel.CQuery) (com
                   (match (ClosedKernel.eval_query r) with
                    | some «?4» =>
                        let b := «?4»;
-                       if (compare_names && (a.names != b.names)) then
+                       if (compare_names && ((ClosedKernel.query_names l) != (ClosedKernel.query_names r))) then
                          none
                        else
-                         if !(ClosedKernel.same_bag a.rows b.rows) then
+                         if !(ClosedKernel.same_bag a b) then
                            none
                          else
-                           some (Rust.len a.rows)
+                           some (Rust.len a)
                    | none =>
                        none)
               | none =>

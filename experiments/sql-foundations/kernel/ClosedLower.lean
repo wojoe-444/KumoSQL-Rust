@@ -180,8 +180,23 @@ def ClosedLower.KumosqlSql.Ast.TableWithJoins.relation : ClosedLower.KumosqlSql.
 def ClosedLower.KumosqlSql.Ast.TableWithJoins.joins : ClosedLower.KumosqlSql.Ast.TableWithJoins → (List Rust.Opaque)
   | ClosedLower.KumosqlSql.Ast.TableWithJoins.mk _ x => x
 
-def ClosedLower.lower_ident (id : ClosedLower.KumosqlSql.Ast.Ident) : String :=
-  Rust.to_lowercase id.value
+def ClosedLower.lower_ident (id : ClosedLower.KumosqlSql.Ast.Ident) : (Option String) :=
+  if !(Rust.is_ascii id.value) then
+    none
+  else
+    some (Rust.to_ascii_lowercase id.value)
+
+def ClosedLower.lower_alias (alias : (Option ClosedLower.KumosqlSql.Ast.Ident)) : (Option (Option String)) :=
+  match alias with
+  | none =>
+      some none
+  | some a =>
+      (match (ClosedLower.lower_ident a) with
+       | some «?1» =>
+           let name := «?1»;
+           some (some name)
+       | none =>
+           none)
 
 def ClosedLower.string_value (s : ClosedLower.KumosqlSql.Ast.StringLiteral) : String :=
   Rust.clone s.value
@@ -223,7 +238,7 @@ def ClosedLower.lower_literal (lit : ClosedLower.KumosqlSql.Ast.Literal) : (Opti
   | ClosedLower.KumosqlSql.Ast.Literal.Bool b =>
       some (ClosedKernel.CExpr.Bool b)
   | ClosedLower.KumosqlSql.Ast.Literal.Int text =>
-      some (ClosedKernel.CExpr.Int (Rust.clone text))
+      Rust.map (ClosedKernel.parse_int_literal text) ClosedKernel.CExpr.Int
   | ClosedLower.KumosqlSql.Ast.Literal.String s =>
       some (ClosedKernel.CExpr.Str (ClosedLower.string_value s))
   | _ =>
@@ -237,40 +252,66 @@ def ClosedLower.lower_expr (e : ClosedLower.KumosqlSql.Ast.Expr) : (Option Close
   | ClosedLower.KumosqlSql.Ast.Expr.Literal lit =>
       ClosedLower.lower_literal lit
   | ClosedLower.KumosqlSql.Ast.Expr.Identifier id =>
-      some (ClosedKernel.CExpr.Column [(ClosedLower.lower_ident id)])
+      (match (ClosedLower.lower_ident id) with
+       | some «?1» =>
+           let name := «?1»;
+           some (ClosedKernel.CExpr.Column [name])
+       | none =>
+           none)
   | ClosedLower.KumosqlSql.Ast.Expr.CompoundIdentifier parts =>
-      some (ClosedKernel.CExpr.Column (Rust.collect (Rust.map (Rust.iter parts) ClosedLower.lower_ident)))
+      (match (Rust.as_slice parts) with
+       | [column] =>
+           (match (ClosedLower.lower_ident column) with
+            | some «?2» =>
+                let name := «?2»;
+                some (ClosedKernel.CExpr.Column [name])
+            | none =>
+                none)
+       | [alias, column] =>
+           (match (ClosedLower.lower_ident alias) with
+            | some «?3» =>
+                let qualifier := «?3»;
+                (match (ClosedLower.lower_ident column) with
+                 | some «?4» =>
+                     let name := «?4»;
+                     some (ClosedKernel.CExpr.Column [qualifier, name])
+                 | none =>
+                     none)
+            | none =>
+                none)
+       | _ =>
+           none)
   | ClosedLower.KumosqlSql.Ast.Expr.UnaryOp ClosedLower.KumosqlSql.Ast.UnaryOperator.Minus expr =>
       (match (ClosedLower.lower_expr expr) with
-       | some «?1» =>
-           let x := «?1»;
+       | some «?5» =>
+           let x := «?5»;
            some (ClosedKernel.CExpr.Neg x)
        | none =>
            none)
   | ClosedLower.KumosqlSql.Ast.Expr.UnaryOp ClosedLower.KumosqlSql.Ast.UnaryOperator.Not expr =>
       (match (ClosedLower.lower_expr expr) with
-       | some «?2» =>
-           let x := «?2»;
+       | some «?6» =>
+           let x := «?6»;
            some (ClosedKernel.CExpr.Not x)
        | none =>
            none)
   | ClosedLower.KumosqlSql.Ast.Expr.IsNull expr negated =>
       (match (ClosedLower.lower_expr expr) with
-       | some «?3» =>
-           let x := «?3»;
+       | some «?7» =>
+           let x := «?7»;
            some (ClosedKernel.CExpr.IsNull x negated)
        | none =>
            none)
   | ClosedLower.KumosqlSql.Ast.Expr.BinaryOp left op right =>
       (match (ClosedLower.lower_binop op) with
-       | some «?4» =>
-           let o := «?4»;
+       | some «?8» =>
+           let o := «?8»;
            (match (ClosedLower.lower_expr left) with
-            | some «?5» =>
-                let l := «?5»;
+            | some «?9» =>
+                let l := «?9»;
                 (match (ClosedLower.lower_expr right) with
-                 | some «?6» =>
-                     let r := «?6»;
+                 | some «?10» =>
+                     let r := «?10»;
                      some (ClosedKernel.CExpr.Binary l o r)
                  | none =>
                      none)
@@ -306,12 +347,14 @@ def ClosedLower.lower_item (item : ClosedLower.KumosqlSql.Ast.SelectItem) : (Opt
       (match (ClosedLower.lower_expr expr) with
        | some «?1» =>
            let x := «?1»;
-           let name := (match alias with
-              | some a =>
-                  Rust.clone a.value
-              | none =>
-                  Rust.unwrap_or_default (ClosedLower.implicit_name expr));
-           some (ClosedKernel.CItem.Expr (Rust.to_lowercase name) x)
+           (match (ClosedLower.lower_alias alias) with
+            | some «?2» =>
+                let explicit := «?2»;
+                let implicit := Rust.map (ClosedLower.implicit_name expr) (fun n =>
+                       Rust.to_ascii_lowercase n);
+                some (ClosedKernel.CItem.Expr (Rust.or explicit implicit) x)
+            | none =>
+                none)
        | none =>
            none)
   | ClosedLower.KumosqlSql.Ast.SelectItem.Wildcard o =>
@@ -368,11 +411,16 @@ def ClosedLower.lower_sources («from» : (List ClosedLower.KumosqlSql.Ast.Table
                   (match (ClosedLower.lower_query subquery) with
                    | some «?1» =>
                        let query := «?1»;
-                       let source := ClosedKernel.CSource.mk (Rust.map (Rust.as_ref alias) ClosedLower.lower_ident) query;
-                       (match (ClosedLower.lower_sources rest) with
+                       (match (ClosedLower.lower_alias alias) with
                         | some «?2» =>
-                            let tail := «?2»;
-                            some (Rust.collect (Rust.chain (Rust.into_iter [source]) tail))
+                            let alias := «?2»;
+                            let source := ClosedKernel.CSource.mk alias query;
+                            (match (ClosedLower.lower_sources rest) with
+                             | some «?3» =>
+                                 let tail := «?3»;
+                                 some (Rust.collect (Rust.chain (Rust.into_iter [source]) tail))
+                             | none =>
+                                 none)
                         | none =>
                             none)
                    | none =>
@@ -415,14 +463,19 @@ def ClosedLower.lower_set (body : ClosedLower.KumosqlSql.Ast.SetExpr) : (Option 
        | none =>
            none)
   | ClosedLower.KumosqlSql.Ast.SetExpr.Query q =>
-      ClosedLower.lower_query q
+      (match (ClosedLower.lower_query q) with
+       | some «?2» =>
+           let inner := «?2»;
+           some (ClosedKernel.CQuery.Paren inner)
+       | none =>
+           none)
   | ClosedLower.KumosqlSql.Ast.SetExpr.SetOperation ClosedLower.KumosqlSql.Ast.SetOperator.Union ClosedLower.KumosqlSql.Ast.SetQuantifier.All none none left right =>
       (match (ClosedLower.lower_set left) with
-       | some «?2» =>
-           let l := «?2»;
+       | some «?3» =>
+           let l := «?3»;
            (match (ClosedLower.lower_set right) with
-            | some «?3» =>
-                let r := «?3»;
+            | some «?4» =>
+                let r := «?4»;
                 some (ClosedKernel.CQuery.UnionAll l r)
             | none =>
                 none)
