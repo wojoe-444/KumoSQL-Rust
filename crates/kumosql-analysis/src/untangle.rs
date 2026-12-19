@@ -42,6 +42,7 @@ use crate::duplicates::{duplicate_selects, near_duplicate_selects};
 use crate::expression_search::{build_index, canonical_root};
 use crate::sqlutil::digest16;
 use crate::sqlutil::select_sites;
+use crate::untangle_drift::{classify_branches, drift_pair, DiamondDrift};
 use crate::untangle_groups::{
     axis_of_kind, axis_reports, axis_weight, build_groupings, diff_groups, groups_of,
     model_axis_scores, AxisReport, GroupBy, GroupDelta, GroupingReport,
@@ -786,6 +787,9 @@ pub struct UntangleFinding {
     /// The groups of the finding's models, per grouping (`--group-by`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<String, Vec<String>>,
+    /// For `diamond_drift`: the branch pairs, how their filters differ and checked examples.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drift: Option<DiamondDrift>,
 }
 
 /// One place a finding's repeated code sits.
@@ -828,6 +832,7 @@ impl UntangleFinding {
             impact: 0.0,
             sites: Vec::new(),
             groups: BTreeMap::new(),
+            drift: None,
         }
     }
 }
@@ -1379,6 +1384,17 @@ impl ReadGraph {
     }
 }
 
+/// Branch pairs of one (model, ancestor) diamond while they are collected.
+#[derive(Default)]
+struct DiamondAcc {
+    branch_pairs: usize,
+    pairs: Vec<crate::untangle_drift::DriftPair>,
+    /// Models of the first drifted pair (what the fingerprint is made from).
+    first_models: Vec<String>,
+    /// Ancestor and every branch of a drifted pair.
+    models: BTreeSet<String>,
+}
+
 fn branch_filters(
     pipeline: &Pipeline,
     path_nodes: &BTreeSet<String>,
@@ -1895,7 +1911,7 @@ pub fn score_pipeline(
         .collect();
     let mut anc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut desc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut reported_diamonds: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut diamonds: BTreeMap<(String, String), DiamondAcc> = BTreeMap::new();
 
     for key in &scored_keys {
         let Some(direct_parents_set) = read_graph.upstream.get(key) else {
@@ -1939,9 +1955,6 @@ pub fn score_pipeline(
                     .collect();
 
                 for ancestor in lcas {
-                    if reported_diamonds.contains(&(key.clone(), ancestor.clone())) {
-                        continue;
-                    }
                     let desc = &desc_cache[&ancestor];
                     let path1: BTreeSet<String> = desc.intersection(a1).cloned().collect();
                     let path2: BTreeSet<String> = desc.intersection(a2).cloned().collect();
@@ -1951,39 +1964,62 @@ pub fn score_pipeline(
                     ) else {
                         continue;
                     };
-                    if f1 != f2 {
-                        reported_diamonds.insert((key.clone(), ancestor.clone()));
-                        let mult = role_multiplier(generated_map[key], weights);
-                        let penalty = round4(weights.diamond_drift_weight * mult);
-                        tangle_breakdown.diamond_drift += penalty;
-                        let mut diamond_models = BTreeSet::new();
-                        diamond_models.insert(ancestor.clone());
-                        diamond_models.insert(u1.clone());
-                        diamond_models.insert(u2.clone());
-                        diamond_models.insert(key.clone());
-                        let f1_desc = if f1.is_empty() {
-                            "<unfiltered>".to_string()
-                        } else {
-                            f1.iter().cloned().collect::<Vec<_>>().join(" AND ")
-                        };
-                        let f2_desc = if f2.is_empty() {
-                            "<unfiltered>".to_string()
-                        } else {
-                            f2.iter().cloned().collect::<Vec<_>>().join(" AND ")
-                        };
-                        findings.push(UntangleFinding::new(
-                            "diamond_drift",
-                            penalty,
-                            diamond_models.into_iter().collect(),
-                            format!(
-                                "diamond from '{ancestor}' into '{key}' via '{u1}' ({f1_desc}) and '{u2}' ({f2_desc})"
-                            ),
-                            &format!("{ancestor}->{key}"),
-                        ));
+                    let acc = diamonds.entry((key.clone(), ancestor.clone())).or_default();
+                    acc.branch_pairs += 1;
+                    let verdict = classify_branches(&f1, &f2);
+                    if let Some(pair) = drift_pair((u1, &f1), (u2, &f2), verdict) {
+                        if acc.first_models.is_empty() {
+                            acc.first_models = [&ancestor, u1, u2, key]
+                                .into_iter()
+                                .cloned()
+                                .collect::<BTreeSet<_>>()
+                                .into_iter()
+                                .collect();
+                        }
+                        acc.models
+                            .extend([ancestor.clone(), u1.clone(), u2.clone()]);
+                        acc.pairs.push(pair);
                     }
                 }
             }
         }
+    }
+    for ((key, ancestor), acc) in diamonds {
+        if acc.pairs.is_empty() {
+            continue;
+        }
+        let mult = role_multiplier(generated_map[&key], weights);
+        let penalty = round4(weights.diamond_drift_weight * mult);
+        tangle_breakdown.diamond_drift += penalty;
+        let summary: Vec<String> = acc
+            .pairs
+            .iter()
+            .map(|p| format!("'{}' vs '{}' ({})", p.first, p.second, p.relation))
+            .collect();
+        // The fingerprint stays that of the first drifted pair; the models list every branch.
+        let mut finding = UntangleFinding::new(
+            "diamond_drift",
+            penalty,
+            acc.first_models,
+            format!(
+                "diamond from '{ancestor}' into '{key}': {} of {} branch pairs filter differently: {}",
+                acc.pairs.len(),
+                acc.branch_pairs,
+                summary.join(", ")
+            ),
+            &format!("{ancestor}->{key}"),
+        );
+        let mut all = acc.models;
+        all.insert(key.clone());
+        finding.models = all.into_iter().collect();
+        finding.drift = Some(DiamondDrift {
+            model: key.clone(),
+            ancestor: ancestor.clone(),
+            branch_pairs: acc.branch_pairs,
+            drifted_pairs: acc.pairs.len(),
+            pairs: acc.pairs,
+        });
+        findings.push(finding);
     }
     tangle_breakdown.diamond_drift = round4(tangle_breakdown.diamond_drift);
 
@@ -2052,8 +2088,27 @@ pub fn score_pipeline(
         for m in &f.models {
             readers.remove(m);
         }
+        let (size, exposure) = match &f.drift {
+            // Drift: the drifted branch pairs, scaled by how much the model is used.
+            Some(d) => (
+                d.drifted_pairs.max(1),
+                usage_rollup
+                    .as_ref()
+                    .and_then(|u| u.models.get(&d.model))
+                    .map_or(0, |mu| {
+                        let m = &mu.rolled_up;
+                        m.query_count
+                            .saturating_add(m.report_views)
+                            .saturating_add(m.dashboard_views)
+                    }),
+            ),
+            None => (f.nodes.unwrap_or(1), 0),
+        };
         f.impact = round4(
-            f.nodes.unwrap_or(1) as f64 * f.models.len().max(1) as f64 * (1 + readers.len()) as f64,
+            size as f64
+                * f.models.len().max(1) as f64
+                * (1 + readers.len()) as f64
+                * (1.0 + exposure as f64),
         );
     }
     findings.sort_by(|a, b| {
@@ -2651,6 +2706,160 @@ JOIN ${ref("branch_b")} AS b ON a.customer_id = b.customer_id"#,
         );
     }
 
+    /// A diamond over `shop.orders` whose branches filter with `f1` and `f2`.
+    fn diamond_with(f1: &str, f2: &str) -> Pipeline {
+        let branch = |name: &str, alias: &str, filter: &str| {
+            (
+                format!("definitions/{name}.sqlx"),
+                format!(
+                    "config {{ type: \"table\" }}\nSELECT customer_id, amount\nFROM ${{ref(\"orders\")}} AS {alias}\nWHERE {filter}"
+                ),
+            )
+        };
+        let files = [
+            (
+                "workflow_settings.yaml".to_string(),
+                "defaultProject: p\ndefaultDataset: d\n".to_string(),
+            ),
+            (
+                "definitions/orders.sqlx".to_string(),
+                r#"config { type: "declaration", schema: "raw", name: "orders" }"#.to_string(),
+            ),
+            branch("branch_a", "o", &f1.replace("{t}", "o")),
+            branch("branch_b", "ord", &f2.replace("{t}", "ord")),
+            (
+                "definitions/customer_summary.sqlx".to_string(),
+                "config { type: \"table\" }\nSELECT a.customer_id, a.amount, b.amount AS other\nFROM ${ref(\"branch_a\")} AS a\nJOIN ${ref(\"branch_b\")} AS b ON a.customer_id = b.customer_id".to_string(),
+            ),
+        ];
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        project(&refs)
+    }
+
+    fn drift_of(f1: &str, f2: &str) -> Option<crate::untangle_drift::DiamondDrift> {
+        let report = score_pipeline(&diamond_with(f1, f2), &UntangleConfig::default(), None);
+        report
+            .findings
+            .into_iter()
+            .find(|f| f.kind == "diamond_drift")
+            .map(|f| f.drift.expect("drift detail"))
+    }
+
+    #[test]
+    fn diamond_alias_and_formatting_differences_give_no_finding() {
+        for (f1, f2) in [
+            (
+                "{t}.status = 'paid' AND {t}.amount > 0",
+                "0 < {t}.amount   AND\n  'paid' = {t}.status",
+            ),
+            ("{t}.status = 'paid'", "(({t}.status) = 'paid')"),
+            ("{t}.amount > 0 AND {t}.amount > 0", "{t}.amount > 0"),
+            ("{t}.amount > 0 AND {t}.amount > -1", "{t}.amount > 0"),
+        ] {
+            assert!(drift_of(f1, f2).is_none(), "{f1} vs {f2}");
+        }
+    }
+
+    #[test]
+    fn diamond_subset_names_differing_predicate_and_example() {
+        let d = drift_of("{t}.status IN ('a', 'b')", "{t}.status = 'a'").expect("drift");
+        assert!(d.model.ends_with("customer_summary") && d.ancestor.ends_with("orders"));
+        assert_eq!((d.branch_pairs, d.drifted_pairs), (1, 1));
+        let p = &d.pairs[0];
+        assert_eq!(p.relation, "subset");
+        assert_eq!(p.narrower.as_deref(), Some("p.d.branch_b"));
+        assert_eq!(p.first_only, vec!["status IN ('a', 'b')".to_string()]);
+        assert_eq!(p.second_only, vec!["status = 'a'".to_string()]);
+        assert_eq!(p.examples.len(), 1);
+        assert_eq!(p.examples[0].admitted_by, "p.d.branch_a");
+        assert_eq!(p.examples[0].dropped_by, "p.d.branch_b");
+        assert_eq!(p.examples[0].values["status"], "'b'");
+    }
+
+    #[test]
+    fn diamond_disjoint_and_conflicting_and_undecided() {
+        let d = drift_of("{t}.status = 'paid'", "{t}.status = 'refunded'").expect("drift");
+        assert_eq!(d.pairs[0].relation, "disjoint");
+        assert!(d.pairs[0].examples.is_empty());
+
+        let d = drift_of("{t}.amount > 5", "{t}.amount < 10").expect("drift");
+        let p = &d.pairs[0];
+        assert_eq!(p.relation, "conflicting");
+        assert_eq!(p.examples.len(), 2);
+        assert_ne!(p.examples[0].admitted_by, p.examples[1].admitted_by);
+        let d = drift_of("LOWER({t}.note) = 'x'", "UPPER({t}.note) = 'x'").expect("drift");
+        let p = &d.pairs[0];
+        assert_eq!(p.relation, "undecided");
+        assert!(p.examples.is_empty() && p.narrower.is_none() && p.note.is_some());
+        assert!(d.pairs[0].examples.is_empty() || d.pairs[0].relation == "conflicting");
+    }
+
+    #[test]
+    fn diamond_fingerprint_is_kind_key_and_models() {
+        let report = score_pipeline(
+            &diamond_with("{t}.status = 'paid'", "{t}.status = 'refunded'"),
+            &UntangleConfig::default(),
+            None,
+        );
+        let f = report
+            .findings
+            .iter()
+            .find(|f| f.kind == "diamond_drift")
+            .unwrap();
+        let d = f.drift.as_ref().unwrap();
+        assert_eq!(
+            f.fingerprint,
+            finding_fingerprint(
+                "diamond_drift",
+                &format!("{}->{}", d.ancestor, d.model),
+                &f.models
+            )
+        );
+    }
+
+    #[test]
+    fn diamond_groups_branch_pairs_per_model_and_ancestor() {
+        let branch = |name: &str, filter: &str| {
+            (
+                format!("definitions/{name}.sqlx"),
+                format!(
+                    "config {{ type: \"table\" }}\nSELECT customer_id, amount\nFROM ${{ref(\"orders\")}} AS o\nWHERE {filter}"
+                ),
+            )
+        };
+        let files = [
+            ("workflow_settings.yaml".to_string(), "defaultProject: p\ndefaultDataset: d\n".to_string()),
+            (
+                "definitions/orders.sqlx".to_string(),
+                r#"config { type: "declaration", schema: "raw", name: "orders" }"#.to_string(),
+            ),
+            branch("b1", "o.status = 'paid'"),
+            branch("b2", "'paid' = o.status"),
+            branch("b3", "o.status = 'refunded'"),
+            (
+                "definitions/summary.sqlx".to_string(),
+                "config { type: \"table\" }\nSELECT a.customer_id\nFROM ${ref(\"b1\")} AS a\nJOIN ${ref(\"b2\")} AS b ON a.customer_id = b.customer_id\nJOIN ${ref(\"b3\")} AS c ON a.customer_id = c.customer_id".to_string(),
+            ),
+        ];
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let report = score_pipeline(&project(&refs), &UntangleConfig::default(), None);
+        let found: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.kind == "diamond_drift")
+            .collect();
+        assert_eq!(found.len(), 1, "one finding per model and ancestor");
+        let d = found[0].drift.as_ref().unwrap();
+        // b1/b2 are the same filter; each differs from b3.
+        assert_eq!((d.branch_pairs, d.drifted_pairs), (3, 2));
+        assert!(d.pairs.iter().all(|p| p.relation == "disjoint"));
+    }
     #[test]
     fn wrapper_detection_uses_transforms_and_exempts_endpoints_and_generated() {
         let pipe = project(&[

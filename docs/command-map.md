@@ -159,6 +159,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::source_grain` | `table-profile` | |
 | `kumosql_analysis::table_roles` | `table-profile` | |
 | `kumosql_analysis::untangle` | `untangle` | |
+| `kumosql_analysis::untangle_drift` | `untangle` | |
 | `kumosql_analysis::untangle_groups` | `untangle` | |
 | `kumosql_analysis::untangle_noise` | `untangle` | |
 | `kumosql_analysis::value_containment` | `containment` | |
