@@ -797,6 +797,7 @@ pub(crate) fn settle_deadline(
         return result;
     }
     let limit = match opts.timeout {
+        _ if crate::deadline::work_exhausted() => "the work budget".to_string(),
         Some(t) => format!("the {} ms time limit", t.as_millis()),
         None => "the time limit".to_string(),
     };

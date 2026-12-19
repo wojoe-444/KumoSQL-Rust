@@ -11,11 +11,12 @@ use kumosql_contracts::{
     prove_equivalent_with_bridge, ApplyReport, Contract, ContractSet, ProverBridge,
     MAX_MANIFEST_BYTES,
 };
-use kumosql_facts::{AdmissionContext, Fact, FactId, SelectionPolicy};
+use kumosql_facts::{AdmissionContext, Fact, FactId, Origin, SelectionPolicy};
 use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{
-    Condition, EquivalenceResult, EquivalenceStatus, ProveOptions, ProverSchema, TableSchema,
+    Condition, EquivalenceResult, EquivalenceStatus, FactSource, ProofRecord, ProveOptions,
+    ProverSchema, RecordFact, RecordInputs, TableSchema,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -231,6 +232,115 @@ pub(crate) fn prove_with_contracts_and_schema(
     contracts: Option<&Path>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    prove_recording_with_schema(left, right, same_tie_breaking, contracts, schema, None)
+}
+
+/// [`prove_with_contracts`] that also writes a replayable proof record to `record` (see
+/// [`replay`]). The record holds both queries as written, so writing it is the caller's choice:
+/// nothing is written without a path. The report always carries the record's evidence (version,
+/// commit, rules, facts, assumptions, fingerprints) without the queries.
+pub fn prove_recording(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+    contracts: Option<&Path>,
+    schema: Option<&Path>,
+    record: Option<&Path>,
+) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    let schema = load_schema(schema)?;
+    prove_recording_with_schema(
+        left,
+        right,
+        same_tie_breaking,
+        contracts,
+        schema.as_ref(),
+        record,
+    )
+}
+
+pub(crate) fn prove_recording_with_schema(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+    contracts: Option<&Path>,
+    schema: Option<&SchemaFile>,
+    record: Option<&Path>,
+) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    if let Some(path) = record {
+        check_record_target(path)?;
+    }
+    let set = contracts
+        .map(load_contracts)
+        .transpose()?
+        .unwrap_or_default();
+    let (envelope, evidence) = prove_core(left, right, same_tie_breaking, &set, schema)?;
+    if let Some(path) = record {
+        let inputs = RecordInputs {
+            left_sql: left.to_owned(),
+            right_sql: right.to_owned(),
+            same_tie_breaking,
+            contracts: if contracts.is_some() {
+                let json = set
+                    .to_json()
+                    .map_err(|_| CliError::internal("could not export the contracts"))?;
+                Some(
+                    serde_json::from_str(&json)
+                        .map_err(|_| CliError::internal("invalid exported manifest"))?,
+                )
+            } else {
+                None
+            },
+            schema: schema
+                .map(serde_json::to_value)
+                .transpose()
+                .map_err(|_| CliError::internal("could not export the schema"))?,
+        };
+        write_record(path, &evidence.clone().with_inputs(inputs))?;
+    }
+    Ok(envelope)
+}
+
+/// The tables of `schema` that either query reads, as proof facts from the schema.
+fn schema_facts(left: &str, right: &str, schema: Option<&SchemaFile>) -> Vec<RecordFact> {
+    let Some(schema) = schema else {
+        return Vec::new();
+    };
+    let mut read = std::collections::BTreeSet::new();
+    for sql in [left, right] {
+        if let Ok(query) = kumosql_sql::parse_query(sql) {
+            for table in query.referenced_tables() {
+                let key = table.key();
+                if schema.tables.contains_key(&key) {
+                    read.insert(key);
+                }
+            }
+        }
+    }
+    read.into_iter()
+        .map(|table| RecordFact {
+            id: format!("schema:{table}"),
+            source: FactSource::Schema,
+        })
+        .collect()
+}
+
+fn fact_source(origin: Origin) -> FactSource {
+    match origin {
+        Origin::Declared => FactSource::Declaration,
+        Origin::Asserted => FactSource::Assertion,
+        Origin::Warehouse => FactSource::Warehouse,
+        Origin::Hypothesis => FactSource::Hypothesis,
+    }
+}
+
+/// The proof itself, from declarations already loaded: the report and the record of its evidence.
+fn prove_core(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+    set: &ContractSet,
+    schema: Option<&SchemaFile>,
+) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
     let mut tables = ProverSchema::new();
@@ -252,12 +362,8 @@ pub(crate) fn prove_with_contracts_and_schema(
             );
         }
     }
-    let set = contracts
-        .map(load_contracts)
-        .transpose()?
-        .unwrap_or_default();
     let bridge = ProverBridge::from_contracts(
-        &set,
+        set,
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );
@@ -284,11 +390,34 @@ pub(crate) fn prove_with_contracts_and_schema(
             }
         }
     }
-    let excluded_contracts = exclusions(&set, &bridge, &bridged.applied, &consumed_carried);
+    let excluded_contracts = exclusions(set, &bridge, &bridged.applied, &consumed_carried);
     let result = bridged.result;
     let assessment = kumosql_prover::assess(&l, &r, &result, &options);
     let admission = kumosql_prover::decide(&assessment, &Default::default());
-    Ok(Envelope::new(
+
+    let mut facts: Vec<RecordFact> = applied_facts
+        .iter()
+        .map(|id| RecordFact {
+            id: id.as_str().to_owned(),
+            source: set
+                .contracts()
+                .iter()
+                .find(|c| c.fact.id() == *id)
+                .map_or(FactSource::Declaration, |c| fact_source(c.origin)),
+        })
+        .collect();
+    facts.extend(schema_facts(&l, &r, schema));
+    facts.sort_by(|a, b| a.id.cmp(&b.id));
+    facts.dedup();
+    let mut evidence = ProofRecord::from_result(&result, facts);
+    // the contract notes are assumptions of this proof too
+    for note in &bridged.notes.assumptions {
+        if !evidence.assumptions.contains(note) {
+            evidence.assumptions.push(note.clone());
+        }
+    }
+
+    let envelope = Envelope::new(
         Command::Prove,
         crate::ProofOutput {
             status: result.status,
@@ -311,8 +440,224 @@ pub(crate) fn prove_with_contracts_and_schema(
                 right,
                 same_tie_breaking,
             ),
+            record: Some(evidence.clone()),
+        },
+    );
+    Ok((envelope, evidence))
+}
+
+// ================================================================================ proof records
+
+/// The most a proof record may hold. A record holds two queries and the declarations they ran
+/// under, never a project.
+const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+
+// A record is never written through a link or over something that is not a file, and the folder
+// it goes in must exist: the command creates one file and nothing else.
+fn check_record_target(path: &Path) -> Result<(), CliError> {
+    let bad = |message: &str| CliError::new(ErrorKind::BadArguments, message.to_string());
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.is_file() {
+            return Err(bad(
+                "the --record path exists and is not a regular file; nothing was written",
+            ));
+        }
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if !parent.is_dir() {
+        return Err(bad("the folder of the --record path does not exist"));
+    }
+    Ok(())
+}
+
+fn write_record(path: &Path, record: &ProofRecord) -> Result<(), CliError> {
+    let target = kumosql_pipeline::loader::extended_path(path);
+    std::fs::write(&target, record.to_json_pretty()).map_err(|_| {
+        CliError::new(
+            ErrorKind::NotReadable,
+            format!("cannot write the proof record {}", crate::display_name(path)),
+        )
+    })
+}
+
+/// What re-checking a proof record found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayVerdict {
+    /// The pair reproduces: the same status and the same normalized fingerprints.
+    StillHolds,
+    Invalidated,
+}
+
+/// Why a record is, or is not, still good.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayReason {
+    Reproduced,
+    /// A fact the proof used is no longer declared (or no longer in the schema).
+    FactsNotDeclared,
+    /// The pair now has another status.
+    StatusChanged,
+    /// The normalized queries are no longer the ones the record names.
+    FingerprintsChanged,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReplayOutput {
+    pub verdict: ReplayVerdict,
+    pub reason_code: ReplayReason,
+    pub reason: String,
+    pub recorded_status: kumosql_prover::RecordStatus,
+    pub current_status: kumosql_prover::RecordStatus,
+    /// The recorded facts that are no longer declared, by fact ID or `schema:<table>`.
+    pub missing_facts: Vec<String>,
+    /// The set of rules that fired is not the recorded one.
+    pub rules_changed: bool,
+    pub recorded_version: String,
+    pub recorded_commit: Option<String>,
+    /// This build is not the one that made the record. Replay re-proves the pair with this
+    /// build, so a differing version is a note, not a verdict.
+    pub version_changed: bool,
+}
+
+/// Re-check a proof record offline. The record's own queries and declarations are proved again
+/// with this build; `contracts` and `schema` replace the recorded declarations with the current
+/// ones, which is how a changed declaration invalidates a record. Nothing is written, and no query
+/// text appears in the report.
+pub fn replay(
+    record: &Path,
+    contracts: Option<&Path>,
+    schema: Option<&Path>,
+) -> Result<Envelope<ReplayOutput>, CliError> {
+    let schema = load_schema(schema)?;
+    replay_with_schema(record, contracts, schema.as_ref())
+}
+
+pub(crate) fn replay_with_schema(
+    record: &Path,
+    contracts: Option<&Path>,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<ReplayOutput>, CliError> {
+    let text = read_text(record, "proof record", MAX_RECORD_BYTES)?;
+    let recorded = ProofRecord::from_json(&text).map_err(|e| CliError::new(ErrorKind::BadInput, e))?;
+    let inputs = recorded.inputs.clone().ok_or_else(|| {
+        CliError::new(
+            ErrorKind::BadInput,
+            "the proof record has no inputs to replay: write it with --record",
+        )
+    })?;
+    let invalid = |what: &str| {
+        CliError::new(
+            ErrorKind::BadInput,
+            format!("the proof record holds invalid {what}"),
+        )
+    };
+    let set = match (contracts, &inputs.contracts) {
+        (Some(path), _) => load_contracts(path)?,
+        (None, Some(manifest)) => {
+            ContractSet::from_json(&manifest.to_string()).map_err(|_| invalid("contracts"))?
+        }
+        (None, None) => ContractSet::default(),
+    };
+    let current_schema: Option<SchemaFile> = match (schema, &inputs.schema) {
+        (Some(s), _) => Some(s.clone()),
+        (None, Some(value)) => {
+            Some(serde_json::from_value(value.clone()).map_err(|_| invalid("a schema"))?)
+        }
+        (None, None) => None,
+    };
+    let (_, fresh) = prove_core(
+        &inputs.left_sql,
+        &inputs.right_sql,
+        inputs.same_tie_breaking,
+        &set,
+        current_schema.as_ref(),
+    )?;
+
+    let declared: std::collections::BTreeSet<String> = set
+        .contracts()
+        .iter()
+        .filter(|c| !c.disabled)
+        .map(|c| c.fact.id().as_str().to_owned())
+        .collect();
+    let missing_facts: Vec<String> = recorded
+        .facts
+        .iter()
+        .filter(|fact| match fact.source {
+            FactSource::Schema => !fact.id.strip_prefix("schema:").is_some_and(|table| {
+                current_schema
+                    .as_ref()
+                    .is_some_and(|s| s.tables.contains_key(table))
+            }),
+            _ => !declared.contains(&fact.id),
+        })
+        .map(|fact| fact.id.clone())
+        .collect();
+
+    let (verdict, reason_code, reason) = if !missing_facts.is_empty() {
+        (
+            ReplayVerdict::Invalidated,
+            ReplayReason::FactsNotDeclared,
+            format!(
+                "{} fact(s) the proof used are no longer declared",
+                missing_facts.len()
+            ),
+        )
+    } else if fresh.status != recorded.status {
+        (
+            ReplayVerdict::Invalidated,
+            ReplayReason::StatusChanged,
+            format!(
+                "the pair was {} and is now {}",
+                status_word(recorded.status),
+                status_word(fresh.status)
+            ),
+        )
+    } else if fresh.left_fingerprint != recorded.left_fingerprint
+        || fresh.right_fingerprint != recorded.right_fingerprint
+    {
+        (
+            ReplayVerdict::Invalidated,
+            ReplayReason::FingerprintsChanged,
+            "the normalized queries differ from the ones the record names".to_string(),
+        )
+    } else {
+        (
+            ReplayVerdict::StillHolds,
+            ReplayReason::Reproduced,
+            format!(
+                "the pair is {} again, with the same normalized fingerprints",
+                status_word(fresh.status)
+            ),
+        )
+    };
+    Ok(Envelope::new(
+        Command::Replay,
+        ReplayOutput {
+            verdict,
+            reason_code,
+            reason,
+            recorded_status: recorded.status,
+            current_status: fresh.status,
+            missing_facts,
+            rules_changed: fresh.rule_ids != recorded.rule_ids,
+            version_changed: recorded.kumosql_version != kumosql_prover::KUMOSQL_VERSION
+                || recorded.kumosql_commit.as_deref() != kumosql_prover::kumosql_commit(),
+            recorded_version: recorded.kumosql_version,
+            recorded_commit: recorded.kumosql_commit,
         },
     ))
+}
+
+fn status_word(status: kumosql_prover::RecordStatus) -> &'static str {
+    match status {
+        kumosql_prover::RecordStatus::Proven => "proven",
+        kumosql_prover::RecordStatus::NotEquivalent => "not equivalent",
+        kumosql_prover::RecordStatus::Unknown => "unknown",
+    }
 }
 
 /// Either exact generated text or the reason this format cannot express the fact.

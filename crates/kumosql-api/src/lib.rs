@@ -22,7 +22,8 @@
 
 mod proofs;
 pub use proofs::{
-    checks, facts, prove_with_contracts, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
+    checks, facts, prove_recording, prove_with_contracts, replay, Check, ChecksOutput, FactsOutput,
+    Generated, ProofDetails, ReplayOutput, ReplayReason, ReplayVerdict,
 };
 
 use std::collections::BTreeMap;
@@ -161,13 +162,14 @@ pub enum Command {
     Reduce,
     Advisor,
     RepeatedWork,
+    Replay,
     Capabilities,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 60] = [
+    pub const ALL: [Command; 61] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -226,6 +228,7 @@ impl Command {
         Command::Reduce,
         Command::Advisor,
         Command::RepeatedWork,
+        Command::Replay,
         Command::Capabilities,
         Command::Error,
     ];
@@ -291,6 +294,7 @@ impl Command {
             Command::Reduce => "reduce",
             Command::Advisor => "advisor",
             Command::RepeatedWork => "repeated-work",
+            Command::Replay => "replay",
             Command::Capabilities => "capabilities",
             Command::Error => "error",
         }
@@ -362,6 +366,7 @@ impl Command {
             Command::Reduce => "kumosql/reduce/v1",
             Command::Advisor => "kumosql/advisor/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
+            Command::Replay => "kumosql/replay/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
             Command::Error => "kumosql/error/v1",
         }
@@ -432,6 +437,7 @@ impl Command {
             Command::Reduce => include_str!("../schemas/v1/reduce.schema.json"),
             Command::Advisor => include_str!("../schemas/v1/advisor.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
+            Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
@@ -1273,6 +1279,16 @@ pub enum Request {
         same_tie_breaking: bool,
         contracts: Option<PathBuf>,
         schema: Option<PathBuf>,
+        /// Write a replayable proof record here (it holds both queries). Nothing is written when
+        /// `None`.
+        record: Option<PathBuf>,
+    },
+    /// Re-check a proof record offline.
+    Replay {
+        record: PathBuf,
+        /// Current declarations to check the record against instead of the recorded ones.
+        contracts: Option<PathBuf>,
+        schema: Option<PathBuf>,
     },
     Checks {
         contracts: PathBuf,
@@ -1453,6 +1469,10 @@ pub enum Request {
         new_table_type: String,
         max_seconds: Option<FloatArg>,
         timeout_seconds: Option<FloatArg>,
+        /// A deterministic limit on the rewrite search, in units of prover work.
+        work_budget: Option<u64>,
+        /// A folder to remember proofs in across runs. Nothing is cached without one.
+        proof_cache: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Advisor {
@@ -1558,6 +1578,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CompiledLineage { schema, .. }
         | Request::Facts { schema, .. }
         | Request::ProveWithContracts { schema, .. }
+        | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
         | Request::ChangeReport { schema, .. }
@@ -1798,15 +1819,23 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             right,
             same_tie_breaking,
             contracts,
+            record,
             ..
         } => Output::document(
-            proofs::prove_with_contracts_and_schema(
+            proofs::prove_recording_with_schema(
                 left,
                 right,
                 *same_tie_breaking,
                 contracts.as_deref(),
                 schema,
+                record.as_deref(),
             ),
+            pretty,
+        ),
+        Request::Replay {
+            record, contracts, ..
+        } => Output::document(
+            proofs::replay_with_schema(record, contracts.as_deref(), schema),
             pretty,
         ),
         // The schema was loaded and checked above; the checks do not depend on it.
@@ -2164,6 +2193,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             new_table_type,
             max_seconds,
             timeout_seconds,
+            work_budget,
+            proof_cache,
             ..
         } => Output::document(
             parity_analysis::reduce_with_schema(
@@ -2176,6 +2207,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 new_table_type,
                 *max_seconds,
                 *timeout_seconds,
+                &parity_analysis::ReduceLimits {
+                    work_budget: *work_budget,
+                    proof_cache: proof_cache.clone(),
+                },
                 schema,
             ),
             pretty,

@@ -2123,6 +2123,27 @@ pub struct ReduceOutput {
     pub evidence: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
+    /// The deterministic work budget the search ran under, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_budget: Option<u64>,
+    /// Units of prover work the search used, when a budget was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_units: Option<u64>,
+    /// What the proof cache did, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_cache: Option<Value>,
+}
+
+/// Limits that make a reduction reproducible, and the opt-in proof cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReduceLimits {
+    /// Units of prover work the rewrite search may use (see
+    /// [`kumosql_refactor::table_minimizer::MinimizeOptions::work_budget`]). Equal inputs and an
+    /// equal budget give equal output.
+    pub work_budget: Option<u64>,
+    /// A folder to remember proofs in across runs. It is created if missing and is the only place
+    /// a reduction writes; no folder is used unless this is given.
+    pub proof_cache: Option<std::path::PathBuf>,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2139,6 +2160,36 @@ pub fn reduce(
     timeout_seconds: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ReduceOutput>, CliError> {
+    reduce_within(
+        project_dir,
+        keep,
+        keep_assertions,
+        strict,
+        no_rewrite,
+        no_factor,
+        new_table_type,
+        max_seconds,
+        timeout_seconds,
+        &ReduceLimits::default(),
+        schema,
+    )
+}
+
+/// [`reduce`] with a work budget and a proof cache (see [`ReduceLimits`]).
+#[allow(clippy::too_many_arguments)]
+pub fn reduce_within(
+    project_dir: &Path,
+    keep: &[String],
+    keep_assertions: bool,
+    strict: bool,
+    no_rewrite: bool,
+    no_factor: bool,
+    new_table_type: &str,
+    max_seconds: Option<f64>,
+    timeout_seconds: Option<f64>,
+    limits: &ReduceLimits,
+    schema: Option<&Path>,
+) -> Result<Envelope<ReduceOutput>, CliError> {
     reduce_with_schema(
         project_dir,
         keep,
@@ -2149,6 +2200,7 @@ pub fn reduce(
         new_table_type,
         max_seconds.map(FloatArg::from_f64).transpose()?,
         timeout_seconds.map(FloatArg::from_f64).transpose()?,
+        limits,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2164,6 +2216,7 @@ pub(crate) fn reduce_with_schema(
     new_table_type: &str,
     max_seconds: Option<FloatArg>,
     timeout_seconds: Option<FloatArg>,
+    limits: &ReduceLimits,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReduceOutput>, CliError> {
     if !project_dir.is_dir() {
@@ -2196,6 +2249,21 @@ pub(crate) fn reduce_with_schema(
         new_table_type: new_table_type.to_string(),
         source_columns: schema_to_sources_map(schema),
         max_seconds: max_secs,
+        work_budget: limits.work_budget,
+        proof_cache: limits
+            .proof_cache
+            .as_deref()
+            .map(|dir| {
+                kumosql_prover::ProofCache::open(kumosql_pipeline::loader::extended_path(dir))
+                    .map(std::sync::Arc::new)
+                    .map_err(|_| {
+                        CliError::new(
+                            ErrorKind::NotReadable,
+                            format!("cannot use {} as a proof cache folder", display_name(dir)),
+                        )
+                    })
+            })
+            .transpose()?,
         timeout,
         progress: None,
         admission: AdmissionPolicy::default(),
@@ -2240,6 +2308,9 @@ pub(crate) fn reduce_with_schema(
             notes: reduction.notes,
             evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
             timed_out,
+            work_budget: json["work_budget"].as_u64(),
+            work_units: json["work_units"].as_u64(),
+            proof_cache: json.get_mut("proof_cache").map(Value::take),
         },
     ))
 }

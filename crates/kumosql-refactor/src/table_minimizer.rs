@@ -18,14 +18,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use kumosql_prover::{EquivalenceStatus, ProverSchema, TableSchema};
+use kumosql_prover::{deadline, EquivalenceStatus, ProofCache, ProverSchema, TableSchema};
 use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
 use crate::minimizer_identity::{ambiguous, fresh_catalogs, internal_name};
 use crate::pipeline_equivalence::{
-    all_of, decide_proof, pair_options, prove_pair_within, refusal_of, Admission, AdmissionCode,
+    all_of, decide_proof, pair_options, prove_pair_cached, refusal_of, Admission, AdmissionCode,
     AdmissionPolicy, AdmissionReason, Authority,
 };
 use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, ReplaceError};
@@ -164,6 +164,9 @@ pub struct TableMinimization {
     pub unscored: usize,
     /// Prover calls that reached [`MinimizeOptions::timeout`] while moves were being checked.
     pub timed_out_proofs: usize,
+    /// Units of prover work the search used (see [`MinimizeOptions::work_budget`]). Counts what a
+    /// proof taken from [`MinimizeOptions::proof_cache`] would have used.
+    pub work_units: u64,
 }
 
 impl TableMinimization {
@@ -195,6 +198,16 @@ pub struct MinimizeOptions {
     pub dialect: Option<String>,
     pub max_seconds: Option<f64>,
     pub max_steps: Option<usize>,
+    /// A deterministic limit on the search: units of prover work (see
+    /// [`kumosql_prover::deadline::tick`]) shared by every move it checks. Unlike
+    /// [`MinimizeOptions::max_seconds`] it does not depend on the machine, so equal inputs and an
+    /// equal budget give equal output. The search stops with `stopped: "work limit"` and keeps
+    /// what it had proved; a proof the budget cut short is not a proof. The final check of the
+    /// answer is not budgeted. `None` (the default) is no limit.
+    pub work_budget: Option<u64>,
+    /// Remember proofs across runs in this cache. A hit counts the work its proof took against
+    /// `work_budget`.
+    pub proof_cache: Option<std::sync::Arc<ProofCache>>,
     /// Tables kept exactly as given (with their columns, when known).
     pub fixed: BTreeMap<String, Option<Vec<String>>>,
     /// Tables whose rows depend on earlier runs: fixed.
@@ -285,6 +298,7 @@ struct Setup {
     proofs: RefCell<BTreeMap<(String, String), Checked>>,
     authority: Authority,
     timeout: Option<std::time::Duration>,
+    cache: Option<std::sync::Arc<ProofCache>>,
     timed_out: std::cell::Cell<usize>,
     forms: RefCell<BTreeMap<String, Vec<String>>>,
     reads_cache: RefCell<BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
@@ -608,6 +622,7 @@ fn prepare(
         proofs: RefCell::default(),
         authority: Authority::from(options.admission),
         timeout: options.timeout,
+        cache: options.proof_cache.clone(),
         timed_out: std::cell::Cell::new(0),
         forms: RefCell::default(),
         reads_cache: RefCell::default(),
@@ -1039,7 +1054,14 @@ fn prove_expanded(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let schema = schema_for(setup, &columns);
-    let result = prove_pair_within(&left, &right, &schema, false, setup.timeout);
+    let result = prove_pair_cached(
+        &left,
+        &right,
+        &schema,
+        false,
+        setup.timeout,
+        setup.cache.as_deref(),
+    );
     if result.timed_out {
         setup.timed_out.set(setup.timed_out.get() + 1);
     }
@@ -2156,6 +2178,11 @@ pub fn minimize_tables(
     let started = Instant::now();
     let Prepared { setup, order } = prepare(tables, protected, options, &[])?;
     let table_map: BTreeMap<String, String> = tables.iter().cloned().collect();
+    // The budget covers the search only: the final check of the answer must not be cut short.
+    let work_start = deadline::work_used();
+    let work_scope = options
+        .work_budget
+        .map(|units| deadline::scope_with_work(None, Some(units)));
     let max_seconds = options.max_seconds.unwrap_or(120.0);
     let max_steps = options.max_steps.unwrap_or(200);
     let start = setup.original.clone();
@@ -2197,7 +2224,9 @@ pub fn minimize_tables(
         let mut path = path;
         loop {
             if stop.is_empty() {
-                if started.elapsed().as_secs_f64() > max_seconds {
+                if deadline::work_remaining() == Some(0) {
+                    *stop = "work limit".into();
+                } else if started.elapsed().as_secs_f64() > max_seconds {
                     *stop = "time limit".into();
                 } else if *steps >= max_steps {
                     *stop = "step limit".into();
@@ -2231,6 +2260,10 @@ pub fn minimize_tables(
             });
             let mut moved = false;
             for (cost, label, candidate) in candidates {
+                if deadline::work_remaining() == Some(0) {
+                    *stop = "work limit".into();
+                    return (state, path);
+                }
                 if started.elapsed().as_secs_f64() > max_seconds {
                     *stop = "time limit".into();
                     return (state, path);
@@ -2286,6 +2319,8 @@ pub fn minimize_tables(
             }
         }
     }
+    let work_units = deadline::work_used().wrapping_sub(work_start);
+    drop(work_scope);
     let mut result_state = best_state;
     let mut moves_taken = best_path;
     let mut proofs = match answer_proofs(&setup, &result_state) {
@@ -2355,6 +2390,7 @@ pub fn minimize_tables(
         seconds: started.elapsed().as_secs_f64(),
         unscored,
         timed_out_proofs: setup.timed_out.get(),
+        work_units,
     })
 }
 

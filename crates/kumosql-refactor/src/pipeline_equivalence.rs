@@ -860,6 +860,22 @@ pub fn prove_pair_within(
     prove_equivalent(left, right, &pair_options(schema, conditional, timeout))
 }
 
+/// [`prove_pair_within`], answered from `cache` when it holds this exact question's proof.
+pub fn prove_pair_cached(
+    left: &str,
+    right: &str,
+    schema: &ProverSchema,
+    conditional: bool,
+    timeout: Option<Duration>,
+    cache: Option<&kumosql_prover::ProofCache>,
+) -> kumosql_prover::EquivalenceResult {
+    let options = pair_options(schema, conditional, timeout);
+    match cache {
+        Some(cache) => cache.prove(left, right, &options),
+        None => prove_equivalent(left, right, &options),
+    }
+}
+
 /// The options of [`prove_pair_within`], for classifying its results.
 pub fn pair_options(
     schema: &ProverSchema,

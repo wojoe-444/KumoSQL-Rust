@@ -505,6 +505,8 @@ fn reduce(
             new_table_type,
             max_seconds,
             timeout_seconds,
+            work_budget: None,
+            proof_cache: None,
             schema,
         },
         schema_text,

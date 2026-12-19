@@ -435,6 +435,7 @@ fn prove(
             left,
             right,
             same_tie_breaking,
+            record: None,
         },
         schema_text,
     )

@@ -262,6 +262,10 @@ pub struct ProofOutput<S> {
     pub assumptions: Vec<String>,
     #[serde(flatten)]
     pub details: Option<crate::ProofDetails>,
+    /// What produced this result: version, rules fired, facts used and their sources,
+    /// assumptions and the normalized fingerprints. It holds no query text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<kumosql_prover::ProofRecord>,
 }
 
 // Preserve site-specific assumptions and make an explicit opt-in visible even for an
@@ -344,6 +348,7 @@ pub fn query_containment(
             reason: result.reason,
             method: result.method,
             assumptions: assumptions(result.assumptions, narrow, broad, same_tie_breaking),
+            record: None,
         },
     ))
 }

@@ -1,6 +1,7 @@
 mod change_reports;
 mod costs_and_advisor;
 mod crosswalk_equivalence;
+mod deterministic_reduction;
 mod flexible_inputs;
 mod incremental_fit;
 mod inline_advisors;
