@@ -100,6 +100,8 @@ pub use admission::{
 pub use canonical::{
     canonicalize_expr, canonicalize_query, canonicalize_sql, CanonError, CanonOptions, Canonical,
 };
+#[doc(hidden)]
+pub use closed::closed_kernel_decides;
 pub use containment::{
     assess_containment, check_containment, check_containment_with, decide_containment,
     ContainmentAssessment, ContainmentDecision, ContainmentDirection, ContainmentObservation,

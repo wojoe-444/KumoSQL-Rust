@@ -104,6 +104,10 @@ def denItem : SelectItem → Option BqClosed.Item
   | .Wildcard o => if o.except.isEmpty && o.replace.isEmpty then some .star else none
   | .QualifiedWildcard _ _ => none
 
+def denItems : List SelectItem → Option (List BqClosed.Item)
+  | [] => some []
+  | i :: is => (denItem i).bind fun x => (denItems is).map (x :: ·)
+
 def denWhere : Option Expr → Option (Option BqClosed.Expr)
   | none => some none
   | some e => (denExpr e).map some
@@ -131,7 +135,7 @@ def denSelect : Select → Option BqClosed.Query
         !window.isEmpty then none
     else
       (denFrom from_).bind fun f => (denWhere where_).bind fun w =>
-        (projection.mapM denItem).map fun items => .select items f w
+        (denItems projection).map fun items => .select items f w
 termination_by structural s => s
 
 def denFrom : List TableWithJoins → Option BqClosed.From

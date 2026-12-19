@@ -344,6 +344,16 @@ pub(crate) fn prove_closed(l: &Query, r: &Query, compare_names: bool) -> Option<
     rows.map(closed_reason)
 }
 
+/// Test hook for the closed-route fixtures: the kernel decision alone
+/// (`closed_lower::decide_queries`) on two SQL texts, `None` when either does not parse. The
+/// closed route also requires the bounded evaluator to accept.
+#[doc(hidden)]
+pub fn closed_kernel_decides(l: &str, r: &str, compare_names: bool) -> Option<usize> {
+    let l = kumosql_sql::parse_query(l).ok()?;
+    let r = kumosql_sql::parse_query(r).ok()?;
+    crate::closed_lower::decide_queries(&l, &r, compare_names)
+}
+
 fn closed_reason(rows: usize) -> String {
     format!("both queries read no data and return the same {rows} row(s)")
 }
