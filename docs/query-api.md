@@ -67,7 +67,8 @@ let query = kumo.query("SELECT * FROM shop.orders")?;
 // columns: id INT64, amount NUMERIC, customer STRUCT<name STRING>
 ```
 
-`with_schema_text` accepts the same text as `SchemaFile::parse`: a nested JSON object of tables,
+`with_schema_text` accepts the same text as `SchemaFile::parse`: a nested JSON or YAML object of tables
+(or BigQuery table resources and the other layouts `kumosql_pipeline::schema_file` documents),
 `CREATE TABLE` DDL, or an `INFORMATION_SCHEMA.COLUMNS` snapshot. Use `with_schema` to pass a
 `kumosql::pipeline::SchemaFile` you built yourself. REPEATED fields become arrays and RECORD
 fields structs. The schema is only read. KumoSQL never fetches one.
