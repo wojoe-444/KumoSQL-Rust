@@ -503,6 +503,17 @@ def metric_candidates(
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...
+def metric_proof(
+    project_dir: _Path,
+    left: str,
+    right: str,
+    assume_grain: list[str] = ...,
+    top: int | None = None,
+    tolerance: str | None = None,
+    snapshot: str | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
 def metric_diff(
     project_dir: _Path,
     left: str,

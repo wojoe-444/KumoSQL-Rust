@@ -1,0 +1,11 @@
+config {
+  type: "table",
+  schema: "core"
+}
+
+SELECT
+  customer_id,
+  SUM(quantity) AS units
+FROM ${ref("orders")}
+WHERE status = 'paid'
+GROUP BY customer_id

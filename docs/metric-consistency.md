@@ -245,3 +245,34 @@ Only a proof counts as "covered" or "equivalent". `subset` means A's condition i
 - A condition of a model is located by its text; a text that occurs twice in a file, or not at all, has no `location` rather than a wrong one. Aggregate-level parts (aggregate function, scale, null handling, grain) name the line of the column's `SELECT` item.
 - What an aggregate yields for a group with no matching row, and over an empty input, follow from the function and the condition: they are compared only when the functions agree and both or neither side has a condition inside the aggregate, so a difference is not reported twice.
 - A ratio is compared with a ratio part by part; a ratio against a single aggregate is one `aggregate_function` difference (`AVG(x)` is not read as `SUM(x) / COUNT(x)`).
+
+## Prove, counterexample and gap SQL
+
+`kumosql metric-proof <project> --left MODEL.COLUMN --right MODEL.COLUMN [--top N] [--tolerance abs:V|rel:V|V] [--snapshot TIMESTAMP]` (`kumosql_refactor::metric_proof::prove_metric_pair`, schema `kumosql/metric-proof/v1`) asks whether two output columns hold the same metric, and answers with one of three verdicts. Everything runs locally; **no SQL is executed**. The SQL the document carries is for you to read and, if you choose, run in your own project.
+
+| `verdict.status` | Means | Does not mean |
+|---|---|---|
+| `equivalent` | The prover proved that the two metrics return the same rows at the shared grain **under the listed `facts` and `assumptions`**. | That the facts hold in your data (assertions are checked when they run, BigQuery does not enforce keys), or that the definitions are written alike. |
+| `different` | A counterexample is in `counterexample`: source rows within the declared constraints (keys, `NOT NULL`, accepted values) on which both metric queries were evaluated and returned different values. | That the difference is large in your data; use `gap_sql` for that. |
+| `unknown` | The pair is not proven equal and no counterexample was found. `verdict.reason` is a typed reason (a missing rule, a missing declaration, an unsupported construct, a size limit) with the smallest input that would settle it. | **Equal.** Unknown is never reported as equal. |
+
+### What is compared
+
+1. **Grain.** The two models' grain keys are matched by meaning (the source column each key resolves to). `grain.relation` is `same`, `left_rolls_up_to_right` or `right_rolls_up_to_left`, or `not_comparable` with a typed `kind` (`unresolved_definition`, `key_not_in_output`, `incomparable_keys`, `not_additive`). A finer side is rolled up to the coarser keys only when its value is additive: a plain `SUM`, `COUNT`, `MIN` or `MAX` with no `DISTINCT`, offset or rounding. An `AVG`, a `COUNT(DISTINCT ...)`, a ratio or a rounded value is `not_additive` and nothing is compared.
+2. **Proof.** Each model is inlined into a query over its source tables and the pair goes to the prover with the facts the project declares for **source tables** (schema types, `NOT NULL`, unique keys, accepted values from Dataform assertions). `facts` lists the declared premises the proof used, with the `file` of the assertion each comes from; `assumptions` lists every premise the prover states, including its modeling assumptions (for example that runtime errors are not modeled). `facts` that belong to a model rather than a source table are not used.
+3. **Counterexample.** When there is no proof, a bounded search looks for source rows on which the two queries differ. A row set is reported only after both queries were evaluated on exactly those rows and the declared constraints were checked in them. The search draws values from the queries' literals and from the accepted values of declared row conditions; it is not exhaustive, so finding none leaves the verdict `unknown` and says why that settles nothing (`verdict.no_counterexample`).
+4. **Vacuous differences.** A difference of the diff is listed in `vacuous` only when project facts prove it changes nothing: an extra or missing row condition that holds for every row (`status != 'cancelled'` next to an accepted-values assertion of `paid` and `refunded` on a `NOT NULL` column), or a `COALESCE` default on a measure that is `NOT NULL`. Each entry names the facts used. A vacuous difference does not by itself make the verdict `equivalent`; the verdict is the prover's.
+
+### SQL that is generated
+
+All SQL is checked with `validate_readonly_query` before it is returned, and is never executed by KumoSQL.
+
+- **`gap_sql.summary`** sizes the gap over the real model tables: keys compared, keys on one side only, keys that differ, their share, and the largest and total absolute difference. **`gap_sql.top_keys`** lists the `--top` keys (default 10) with both values and the absolute and relative difference. Keys are joined with a `FULL OUTER JOIN`; a `NULL` key equals a `NULL` key. `--tolerance` makes values within the bound count as equal (numeric values only); `--snapshot` reads both tables `FOR SYSTEM_TIME AS OF` one timestamp.
+- **`attribution`** has one entry for each difference that can be turned off alone: a row condition one side lacks (`row_scope_extra`, `row_scope_missing`, `row_scope_conflict`), `distinct_vs_rows`, `null_handling` and `scale`. Its `sql` returns two rows, the unchanged comparison (`baseline`) and the comparison after that single difference is turned off on one side, so the drop in `keys_that_differ` and in the absolute gap is the share of the gap that difference explains. Both sides are rebuilt from their definitions over the one source table they read. A metric that is a ratio, reads more than one table, has parts that could not be read or has a grain or condition that is not over plain source columns gets a typed `blocked` reason instead of SQL.
+
+### Limits
+
+- A model that cannot be inlined (an incremental model, an unresolved template, a nondeterministic function) gets `unknown` with that as the typed reason.
+- The prover has no rule that relates `COUNTIF(p)` to `SUM(IF(p, 1, 0))`, or `COUNT(*)` to `COUNT(DISTINCT id)` under a unique key; such pairs are `unknown`, never `different`, and never `equivalent`.
+- The counterexample search is bounded (`SearchConfig`: trials and rows per table); a `different` is always a verified one, an `unknown` is open.
+- The proof covers the values the two metric queries return at the shared grain. It does not model runtime errors, and it says nothing about the real data beyond the facts it lists.

@@ -680,6 +680,37 @@ fn metric_candidates(
 }
 
 #[pyfunction]
+#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), top=None, tolerance=None, snapshot=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn metric_proof(
+    py: Python<'_>,
+    project_dir: PathBuf,
+    left: String,
+    right: String,
+    assume_grain: Vec<String>,
+    top: Option<usize>,
+    tolerance: Option<String>,
+    snapshot: Option<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    run(
+        py,
+        Request::MetricProof {
+            project_dir,
+            left,
+            right,
+            assume_grain,
+            top,
+            tolerance,
+            snapshot,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None))]
 fn duplicate_drift(
     py: Python<'_>,
@@ -728,6 +759,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(metric_definition, m)?)?;
     m.add_function(wrap_pyfunction!(metric_diff, m)?)?;
     m.add_function(wrap_pyfunction!(metric_candidates, m)?)?;
+    m.add_function(wrap_pyfunction!(metric_proof, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
     Ok(())
 }
