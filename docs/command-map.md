@@ -188,6 +188,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::policy_tags` | | Library-only: reads the policy tags a project declares. No command yet. |
 | `kumosql_pipeline::procedures` | | Support module: stored procedure bodies for lineage. |
 | `kumosql_pipeline::project_checks` | `project-checks` | |
+| `kumosql_pipeline::project_discovery` | | Support module: finds the Dataform project under a repository root and the folders skipped. |
 | `kumosql_pipeline::ratios` | | Support module: context for the ratio check in `kumosql_types`. |
 | `kumosql_pipeline::schema_change` | `schema-change` | |
 | `kumosql_pipeline::schema_file` | | Support module: the parser behind `--schema`. |

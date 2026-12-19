@@ -132,6 +132,25 @@ When a config file was used, a `config` member (`path` and `sha256` of the file)
 
 Anything kumosql could not read is listed in an `unknown` (or `unread`) array. It is never skipped silently and never causes a crash.
 
+## Repository roots and project discovery
+
+A command that loads a Dataform project accepts a repository root as its project folder. kumosql finds the project below it, so `kumosql untangle .` works from the root of a repository that also holds `node_modules`, generated sites and notebooks.
+
+- A folder is a project when it holds `workflow_settings.yaml`, `workflow_settings.yml` or `dataform.json`, or else a `definitions/` folder.
+- If the folder you give is itself a project, it is used and nothing is searched. This is the case for every project folder that worked before.
+- Otherwise the folders below it are searched (links are not followed; a found project is not searched further). One candidate is used. **Several candidates are an error** (`bad_input`) that lists them, for example `found 2 Dataform projects (analytics, reporting); give the project folder`: pass the folder you want, or add an `ignore` glob for the other. No candidate is not an error: the folder you gave is read as it is, as a plain folder of `.sql` files.
+- `node_modules`, every hidden folder (a name starting with `.`) and every folder matching an `ignore` glob of `kumosql.yaml` are never entered. A glob without `/` matches a folder name at any depth (`legacy_*`); a glob with `/` matches the path relative to the folder you gave (`docs/site`, `**/generated`).
+
+The document of every such command gets a `project` member after `kumosql_version` (`projects`, one entry per folder, for a command that compares two folders):
+
+```json
+"project":{"folder":"analytics","ignored":{"count":2,"folders":[{"path":".github","reason":"hidden folder"},{"path":"node_modules","reason":"node_modules"}]}}
+```
+
+`folder` is the project folder relative to the folder you gave (`.` when it is that folder). `ignored` lists the skipped folders, sorted by path, with their count; `reason` is `node_modules`, `hidden folder`, `ignore pattern "<glob>"` or `unreadable: <kind>` (a folder that could not be listed). Paths inside the project in other fields (such as an action's `file`) stay relative to the project folder.
+
+A project folder that cannot be read is an error document that names the path, relative to the folder you gave and with forward slashes, and the OS error kind in words, never the raw OS message (which can hold an absolute path), for example `cannot read analytics/workflow_settings.yaml: permission denied`. This covers the given folder itself and a settings file that is there but cannot be read. A folder below it that cannot be looked into during the search is skipped and listed in `ignored` with the reason `unreadable: permission denied`. A source file inside the project that cannot be read does not stop the run: it is listed in `unknown` or `unread` with its path and reason, as before.
+
 ## Exit status
 
 | Status | Meaning | stdout | stderr |
@@ -150,7 +169,7 @@ Anything kumosql could not read is listed in an `unknown` (or `unread`) array. I
 
 The same inputs always produce the same output, byte for byte, on every run and every OS:
 
-- Output has no timestamps and no absolute paths. File paths are relative to the folder you pass and use forward slashes.
+- Output has no timestamps and no absolute paths. File paths are relative to the folder you pass (or to the project folder found under it; see `project.folder`) and use forward slashes.
 - Object keys follow a fixed order, and lists are sorted as each report specifies (actions by schema, name, and file; Malloy sources by name, then file; transform tables by key). Results do not depend on the order in which files were created.
 - Lines end in `\n` on every OS.
 
