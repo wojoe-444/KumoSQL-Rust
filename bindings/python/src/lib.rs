@@ -344,15 +344,18 @@ fn parse_contract_policy(
 ) -> Result<Option<kumosql_api::ContractPolicy>, Output> {
     match policy.as_deref() {
         None => Ok(None),
-        Some(s) => s.parse::<kumosql_api::ContractPolicy>().map(Some).map_err(|()| {
-            Output::error(
+        Some(s) => s
+            .parse::<kumosql_api::ContractPolicy>()
+            .map(Some)
+            .map_err(|()| {
+                Output::error(
                 &CliError::new(
                     ErrorKind::BadArguments,
                     "unknown policy; expected one of strict, analysis, contractual, exploratory",
                 ),
                 false,
             )
-        }),
+            }),
     }
 }
 
