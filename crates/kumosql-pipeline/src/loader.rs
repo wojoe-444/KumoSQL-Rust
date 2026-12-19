@@ -37,6 +37,7 @@ use crate::js_project::{read_js, JsAction};
 use crate::lineage::LineageLimits;
 use crate::pipeline::Pipeline;
 use crate::policy_tags::{compiled_policy_tags, policy_tags_from_js};
+pub use crate::project_discovery::{IgnoreRules, IgnoredFolder};
 use crate::templates::{defuse_comment_templates, render, RefResolver};
 use crate::types::*;
 use crate::warehouse_schema::WarehouseSchema;
@@ -129,7 +130,21 @@ fn wanted_file(relative: &str) -> bool {
 pub type CollectedFiles = (BTreeMap<String, Vec<u8>>, Vec<PipelineDiagnostic>);
 
 /// Read a project folder into `{relative posix path: bytes}` with the gaps found on the way.
+/// Skips `node_modules` and `.git`.
 pub fn collect_folder(root: &Path) -> Result<CollectedFiles> {
+    collect_folder_with(root, &IgnoreRules::minimal()).map(|(files, gaps, _)| (files, gaps))
+}
+
+/// Files, gaps and ignored folders of one folder read.
+pub type CollectedWithIgnored = (
+    BTreeMap<String, Vec<u8>>,
+    Vec<PipelineDiagnostic>,
+    Vec<IgnoredFolder>,
+);
+
+/// [`collect_folder`] with `rules` deciding which folders are left out; the folders left out are
+/// returned (paths relative to the given folder, as the rules' prefix says).
+pub fn collect_folder_with(root: &Path, rules: &IgnoreRules) -> Result<CollectedWithIgnored> {
     if !root.is_dir() {
         return Err(PipelineError::Load(
             "project folder was not found or is not a directory".into(),
@@ -139,6 +154,7 @@ pub fn collect_folder(root: &Path) -> Result<CollectedFiles> {
     let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
     let mut files = BTreeMap::new();
     let mut diagnostics = Vec::new();
+    let mut ignored = Vec::new();
     let mut total = 0usize;
     let relative_of = |path: &Path| -> String {
         path.strip_prefix(&root)
@@ -173,7 +189,13 @@ pub fn collect_folder(root: &Path) -> Result<CollectedFiles> {
         let linked = entry.path_is_symlink()
             || std::fs::symlink_metadata(entry.path()).is_ok_and(|m| m.file_type().is_symlink());
         if entry.file_type().is_dir() || (linked && entry.path().is_dir()) {
-            if name == "node_modules" || name == ".git" {
+            if let Some(reason) = rules.reason(&relative, &name) {
+                if !rules.is_minimal() {
+                    ignored.push(IgnoredFolder {
+                        path: rules.prefixed(&relative),
+                        reason,
+                    });
+                }
                 iter.skip_current_dir();
                 continue;
             }
@@ -230,7 +252,8 @@ pub fn collect_folder(root: &Path) -> Result<CollectedFiles> {
             )),
         }
     }
-    Ok((files, diagnostics))
+    ignored.sort();
+    Ok((files, diagnostics, ignored))
 }
 
 /// Load a Dataform project (`definitions/**`) or a folder of `.sql` files.
@@ -240,12 +263,21 @@ pub fn load_sqlx_project(root: &Path, source_schema: Option<SourceSchema>) -> Re
 
 /// [`load_sqlx_project`] with every option.
 pub fn load_sqlx_project_with(root: &Path, options: &LoadOptions) -> Result<Pipeline> {
-    let (files, diagnostics) = collect_folder(root)?;
+    load_sqlx_project_ignoring(root, options, &IgnoreRules::minimal()).map(|(pipeline, _)| pipeline)
+}
+
+/// [`load_sqlx_project_with`] leaving out the folders `rules` name, which it returns.
+pub fn load_sqlx_project_ignoring(
+    root: &Path,
+    options: &LoadOptions,
+    rules: &IgnoreRules,
+) -> Result<(Pipeline, Vec<IgnoredFolder>)> {
+    let (files, diagnostics, ignored) = collect_folder_with(root, rules)?;
     let texts = files
         .into_iter()
         .map(|(k, v)| (k, decode_text(&v)))
         .collect();
-    Ok(build(texts, diagnostics, options))
+    Ok((build(texts, diagnostics, options), ignored))
 }
 
 /// Load `{relative path: text}` (an upload) after the checks every load uses: safe relative

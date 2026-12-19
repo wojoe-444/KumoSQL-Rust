@@ -1,0 +1,446 @@
+//! Locating the project under a given folder, for every command that loads one.
+//!
+//! [`load_project`] is the one loader the commands share. It finds the Dataform project under
+//! the folder it is given ([`kumosql_pipeline::project_discovery`]), skips `node_modules`, hidden
+//! folders and the configured `ignore` globs, and records where the project was found and what
+//! was skipped. [`run_with_options`](crate::run_with_options) adds that record to the document as
+//! a `project` member (`projects` for a command that reads several folders).
+//!
+//! Library callers that need the same discovery without a command (for example to compare a
+//! `--project-dir` subfolder of a repository) call [`find_project`].
+
+use std::cell::RefCell;
+use std::path::Path;
+
+use kumosql_pipeline::loader::{load_sqlx_project_ignoring, LoadOptions};
+use kumosql_pipeline::project_discovery::{DiscoveryError, IgnoreRules, IgnoredFolder};
+use kumosql_pipeline::{Pipeline, SchemaFile};
+use serde::Serialize;
+
+use crate::{display_name, require_dir, CliError, ErrorKind};
+
+pub use kumosql_pipeline::project_discovery::{discover_project, Discovery};
+
+/// One ignored folder in a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IgnoredEntry {
+    /// Relative to the folder the command was given, forward slashes.
+    pub path: String,
+    /// `node_modules`, `hidden folder`, `ignore pattern "<glob>"` or `unreadable: <kind>`.
+    pub reason: String,
+}
+
+/// The folders left out of a project scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IgnoredFolders {
+    pub count: usize,
+    pub folders: Vec<IgnoredEntry>,
+}
+
+/// The `project` member of a document.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectLocation {
+    /// The folder that held the project, relative to the given folder (`.` for the folder itself).
+    pub folder: String,
+    /// What was skipped, under the given folder.
+    pub ignored: IgnoredFolders,
+}
+
+/// Settings of one run that reach the project scan.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunOptions {
+    /// Extra ignore globs (`ignore:` of `kumosql.yaml`), relative to the given project folder.
+    pub ignore: Vec<String>,
+}
+
+struct Scan {
+    ignore: Vec<String>,
+    loaded: Vec<ProjectLocation>,
+}
+
+thread_local! {
+    static SCAN: RefCell<Option<Scan>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn begin(options: &RunOptions) {
+    SCAN.with(|s| {
+        *s.borrow_mut() = Some(Scan {
+            ignore: options.ignore.clone(),
+            loaded: Vec::new(),
+        });
+    });
+}
+
+/// The projects loaded since [`begin`], in load order, without repeats.
+pub(crate) fn finish() -> Vec<ProjectLocation> {
+    let scan = SCAN.with(|s| s.borrow_mut().take());
+    let mut seen: Vec<ProjectLocation> = Vec::new();
+    for location in scan.map(|s| s.loaded).unwrap_or_default() {
+        if !seen.contains(&location) {
+            seen.push(location);
+        }
+    }
+    seen
+}
+
+fn configured_ignore() -> Vec<String> {
+    SCAN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|s| s.ignore.clone())
+            .unwrap_or_default()
+    })
+}
+
+fn record(location: ProjectLocation) {
+    SCAN.with(|s| {
+        if let Some(scan) = s.borrow_mut().as_mut() {
+            scan.loaded.push(location);
+        }
+    });
+}
+
+/// An error document for a discovery failure: it names the path (relative to the given folder)
+/// and the OS error kind, never an absolute path or file text.
+pub fn discovery_error(error: &DiscoveryError) -> CliError {
+    let kind = match error {
+        DiscoveryError::Unreadable { .. } => ErrorKind::NotReadable,
+        DiscoveryError::Ambiguous { .. } | DiscoveryError::BadGlob(_) => ErrorKind::BadInput,
+    };
+    CliError::new(kind, error.to_string())
+}
+
+/// Find the Dataform project under `root` (see
+/// [`kumosql_pipeline::project_discovery`] for the rules): its folder relative to `root` and the
+/// folders skipped. `ignore` adds globs to the default skips.
+pub fn find_project(root: &Path, ignore: &[String]) -> Result<Discovery, CliError> {
+    require_dir(root, "project folder")?;
+    discover_project(root, ignore).map_err(|e| discovery_error(&e))
+}
+
+fn entries(mut folders: Vec<IgnoredFolder>) -> IgnoredFolders {
+    folders.sort();
+    folders.dedup();
+    IgnoredFolders {
+        count: folders.len(),
+        folders: folders
+            .into_iter()
+            .map(|f| IgnoredEntry {
+                path: f.path,
+                reason: f.reason,
+            })
+            .collect(),
+    }
+}
+
+/// Load the project under `project_dir`: find it, skip what is ignored, record both.
+pub(crate) fn load_project(
+    project_dir: &Path,
+    schema: Option<&SchemaFile>,
+) -> Result<Pipeline, CliError> {
+    let ignore = configured_ignore();
+    let found = find_project(project_dir, &ignore)?;
+    let rules = IgnoreRules::new(&ignore)
+        .map_err(|m| CliError::new(ErrorKind::BadInput, m))?
+        .under(&found.folder);
+    let folder = if found.folder.is_empty() {
+        project_dir.to_path_buf()
+    } else {
+        project_dir.join(&found.folder)
+    };
+    let options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
+    let (pipeline, skipped) =
+        load_sqlx_project_ignoring(&folder, &options, &rules).map_err(|error| {
+            let detail = match error {
+                kumosql_pipeline::error::PipelineError::Load(message) => format!(": {message}"),
+                _ => String::new(),
+            };
+            CliError::new(
+                ErrorKind::NotReadable,
+                format!(
+                    "the project folder {} could not be read{detail}",
+                    if found.folder.is_empty() {
+                        display_name(project_dir)
+                    } else {
+                        format!("{}/{}", display_name(project_dir), found.folder)
+                    }
+                ),
+            )
+        })?;
+    let mut all = found.ignored.clone();
+    all.extend(skipped);
+    record(ProjectLocation {
+        folder: found.label(),
+        ignored: entries(all),
+    });
+    Ok(pipeline)
+}
+
+/// Add `project` (one folder read) or `projects` (several) after `kumosql_version`.
+pub(crate) fn attach(
+    output: crate::Output,
+    locations: &[ProjectLocation],
+    pretty: bool,
+) -> crate::Output {
+    match locations {
+        [] => output,
+        [one] => crate::config::splice_member(output, "project", one, pretty),
+        many => crate::config::splice_member(output, "projects", &many, pretty),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{run_with_options, Request};
+    use serde_json::Value;
+    use std::path::PathBuf;
+
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Tree {
+            let dir = std::env::temp_dir().join(format!(
+                "kumosql-project-scan-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Tree(dir)
+        }
+
+        fn write(&self, rel: &str, text: &str) {
+            let path = self.0.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+
+        fn actions(&self, ignore: &[&str]) -> (i32, Value) {
+            let request = Request::Actions {
+                project_dir: self.0.clone(),
+                schema: None,
+            };
+            let options = RunOptions {
+                ignore: ignore.iter().map(|s| s.to_string()).collect(),
+            };
+            let out = run_with_options(&request, false, None, &options);
+            (out.exit_code, serde_json::from_str(&out.stdout).unwrap())
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn repo(name: &str) -> Tree {
+        let tree = Tree::new(name);
+        tree.write("analytics/workflow_settings.yaml", "defaultDataset: shop\n");
+        tree.write(
+            "analytics/definitions/fct_sales.sqlx",
+            "config { type: \"table\" }\nselect 1 as id\n",
+        );
+        tree.write("node_modules/pkg/definitions/x.sqlx", "select 1");
+        tree.write(".github/workflows/ci.yaml", "name: ci");
+        tree.write("docs/site/index.html", "<html>");
+        tree
+    }
+
+    #[test]
+    fn a_repository_root_reports_the_nested_project_and_the_ignored_folders() {
+        let tree = repo("nested");
+        let (code, doc) = tree.actions(&["docs/site"]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["project"]["folder"], "analytics");
+        let ignored = &doc["project"]["ignored"];
+        assert_eq!(ignored["count"], 3);
+        let listed: Vec<(&str, &str)> = ignored["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| (f["path"].as_str().unwrap(), f["reason"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                (".github", "hidden folder"),
+                ("docs/site", "ignore pattern \"docs/site\""),
+                ("node_modules", "node_modules"),
+            ]
+        );
+        assert_eq!(doc["actions"][0]["name"], "fct_sales");
+        assert!(doc.get("projects").is_none());
+    }
+
+    #[test]
+    fn ignored_folders_inside_the_project_are_listed_with_the_folder_prefix() {
+        let tree = repo("inside");
+        tree.write("analytics/node_modules/z/a.js", "x");
+        tree.write("analytics/generated/definitions/g.sqlx", "select 1");
+        let (_, doc) = tree.actions(&["generated"]);
+        let paths: Vec<&str> = doc["project"]["ignored"]["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.contains(&"analytics/node_modules"), "{paths:?}");
+        assert!(paths.contains(&"analytics/generated"), "{paths:?}");
+        let names: Vec<&str> = doc["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["file"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["definitions/fct_sales.sqlx"]);
+    }
+
+    #[test]
+    fn a_project_at_the_given_folder_is_reported_as_dot() {
+        let tree = Tree::new("root");
+        tree.write("definitions/a.sqlx", "config { type: \"table\" }\nselect 1");
+        let (code, doc) = tree.actions(&[]);
+        assert_eq!(code, 0);
+        assert_eq!(doc["project"]["folder"], ".");
+        assert_eq!(doc["project"]["ignored"]["count"], 0);
+    }
+
+    #[test]
+    fn several_projects_are_an_error_that_lists_them() {
+        let tree = repo("several");
+        tree.write("other/dataform.json", "{}");
+        let (code, doc) = tree.actions(&[]);
+        assert_eq!(code, 2);
+        assert_eq!(doc["schema"], "kumosql/error/v1");
+        assert_eq!(doc["error"]["kind"], "bad_input");
+        let message = doc["error"]["message"].as_str().unwrap();
+        assert!(message.contains("analytics, other"), "{message}");
+        // The ignore glob settles it.
+        let (code, doc) = tree.actions(&["other"]);
+        assert_eq!(code, 0, "{doc}");
+        assert_eq!(doc["project"]["folder"], "analytics");
+    }
+
+    fn assert_names_path(doc: &Value, path: &str, tree: &Tree) {
+        assert_eq!(doc["schema"], "kumosql/error/v1", "{doc}");
+        assert_eq!(doc["error"]["kind"], "not_readable", "{doc}");
+        let message = doc["error"]["message"].as_str().unwrap();
+        assert!(message.contains(path), "{message}");
+        let root = tree.0.to_string_lossy().replace('\\', "/");
+        assert!(!message.replace('\\', "/").contains(&root), "{message}");
+        assert!(message.contains("cannot read"), "{message}");
+    }
+
+    #[test]
+    fn an_unreadable_settings_file_names_its_path() {
+        let tree = repo("unreadable");
+        // Where a permission cannot be taken away, a folder in place of the file cannot be read.
+        std::fs::create_dir_all(tree.0.join("analytics/dataform.json")).unwrap();
+        let (code, doc) = tree.actions(&[]);
+        assert_eq!(code, 2);
+        assert_names_path(&doc, "analytics/dataform.json", &tree);
+        assert!(doc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("is a directory"));
+    }
+
+    #[test]
+    fn an_unreadable_file_at_the_given_folder_is_named_relative_to_it() {
+        let tree = Tree::new("rootfile");
+        tree.write("definitions/a.sqlx", "select 1");
+        std::fs::create_dir_all(tree.0.join("workflow_settings.yaml")).unwrap();
+        let (code, doc) = tree.actions(&[]);
+        assert_eq!(code, 2);
+        assert_names_path(&doc, "workflow_settings.yaml", &tree);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_without_read_permission_names_its_path_and_permission_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        let tree = repo("chmod");
+        let file = tree.0.join("analytics/workflow_settings.yaml");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&file).is_ok() {
+            // Running as a user that ignores permissions (root): nothing to check.
+            return;
+        }
+        let (code, doc) = tree.actions(&[]);
+        assert_eq!(code, 2);
+        assert_names_path(&doc, "analytics/workflow_settings.yaml", &tree);
+        assert!(doc["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("permission denied"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unlistable_folder_is_listed_as_ignored_not_hidden() {
+        use std::os::unix::fs::PermissionsExt;
+        let tree = repo("nolist");
+        let dir = tree.0.join("private");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let listable = std::fs::read_dir(&dir).is_ok();
+        let (code, doc) = tree.actions(&[]);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if listable {
+            return;
+        }
+        assert_eq!(code, 0, "{doc}");
+        let entry = doc["project"]["ignored"]["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["path"] == "private")
+            .expect("the folder is listed")
+            .clone();
+        assert_eq!(entry["reason"], "unreadable: permission denied");
+    }
+
+    #[test]
+    fn a_bad_glob_is_an_input_error() {
+        let tree = repo("badglob");
+        let (code, doc) = tree.actions(&["["]);
+        assert_eq!(code, 2);
+        assert_eq!(doc["error"]["kind"], "bad_input");
+    }
+
+    #[test]
+    fn several_folders_read_by_one_command_are_listed_as_projects() {
+        let one = ProjectLocation {
+            folder: "a".into(),
+            ignored: IgnoredFolders {
+                count: 0,
+                folders: vec![],
+            },
+        };
+        let two = ProjectLocation {
+            folder: "b".into(),
+            ..one.clone()
+        };
+        let out = crate::Output {
+            stdout: "{\"schema\":\"kumosql/impact/v1\",\"kumosql_version\":\"1.0.0\",\"x\":1}"
+                .into(),
+            stderr: None,
+            exit_code: 0,
+        };
+        let text = attach(out, &[one, two], false).stdout;
+        let doc: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(doc["projects"][1]["folder"], "b");
+        assert!(doc.get("project").is_none());
+    }
+
+    #[test]
+    fn find_project_serves_library_callers() {
+        let tree = repo("library");
+        let found = find_project(&tree.0, &[]).unwrap();
+        assert_eq!(found.folder, "analytics");
+        assert_eq!(found.ignored.len(), 2);
+        let missing = find_project(&tree.0.join("nope"), &[]).unwrap_err();
+        assert_eq!(missing.kind, ErrorKind::NotFound);
+    }
+}

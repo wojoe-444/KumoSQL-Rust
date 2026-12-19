@@ -5,6 +5,7 @@ commands need no arguments and every user and CI job gets the same results.
 
 ```yaml
 project_dir: .
+ignore: [docs/site, "legacy_*"]
 compiled: build/compiled.json
 schema: semantic/schema_snapshot.json
 usage: [exports/bi_workbooks.json, exports/job_history.json]
@@ -30,7 +31,7 @@ Every key is optional. An empty file is valid.
 A flag or argument on the command line beats the file, and the file beats the built-in default
 (no value). A flag replaces the whole value: `--usage x.csv` replaces the file's whole `usage` list.
 
-An unknown key is an input error (exit status 2, `kumosql/error/v1`) that names the key, for
+An invalid `ignore` glob is an input error that names the key. An unknown key is an input error (exit status 2, `kumosql/error/v1`) that names the key, for
 example ``the config file kumosql.yaml is not valid: unknown key `project_dri` ``. The same goes for
 a value of the wrong type or a negative or non-finite `score_weights` entry. A broken file stops
 every command except `schema`, `--help` and `--version`; `--no-config` skips it.
@@ -40,6 +41,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | Key | Type | Read by |
 | --- | --- | --- |
 | `project_dir` | path | the `PROJECT_DIR` argument of every command whose last required argument it is (`actions`, `transforms`, `facts`, `untangle`, and the parity and refactor commands that take one project folder). Commands with another required argument after it, or where the folder is an alternative to another input, still need it on the command line. |
+| `ignore` | list of globs | the project scan of every command that loads a Dataform project: folders left out on top of `node_modules` and hidden folders (see [Repository roots](cli.md#repository-roots-and-project-discovery)). Globs are relative to the project folder the command is given. |
 | `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts` and `serve` |
 | `usage` | list of paths | `untangle --usage` (the exports are read as one table) |
 | `compiled` | path | `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |
@@ -71,7 +73,7 @@ When a file was used, every document gets a `config` member right after `kumosql
 ## `kumosql config [--explain] [PROJECT_DIR] [--schema FILE] [--usage FILE]... [--compiled-graph FILE]`
 
 Prints the resolved settings as a `kumosql/config/v1` document (`kumosql schema config`).
-`settings` holds all nine keys; a key nothing set is `null` (or an empty list or map). Values from
+`settings` holds all ten keys; a key nothing set is `null` (or an empty list or map). Values from
 the file are shown as written (relative to the file's folder); values given as flags are shown as
 given.
 
@@ -82,7 +84,7 @@ $ kumosql config --explain --schema other.json
 {"schema":"kumosql/config/v1","kumosql_version":"0.4.1","config":{...},"settings":{...},
  "origins":{"compiled":"default","generated_marker":"default","known_differences":"default",
  "project_dir":"file","protected":"default","schema":"flag","score_weights":"file",
- "tag_groups":"default","usage":"default"}}
+ "tag_groups":"default","usage":"default","ignore":"default"}}
 ```
 
 ## From Rust
