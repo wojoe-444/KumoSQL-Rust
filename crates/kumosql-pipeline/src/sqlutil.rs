@@ -146,131 +146,13 @@ pub fn has_subquery(e: &Expr) -> bool {
 
 /// The direct sub-expressions of an expression (subquery bodies excluded).
 pub fn children(e: &Expr) -> Vec<&Expr> {
-    kumosql_prover::util::children(e)
+    e.children()
 }
 
 /// Mutable direct sub-expressions of an expression (subquery bodies excluded), in the same
 /// order as [`children`].
 pub fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
-    let mut out: Vec<&mut Expr> = Vec::new();
-    match e {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Parameter(_)
-        | Expr::Default
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_) => {}
-        Expr::Literal(Literal::Interval(i)) => out.push(&mut i.value),
-        Expr::Literal(_) => {}
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => out.push(expr),
-        Expr::NamedArg { value, .. } => out.push(value),
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            out.push(left);
-            out.push(right);
-        }
-        Expr::InList { expr, list, .. } => {
-            out.push(expr);
-            out.extend(list.iter_mut());
-        }
-        Expr::InSubquery { expr, .. } => out.push(expr),
-        Expr::InUnnest { expr, array, .. } => {
-            out.push(expr);
-            out.push(array);
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            out.push(expr);
-            out.push(low);
-            out.push(high);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            out.push(expr);
-            out.push(pattern);
-        }
-        Expr::LikeQuantified { expr, patterns, .. } => {
-            out.push(expr);
-            match patterns {
-                LikePatterns::List(list) => out.extend(list.iter_mut()),
-                LikePatterns::Unnest(x) => out.push(x),
-                LikePatterns::Subquery(_) => {}
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(o) = operand {
-                out.push(o);
-            }
-            for b in branches {
-                out.push(&mut b.condition);
-                out.push(&mut b.result);
-            }
-            if let Some(x) = else_result {
-                out.push(x);
-            }
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            out.push(expr);
-            out.extend(format.iter_mut().map(|b| b.as_mut()));
-            out.extend(time_zone.iter_mut().map(|b| b.as_mut()));
-        }
-        Expr::Extract {
-            part,
-            expr,
-            time_zone,
-        } => {
-            out.push(part);
-            out.push(expr);
-            out.extend(time_zone.iter_mut().map(|b| b.as_mut()));
-        }
-        Expr::Struct { fields, .. } => out.extend(fields.iter_mut().map(|f| &mut f.expr)),
-        Expr::Tuple(items)
-        | Expr::Array {
-            elements: items, ..
-        } => out.extend(items.iter_mut()),
-        Expr::Subscript { expr, index, .. } => {
-            out.push(expr);
-            out.push(index);
-        }
-        Expr::Function(func) => {
-            let func = func.as_mut();
-            for a in &mut func.args {
-                if let FunctionArg::Expr(x) = a {
-                    out.push(x);
-                }
-            }
-            if let Some(h) = &mut func.having {
-                out.push(&mut h.expr);
-            }
-            out.extend(func.order_by.iter_mut().map(|o| &mut o.expr));
-            if let Some(l) = &mut func.limit {
-                out.push(l);
-            }
-            if let Some(WindowType::Spec(spec)) = &mut func.over {
-                out.extend(spec.partition_by.iter_mut());
-                out.extend(spec.order_by.iter_mut().map(|o| &mut o.expr));
-            }
-        }
-        Expr::ScalarWith { bindings, body } => {
-            out.extend(bindings.iter_mut().map(|(_, x)| x));
-            out.push(body);
-        }
-        Expr::Lambda { body, .. } => out.push(body),
-    }
-    out
+    e.children_mut()
 }
 
 /// Every node of an expression, pre-order, not entering subqueries.

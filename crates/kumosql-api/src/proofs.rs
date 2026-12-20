@@ -16,7 +16,7 @@ use kumosql_pipeline::actions::{read_gaps, ActionUnknown};
 use kumosql_pipeline::SchemaFile;
 use kumosql_prover::{
     AssumptionPolicy, Condition, EquivalenceResult, EquivalenceStatus, FactSource, ProofRecord,
-    ProveOptions, ProverSchema, RecordFact, RecordInputs, TableSchema,
+    ProveOptions, ProverSchema, RecordFact, RecordInputs,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -453,25 +453,7 @@ fn prove_core(
 ) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
-    let mut tables = ProverSchema::new();
-    if let Some(catalog) = schema {
-        for (name, fields) in &catalog.complete().tables {
-            // Preserve unknown types. A repeated field is not its element type.
-            let types = fields.iter().filter_map(|f| {
-                let t = f.field_type.as_ref()?;
-                let t = if f.is_repeated() {
-                    format!("ARRAY<{t}>")
-                } else {
-                    t.clone()
-                };
-                Some((&f.name, t))
-            });
-            tables.add_table(
-                name,
-                TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
-            );
-        }
-    }
+    let tables = crate::sql::prover_schema_from_schema(schema);
     let bridge = ProverBridge::from_contracts(
         set,
         SelectionPolicy::contractual(),
