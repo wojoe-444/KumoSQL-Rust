@@ -1573,20 +1573,3 @@ impl ParityAnalysis {
         })
     }
 }
-
-pub fn is_sql_command(name: Option<&str>) -> bool {
-    matches!(
-        name,
-        Some(
-            "table-profile"
-                | "overlap"
-                | "rollups"
-                | "model-reuse"
-                | "reconcile-sql"
-                | "fingerprint-sql"
-                | "key-check-sql"
-                | "join-order"
-                | "incremental"
-        )
-    )
-}

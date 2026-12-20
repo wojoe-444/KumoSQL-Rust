@@ -437,6 +437,47 @@ impl Command {
         Command::ALL.into_iter().find(|c| c.name() == name)
     }
 
+    /// Whether the CLI accepts potentially sensitive inline text (SQL, SQLX, Malloy, or
+    /// inline JSON payloads) for this command.
+    pub const fn takes_sensitive_inline_input(self) -> bool {
+        matches!(
+            self,
+            Command::Malloy
+                | Command::MalloyResolve
+                | Command::Serve
+                | Command::Fix
+                | Command::Format
+                | Command::Rewrite
+                | Command::Prove
+                | Command::Check
+                | Command::Lineage
+                | Command::QueryContainment
+                | Command::SemanticParity
+                | Command::SqlComplexity
+                | Command::SqlValidate
+                | Command::SqlScript
+                | Command::TranslateDuckdb
+                | Command::Eval
+                | Command::SimplifyFd
+                | Command::Ties
+                | Command::Coverage
+                | Command::TableProfile
+                | Command::Overlap
+                | Command::Rollups
+                | Command::ModelReuse
+                | Command::ReconcileSql
+                | Command::FingerprintSql
+                | Command::KeyCheckSql
+                | Command::JoinOrder
+                | Command::Incremental
+                | Command::MetricDefinition
+                | Command::MetricDiff
+                | Command::MetricProof
+                | Command::MetricConsistency
+                | Command::MetricAcknowledge
+        )
+    }
+
     /// The document's `schema` value: `kumosql/<name>/v1`.
     pub fn schema_id(self) -> &'static str {
         match self {

@@ -818,3 +818,30 @@ fn real_z3_moves_untyped_columns_as_opaque_values_without_a_schema() {
         result.reason
     );
 }
+
+#[test]
+fn expired_outer_deadline_stops_z3_process_before_spawning() {
+    let not_z3 = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
+            .join("System32")
+            .join("whoami.exe")
+    } else {
+        PathBuf::from("/bin/echo")
+    };
+    let _scope = kumosql_prover::deadline::scope(Some(Duration::ZERO));
+    let result = prove_equivalent_z3(
+        L,
+        R,
+        Some(&schema()),
+        Duration::from_secs(30),
+        &Z3Process,
+        Some(&not_z3),
+    );
+    assert_eq!(result.status, SmtStatus::Unknown);
+    assert!(result.timed_out, "{}", result.reason);
+    assert!(
+        kumosql_prover::deadline::is_timeout_reason(&result.reason),
+        "{}",
+        result.reason
+    );
+}

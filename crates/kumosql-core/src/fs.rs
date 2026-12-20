@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -152,7 +152,7 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
                     if err.kind() == io::ErrorKind::PermissionDenied && attempt + 1 < RETRIES =>
                 {
                     last_err = Some(err);
-                    std::thread::sleep(Duration::from_millis(10 * (attempt as u64 + 1)));
+                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt as u64 + 1)));
                 }
                 Err(err) => return Err(err),
             }
