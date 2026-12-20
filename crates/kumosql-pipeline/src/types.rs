@@ -1656,12 +1656,26 @@ mod tests {
 /// How many actions of a loaded project were resolved from a compiled Dataform graph and how
 /// many from raw SQLX, SQL or JavaScript files (see [`crate::Pipeline::input_resolution`]).
 ///
-/// An action counts once: a model or declaration the compiled graph lists counts under
-/// `from_compiled_graph`, every other one under `from_sqlx`.
+/// An action counts once: a model, assertion or declaration the compiled graph lists counts under
+/// `from_compiled_graph`, every other one under `from_sqlx`. The assertions among them are also
+/// counted apart in [`InputResolution::assertions`], so the models and declarations are the
+/// difference.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputResolution {
     /// Actions whose SQL, target, dependencies or declaration the compiled graph supplied.
     pub from_compiled_graph: usize,
     /// Actions read from the raw project files.
+    pub from_sqlx: usize,
+    /// The assertions among those actions: the part of both counts above that is assertions.
+    #[serde(default)]
+    pub assertions: AssertionResolution,
+}
+
+/// The assertions of an [`InputResolution`], counted apart from models and declarations.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssertionResolution {
+    /// Assertions the compiled graph supplied (part of `from_compiled_graph`).
+    pub from_compiled_graph: usize,
+    /// Assertions read from the raw project files (part of `from_sqlx`).
     pub from_sqlx: usize,
 }

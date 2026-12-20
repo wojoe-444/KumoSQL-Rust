@@ -55,6 +55,9 @@ pub struct RunOptions {
     /// The comment that marks a generated file (`generated_marker` of `kumosql.yaml`); `None` is
     /// the default marker (see [`kumosql_pipeline::generated_files`]).
     pub generated_marker: Option<String>,
+    /// How many header lines are searched for the marker (`generated_header_lines` of
+    /// `kumosql.yaml`); `None` is the default (see [`kumosql_pipeline::generated_files`]).
+    pub generated_header_lines: Option<usize>,
     /// The analysis cache of this run ([`kumosql_pipeline::analysis_cache`]); `None` (the default)
     /// reads and writes no cache. The caller keeps its own handle to read the hit and miss counts
     /// ([`AnalysisCache::stats`](kumosql_pipeline::analysis_cache::AnalysisCache::stats)) after the
@@ -65,6 +68,7 @@ pub struct RunOptions {
 struct Scan {
     ignore: Vec<String>,
     generated_marker: Option<String>,
+    generated_header_lines: Option<usize>,
     cache: Option<std::sync::Arc<AnalysisCache>>,
     loaded: Vec<ProjectLocation>,
 }
@@ -78,6 +82,7 @@ pub(crate) fn begin(options: &RunOptions) {
         *s.borrow_mut() = Some(Scan {
             ignore: options.ignore.clone(),
             generated_marker: options.generated_marker.clone(),
+            generated_header_lines: options.generated_header_lines,
             cache: options.cache.clone(),
             loaded: Vec::new(),
         });
@@ -102,6 +107,11 @@ pub(crate) fn configured_generated_marker() -> Option<String> {
 }
 
 /// The analysis cache of this run, if it has one.
+/// The configured number of generated-file header lines of this run (`None`: the default).
+pub(crate) fn configured_generated_header_lines() -> Option<usize> {
+    SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.generated_header_lines))
+}
+
 pub(crate) fn configured_cache() -> Option<std::sync::Arc<AnalysisCache>> {
     SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.cache.clone()))
 }
@@ -193,6 +203,7 @@ pub(crate) fn load_project_located(
     };
     let mut options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
     options.generated_marker = configured_generated_marker();
+    options.generated_header_lines = configured_generated_header_lines();
     options.cache = configured_cache();
     if let Some(cache) = &options.cache {
         // the cache holds script text and column names: it never goes into the project it reads

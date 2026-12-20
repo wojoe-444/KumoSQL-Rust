@@ -2429,6 +2429,7 @@ pub(crate) fn reduce_with_schema(
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
         include_generated: limits.include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
+        generated_header_lines: crate::project_scan::configured_generated_header_lines(),
         keep_policy: limits.keep_args.policy()?,
         exclude_moves: limits.keep_args.exclude_moves.clone(),
         pin: limits.keep_args.pin.clone(),

@@ -198,3 +198,55 @@ fn each_unmatched_file_has_a_typed_reason() {
     let json = serde_json::to_string(&p.generated_files).unwrap();
     assert!(!json.contains("elsewhere") && !json.contains("/srv/gen"));
 }
+
+fn long_config(lines: usize) -> String {
+    let mut text = String::from("config {\n  type: \"table\",\n  schema: \"marts\",\n");
+    for n in 0..lines {
+        text.push_str(&format!("  // note {n}\n"));
+    }
+    text.push_str("}\n");
+    text
+}
+
+#[test]
+fn a_marker_after_a_long_config_block_is_recorded() {
+    let sqlx = format!(
+        "{}-- Generated from specs/sales.yaml. Do not edit.\nSELECT 1 AS id\n",
+        long_config(35)
+    );
+    let p = load(&[SETTINGS, ("definitions/fct_sales.sqlx", &sqlx)], None);
+    assert_eq!(p.generated_files.len(), 1, "{:?}", p.generated_files);
+    let file = &p.generated_files[0];
+    assert_eq!(file.spec.as_deref(), Some("specs/sales.yaml"));
+    assert_eq!(file.action.as_deref(), Some("acme.marts.fct_sales"));
+    assert!(file.reasons.is_empty());
+}
+
+#[test]
+fn a_marker_beyond_the_header_is_not_recorded_unless_the_header_is_widened() {
+    let sqlx = format!(
+        "{}{}-- Generated from specs/sales.yaml. Do not edit.\nSELECT 1 AS id\n",
+        long_config(35),
+        "-- note\n".repeat(60)
+    );
+    let files: BTreeMap<String, String> = [SETTINGS, ("definitions/fct_sales.sqlx", &sqlx)]
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
+    let load_with = |lines: Option<usize>| {
+        load_from_files_with(
+            &files,
+            &LoadOptions {
+                generated_header_lines: lines,
+                ..LoadOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    assert!(load_with(None).generated_files.is_empty());
+    assert!(load_with(Some(60)).generated_files.is_empty());
+    assert_eq!(load_with(Some(61)).generated_files.len(), 1);
+    // a request beyond the limit is clamped, never unbounded
+    let limit = kumosql_pipeline::generated_files::MAX_HEADER_LINES;
+    assert_eq!(load_with(Some(limit * 10)).generated_files.len(), 1);
+}
