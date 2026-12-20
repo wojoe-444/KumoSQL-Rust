@@ -186,6 +186,20 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         lambda: kumosql.assertions(PROOFS / "project"),
         ["assertions", PROOFS / "project", "--offline"],
     ),
+    (
+        "assertions-no-documented-keys",
+        lambda: kumosql.assertions(
+            FIXTURES / "assertions" / "project",
+            documented_keys=[FIXTURES / "assertions" / "docs_no_keys"],
+        ),
+        [
+            "assertions",
+            FIXTURES / "assertions" / "project",
+            "--documented-keys",
+            FIXTURES / "assertions" / "docs_no_keys",
+            "--offline",
+        ],
+    ),
     ("checks", lambda: kumosql.checks(FD), ["checks", FD, "--offline"]),
     (
         "business-checks",
@@ -1663,3 +1677,13 @@ def test_cube_plan_cost_options(tmp_path: Path) -> None:
     assert "usd_per_tb" in naive["money"]["missing"]
     with pytest.raises(TypeError):
         kumosql.cube_plan(request, stats=stats)  # type: ignore[arg-type]
+
+
+def test_assertions_hint_when_documents_hold_no_keys_blocks() -> None:
+    project = FIXTURES / "assertions" / "project"
+    doc = kumosql.assertions(project, documented_keys=[FIXTURES / "assertions" / "docs_no_keys"])
+    assert [h["code"] for h in doc["hints"]] == ["no_documented_keys"]
+    assert doc["hints"][0]["files_scanned"] == 3
+    with_keys = kumosql.assertions(project, documented_keys=[FIXTURES / "assertions" / "docs"])
+    assert "hints" not in with_keys
+    assert "hints" not in kumosql.assertions(project)

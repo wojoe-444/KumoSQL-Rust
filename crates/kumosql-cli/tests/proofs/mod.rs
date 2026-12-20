@@ -330,3 +330,34 @@ fn assertions_name_a_missing_documents_path_without_echoing_it() {
         .unwrap()
         .contains("no_such_docs"));
 }
+
+#[test]
+fn assertions_hint_when_the_documents_hold_no_keys_blocks() {
+    let project = fixture("assertions/project");
+    let none = fixture("assertions/docs_no_keys");
+    let run = kumosql(&["assertions", &project, "--documented-keys", &none]);
+    ok(&run);
+    let doc = checked(&run, "assertions");
+    assert_eq!(doc["docs"]["files"], 3);
+    assert_eq!(doc["hints"][0]["code"], "no_documented_keys");
+    assert_eq!(doc["hints"][0]["files_scanned"], 3);
+    assert!(doc["hints"][0]["example"]
+        .as_str()
+        .unwrap()
+        .starts_with("---\nkeys:"));
+    let again = kumosql(&["assertions", &project, "--documented-keys", &none]);
+    assert_eq!(again.stdout, run.stdout);
+    // one document with a block is enough to drop the hint
+    let docs = fixture("assertions/docs");
+    let run = kumosql(&[
+        "assertions",
+        &project,
+        "--documented-keys",
+        &none,
+        "--documented-keys",
+        &docs,
+    ]);
+    ok(&run);
+    let doc = checked(&run, "assertions");
+    assert!(doc.get("hints").is_none(), "{doc}");
+}
