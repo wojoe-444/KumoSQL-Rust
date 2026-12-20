@@ -754,11 +754,26 @@ impl Pipeline {
     /// many from raw SQLX, SQL or JavaScript.
     pub fn input_resolution(&self) -> InputResolution {
         let mut resolution = InputResolution::default();
-        for key in self.models.keys().chain(self.sources.keys()) {
-            if self.compiled_keys.contains(key) {
-                resolution.from_compiled_graph += 1;
+        for (key, assertion) in self
+            .models
+            .iter()
+            .map(|(k, m)| (k, m.kind == crate::types::ModelKind::Assertion))
+            .chain(self.sources.keys().map(|k| (k, false)))
+        {
+            let (total, of_assertions) = if self.compiled_keys.contains(key) {
+                (
+                    &mut resolution.from_compiled_graph,
+                    &mut resolution.assertions.from_compiled_graph,
+                )
             } else {
-                resolution.from_sqlx += 1;
+                (
+                    &mut resolution.from_sqlx,
+                    &mut resolution.assertions.from_sqlx,
+                )
+            };
+            *total += 1;
+            if assertion {
+                *of_assertions += 1;
             }
         }
         resolution
