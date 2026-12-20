@@ -102,6 +102,11 @@ pub enum PremiseKind {
     ExactArithmetic,
     /// [`USING_ASSUMPTION`], [`QUALIFIED_ASSUMPTION`].
     NameResolution,
+    /// [`crate::volatile::STABLE_QUERY_ASSUMPTION`] (or its statement form): stable-per-query
+    /// calls such as `CURRENT_DATE` return one value shared by both sides. Recognized after the
+    /// premise registry, never discharged by it: it stays external, so the default policy
+    /// refuses it and only an explicit execution admission authorizes it.
+    StableQuery,
     /// A text this module does not recognize. Fails closed.
     Unrecognized,
 }
@@ -686,7 +691,14 @@ impl Structure {
     fn classify(&self, registry: &Registry, texts: &[String]) -> Vec<Premise> {
         let mut out: Vec<Premise> = Vec::new();
         for text in texts {
-            let premise = registry.premise(text, self);
+            let mut premise = registry.premise(text, self);
+            // the registry does not know the stable-per-query text; it stays external (as an
+            // unrecognized text does) and is typed so an execution admission can name it
+            if premise.kind == PremiseKind::Unrecognized
+                && crate::volatile::is_stable_query_assumption(&premise.text)
+            {
+                premise.kind = PremiseKind::StableQuery;
+            }
             if !out.contains(&premise) {
                 out.push(premise);
             }

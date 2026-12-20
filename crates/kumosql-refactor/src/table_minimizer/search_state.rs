@@ -112,6 +112,10 @@ pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String
         // refused rather than continued.
         "folds": "shared-with-1",
     });
+    // only with an execution admission, so a state saved without one stays valid
+    if options.admit_execution {
+        description["admit_execution"] = json!(true);
+    }
     // only with exclusions, so a state saved without any stays valid
     let excluded = super::exclusions::Exclusions::new(&options.exclude_moves).ids();
     if !excluded.is_empty() {

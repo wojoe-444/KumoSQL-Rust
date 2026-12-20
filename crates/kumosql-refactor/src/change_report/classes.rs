@@ -150,6 +150,7 @@ impl ProofSummary {
             PremiseKind::Routine,
             PremiseKind::ExactArithmetic,
             PremiseKind::NameResolution,
+            PremiseKind::StableQuery,
             PremiseKind::Unrecognized,
         ];
         for check in result

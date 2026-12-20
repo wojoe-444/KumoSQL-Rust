@@ -57,6 +57,7 @@ fn request(compiled: Option<PathBuf>) -> Request {
         work_budget: None,
         proof_cache: None,
         max_sql_bytes: None,
+        admit: Default::default(),
         schema: None,
     }
 }

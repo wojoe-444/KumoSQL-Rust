@@ -1741,6 +1741,12 @@ pub struct ReduceOptions {
     /// [`crate::table_minimizer::MinimizeOptions::admission`]). The default admits only
     /// unconditional proofs.
     pub admission: kumosql_prover::admission::AdmissionPolicy,
+    /// Admit execution assumptions (`--admit execution`, see
+    /// [`crate::table_minimizer::MinimizeOptions::admit_execution`]): models whose only
+    /// nondeterminism is stable-per-query calls (`CURRENT_DATE()`, `SESSION_USER()`, ...) may be
+    /// rewritten, and kept outputs proved under
+    /// [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] list it. Off by default.
+    pub admit_execution: bool,
     /// The output of `dataform compile --json` for the project. Its dependencies and
     /// declarations complete what the raw files name; the patch still edits the original `.sqlx`
     /// text, and `ProjectReduction::resolution` counts the actions it covered.
@@ -1792,6 +1798,7 @@ impl Default for ReduceOptions {
             timeout: None,
             progress: None,
             admission: Default::default(),
+            admit_execution: false,
             compiled_graph: None,
             include_generated: false,
             generated_marker: None,
@@ -1824,6 +1831,7 @@ struct Plan {
     /// Where the columns of the tables the search reads without rewriting came from.
     column_sources: crate::column_origins::ColumnSources,
     admission: kumosql_prover::admission::AdmissionPolicy,
+    admit_execution: bool,
     cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
     /// The cap on one table's SQL, in bytes.
     max_sql_bytes: usize,
@@ -1981,6 +1989,7 @@ fn run_reduction(
             proof_cache: options.proof_cache.clone(),
             progress: options.progress.clone(),
             admission: plan.admission,
+            admit_execution: plan.admit_execution,
             exclude_moves: options.exclude_moves.clone(),
             ranking: Some(std::sync::Arc::new(ranking_config(options))),
             ..MinimizeOptions::default()
@@ -2406,6 +2415,7 @@ fn plan(
         sources,
         column_sources,
         admission: options.admission,
+        admit_execution: options.admit_execution,
         cache: options.proof_cache.clone(),
         max_sql_bytes,
         generated_paths,
@@ -3098,6 +3108,7 @@ fn verify_against_plan(
             .collect(),
         timeout,
         admission: plan.admission,
+        admit_execution: plan.admit_execution,
         proof_cache: plan.cache.clone(),
         max_sql_bytes: Some(plan.max_sql_bytes),
         ..MinimizeOptions::default()

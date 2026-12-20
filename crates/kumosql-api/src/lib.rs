@@ -26,7 +26,7 @@ mod input;
 mod proofs;
 pub use kumosql_pipeline::analysis_cache::{self, AnalysisCache, AnalysisCacheStats};
 pub use kumosql_pipeline::fs_paths;
-pub use kumosql_prover::AssumptionPolicy;
+pub use kumosql_prover::{AssumptionPolicy, CategorySet};
 pub use proofs::{
     checks, facts, prove_recording, prove_with_contracts, prove_with_policy, replay, Check,
     ChecksOutput, FactsOutput, Generated, ProofDetails, ReplayOutput, ReplayReason, ReplayVerdict,
@@ -42,6 +42,38 @@ pub fn admission_policy(
 ) -> Result<AssumptionPolicy, CliError> {
     AssumptionPolicy::parse(admit.unwrap_or(""), data)
         .map_err(|message| CliError::new(ErrorKind::BadArguments, message))
+}
+
+/// `--admit` for the commands that edit or re-prove a project (`minimize`, `reduce`, `verify`,
+/// `apply-plan`): the assumption categories a kept step or output may rest on. `universal`
+/// accepts the successful-results scope (`AdmissionPolicy::accept_error_scope`), `data` the
+/// declared facts of the schema (`AdmissionPolicy::authorized_facts`) and `execution` the
+/// execution assumptions, among them `stable_query` (stable-per-query calls such as
+/// `CURRENT_DATE()` evaluated once for both sides). `user` is refused: an edit never rests on a
+/// text the prover does not recognize. No category is the default.
+pub fn project_edit_admission(admit: Option<&str>) -> Result<CategorySet, CliError> {
+    let set = admission_policy(admit, None)?.admit;
+    if set.user {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--admit for minimize, reduce, verify and apply-plan accepts universal, execution and data, not user",
+        ));
+    }
+    Ok(set)
+}
+
+/// The [`kumosql_prover::admission::AdmissionPolicy`] and execution admission of a
+/// [`project_edit_admission`] set.
+pub(crate) fn edit_policy(
+    admit: CategorySet,
+) -> (kumosql_prover::admission::AdmissionPolicy, bool) {
+    (
+        kumosql_prover::admission::AdmissionPolicy {
+            authorized_facts: admit.data,
+            accept_error_scope: admit.universal,
+        },
+        admit.execution,
+    )
 }
 
 use std::collections::BTreeMap;
@@ -1811,6 +1843,10 @@ pub enum Request {
         proof_cache: Option<PathBuf>,
         /// The most bytes of SQL one table may reach (`--max-sql-bytes`); `None` is the default.
         max_sql_bytes: Option<usize>,
+        /// The assumption categories a kept step may rest on (`--admit`, see
+        /// [`project_edit_admission`]). With `execution`, tables whose only nondeterminism is
+        /// stable-per-query calls may be rewritten, resting on the `stable_query` assumption.
+        admit: CategorySet,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2945,6 +2981,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             work_budget,
             proof_cache,
             max_sql_bytes,
+            admit,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -2960,6 +2997,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 &parity_analysis::MinimizeLimits {
                     work_budget: *work_budget,
                     proof_cache: proof_cache.clone(),
+                    admit: *admit,
                 },
                 *max_sql_bytes,
                 schema,

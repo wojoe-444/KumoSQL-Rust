@@ -420,3 +420,72 @@ fn an_unproven_pair_keeps_its_outcome_when_the_assumption_is_added() {
     let with = plain.with_data_assumption(star_columns_text("t"));
     assert_eq!(with.outcome(), outcome);
 }
+
+#[test]
+fn stable_per_query_calls_are_an_execution_assumption() {
+    use kumosql_prover::admission::PremiseKind;
+    use kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION;
+    for (left, right) in [
+        (
+            "SELECT id, CURRENT_DATE() AS d FROM shop.orders WHERE TRUE",
+            "SELECT id, CURRENT_DATE() AS d FROM shop.orders",
+        ),
+        (
+            "SELECT id FROM shop.orders WHERE CURRENT_TIMESTAMP() IS NOT NULL AND TRUE",
+            "SELECT id FROM shop.orders WHERE CURRENT_TIMESTAMP() IS NOT NULL",
+        ),
+        (
+            "SELECT id, SESSION_USER() AS who FROM shop.orders WHERE TRUE",
+            "SELECT id, SESSION_USER() AS who FROM shop.orders",
+        ),
+    ] {
+        let (result, r) = run(left, right);
+        assert!(result.proven(), "{left}: {result:?}");
+        let premise = r
+            .assessment
+            .premises
+            .iter()
+            .find(|p| p.text == STABLE_QUERY_ASSUMPTION)
+            .expect("the proof records the stable-per-query assumption");
+        assert_eq!(premise.kind, PremiseKind::StableQuery);
+        let typed = r
+            .assumptions()
+            .into_iter()
+            .find(|a| a.code == "stable_query")
+            .unwrap();
+        assert_eq!(typed.category, AssumptionCategory::Execution);
+        assert_eq!(typed.status, AssumptionStatus::External);
+        // refused by default, and by every policy that does not admit execution
+        for admit in ["", "universal", "universal,data", "user,universal"] {
+            let d = r.decide(&policy(admit, None));
+            assert!(!d.admission.permitted, "{left} admit={admit}");
+            assert!(
+                d.rules.iter().any(|x| x == "admit.execution"),
+                "{:?}",
+                d.rules
+            );
+        }
+        let d = r.decide(&policy("universal,execution", None));
+        assert!(d.admission.permitted, "{left}: {:?}", d.admission);
+        assert!(d.rules.iter().any(|x| x == "admit.execution"));
+        assert!(d
+            .admission
+            .reasons
+            .iter()
+            .any(|x| x.detail == STABLE_QUERY_ASSUMPTION));
+    }
+    let typed = kumosql_prover::assumptions::classify_text(STABLE_QUERY_ASSUMPTION);
+    assert_eq!(typed.code, "stable_query");
+    assert_eq!(typed.category, AssumptionCategory::Execution);
+}
+
+#[test]
+fn per_row_volatile_calls_are_never_admitted() {
+    for call in ["RAND()", "GENERATE_UUID()"] {
+        let sql = format!("SELECT id, {call} AS v FROM shop.orders");
+        let (result, r) = run(&format!("{sql} WHERE TRUE"), &sql);
+        assert!(!result.proven(), "{call}: {result:?}");
+        let d = r.decide(&policy("universal,execution,data,user", None));
+        assert!(!d.admission.permitted, "{call}");
+    }
+}

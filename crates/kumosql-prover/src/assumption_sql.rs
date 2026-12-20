@@ -257,6 +257,9 @@ fn execution_explanation(code: &str) -> String {
             "functions and routines called by the queries return the same result for the same input"
         }
         "exact_arithmetic" => "the arithmetic is exact, with no rounding or overflow in between",
+        "stable_query" => {
+            "CURRENT_DATE, CURRENT_TIMESTAMP, SESSION_USER and similar calls return one value shared by both queries (evaluated at the same time, by the same user)"
+        }
         "sqlx_literal_refs" => "each ref resolves the same way in both Dataform environments",
         _ => "how BigQuery executes the queries",
     };

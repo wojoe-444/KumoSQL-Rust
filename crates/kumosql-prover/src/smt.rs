@@ -664,10 +664,7 @@ fn legacy_nondeterminism_with_keys(
         assumptions.extend(report.judged_assuming);
     }
     if !scan.stable.is_empty() {
-        assumptions.push(
-            "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)"
-                .to_string(),
-        );
+        assumptions.push(crate::volatile::STABLE_QUERY_ASSUMPTION.to_string());
     }
     if !scan.routines.is_empty() {
         assumptions.push(ROUTINE_ASSUMPTION.to_string());

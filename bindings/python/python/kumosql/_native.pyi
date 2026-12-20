@@ -502,6 +502,7 @@ def minimize(
     proof_cache: _Path | None = None,
     max_sql_bytes: int | None = None,
     compiled: _Path | None = None,
+    admit: str | None = None,
 ) -> tuple[int, str]: ...
 def reduce(
     project_dir: _Path,
@@ -531,6 +532,7 @@ def reduce(
     resume: _Path | None = None,
     proof_cache: _Path | None = None,
     max_sql_bytes: int | None = None,
+    admit: str | None = None,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -667,6 +669,7 @@ def verify(
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
 ) -> tuple[int, str]: ...
 def apply_plan(
     project: _Path,
@@ -682,4 +685,5 @@ def apply_plan(
     write: bool = False,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
 ) -> tuple[int, str]: ...

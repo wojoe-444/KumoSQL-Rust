@@ -134,6 +134,8 @@ fn options(
         generated_marker: crate::project_scan::configured_generated_marker(),
         keep_policy: args.keep_args.policy()?,
         ranking: args.keep_args.ranking()?,
+        admission: crate::edit_policy(args.keep_args.admit).0,
+        admit_execution: crate::edit_policy(args.keep_args.admit).1,
         ..ReduceOptions::default()
     })
 }

@@ -1688,3 +1688,67 @@ fn model_reuse_unsupported_reason_does_not_echo_input_identifiers() {
         }
     }
 }
+
+#[test]
+fn admit_execution_lets_minimize_rely_on_stable_calls_and_bad_categories_are_refused() {
+    let stable = kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION;
+    let tables = serde_json::json!({
+        "recent": "SELECT order_id, amount, CURRENT_DATE() AS as_of FROM shop.orders WHERE amount > 0",
+        "report": "SELECT order_id, as_of FROM recent",
+    });
+    let (dir, _) = write_config("admit", "");
+    let path = dir.join("tables.json");
+    std::fs::write(&path, tables.to_string()).unwrap();
+    let t = path.to_str().unwrap();
+
+    let (out, err, code) = cli(&["minimize", t, "--protect", "report", "--admit", "universal"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let strict = assert_valid(Command::Minimize, &out);
+    assert_eq!(strict["moves"].as_array().unwrap().len(), 0, "{strict}");
+
+    let (out, err, code) = cli(&[
+        "minimize",
+        t,
+        "--protect",
+        "report",
+        "--admit",
+        "universal,execution",
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let admitted = assert_valid(Command::Minimize, &out);
+    assert!(
+        !admitted["moves"].as_array().unwrap().is_empty(),
+        "{admitted}"
+    );
+    let assumptions = admitted["proofs"]["report"]["assumptions"]
+        .as_array()
+        .unwrap();
+    assert!(assumptions.iter().any(|a| a == stable), "{admitted}");
+
+    let project = parity_fixtures().join("project");
+    let p = project.to_str().unwrap();
+    for bad in ["user", "nonsense"] {
+        for args in [
+            vec!["minimize", t, "--protect", "report", "--admit", bad],
+            vec!["reduce", p, "--keep", "sales_daily", "--admit", bad],
+            vec![
+                "verify",
+                "--base",
+                p,
+                "--head",
+                p,
+                "--keep",
+                "sales_daily",
+                "--admit",
+                bad,
+            ],
+            vec!["apply-plan", p, "--plan", t, "--admit", bad],
+        ] {
+            let (out, err, code) = cli(&args);
+            assert_eq!(code, Some(2), "{args:?}: {out}\n{err}");
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(doc["error"]["kind"], "bad_arguments", "{args:?}: {doc}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

@@ -21,6 +21,12 @@ fn opt_float_arg(value: Option<f64>) -> Result<Option<FloatArg>, (i32, String)> 
     value.map(float_arg).transpose()
 }
 
+/// `admit` of the commands that edit or re-prove a project (see
+/// [`kumosql_api::project_edit_admission`]).
+fn edit_admission(admit: Option<&str>) -> Result<kumosql_api::CategorySet, (i32, String)> {
+    kumosql_api::project_edit_admission(admit).map_err(err_doc)
+}
+
 #[pyfunction]
 #[pyo3(signature = (project_dir=None, sql=None, assume_grain=vec![], role_declared=vec![], schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
@@ -470,7 +476,7 @@ fn shared_models(
 }
 
 #[pyfunction]
-#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, work_budget=None, proof_cache=None, max_sql_bytes=None, compiled=None))]
+#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, work_budget=None, proof_cache=None, max_sql_bytes=None, compiled=None, admit=None))]
 #[allow(clippy::too_many_arguments)]
 fn minimize(
     py: Python<'_>,
@@ -488,7 +494,12 @@ fn minimize(
     proof_cache: Option<PathBuf>,
     max_sql_bytes: Option<usize>,
     compiled: Option<PathBuf>,
+    admit: Option<String>,
 ) -> (i32, String) {
+    let admit = match edit_admission(admit.as_deref()) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
         Err(doc) => return doc,
@@ -512,6 +523,7 @@ fn minimize(
             work_budget,
             proof_cache,
             max_sql_bytes,
+            admit,
             schema,
         },
         schema_text,
@@ -519,7 +531,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None, admit=None))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -550,7 +562,12 @@ fn reduce(
     resume: Option<PathBuf>,
     proof_cache: Option<PathBuf>,
     max_sql_bytes: Option<usize>,
+    admit: Option<String>,
 ) -> (i32, String) {
+    let admit = match edit_admission(admit.as_deref()) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
         Err(doc) => return doc,
@@ -588,6 +605,7 @@ fn reduce(
                 strict_assertions,
                 exclude_moves: exclude_moves.unwrap_or_default(),
                 pin: pin.unwrap_or_default(),
+                admit,
                 ..Default::default()
             },
             schema,
@@ -904,7 +922,7 @@ fn duplicate_drift(
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None))]
 #[allow(clippy::too_many_arguments)]
 fn verify(
     py: Python<'_>,
@@ -919,7 +937,12 @@ fn verify(
     timeout_seconds: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    admit: Option<String>,
 ) -> (i32, String) {
+    let admit = match edit_admission(admit.as_deref()) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
         Err(doc) => return doc,
@@ -937,6 +960,7 @@ fn verify(
                     usage: usage.unwrap_or_default(),
                     keep_file,
                     strict_assertions,
+                    admit,
                     ..Default::default()
                 },
                 timeout_seconds,
@@ -948,7 +972,7 @@ fn verify(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None))]
+#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None))]
 #[allow(clippy::too_many_arguments)]
 fn apply_plan(
     py: Python<'_>,
@@ -965,7 +989,12 @@ fn apply_plan(
     write: bool,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    admit: Option<String>,
 ) -> (i32, String) {
+    let admit = match edit_admission(admit.as_deref()) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
         Err(doc) => return doc,
@@ -987,6 +1016,7 @@ fn apply_plan(
                     usage: usage.unwrap_or_default(),
                     keep_file,
                     strict_assertions,
+                    admit,
                     ..Default::default()
                 },
                 timeout_seconds,

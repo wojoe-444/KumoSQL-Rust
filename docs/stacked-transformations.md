@@ -54,7 +54,7 @@ A plan lists the transformations in order. Its JSON Schema is `kumosql schema ap
 * `extract_shared_model`: [`shared-models`](refactor.md) for one group id, or `all` for the groups the step starts with, each once (with `name`, `kind`, `min_nodes`). Applied when the patch loads.
 * `edit`: whole files replaced, added (text) or deleted (`null`): a hand edit written down in the plan. Nothing about it is trusted.
 
-`kumosql apply-plan PROJECT --plan plan.json [--keep NAME] [--write]` (`--plan -` reads stdin) applies the steps in memory, one after the other, and then proves every kept output of the **final** state against the **original** files. The document `kumosql/apply-plan/v1` has `steps` (what each did, and `step_verdict`, that step's own check against its own start), and `outputs`, one final verdict per kept output with the labels of `verify`, plus the original-to-final `diff`.
+`kumosql apply-plan PROJECT --plan plan.json [--keep NAME] [--admit CATEGORIES] [--write]` (`--plan -` reads stdin; `--admit` as for [`reduce`](cli.md#reduce-and-minimize-execution-admission), so `--admit universal,execution` lets the final proof rest on `CURRENT_DATE`-style calls with the `stable_query` assumption listed) applies the steps in memory, one after the other, and then proves every kept output of the **final** state against the **original** files. The document `kumosql/apply-plan/v1` has `steps` (what each did, and `step_verdict`, that step's own check against its own start), and `outputs`, one final verdict per kept output with the labels of `verify`, plus the original-to-final `diff`.
 
 ### Why the verdict can be trusted
 

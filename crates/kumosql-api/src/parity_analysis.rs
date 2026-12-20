@@ -2420,6 +2420,9 @@ pub struct MinimizeLimits {
     /// A folder to remember proofs in across runs. It is created if missing and is the only place
     /// the command writes; no folder is used unless this is given.
     pub proof_cache: Option<std::path::PathBuf>,
+    /// The assumption categories a kept step may rest on (`--admit`, see
+    /// [`crate::project_edit_admission`]). The default admits none.
+    pub admit: crate::CategorySet,
 }
 
 fn open_proof_cache(dir: &Path) -> Result<std::sync::Arc<kumosql_prover::ProofCache>, CliError> {
@@ -2596,7 +2599,8 @@ pub(crate) fn minimize_with_schema(
         lower_score_only,
         timeout,
         max_sql_bytes,
-        admission: AdmissionPolicy::default(),
+        admission: crate::edit_policy(limits.admit).0,
+        admit_execution: crate::edit_policy(limits.admit).1,
         ..MinimizeOptions::default()
     };
     let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
@@ -2907,7 +2911,8 @@ pub(crate) fn reduce_with_schema(
             .transpose()?,
         timeout,
         progress: None,
-        admission: AdmissionPolicy::default(),
+        admission: crate::edit_policy(limits.keep_args.admit).0,
+        admit_execution: crate::edit_policy(limits.keep_args.admit).1,
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
         include_generated: limits.include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
