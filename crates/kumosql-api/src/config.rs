@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 17] = [
+pub const KEYS: [&str; 18] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -46,6 +46,7 @@ pub const KEYS: [&str; 17] = [
     "conventions",
     "cost_rates",
     "cache",
+    "generated_header_lines",
     "existing_cubes",
 ];
 
@@ -160,6 +161,11 @@ pub struct ProjectConfig {
     /// (`--cache` / `--no-cache`; see the analysis cache chapter of the docs). Off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<bool>,
+    /// How many lines at the top of a file are searched for the generated-file marker, not
+    /// counting a leading `config { ... }` block (see the generated files chapter of the docs).
+    /// The default is 40; the most is 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generated_header_lines: Option<usize>,
     /// The aggregate models `cube-plan` starts from, selected by schema, name or tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub existing_cubes: Option<ExistingCubesConfig>,
@@ -231,6 +237,15 @@ impl LoadedConfig {
                 return Err(bad(
                     name,
                     &format!("generated_marker must be at most {limit} bytes"),
+                ));
+            }
+        }
+        if let Some(lines) = settings.generated_header_lines {
+            let limit = kumosql_pipeline::generated_files::MAX_HEADER_LINES;
+            if lines == 0 || lines > limit {
+                return Err(bad(
+                    name,
+                    &format!("generated_header_lines must be between 1 and {limit}"),
                 ));
             }
         }
@@ -462,6 +477,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.cost_rates.is_some() {
         origins.insert("cost_rates", Origin::File);
     }
+    if from_file.generated_header_lines.is_some() {
+        origins.insert("generated_header_lines", Origin::File);
+    }
     if from_file.cache.is_some() {
         origins.insert("cache", Origin::File);
     }
@@ -592,6 +610,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         let full = ProjectConfig {
             cost_rates: Some(Default::default()),
             cache: Some(true),
+            generated_header_lines: Some(40),
             existing_cubes: Some(Default::default()),
             ..ProjectConfig::default()
         };
@@ -639,6 +658,23 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         assert!(none.get("cost_rates").is_none());
         let resolved = resolve(Some(&loaded), &ConfigOverrides::default());
         assert_eq!(resolved.origins["cost_rates"], Origin::File);
+    }
+
+    #[test]
+    fn generated_header_lines_is_a_bounded_count() {
+        let loaded = parse("generated_header_lines: 60\n").unwrap();
+        assert_eq!(loaded.settings.generated_header_lines, Some(60));
+        assert_eq!(
+            resolve(Some(&loaded), &ConfigOverrides::default()).origins["generated_header_lines"],
+            Origin::File
+        );
+        assert_eq!(parse("").unwrap().settings.generated_header_lines, None);
+        let none = serde_json::to_value(ProjectConfig::default()).unwrap();
+        assert!(none.get("generated_header_lines").is_none());
+        for bad in ["0", "1001", "-1", "many"] {
+            let error = parse(&format!("generated_header_lines: {bad}\n")).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::BadInput, "{bad}");
+        }
     }
 
     #[test]

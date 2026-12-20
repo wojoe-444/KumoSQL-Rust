@@ -1800,6 +1800,9 @@ fn cli_main() -> ExitCode {
                 generated_marker: config
                     .as_ref()
                     .and_then(|c| c.settings.generated_marker.clone()),
+                generated_header_lines: config
+                    .as_ref()
+                    .and_then(|c| c.settings.generated_header_lines),
                 cache: cache.clone(),
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);

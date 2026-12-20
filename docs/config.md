@@ -19,6 +19,7 @@ documented_keys: [docs/tables]
 metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6, acknowledgement_max_age_days: 180 }
 conventions: docs/model_conventions.yaml
 cost_rates: { slot_ms_per_gb: 1500, usd_per_tb: 6.25, usd_per_slot_hour: 0.04 }
+generated_header_lines: 60
 cache: true
 existing_cubes: { schemas: ["agg_*"], names: ["fct_*"], tags: [shared_cube] }
 ```
@@ -63,6 +64,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `conventions` | path | `shared-models --conventions`, when the flag is absent: the flag wins. A local YAML file of rules a new model must follow (see [convention file](refactor.md#convention-file)). |
 | `cost_rates` | `{slot_ms_per_gb, usd_per_tb, usd_per_slot_hour}`, each a number not below 0 | `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` of `change-report`, `untangle` and `cube-plan`; a flag wins rate by rate. With a rate set, those commands add cost fields even without `--stats`: each names the statistics it is missing (see [cost estimates](cost-estimates.md)). `kumosql config` prints the key only when the file sets it. |
 | `cache` | boolean | the [analysis cache](analysis-cache.md) of every command that loads a project: `true` is `--cache` (the folder is `--cache-dir`, else the per-user default, never inside the project). `--no-cache` wins. Off when absent. A run with the cache on writes files in the cache folder. `kumosql config` prints the key only when the file sets it. |
+| `generated_header_lines` | integer, 1 to 1000 | how many lines at the top of a file are searched for the generated-file marker, not counting a leading `config { ... }` block (default 40; see [generated files](#generated-files)). `kumosql config` prints the key only when the file sets it. |
 | `existing_cubes` | `{schemas: [globs], names: [globs], tags: [tags]}`, at least one non-empty | `cube-plan --existing-schema`, `--existing-name` and `--existing-tag`, when the flags are absent: the models of the project whose schema or name matches a glob (case-insensitive, `*` and `?`) or that carry a tag are the existing cubes the plan starts from, and the plan reports itself as reuse, extend and new (see [existing cubes](cube-plan.md#existing-cubes-as-the-baseline)). `project_dir` also fills `--project` of `cube-plan` when this key is set. A flag replaces the whole list. `kumosql config` prints the key only when the file sets it. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
@@ -71,7 +73,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 
 Some projects generate SQLX from specs and mark each generated file with a header comment. `generated_marker` says what that comment looks like. Without the key the marker is `-- Generated from {spec}. Do not edit.`.
 
-The marker is a literal prefix, never a regular expression. It is matched case-insensitively at the start of a line among the first 20 lines of each `.sqlx` or `.sql` file, ignoring leading whitespace. A marker is at most 256 bytes (a longer one is an input error) and a line over 1024 bytes never matches.
+The marker is a literal prefix, never a regular expression. It is matched case-insensitively at the start of a line in the header of each `.sqlx` or `.sql` file, ignoring leading whitespace. The header is the first 40 lines, or `generated_header_lines` lines (1 to 1000). A leading `config { ... }` block is skipped and its lines do not count, so a marker after a long config block is found; braces in strings and comments do not end the block, a block that is not closed within 2000 lines or 128 KiB is read as ordinary lines, and nothing past the header is searched. A marker is at most 256 bytes (a longer one is an input error) and a line over 1024 bytes never matches.
 
 - With a `{spec}` placeholder, the text where it stands is the spec path, up to whatever the marker has after the placeholder: `// built by gen from {spec} (do not edit)` reads `specs/a.yaml` from `// built by gen from specs/a.yaml (do not edit)`.
 - Without a placeholder, the first word after the marker is the spec path: `-- Generated from` reads the same spec from `-- Generated from specs/a.yaml (generator 3)`.
@@ -81,6 +83,7 @@ The spec path is normalized relative to the project root (forward slashes, no `.
 
 What the marker changes:
 
+- `kumosql untangle` treats a model defined in a generated file as generated: its score is weighed with the generated multiplier and it counts as a generated copy among duplicates, the same as a model matched by `--generated-tag` or `--generated-path`.
 - `kumosql actions` lists each generated file with its spec, its action key and the typed reasons it is not a live, configured action (see [the CLI guide](cli.md#generated-files)).
 - `kumosql reduce` leaves a generated file as written and `kumosql consolidate` refuses one, unless `--include-generated` is given. `reduce` also lists every generated file in `generated`, with whether the patch edits it, and attributes its findings to the spec.
 - Commands that only report (for example `duplicates` or `shared-models`) do not change.

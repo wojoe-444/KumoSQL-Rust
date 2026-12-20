@@ -682,3 +682,114 @@ fn every_modified_model_has_exactly_one_known_class() {
     classes.sort();
     assert_eq!(classes, ["behavior_change", "config_only", "refactor"]);
 }
+
+// ---------------------------------------------------------------------------- compiled input
+
+/// A raw file whose text still holds template syntax the verifier cannot read.
+const TEMPLATE: &str =
+    "config { type: \"table\" }\nSELECT id, ${helper.today()} AS d FROM ${ref(\"orders\")}";
+
+fn compiled_snapshot(models: &[(&str, ModelKind, &str)], compiled: bool) -> Pipeline {
+    let mut pipeline = snapshot(models.to_vec(), &["id", "status"]);
+    if compiled {
+        pipeline.compiled_keys = pipeline.models.keys().cloned().collect();
+    }
+    pipeline
+}
+
+fn compiled_report(compiled: bool) -> Value {
+    let texts: std::collections::BTreeMap<String, String> =
+        [("definitions/a.sqlx".to_string(), TEMPLATE.to_string())].into();
+    let base = compiled_snapshot(
+        &[(
+            "a",
+            ModelKind::Table,
+            "SELECT id, CURRENT_DATE() AS d FROM `p.raw.orders` WHERE 1 = 1",
+        )],
+        compiled,
+    );
+    let head = compiled_snapshot(
+        &[(
+            "a",
+            ModelKind::Table,
+            "SELECT id, CURRENT_DATE() AS d FROM `p.raw.orders`",
+        )],
+        compiled,
+    );
+    build_change_report(
+        &base,
+        &head,
+        &ReportOptions {
+            base_texts: Some(&texts),
+            head_texts: Some(&texts),
+            skip_overlaps: true,
+            ..ReportOptions::default()
+        },
+    )
+}
+
+#[test]
+fn a_compiled_model_is_verified_on_its_sql_not_the_raw_text() {
+    // the raw text is the same on both sides, so without a graph the SQL change goes unseen
+    assert_eq!(compiled_report(false)["changes"], json!([]));
+    // with one, the compiled queries are compared and a proof is attempted
+    let report = compiled_report(true);
+    let verification = &change(&report, "d.a")["verification"];
+    assert!(
+        !verification["checks"].as_array().unwrap().is_empty(),
+        "{verification}"
+    );
+    assert_ne!(
+        verification["unknown_reason"]["code"],
+        json!("masked_template"),
+        "{verification}"
+    );
+}
+
+#[test]
+fn consumers_list_assertions_apart_and_give_reasons() {
+    let models = [
+        ("a", ModelKind::Table, "SELECT id FROM `p.raw.orders`"),
+        ("b", ModelKind::Table, "SELECT id FROM `p.d.a`"),
+        (
+            "a_ok",
+            ModelKind::Assertion,
+            "SELECT id FROM `p.d.a` WHERE id < 0",
+        ),
+    ];
+    let base = compiled_snapshot(&models, false);
+    let mut changed = models;
+    changed[0].2 = "SELECT id FROM `p.raw.orders` WHERE 1 = 1";
+    let head = compiled_snapshot(&changed, false);
+    let report = build_change_report(
+        &base,
+        &head,
+        &ReportOptions {
+            skip_overlaps: true,
+            ..ReportOptions::default()
+        },
+    );
+    let consumers = &change(&report, "d.a")["consumers"];
+    assert_eq!(consumers["models"], json!(["d.b"]), "{consumers}");
+    assert_eq!(consumers["assertions"], json!(["d.a_ok"]));
+    assert_eq!(consumers["complete"], json!(true));
+    assert_eq!(consumers["incomplete_reasons"], json!([]));
+}
+
+#[test]
+fn the_ci_comment_names_assertions_and_the_reasons_for_an_incomplete_list() {
+    let change = json!({
+        "model": "a", "kind": "modified",
+        "verification": {"label": "proven", "checks": []},
+        "cost": {"basis": "unavailable", "missing_input": "x"},
+        "consumers": {
+            "models": ["d.b"], "assertions": ["d.a_ok"], "complete": false,
+            "incomplete_reasons": [{"code": "parse_error", "affected": ["d.c"]}]
+        },
+    });
+    let comment = render_comment(Some(&report(json!([change]), json!([]))), false);
+    assert!(
+        comment.contains("d.b; assertions: d.a_ok (list may be incomplete: parse_error)"),
+        "{comment}"
+    );
+}
