@@ -50,6 +50,10 @@ pub const DEFAULT_MARKER: &str = "-- Generated from {spec}. Do not edit.";
 /// the marker when `generated_header_lines` is not set.
 pub const DEFAULT_HEADER_LINES: usize = 40;
 
+/// The former name of [`DEFAULT_HEADER_LINES`].
+#[deprecated(note = "use DEFAULT_HEADER_LINES; a project can set generated_header_lines")]
+pub const HEADER_LINES: usize = DEFAULT_HEADER_LINES;
+
 /// The most header lines a project can ask for with `generated_header_lines`.
 pub const MAX_HEADER_LINES: usize = 1000;
 
