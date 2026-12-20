@@ -791,6 +791,21 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["shared-models", PARITY_PROJECT, "--min-nodes", "1", "--schema", PARITY_SCHEMA],
     ),
     (
+        "shared-models-tiers",
+        lambda: kumosql.shared_models(
+            PARITY_PROJECT, min_nodes=1, schema=PARITY_SCHEMA, tiers=True
+        ),
+        [
+            "shared-models",
+            PARITY_PROJECT,
+            "--min-nodes",
+            "1",
+            "--schema",
+            PARITY_SCHEMA,
+            "--tiers",
+        ],
+    ),
+    (
         "minimize",
         lambda: kumosql.minimize(
             PARITY_TABLES, ["sales_daily"], max_steps=10, schema=PARITY_SCHEMA

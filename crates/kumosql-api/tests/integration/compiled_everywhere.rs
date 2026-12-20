@@ -481,6 +481,7 @@ fn shared_models(f: &Fixture, with: bool, group_id: Option<&str>) -> Value {
         kind: None,
         min_nodes: 6,
         conventions: None,
+        tiers: false,
         schema: None,
     })
 }

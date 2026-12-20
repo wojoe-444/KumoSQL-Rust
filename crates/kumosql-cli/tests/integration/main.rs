@@ -38,6 +38,7 @@ mod metric_diff;
 mod metric_end_to_end;
 mod metric_proof;
 mod parity_analysis;
+mod proof_tiers;
 mod shared_model_conventions;
 mod stack;
 mod to_sqlx_project;

@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use crate::pipeline_equivalence::{
     all_of, prove_models, refusal_of, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason,
-    Authority, Equivalence, ProveModelsOptions,
+    Authority, Equivalence, ProofDecision, ProveModelsOptions,
 };
 use crate::scopes::{self, ScopeLookup, ValueSource};
 use crate::sqltools::{
@@ -417,6 +417,11 @@ pub struct ObservableCheck {
     /// The conjunction of the changed observable models' admissions (permitted when nothing
     /// observable changed).
     pub admission: Admission,
+    /// Each prover call behind the verdict of the model that was not admitted (empty when `ok`).
+    pub proofs: Vec<ProofDecision>,
+    /// The facts the unproved model would hold under, with a check query for each (only with
+    /// [`Authority::conditional`]).
+    pub conditions: Vec<Value>,
 }
 
 fn unchanged_admission() -> Admission {
@@ -492,6 +497,8 @@ pub fn check_observable_admitting(
         assumptions: Vec::new(),
         admission: Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, why.clone())),
         why,
+        proofs: Vec::new(),
+        conditions: Vec::new(),
     };
     if !std::ptr::eq(pipeline, reads.pipeline) {
         return refused("the read bindings belong to another pipeline".to_string());
@@ -537,6 +544,7 @@ pub fn check_observable_admitting(
                     stable_selection: authority.stable_selection,
                     congruence: authority.congruence,
                     shared_choice: authority.shared_choice,
+                    conditional: authority.conditional,
                     ..ProveModelsOptions::default()
                 };
                 let outcome = match prove_models(&combined, key, after, &options) {
@@ -556,6 +564,8 @@ pub fn check_observable_admitting(
                                 .collect(),
                             why,
                             admission: result.admission,
+                            proofs: result.proofs,
+                            conditions: result.conditions,
                         }
                     }
                     Err(error) => AdmittedHit {
@@ -566,6 +576,8 @@ pub fn check_observable_admitting(
                             AdmissionCode::Unsupported,
                             error,
                         )),
+                        proofs: Vec::new(),
+                        conditions: Vec::new(),
                     },
                 };
                 if let Some(cache) = cache {
@@ -583,6 +595,8 @@ pub fn check_observable_admitting(
                 assumptions: Vec::new(),
                 why: hit.why,
                 admission: hit.admission,
+                proofs: hit.proofs,
+                conditions: hit.conditions,
             };
         }
         for a in hit.assumptions {
@@ -595,6 +609,8 @@ pub fn check_observable_admitting(
         assumptions,
         why: String::new(),
         admission: all_of(admissions, unchanged_admission()),
+        proofs: Vec::new(),
+        conditions: Vec::new(),
     }
 }
 
@@ -605,6 +621,8 @@ pub struct AdmittedHit {
     pub assumptions: Vec<String>,
     pub why: String,
     pub admission: Admission,
+    pub proofs: Vec<ProofDecision>,
+    pub conditions: Vec<Value>,
 }
 
 // ---------------------------------------------------------------------------------- costs

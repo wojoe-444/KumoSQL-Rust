@@ -806,11 +806,12 @@ fn prove_models_reports_a_timeout_instead_of_a_verdict() {
 
 #[test]
 fn consolidation_is_unknown_when_its_proof_times_out() {
+    // arithmetic can fail, so the cheap congruence route does not apply and the prover decides
     let p = pipeline(vec![
         (
             "a",
             ModelKind::View,
-            "SELECT id, amount FROM `p.raw.orders` WHERE status = 'paid'",
+            "SELECT id, amount * 2 AS amount FROM `p.raw.orders` WHERE status = 'paid'",
         ),
         (
             "c",
@@ -819,13 +820,20 @@ fn consolidation_is_unknown_when_its_proof_times_out() {
         ),
     ]);
     let tables = ["a".to_string()];
-    let free = consolidate_tables(&p, &tables, "c", &ConsolidateOptions::default()).unwrap();
+    let accepting = ConsolidateOptions {
+        admission: kumosql_prover::admission::AdmissionPolicy {
+            authorized_facts: false,
+            accept_error_scope: true,
+        },
+        ..ConsolidateOptions::default()
+    };
+    let free = consolidate_tables(&p, &tables, "c", &accepting).unwrap();
     assert!(free.proven() && !free.timed_out, "{}", free.to_json());
     assert!(free.to_json().get("timed_out").is_none());
 
     let options = ConsolidateOptions {
         timeout: EXPIRED,
-        ..ConsolidateOptions::default()
+        ..accepting
     };
     let cut = consolidate_tables(&p, &tables, "c", &options).unwrap();
     assert_eq!(cut.status, "unknown", "{}", cut.to_json());

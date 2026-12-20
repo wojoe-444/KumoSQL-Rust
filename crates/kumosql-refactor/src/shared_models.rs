@@ -30,7 +30,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use kumosql_pipeline::{load_from_files, Pipeline};
-use kumosql_prover::{prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions};
+use kumosql_prover::{
+    prove_equivalent, EquivalenceResult, EquivalenceStatus, ProveOptions, VerdictReason,
+};
 
 use crate::pipeline_equivalence::{
     all_of, decide_proof, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Authority,
@@ -40,11 +42,12 @@ use kumosql_sql::ast::*;
 use regex::Regex;
 use serde_json::{json, Value};
 
+use crate::proof_tiers::{self, normalize_unlockers, ProvedBy, Tier, Unlocker};
 use crate::shared_model_advice::{
     advise_materialization, find_reuse, infer_config, lint_patch, propose_name, ref_expression,
     ReuseProposal,
 };
-use crate::sqltools::{bare_reads, cte_names, print, query_or_error, run_dependent};
+use crate::sqltools::{bare_reads, cte_names, print, query_or_error, run_dependent, single_query};
 
 pub const KINDS: &[&str] = &["view", "table"];
 pub const PROVEN: &str = "proven";
@@ -348,9 +351,93 @@ impl RepeatedCte {
         });
         if !self.problem.is_empty() {
             out["problem"] = json!(self.problem);
+            let tier = self.structural_tier();
+            out["tier"] = json!(tier.tier);
+            out["unknown_reason"] = json!(tier.unknown_reason);
+            if !tier.unlockers.is_empty() {
+                out["unlockers"] = json!(tier.unlockers);
+            }
         }
         out
     }
+
+    /// Where a group that cannot be extracted stands, from its diagnostic alone: `conditional`
+    /// when an input would make it extractable (a compiled graph for a template), else `unknown`,
+    /// with the typed reason either way. An extractable group needs its patch checked: see
+    /// [`SharedModelPatch::tier`].
+    pub fn structural_tier(&self) -> CandidateTier {
+        let reason = proof_tiers::group_reason(&self.problem, "group");
+        let unlockers = normalize_unlockers(proof_tiers::unlockers_from_reason(&reason));
+        CandidateTier {
+            group: self.id.clone(),
+            tier: if unlockers.is_empty() {
+                Tier::Unknown
+            } else {
+                Tier::Conditional
+            },
+            proved_by: None,
+            unknown_reason: Some(reason),
+            unlockers,
+            rank: None,
+        }
+    }
+}
+
+/// Where one repeated-CTE candidate stands (see [`crate::proof_tiers`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CandidateTier {
+    /// The group's id.
+    pub group: String,
+    pub tier: Tier,
+    /// The costliest route any check of the patch needed (`None` unless proved).
+    pub proved_by: Option<ProvedBy>,
+    /// Why it is not proved (`None` when proved, or proved but refused).
+    pub unknown_reason: Option<VerdictReason>,
+    /// Everything that would settle a conditional candidate, cheapest first. All are needed.
+    pub unlockers: Vec<Unlocker>,
+    /// 1-based position among the conditional candidates (fewest and cheapest unlockers first).
+    pub rank: Option<usize>,
+}
+
+impl CandidateTier {
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({"group": self.group, "tier": self.tier});
+        if let Some(route) = self.proved_by {
+            out["proved_by"] = json!(route);
+        }
+        if let Some(reason) = &self.unknown_reason {
+            out["unknown_reason"] = json!(reason);
+        }
+        if !self.unlockers.is_empty() {
+            out["unlockers"] = json!(self.unlockers);
+        }
+        if let Some(rank) = self.rank {
+            out["rank"] = json!(rank);
+        }
+        out
+    }
+}
+
+/// Put candidates in order: proved, then conditional (fewest and cheapest unlockers first, the
+/// group id breaking ties), then unknown, then refuted; the order given otherwise. Sets each
+/// conditional candidate's `rank`.
+pub fn order_candidates(mut candidates: Vec<CandidateTier>) -> Vec<CandidateTier> {
+    candidates.sort_by_cached_key(|c| {
+        let key = if c.tier == Tier::Conditional {
+            proof_tiers::rank_key(&c.unlockers, &c.group)
+        } else {
+            (0, 0, String::new())
+        };
+        (c.tier, key)
+    });
+    let mut rank = 0;
+    for candidate in &mut candidates {
+        if candidate.tier == Tier::Conditional {
+            rank += 1;
+            candidate.rank = Some(rank);
+        }
+    }
+    candidates
 }
 
 /// Every WITH table named `name` anywhere in the query (subqueries included), with whether its WITH
@@ -604,6 +691,13 @@ pub struct ModelCheck {
     /// `proven_with_assumptions`. A downstream model is `unchanged` only when every edited model
     /// it reads is admitted.
     pub admission: Admission,
+    /// The route that proved an edited model (`None` when no proof was found).
+    pub proved_by: Option<ProvedBy>,
+    /// Why an edited model is not proved, in the prover's vocabulary (`None` when a proof was
+    /// found, even a refused one, and for a downstream model).
+    pub unknown_reason: Option<VerdictReason>,
+    /// What would settle an edited model that is not `proven`: all of it is needed.
+    pub unlockers: Vec<Unlocker>,
 }
 
 impl ModelCheck {
@@ -626,7 +720,30 @@ impl ModelCheck {
             assumptions,
             via: Vec::new(),
             outcome: None,
+            proved_by: None,
+            unknown_reason: None,
+            unlockers: Vec::new(),
         }
+    }
+
+    /// An edited model proved by a route that assumes nothing.
+    fn proved_without_assumptions(model: &str, route: ProvedBy, reason: &str) -> Self {
+        let mut check = ModelCheck::edited(model, PROVEN, reason, Vec::new());
+        check.admission = Admission::permit(AdmissionReason::new(AdmissionCode::Proven, reason));
+        check.outcome = Some(ProofOutcome::Unconditional);
+        check.proved_by = Some(route);
+        check
+    }
+
+    /// An edited model that stays unknown for a reason outside the prover (a rewrite that could
+    /// not be built, a template): the reason is typed from the diagnostic.
+    fn unproved(model: &str, why: impl Into<String>) -> Self {
+        let why = why.into();
+        let reason = proof_tiers::group_reason(&why, &format!("model {model}"));
+        let mut check = ModelCheck::edited(model, UNKNOWN, why, Vec::new());
+        check.unlockers = normalize_unlockers(proof_tiers::unlockers_from_reason(&reason));
+        check.unknown_reason = Some(reason);
+        check
     }
 
     pub fn to_json(&self) -> Value {
@@ -639,8 +756,69 @@ impl ModelCheck {
         if let Some(outcome) = self.outcome {
             out["outcome"] = json!(outcome);
         }
+        if let Some(route) = self.proved_by {
+            out["proved_by"] = json!(route);
+        }
+        if let Some(reason) = &self.unknown_reason {
+            out["unknown_reason"] = json!(reason);
+        }
+        if !self.unlockers.is_empty() {
+            out["unlockers"] = json!(self.unlockers);
+        }
         out
     }
+}
+
+/// Where a patch stands, from its checks: `proved` when every edited model is proved and
+/// admitted; `refuted` when one differs; `conditional` when every obstacle has an unlocker (all
+/// of them are then needed); otherwise `unknown`, with the first typed reason.
+pub(crate) fn tier_of(group: &str, diagnostics: &[String], checks: &[ModelCheck]) -> CandidateTier {
+    let edited: Vec<&ModelCheck> = checks.iter().filter(|c| c.role == "edited").collect();
+    let candidate = |tier, proved_by, unknown_reason, unlockers| CandidateTier {
+        group: group.to_string(),
+        tier,
+        proved_by,
+        unknown_reason,
+        unlockers,
+        rank: None,
+    };
+    if let Some(why) = diagnostics.first() {
+        return candidate(
+            Tier::Unknown,
+            None,
+            Some(proof_tiers::group_reason(why, "patch")),
+            Vec::new(),
+        );
+    }
+    if edited.is_empty() {
+        return candidate(
+            Tier::Unknown,
+            None,
+            Some(proof_tiers::group_reason("no model was checked", "patch")),
+            Vec::new(),
+        );
+    }
+    if edited.iter().any(|c| c.label == DIFFERS) {
+        return candidate(Tier::Refuted, None, None, Vec::new());
+    }
+    let open: Vec<&&ModelCheck> = edited.iter().filter(|c| c.label != PROVEN).collect();
+    if open.is_empty() {
+        let route = edited
+            .iter()
+            .filter_map(|c| c.proved_by)
+            .reduce(ProvedBy::costliest);
+        return candidate(Tier::Proved, route, None, Vec::new());
+    }
+    let reason = open.iter().find_map(|c| c.unknown_reason.clone());
+    if open.iter().all(|c| !c.unlockers.is_empty()) {
+        let unlockers = normalize_unlockers(
+            open.iter()
+                .flat_map(|c| c.unlockers.iter().cloned())
+                .collect(),
+        );
+        return candidate(Tier::Conditional, None, reason, unlockers);
+    }
+    candidate(Tier::Unknown, None, reason, Vec::new())
 }
 
 /// The patch may be applied automatically only when every check is admitted (and there is no
@@ -721,8 +899,13 @@ impl SharedModelPatch {
         assumptions_of(&self.checks)
     }
 
+    /// Where the patch stands: proved (and how), conditional (and what would unlock it), or not.
+    pub fn tier(&self) -> CandidateTier {
+        tier_of(&self.group.id, &self.diagnostics, &self.checks)
+    }
+
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut out = json!({
             "group": self.group.to_json(), "name": self.name, "kind": self.kind, "new_file": self.new_file,
             "changed_files": self.files.keys().collect::<Vec<_>>(), "diff": self.diff,
             "verdict": self.verdict(), "assumptions": self.assumptions(), "admission": self.admission(),
@@ -734,7 +917,19 @@ impl SharedModelPatch {
             "reuse": self.advice.reuse.as_ref().map(ReuseProposal::to_json),
             "reuse_candidates_checked": self.advice.reuse_candidates_checked,
             "materialization": self.advice.materialization.to_json(&self.kind),
-        })
+        });
+        let tier = self.tier();
+        out["tier"] = json!(tier.tier);
+        if let Some(route) = tier.proved_by {
+            out["proved_by"] = json!(route);
+        }
+        if let Some(reason) = &tier.unknown_reason {
+            out["unknown_reason"] = json!(reason);
+        }
+        if !tier.unlockers.is_empty() {
+            out["unlockers"] = json!(tier.unlockers);
+        }
+        out
     }
 }
 
@@ -762,6 +957,11 @@ impl SharedCteSql {
 
     pub fn assumptions(&self) -> Vec<String> {
         assumptions_of(&self.checks)
+    }
+
+    /// Where the extraction stands (see [`SharedModelPatch::tier`]).
+    pub fn tier(&self) -> CandidateTier {
+        tier_of(&self.group.id, &self.diagnostics, &self.checks)
     }
 
     pub fn to_json(&self) -> Value {
@@ -910,12 +1110,22 @@ pub(crate) fn check(
     authority: Authority,
 ) -> ModelCheck {
     if before.contains("__sqlx_token_") || after.contains("__sqlx_token_") {
-        return ModelCheck::edited(
+        return ModelCheck::unproved(
             model,
-            UNKNOWN,
             "the model uses Dataform expressions the prover cannot read",
-            Vec::new(),
         );
+    }
+    // the cheap route, for the default prover only (a caller's prover is asked as before)
+    if options.is_some() {
+        if let (Some(b), Some(a)) = (single_query(before), single_query(after)) {
+            if proof_tiers::congruent(&b, &a) {
+                return ModelCheck::proved_without_assumptions(
+                    model,
+                    ProvedBy::Congruence,
+                    "the same query once aliases are renamed",
+                );
+            }
+        }
     }
     let result = prove(before, after);
     // A caller-supplied prover does not say which options produced its answer, so its proof
@@ -933,6 +1143,7 @@ pub(crate) fn check(
             let mut check = ModelCheck::edited(model, label, result.reason, result.assumptions);
             // keep a conditional proof's premises with it
             check.assumptions.extend(result.conditional_assumptions);
+            check.proved_by = Some(ProvedBy::Prover);
             check
         }
         EquivalenceStatus::NotEquivalent => {
@@ -941,12 +1152,44 @@ pub(crate) fn check(
         EquivalenceStatus::Unknown => {
             let mut check = ModelCheck::edited(model, UNKNOWN, result.reason, Vec::new());
             check.assumptions.extend(result.conditional_assumptions);
+            // the facts it would hold under come with a generated check each
+            let mut unlockers = proof_tiers::unlockers_from_conditions(
+                result
+                    .conditions
+                    .iter()
+                    .map(|c| (c.text.as_str(), c.check_sql.as_str())),
+            );
+            let reason = result
+                .unknown_reason
+                .clone()
+                .unwrap_or_else(|| proof_tiers::unknown_reason_of(&check.reason, "model"));
+            if unlockers.is_empty() {
+                unlockers = proof_tiers::unlockers_from_reason(&reason);
+            }
+            check.unlockers = unlockers;
+            check.unknown_reason = Some(reason);
             check
         }
     };
     match decision {
         Some(d) => {
             out.outcome = Some(d.outcome);
+            if out.label == PROVEN_WITH_ASSUMPTIONS {
+                // a proof that is found but refused: what would admit it
+                let mut unlockers = proof_tiers::unlockers_from_decisions(std::slice::from_ref(&d));
+                if unlockers.is_empty() {
+                    if let Some(refusal) = d.admission.reasons.first() {
+                        unlockers.push(Unlocker::assumption(&refusal.detail, ""));
+                    }
+                }
+                out.unlockers = normalize_unlockers(unlockers);
+            } else if out.label == UNKNOWN {
+                out.unlockers
+                    .extend(proof_tiers::unlockers_from_decisions(std::slice::from_ref(
+                        &d,
+                    )));
+                out.unlockers = normalize_unlockers(std::mem::take(&mut out.unlockers));
+            }
             out.admission = d.admission;
         }
         None => {
@@ -1086,6 +1329,39 @@ fn patched_from_sql(
     Ok((after, shared_key, rewritten, shared_sql))
 }
 
+/// The cheap routes for one consumer of an extraction, before the prover: by construction (the
+/// copies were the shared query, read back through an identity projection) or by congruence (the
+/// same query once aliases are renamed). `None` sends the pair to the prover.
+fn extraction_route(
+    before_sql: &str,
+    inlined_sql: &str,
+    shared_sql: &str,
+    ctes: &[String],
+) -> Option<(ProvedBy, &'static str)> {
+    if [before_sql, inlined_sql, shared_sql]
+        .iter()
+        .any(|sql| sql.contains("__sqlx_token_"))
+    {
+        return None;
+    }
+    let before = single_query(before_sql)?;
+    let after = single_query(inlined_sql)?;
+    let shared = single_query(shared_sql)?;
+    if proof_tiers::by_construction(&before, &after, &shared, ctes) {
+        Some((
+            ProvedBy::ByConstruction,
+            "the shared model is the repeated query, read through an identity projection",
+        ))
+    } else if proof_tiers::extraction_congruent(&before, &after, ctes) {
+        Some((
+            ProvedBy::Congruence,
+            "the same query once aliases are renamed",
+        ))
+    } else {
+        None
+    }
+}
+
 pub(crate) fn verify_extraction(
     before: &Pipeline,
     after: &Pipeline,
@@ -1115,15 +1391,31 @@ pub(crate) fn verify_extraction(
             continue;
         };
         match inline(&model.sql, shared_key, &shared_sql) {
-            Err(why) => checks.push(ModelCheck::edited(key, UNKNOWN, why, Vec::new())),
-            Ok(inlined) => checks.push(check(
-                prove,
-                key,
-                &before.models[key].sql,
-                &inlined,
-                assess_with,
-                authority,
-            )),
+            Err(why) => checks.push(ModelCheck::unproved(key, why)),
+            Ok(inlined) => {
+                let ctes: Vec<String> = group
+                    .sites
+                    .iter()
+                    .filter(|s| s.model == *key)
+                    .map(|s| s.cte.clone())
+                    .collect();
+                let cheap = assess_with.and_then(|_| {
+                    extraction_route(&before.models[key].sql, &inlined, &shared_sql, &ctes)
+                });
+                match cheap {
+                    Some((route, why)) => {
+                        checks.push(ModelCheck::proved_without_assumptions(key, route, why))
+                    }
+                    None => checks.push(check(
+                        prove,
+                        key,
+                        &before.models[key].sql,
+                        &inlined,
+                        assess_with,
+                        authority,
+                    )),
+                }
+            }
         }
     }
     let status: BTreeMap<String, ModelCheck> = checks
@@ -1188,6 +1480,9 @@ pub(crate) fn verify_extraction(
             via: origins.into_iter().collect(),
             outcome: None,
             admission,
+            proved_by: None,
+            unknown_reason: None,
+            unlockers: Vec::new(),
         });
     }
     checks
@@ -1497,6 +1792,68 @@ fn extract_from_files(
         diagnostics,
         advice,
     })
+}
+
+/// Most extractable groups [`candidate_tiers`] proves in one call: each is a full patch check.
+pub const MAX_TIERED_GROUPS: usize = 25;
+
+/// The candidates of [`candidate_tiers`], ordered, and the groups left unchecked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TierReport {
+    /// Proved, then conditional (ranked), then unknown, then refuted.
+    pub candidates: Vec<CandidateTier>,
+    /// Extractable groups beyond [`MAX_TIERED_GROUPS`], whose patch was not checked.
+    pub unchecked: Vec<String>,
+}
+
+/// Where every group stands. A group that cannot be extracted is placed from its diagnostic; an
+/// extractable one by checking its patch (the first [`MAX_TIERED_GROUPS`], in the order given).
+/// Nothing is written, and a conditional group is never applied: its patch keeps the admission
+/// [`ExtractOptions::admission`] gives it.
+pub fn candidate_tiers(
+    files: &BTreeMap<String, String>,
+    groups: &[RepeatedCte],
+    options: &ExtractOptions<'_>,
+) -> TierReport {
+    let mut candidates = Vec::new();
+    let mut unchecked = Vec::new();
+    let mut checked = 0;
+    for group in groups {
+        if !group.extractable() {
+            candidates.push(group.structural_tier());
+            continue;
+        }
+        if checked >= MAX_TIERED_GROUPS {
+            unchecked.push(group.id.clone());
+            continue;
+        }
+        checked += 1;
+        let probe = ExtractOptions {
+            name: None,
+            kind: options.kind.clone(),
+            pipeline: options.pipeline,
+            prove: options.prove,
+            min_nodes: options.min_nodes,
+            admission: options.admission,
+            conventions: options.conventions,
+            schedules: options.schedules,
+        };
+        candidates.push(match extract_shared_model(files, &group.id, &probe) {
+            Ok(patch) => patch.tier(),
+            Err(error) => CandidateTier {
+                group: group.id.clone(),
+                tier: Tier::Unknown,
+                proved_by: None,
+                unknown_reason: Some(proof_tiers::group_reason(&error.0, "group")),
+                unlockers: Vec::new(),
+                rank: None,
+            },
+        });
+    }
+    TierReport {
+        candidates: order_candidates(candidates),
+        unchecked,
+    }
 }
 
 /// The repeated WITH tables of a project, extractable ones first.

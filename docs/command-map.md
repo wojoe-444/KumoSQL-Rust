@@ -270,6 +270,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |
 | `kumosql_refactor::pipeline_equivalence` | `consolidate`, `reduce` | |
 | `kumosql_refactor::project_reduction` | `reduce`, `verify`, `apply-plan` | |
+| `kumosql_refactor::proof_tiers` | `consolidate`, `shared-models` | |
 | `kumosql_refactor::proposal_readiness` | | Readiness gate for proposals in an application review flow. |
 | `kumosql_refactor::query_sources` | | Support module: table reads of SQL; `lineage` and `assets` report them. |
 | `kumosql_refactor::recommendations` | | Record type for application recommendation views. |

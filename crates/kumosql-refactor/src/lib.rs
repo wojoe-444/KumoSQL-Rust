@@ -53,6 +53,7 @@ pub mod metric_proof;
 pub mod minimizer_identity;
 pub mod pipeline_equivalence;
 pub mod project_reduction;
+pub mod proof_tiers;
 pub mod reduction_app;
 pub mod refactor;
 pub mod shared_model_advice;
