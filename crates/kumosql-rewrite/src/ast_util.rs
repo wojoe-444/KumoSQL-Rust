@@ -9,28 +9,24 @@ use kumosql_sql::ast::*;
 /// The query a statement's rewrite may change: the statement itself, the `AS` query of
 /// `CREATE TABLE/VIEW`, or the source of `INSERT ... SELECT`.
 pub(crate) fn statement_query(statement: &Statement) -> Option<&Query> {
-    match statement {
-        Statement::Query(q) => Some(q),
-        Statement::CreateTable(c) => c.query.as_deref(),
-        Statement::CreateView(c) => Some(&c.query),
-        Statement::Insert(i) => match &i.source {
-            InsertSource::Query(q) => Some(q),
-            InsertSource::Values(_) => None,
-        },
-        _ => None,
+    if matches!(
+        statement,
+        Statement::CreateTableFunction(_) | Statement::ExportData(_)
+    ) {
+        None
+    } else {
+        statement.query_ref()
     }
 }
 
 pub(crate) fn statement_query_mut(statement: &mut Statement) -> Option<&mut Query> {
-    match statement {
-        Statement::Query(q) => Some(q),
-        Statement::CreateTable(c) => c.query.as_deref_mut(),
-        Statement::CreateView(c) => Some(&mut c.query),
-        Statement::Insert(i) => match &mut i.source {
-            InsertSource::Query(q) => Some(q),
-            InsertSource::Values(_) => None,
-        },
-        _ => None,
+    if matches!(
+        statement,
+        Statement::CreateTableFunction(_) | Statement::ExportData(_)
+    ) {
+        None
+    } else {
+        statement.query_mut()
     }
 }
 
@@ -410,106 +406,10 @@ fn refs_expr(expr: &mut Expr, ctx: &RefCtx, f: &mut dyn FnMut(&mut TableFactor, 
 
 /// The direct sub-expressions of an expression (not those inside subqueries or functions).
 pub(crate) fn expr_children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
-    match expr {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Parameter(_)
-        | Expr::Default
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_)
-        | Expr::Function(_) => Vec::new(),
-        Expr::Literal(Literal::Interval(i)) => vec![&mut *i.value],
-        Expr::Literal(_) => Vec::new(),
-        Expr::UnaryOp { expr: e, .. }
-        | Expr::IsNull { expr: e, .. }
-        | Expr::IsBool { expr: e, .. }
-        | Expr::Nested(e)
-        | Expr::FieldAccess { expr: e, .. } => vec![&mut **e],
-        Expr::NamedArg { value, .. } => vec![&mut **value],
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            vec![&mut **left, &mut **right]
-        }
-        Expr::InList { expr: e, list, .. } => {
-            let mut out = vec![&mut **e];
-            out.extend(list.iter_mut());
-            out
-        }
-        Expr::InSubquery { expr: e, .. } => vec![&mut **e],
-        Expr::InUnnest { expr: e, array, .. } => vec![&mut **e, &mut **array],
-        Expr::Between {
-            expr: e, low, high, ..
-        } => vec![&mut **e, &mut **low, &mut **high],
-        Expr::Like {
-            expr: e, pattern, ..
-        } => vec![&mut **e, &mut **pattern],
-        Expr::LikeQuantified {
-            expr: e, patterns, ..
-        } => {
-            let mut out = vec![&mut **e];
-            match patterns {
-                LikePatterns::List(list) => out.extend(list.iter_mut()),
-                LikePatterns::Unnest(a) => out.push(&mut **a),
-                LikePatterns::Subquery(_) => {}
-            }
-            out
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            let mut out: Vec<&mut Expr> = Vec::new();
-            if let Some(o) = operand {
-                out.push(&mut **o);
-            }
-            for b in branches {
-                out.push(&mut b.condition);
-                out.push(&mut b.result);
-            }
-            if let Some(e) = else_result {
-                out.push(&mut **e);
-            }
-            out
-        }
-        Expr::Cast {
-            expr: e,
-            format,
-            time_zone,
-            ..
-        } => {
-            let mut out = vec![&mut **e];
-            if let Some(x) = format {
-                out.push(&mut **x);
-            }
-            if let Some(x) = time_zone {
-                out.push(&mut **x);
-            }
-            out
-        }
-        Expr::Extract {
-            part,
-            expr: e,
-            time_zone,
-        } => {
-            let mut out = vec![&mut **part, &mut **e];
-            if let Some(x) = time_zone {
-                out.push(&mut **x);
-            }
-            out
-        }
-        Expr::Struct { fields, .. } => fields.iter_mut().map(|f| &mut f.expr).collect(),
-        Expr::Tuple(items)
-        | Expr::Array {
-            elements: items, ..
-        } => items.iter_mut().collect(),
-        Expr::Subscript { expr: e, index, .. } => vec![&mut **e, &mut **index],
-        Expr::ScalarWith { bindings, body } => {
-            let mut out: Vec<&mut Expr> = bindings.iter_mut().map(|(_, e)| e).collect();
-            out.push(&mut **body);
-            out
-        }
-        Expr::Lambda { body, .. } => vec![&mut **body],
+    if matches!(expr, Expr::Function(_)) {
+        Vec::new()
+    } else {
+        expr.children_mut()
     }
 }
 
@@ -518,43 +418,10 @@ pub(crate) fn expr_children_mut(expr: &mut Expr) -> Vec<&mut Expr> {
 /// Call `f` on every query of `query` (itself last), CTE bodies, derived tables and expression
 /// subqueries included, children before parents.
 pub(crate) fn for_each_query_mut(query: &mut Query, f: &mut dyn FnMut(&mut Query)) {
-    if let Some(with) = &mut query.with {
-        for cte in &mut with.ctes {
-            for_each_query_mut(&mut cte.query, f);
-        }
-    }
-    queries_in_set_expr(&mut query.body, f);
-    for o in &mut query.order_by {
-        queries_in_expr(&mut o.expr, f);
-    }
-    for pipe in &mut query.pipes {
-        match pipe {
-            PipeOperator::Where(e) => queries_in_expr(e, f),
-            PipeOperator::Select { items, .. }
-            | PipeOperator::Extend(items)
-            | PipeOperator::Window(items) => queries_in_items(items, f),
-            PipeOperator::Aggregate {
-                items, group_by, ..
-            } => {
-                for item in items.iter_mut().chain(group_by.iter_mut()) {
-                    queries_in_expr(&mut item.expr, f);
-                }
-            }
-            PipeOperator::Join(join) => {
-                queries_in_factor(&mut join.relation, f);
-                if let JoinConstraint::On(e) = &mut join.constraint {
-                    queries_in_expr(e, f);
-                }
-            }
-            PipeOperator::SetOperation { queries, .. } => {
-                for q in queries {
-                    for_each_query_mut(q, f);
-                }
-            }
-            _ => {}
-        }
-    }
-    f(query);
+    let _ = kumosql_sql::visit_queries_mut_cf(query, &mut |q| {
+        f(q);
+        std::ops::ControlFlow::<()>::Continue(())
+    });
 }
 
 /// [`for_each_query_mut`] over a statement's query (and the queries of DML predicates).
@@ -565,96 +432,6 @@ pub(crate) fn for_each_statement_query_mut(
     if let Some(q) = statement_query_mut(statement) {
         for_each_query_mut(q, f);
     }
-}
-
-fn queries_in_items(items: &mut [SelectItem], f: &mut dyn FnMut(&mut Query)) {
-    for item in items {
-        if let SelectItem::Expr { expr, .. } = item {
-            queries_in_expr(expr, f);
-        }
-    }
-}
-
-fn queries_in_set_expr(body: &mut SetExpr, f: &mut dyn FnMut(&mut Query)) {
-    match body {
-        SetExpr::Select(s) => {
-            queries_in_items(&mut s.projection, f);
-            for t in &mut s.from {
-                queries_in_twj(t, f);
-            }
-            for e in s
-                .where_clause
-                .iter_mut()
-                .chain(s.having.iter_mut())
-                .chain(s.qualify.iter_mut())
-            {
-                queries_in_expr(e, f);
-            }
-            if let Some(GroupBy::Items(items)) = &mut s.group_by {
-                for item in items {
-                    if let GroupByItem::Expr(e) = item {
-                        queries_in_expr(e, f);
-                    }
-                }
-            }
-        }
-        SetExpr::Query(q) => for_each_query_mut(q, f),
-        SetExpr::SetOperation { left, right, .. } => {
-            queries_in_set_expr(left, f);
-            queries_in_set_expr(right, f);
-        }
-        SetExpr::From(from) => {
-            for t in from {
-                queries_in_twj(t, f);
-            }
-        }
-    }
-}
-
-fn queries_in_twj(t: &mut TableWithJoins, f: &mut dyn FnMut(&mut Query)) {
-    queries_in_factor(&mut t.relation, f);
-    for join in &mut t.joins {
-        queries_in_factor(&mut join.relation, f);
-        if let JoinConstraint::On(e) = &mut join.constraint {
-            queries_in_expr(e, f);
-        }
-    }
-}
-
-fn queries_in_factor(factor: &mut TableFactor, f: &mut dyn FnMut(&mut Query)) {
-    match factor {
-        TableFactor::Table { system_time, .. } => {
-            if let Some(e) = system_time {
-                queries_in_expr(e, f);
-            }
-        }
-        TableFactor::Derived { subquery, .. } => for_each_query_mut(subquery, f),
-        TableFactor::Unnest { array, .. } => queries_in_expr(array, f),
-        TableFactor::TableFunction { function, .. } => {
-            for arg in &mut function.args {
-                if let FunctionArg::Expr(e) = arg {
-                    queries_in_expr(e, f);
-                }
-            }
-        }
-        TableFactor::NestedJoin { table, .. } => queries_in_twj(table, f),
-        TableFactor::Pivot { table, .. }
-        | TableFactor::Unpivot { table, .. }
-        | TableFactor::MatchRecognize { table, .. }
-        | TableFactor::Align { table, .. } => queries_in_factor(table, f),
-    }
-}
-
-fn queries_in_expr(expr: &mut Expr, f: &mut dyn FnMut(&mut Query)) {
-    kumosql_sql::walk_expr_mut(expr, false, &mut |e| match e {
-        Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => for_each_query_mut(q, f),
-        Expr::InSubquery { subquery, .. } => for_each_query_mut(subquery, f),
-        Expr::LikeQuantified {
-            patterns: LikePatterns::Subquery(q),
-            ..
-        } => for_each_query_mut(q, f),
-        _ => {}
-    });
 }
 
 /// The `SELECT`s of a query's body (through set operations, not into parenthesized queries).
@@ -772,31 +549,31 @@ fn push_unique(list: &mut Vec<String>, item: String) {
 /// Whether a bare identifier spelled `name` is used as a value outside root CTE `skip`
 /// (a table passed to a function by name).
 pub(crate) fn named_as_value(query: &Query, name: &str, skip: Option<usize>) -> bool {
-    struct Find<'a> {
-        name: &'a str,
-        found: bool,
-    }
-    impl Visitor for Find<'_> {
-        fn visit_expr(&mut self, e: &Expr) {
-            if let Expr::Identifier(i) = e {
-                if i.value == self.name {
-                    self.found = true;
-                }
+    let count = |q: &Query| -> usize {
+        let mut n = 0;
+        let _ = kumosql_sql::visit_query_exprs_cf(q, &mut |e| {
+            if matches!(e, Expr::Identifier(i) if i.value == name) {
+                n += 1;
+            }
+            std::ops::ControlFlow::<()>::Continue(())
+        });
+        n
+    };
+    let skipped = skip
+        .and_then(|i| query.with.as_ref()?.ctes.get(i))
+        .map(|cte| count(&cte.query))
+        .unwrap_or(0);
+    let mut seen = 0;
+    kumosql_sql::visit_query_exprs_cf(query, &mut |e| {
+        if matches!(e, Expr::Identifier(i) if i.value == name) {
+            seen += 1;
+            if seen > skipped {
+                return std::ops::ControlFlow::Break(());
             }
         }
-    }
-    let mut find = Find { name, found: false };
-    if let Some(with) = &query.with {
-        for (i, cte) in with.ctes.iter().enumerate() {
-            if Some(i) != skip {
-                walk_query(&cte.query, &mut find);
-            }
-        }
-    }
-    let mut main = query.clone();
-    main.with = None;
-    walk_query(&main, &mut find);
-    find.found
+        std::ops::ControlFlow::Continue(())
+    })
+    .is_break()
 }
 
 /// Whether a query holds pipe syntax anywhere.
@@ -906,12 +683,12 @@ pub(crate) fn for_each_column_mut(expr: &mut Expr, f: &mut dyn FnMut(&mut Expr))
 
 /// The column references of an expression's own scope.
 pub(crate) fn columns_of(expr: &Expr) -> Vec<Vec<String>> {
-    let mut copy = expr.clone();
     let mut out = Vec::new();
-    for_each_column_mut(&mut copy, &mut |e| {
+    let _ = kumosql_sql::walk_expr_cf(expr, false, &mut |e| {
         if let Some(p) = column_parts(e) {
             out.push(p);
         }
+        std::ops::ControlFlow::<()>::Continue(())
     });
     out
 }

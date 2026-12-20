@@ -971,6 +971,21 @@ pub fn masked_template_problem(sqls: &[&str]) -> Option<&'static str> {
     None
 }
 
+/// Whether `text` contains either a positional SQLX loader token (`__sqlx_token_N__`) or a
+/// content-derived SQLX sentinel (`__sqlx_<16-hex>__`), matched ASCII case-insensitively.
+/// Ordinary identifiers like `__sqlx_count` return `false`.
+pub fn has_sqlx_placeholder(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.match_indices("__sqlx_").any(|(i, prefix)| {
+        let tail = &lower[i + prefix.len()..];
+        if let Some(token) = tail.strip_prefix("token_") {
+            let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+            return digits > 0 && token[digits..].starts_with("__");
+        }
+        tail.get(16..18) == Some("__") && tail.as_bytes()[..16].iter().all(u8::is_ascii_hexdigit)
+    })
+}
+
 /// `transformed` with `original`'s leading and trailing whitespace.
 pub fn with_preserved_whitespace(original: &str, transformed: &str) -> String {
     if transformed.is_empty() {

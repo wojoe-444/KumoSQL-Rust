@@ -606,32 +606,29 @@ fn body_key(
 /// `FROM a CROSS JOIN b` would become `FROM a CROSS JOIN a AS b`, and a one-part name that
 /// repeats a range variable can read as a correlated path.
 fn range_variable_collision(query: &Query, old: &str, new: &str) -> bool {
-    let mut copy = query.clone();
-    let mut collision = false;
-    crate::ast_util::for_each_query_mut(&mut copy, &mut |q| {
-        for select in body_selects_mut(&mut q.body) {
-            let mut items: Vec<&TableFactor> = Vec::new();
-            for t in &select.from {
-                items.push(&t.relation);
-                items.extend(t.joins.iter().map(|j| &j.relation));
+    kumosql_sql::visit_selects_cf(query, &mut |select| {
+        let mut items: Vec<&TableFactor> = Vec::new();
+        for t in &select.from {
+            items.push(&t.relation);
+            items.extend(t.joins.iter().map(|j| &j.relation));
+        }
+        let refers = |f: &TableFactor| match f {
+            TableFactor::Table { name, .. } => one_part(name).as_deref() == Some(old),
+            _ => false,
+        };
+        for (i, item) in items.iter().enumerate() {
+            if !refers(item) {
+                continue;
             }
-            let refers = |f: &TableFactor| match f {
-                TableFactor::Table { name, .. } => one_part(name).as_deref() == Some(old),
-                _ => false,
-            };
-            for (i, item) in items.iter().enumerate() {
-                if !refers(item) {
-                    continue;
-                }
-                for (j, other) in items.iter().enumerate() {
-                    if i != j && factor_name(other).is_some_and(|n| n.eq_ignore_ascii_case(new)) {
-                        collision = true;
-                    }
+            for (j, other) in items.iter().enumerate() {
+                if i != j && factor_name(other).is_some_and(|n| n.eq_ignore_ascii_case(new)) {
+                    return std::ops::ControlFlow::Break(());
                 }
             }
         }
-    });
-    collision
+        std::ops::ControlFlow::Continue(())
+    })
+    .is_break()
 }
 
 /// Point references to a duplicate CTE at the first identical one.

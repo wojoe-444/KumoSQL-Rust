@@ -26,12 +26,15 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use indexmap::IndexMap;
+use kumosql_core::truncate_chars as clip;
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{expr_to_sql, query_to_sql};
 use kumosql_sql::token::{tokenize, TokenKind};
+use kumosql_sql::visit_query_exprs_cf;
 use serde::{Deserialize, Serialize};
 
 use crate::infer::TypeCatalog;
@@ -282,15 +285,6 @@ impl Ctx<'_, '_> {
             .entry(what.to_string())
             .or_default()
             .push(reason.to_string());
-    }
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        text.to_string()
-    } else {
-        let cut: String = text.chars().take(limit.saturating_sub(1)).collect();
-        format!("{cut}…")
     }
 }
 
@@ -2752,7 +2746,7 @@ fn case_finding(
 }
 
 fn case_branches(q: &Query, state: &mut Ctx<'_, '_>) {
-    for e in all_exprs(q) {
+    let _ = visit_query_exprs_cf::<()>(q, &mut |e| {
         if let Expr::Case {
             operand,
             branches,
@@ -2765,7 +2759,8 @@ fn case_branches(q: &Query, state: &mut Ctx<'_, '_>) {
                 state.find("case_branch", what, fix);
             }
         }
-    }
+        ControlFlow::Continue(())
+    });
 }
 
 // ------------------------------------------------------------------ 7. FOR SYSTEM_TIME AS OF

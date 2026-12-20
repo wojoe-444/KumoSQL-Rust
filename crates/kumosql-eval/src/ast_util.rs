@@ -1,8 +1,8 @@
 //! Walking `kumosql-sql` expressions at one query level: direct children, column paths, aggregate and window calls.
 
 use kumosql_sql::{
-    walk_query, Expr, FrameBound, Function, FunctionArg, LikePatterns, Literal, OrderByExpr, Query,
-    TableFactor, Visitor, WindowSpec, WindowType,
+    visit_expr_mut_top_down, walk_query, Expr, FrameBound, Function, FunctionArg, LikePatterns,
+    Literal, Query, TableFactor, TopDown, Visitor, WindowSpec, WindowType,
 };
 
 /// The identity of an AST node during one compilation (its address).
@@ -228,127 +228,6 @@ pub(crate) fn function_children<'a>(f: &'a Function, out: &mut Vec<&'a Expr>) {
     }
 }
 
-/// Mutable direct children (same level as [`children`]).
-pub(crate) fn children_mut(e: &mut Expr) -> Vec<&mut Expr> {
-    let mut out: Vec<&mut Expr> = Vec::new();
-    match e {
-        Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Parameter(_) | Expr::Default => {}
-        Expr::Literal(Literal::Interval(i)) => out.push(&mut i.value),
-        Expr::Literal(_) => {}
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => out.push(expr),
-        Expr::NamedArg { value, .. } => out.push(value),
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            out.push(left);
-            out.push(right);
-        }
-        Expr::InList { expr, list, .. } => {
-            out.push(expr);
-            out.extend(list.iter_mut());
-        }
-        Expr::InSubquery { expr, .. } => out.push(expr),
-        Expr::InUnnest { expr, array, .. } => {
-            out.push(expr);
-            out.push(array);
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            out.push(expr);
-            out.push(low);
-            out.push(high);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            out.push(expr);
-            out.push(pattern);
-        }
-        Expr::LikeQuantified { expr, patterns, .. } => {
-            out.push(expr);
-            match patterns {
-                LikePatterns::List(l) => out.extend(l.iter_mut()),
-                LikePatterns::Unnest(a) => out.push(a),
-                LikePatterns::Subquery(_) => {}
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(o) = operand {
-                out.push(o);
-            }
-            for b in branches {
-                out.push(&mut b.condition);
-                out.push(&mut b.result);
-            }
-            if let Some(e) = else_result {
-                out.push(e);
-            }
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            out.push(expr);
-            if let Some(f) = format {
-                out.push(f);
-            }
-            if let Some(t) = time_zone {
-                out.push(t);
-            }
-        }
-        Expr::Extract {
-            part,
-            expr,
-            time_zone,
-        } => {
-            out.push(part);
-            out.push(expr);
-            if let Some(t) = time_zone {
-                out.push(t);
-            }
-        }
-        Expr::Struct { fields, .. } => out.extend(fields.iter_mut().map(|f| &mut f.expr)),
-        Expr::Tuple(items) => out.extend(items.iter_mut()),
-        Expr::Array { elements, .. } => out.extend(elements.iter_mut()),
-        Expr::ArraySubquery(_) | Expr::Subquery(_) | Expr::Exists(_) => {}
-        Expr::Subscript { expr, index, .. } => {
-            out.push(expr);
-            out.push(index);
-        }
-        Expr::Function(f) => {
-            for a in f.args.iter_mut() {
-                if let FunctionArg::Expr(e) = a {
-                    out.push(e);
-                }
-            }
-            if let Some(h) = &mut f.having {
-                out.push(&mut h.expr);
-            }
-            out.extend(f.order_by.iter_mut().map(|o: &mut OrderByExpr| &mut o.expr));
-            if let Some(l) = &mut f.limit {
-                out.push(l);
-            }
-            if let Some(WindowType::Spec(spec)) = &mut f.over {
-                out.extend(spec.partition_by.iter_mut());
-                out.extend(spec.order_by.iter_mut().map(|o| &mut o.expr));
-            }
-        }
-        Expr::ScalarWith { bindings, body } => {
-            out.extend(bindings.iter_mut().map(|(_, e)| e));
-            out.push(body);
-        }
-        Expr::Lambda { body, .. } => out.push(body),
-    }
-    out
-}
-
 /// Whether a node is (or wraps) a query: its children are another query level.
 pub(crate) fn has_query(e: &Expr) -> bool {
     matches!(
@@ -407,12 +286,13 @@ pub(crate) fn has_column(e: &Expr) -> bool {
 
 /// Apply `f` top-down at this query level; a node `f` replaces is not entered.
 pub(crate) fn transform_level(e: &mut Expr, f: &mut dyn FnMut(&mut Expr) -> bool) {
-    if f(e) {
-        return;
-    }
-    for c in children_mut(e) {
-        transform_level(c, f);
-    }
+    let _ = visit_expr_mut_top_down::<()>(e, false, &mut |node| {
+        if f(node) {
+            TopDown::Skip
+        } else {
+            TopDown::Descend
+        }
+    });
 }
 
 /// Whether a query reads a table of this unqualified name anywhere inside.
