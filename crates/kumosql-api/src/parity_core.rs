@@ -1441,7 +1441,8 @@ pub(crate) fn simplify_fd_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SimplifyFdOutput>, CliError> {
     let facts = parse_table_facts(fds)?;
-    let prover_schema = build_prover_schema(schema, &facts);
+    let mut prover_schema = build_prover_schema(schema, &facts);
+    align_prover_schema_to_sql(&mut prover_schema, sql);
     let opts = SimplifyOptions {
         representative: representative.to_prover(),
         distinct,
@@ -1465,6 +1466,89 @@ pub(crate) fn simplify_fd_with_schema(
             assumptions: result.assumptions,
         },
     ))
+}
+
+/// Align schema/facts table keys to the exact case written in `sql` when there is a unique
+/// case-insensitive match and neither the query nor the schema contains distinct tables that
+/// differ only by case. This lets lowercase `facts` / `SchemaFile` outputs compose seamlessly
+/// with `simplify-fd` on uppercase/mixed-case SQL without weakening case-sensitive lookup.
+fn align_prover_schema_to_sql(schema: &mut ProverSchema, sql: &str) {
+    if schema.tables.is_empty() {
+        return;
+    }
+    let parse_src = kumosql_sql::mask_sqlx(sql)
+        .map(|m| m.masked)
+        .unwrap_or_else(|_| sql.to_string());
+    let Ok(query) = kumosql_sql::parse_query(&parse_src) else {
+        return;
+    };
+    let mut referenced: Vec<String> = Vec::new();
+    let mut ref_lower_counts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for table in query.referenced_tables() {
+        let key = kumosql_prover::schema::normalize_table_key(&table.dotted());
+        if key.is_empty() {
+            continue;
+        }
+        ref_lower_counts
+            .entry(key.to_lowercase())
+            .or_default()
+            .insert(key.clone());
+        if !referenced.contains(&key) {
+            referenced.push(key);
+        }
+    }
+    let mut schema_lower_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for key in schema.tables.keys() {
+        *schema_lower_counts.entry(key.to_lowercase()).or_default() += 1;
+    }
+    let mut additions: Vec<(String, TableSchema)> = Vec::new();
+    for wanted in referenced {
+        if schema.resolve_key(&wanted).is_some() {
+            continue;
+        }
+        let wanted_lower = wanted.to_lowercase();
+        if ref_lower_counts
+            .get(&wanted_lower)
+            .is_some_and(|variants| variants.len() > 1)
+        {
+            continue;
+        }
+        // Exact case-insensitive match first, then unique case-insensitive dotted suffix match.
+        let mut exact_ci = schema
+            .tables
+            .iter()
+            .filter(|(k, _)| k.to_lowercase() == wanted_lower);
+        let matched = match (exact_ci.next(), exact_ci.next()) {
+            (Some((k, t)), None)
+                if schema_lower_counts.get(&k.to_lowercase()).copied() == Some(1) =>
+            {
+                Some(t.clone())
+            }
+            (Some(_), Some(_)) => None,
+            (None, _) => {
+                let suffix = format!(".{wanted_lower}");
+                let mut suffix_ci = schema
+                    .tables
+                    .iter()
+                    .filter(|(k, _)| k.to_lowercase().ends_with(&suffix));
+                match (suffix_ci.next(), suffix_ci.next()) {
+                    (Some((k, t)), None)
+                        if schema_lower_counts.get(&k.to_lowercase()).copied() == Some(1) =>
+                    {
+                        Some(t.clone())
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(table) = matched {
+            additions.push((wanted, table));
+        }
+    }
+    for (name, table) in additions {
+        schema.add_table(&name, table);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2579,5 +2663,38 @@ impl ParityCoreRequest {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simplify_fd_matches_lowercase_facts_to_uppercase_sql_tables() {
+        let fds = JsonInput::Text(
+            r#"{"raw_sales.orders": {"unique_keys": [["id"]], "not_null": ["id"]}}"#.into(),
+        );
+        let schema = SchemaFile::parse_ddl("CREATE TABLE raw_sales.orders (id INT64, amt INT64);")
+            .expect("schema");
+        let env = simplify_fd_with_schema(
+            "SELECT DISTINCT id, amt FROM RAW_SALES.ORDERS",
+            Some(&fds),
+            RepresentativeKind::Auto,
+            true,
+            true,
+            Some(&schema),
+        )
+        .expect("simplify_fd");
+        assert!(
+            env.report.changed,
+            "expected DISTINCT dropped using lowercase facts on uppercase SQL: {:?}",
+            env.report
+        );
+        assert!(
+            !env.report.sql.to_ascii_uppercase().contains("DISTINCT"),
+            "got sql: {}",
+            env.report.sql
+        );
     }
 }

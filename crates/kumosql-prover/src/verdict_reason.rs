@@ -721,16 +721,448 @@ fn found(path: &[String], part: &str, left: Option<String>, right: Option<String
 }
 
 /// The first place, in evaluation order, where two queries differ.
+///
+/// Prefers the first structural or expression difference beyond identifier/CTE/alias case so
+/// harmless case spelling differences do not mask the real algebraic blocker; falls back to an
+/// exact comparison when the two queries differ only by case (e.g. BigQuery table-name case).
 fn locate_difference(l: &Query, r: &Query) -> Option<Difference> {
-    diff_query(l, r, &mut Vec::new())
+    diff_query(l, r, &mut Vec::new(), true).or_else(|| diff_query(l, r, &mut Vec::new(), false))
 }
 
-fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>) -> Option<Difference> {
+fn lowercase_ident(id: &mut Ident) {
+    id.value = id.value.to_ascii_lowercase();
+}
+
+fn lowercase_object_name(name: &mut ObjectName) {
+    for p in &mut name.0 {
+        lowercase_ident(p);
+    }
+}
+
+fn lowercase_function_idents(f: &mut Function) {
+    lowercase_object_name(&mut f.name);
+    for arg in &mut f.args {
+        match arg {
+            FunctionArg::Expr(e) => lowercase_expr_idents(e),
+            FunctionArg::Table(n) | FunctionArg::Model(n) => lowercase_object_name(n),
+            FunctionArg::Wildcard => {}
+        }
+    }
+    if let Some(WindowType::Named(id)) = &mut f.over {
+        lowercase_ident(id);
+    } else if let Some(WindowType::Spec(spec)) = &mut f.over {
+        if let Some(base) = &mut spec.base {
+            lowercase_ident(base);
+        }
+    }
+}
+
+fn lowercase_expr_idents(e: &mut Expr) {
+    walk_expr_mut(e, true, &mut |x| match x {
+        Expr::Identifier(id) => lowercase_ident(id),
+        Expr::CompoundIdentifier(parts) => {
+            for p in parts {
+                lowercase_ident(p);
+            }
+        }
+        Expr::FieldAccess { field, .. } => lowercase_ident(field),
+        Expr::NamedArg { name, .. } => lowercase_ident(name),
+        Expr::Lambda { params, .. } => {
+            for p in params {
+                lowercase_ident(p);
+            }
+        }
+        Expr::ScalarWith { bindings, .. } => {
+            for (id, _) in bindings {
+                lowercase_ident(id);
+            }
+        }
+        Expr::Struct { fields, .. } => {
+            for f in fields {
+                if let Some(a) = &mut f.alias {
+                    lowercase_ident(a);
+                }
+            }
+        }
+        Expr::Function(f) => {
+            lowercase_object_name(&mut f.name);
+            for arg in &mut f.args {
+                if let FunctionArg::Table(n) | FunctionArg::Model(n) = arg {
+                    lowercase_object_name(n);
+                }
+            }
+            if let Some(WindowType::Named(id)) = &mut f.over {
+                lowercase_ident(id);
+            } else if let Some(WindowType::Spec(spec)) = &mut f.over {
+                if let Some(base) = &mut spec.base {
+                    lowercase_ident(base);
+                }
+            }
+        }
+        Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) => lowercase_query_idents(q),
+        Expr::InSubquery { subquery, .. } => lowercase_query_idents(subquery),
+        Expr::LikeQuantified {
+            patterns: LikePatterns::Subquery(q),
+            ..
+        } => lowercase_query_idents(q),
+        _ => {}
+    });
+}
+
+fn lowercase_table_factor_idents(f: &mut TableFactor) {
+    match f {
+        TableFactor::Table { name, alias, .. } => {
+            lowercase_object_name(name);
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+        TableFactor::Derived {
+            subquery, alias, ..
+        } => {
+            lowercase_query_idents(subquery);
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+        TableFactor::Unnest {
+            array,
+            alias,
+            with_offset,
+        } => {
+            lowercase_expr_idents(array);
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+            if let Some(Some(a)) = with_offset {
+                lowercase_ident(a);
+            }
+        }
+        TableFactor::NestedJoin { table, alias } => {
+            lowercase_table_with_joins_idents(table);
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+        TableFactor::Pivot {
+            table,
+            aggregates,
+            value_column,
+            values,
+            alias,
+        } => {
+            lowercase_table_factor_idents(table);
+            for agg in aggregates {
+                lowercase_expr_idents(&mut agg.expr);
+                if let Some(id) = &mut agg.alias {
+                    lowercase_ident(id);
+                }
+            }
+            lowercase_expr_idents(value_column);
+            for v in values {
+                lowercase_expr_idents(&mut v.expr);
+                if let Some(id) = &mut v.alias {
+                    lowercase_ident(id);
+                }
+            }
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+        TableFactor::Unpivot {
+            table,
+            value_columns,
+            name_column,
+            columns,
+            alias,
+            ..
+        } => {
+            lowercase_table_factor_idents(table);
+            for c in value_columns {
+                lowercase_ident(c);
+            }
+            lowercase_ident(name_column);
+            for col in columns {
+                for c in &mut col.columns {
+                    lowercase_ident(c);
+                }
+                if let Some(a) = &mut col.alias {
+                    lowercase_expr_idents(a);
+                }
+            }
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+        TableFactor::TableFunction { function, alias } => {
+            lowercase_function_idents(function);
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+        TableFactor::MatchRecognize { table, alias, .. }
+        | TableFactor::Align { table, alias, .. } => {
+            lowercase_table_factor_idents(table);
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+    }
+}
+
+fn lowercase_join_idents(j: &mut Join) {
+    lowercase_table_factor_idents(&mut j.relation);
+    match &mut j.constraint {
+        JoinConstraint::On(e) => lowercase_expr_idents(e),
+        JoinConstraint::Using(cols) => {
+            for c in cols {
+                lowercase_ident(c);
+            }
+        }
+        JoinConstraint::None => {}
+    }
+}
+
+fn lowercase_table_with_joins_idents(t: &mut TableWithJoins) {
+    lowercase_table_factor_idents(&mut t.relation);
+    for j in &mut t.joins {
+        lowercase_join_idents(j);
+    }
+}
+
+fn lowercase_wildcard_options(opts: &mut WildcardOptions) {
+    for id in &mut opts.except {
+        lowercase_ident(id);
+    }
+    for r in &mut opts.replace {
+        lowercase_expr_idents(&mut r.expr);
+        if let Some(id) = &mut r.alias {
+            lowercase_ident(id);
+        }
+    }
+}
+
+fn lowercase_select_item_idents(item: &mut SelectItem) {
+    match item {
+        SelectItem::Expr { expr, alias } => {
+            lowercase_expr_idents(expr);
+            if let Some(a) = alias {
+                lowercase_ident(a);
+            }
+        }
+        SelectItem::Wildcard(opts) => lowercase_wildcard_options(opts),
+        SelectItem::QualifiedWildcard { qualifier, options } => {
+            lowercase_expr_idents(qualifier);
+            lowercase_wildcard_options(options);
+        }
+    }
+}
+
+fn lowercase_group_by_item_idents(item: &mut GroupByItem) {
+    match item {
+        GroupByItem::Expr(e) => lowercase_expr_idents(e),
+        GroupByItem::Rollup(es) | GroupByItem::Cube(es) => {
+            for e in es {
+                lowercase_expr_idents(e);
+            }
+        }
+        GroupByItem::GroupingSets(sets) => {
+            for s in sets {
+                lowercase_group_by_item_idents(s);
+            }
+        }
+        GroupByItem::Empty => {}
+    }
+}
+
+fn lowercase_group_by_idents(g: &mut GroupBy) {
+    if let GroupBy::Items(items) = g {
+        for item in items {
+            lowercase_group_by_item_idents(item);
+        }
+    }
+}
+
+fn lowercase_select_idents(s: &mut Select) {
+    for item in &mut s.projection {
+        lowercase_select_item_idents(item);
+    }
+    for t in &mut s.from {
+        lowercase_table_with_joins_idents(t);
+    }
+    if let Some(w) = &mut s.where_clause {
+        lowercase_expr_idents(w);
+    }
+    if let Some(g) = &mut s.group_by {
+        lowercase_group_by_idents(g);
+    }
+    if let Some(h) = &mut s.having {
+        lowercase_expr_idents(h);
+    }
+    if let Some(q) = &mut s.qualify {
+        lowercase_expr_idents(q);
+    }
+    for w in &mut s.window {
+        lowercase_ident(&mut w.name);
+        if let Some(base) = &mut w.spec.base {
+            lowercase_ident(base);
+        }
+        for e in &mut w.spec.partition_by {
+            lowercase_expr_idents(e);
+        }
+        for o in &mut w.spec.order_by {
+            lowercase_expr_idents(&mut o.expr);
+        }
+    }
+}
+
+fn lowercase_body_idents(b: &mut SetExpr) {
+    match b {
+        SetExpr::Select(s) => lowercase_select_idents(s),
+        SetExpr::Query(q) => lowercase_query_idents(q),
+        SetExpr::SetOperation { left, right, .. } => {
+            lowercase_body_idents(left);
+            lowercase_body_idents(right);
+        }
+        SetExpr::From(tables) => {
+            for t in tables {
+                lowercase_table_with_joins_idents(t);
+            }
+        }
+    }
+}
+
+fn lowercase_query_idents(q: &mut Query) {
+    if let Some(w) = &mut q.with {
+        for cte in &mut w.ctes {
+            cte.name.value = cte.name.value.to_ascii_lowercase();
+            lowercase_query_idents(&mut cte.query);
+        }
+    }
+    lowercase_body_idents(&mut q.body);
+    for o in &mut q.order_by {
+        lowercase_expr_idents(&mut o.expr);
+    }
+}
+
+fn same_query(l: &Query, r: &Query, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    let (mut a, mut b) = (l.clone(), r.clone());
+    lowercase_query_idents(&mut a);
+    lowercase_query_idents(&mut b);
+    a == b
+}
+
+fn same_body(l: &SetExpr, r: &SetExpr, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    let (mut a, mut b) = (l.clone(), r.clone());
+    lowercase_body_idents(&mut a);
+    lowercase_body_idents(&mut b);
+    a == b
+}
+
+fn same_item(l: &SelectItem, r: &SelectItem, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    let (mut a, mut b) = (l.clone(), r.clone());
+    lowercase_select_item_idents(&mut a);
+    lowercase_select_item_idents(&mut b);
+    a == b
+}
+
+fn same_twj(l: &TableWithJoins, r: &TableWithJoins, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    let (mut a, mut b) = (l.clone(), r.clone());
+    lowercase_table_with_joins_idents(&mut a);
+    lowercase_table_with_joins_idents(&mut b);
+    a == b
+}
+
+fn same_factor(l: &TableFactor, r: &TableFactor, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    let (mut a, mut b) = (l.clone(), r.clone());
+    lowercase_table_factor_idents(&mut a);
+    lowercase_table_factor_idents(&mut b);
+    a == b
+}
+
+fn same_join(l: &Join, r: &Join, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    let (mut a, mut b) = (l.clone(), r.clone());
+    lowercase_join_idents(&mut a);
+    lowercase_join_idents(&mut b);
+    a == b
+}
+
+fn same_opt_expr(l: &Option<Expr>, r: &Option<Expr>, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    match (l, r) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            let (mut a, mut b) = (x.clone(), y.clone());
+            lowercase_expr_idents(&mut a);
+            lowercase_expr_idents(&mut b);
+            a == b
+        }
+        _ => false,
+    }
+}
+
+fn same_group_by(l: &Option<GroupBy>, r: &Option<GroupBy>, ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    match (l, r) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            let (mut a, mut b) = (x.clone(), y.clone());
+            lowercase_group_by_idents(&mut a);
+            lowercase_group_by_idents(&mut b);
+            a == b
+        }
+        _ => false,
+    }
+}
+
+fn same_order_by(l: &[OrderByExpr], r: &[OrderByExpr], ci: bool) -> bool {
+    if !ci {
+        return l == r;
+    }
+    if l.len() != r.len() {
+        return false;
+    }
+    l.iter().zip(r).all(|(x, y)| {
+        let (mut a, mut b) = (x.clone(), y.clone());
+        lowercase_expr_idents(&mut a.expr);
+        lowercase_expr_idents(&mut b.expr);
+        a == b
+    })
+}
+
+fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>, ci: bool) -> Option<Difference> {
     match (&l.with, &r.with) {
         (None, None) => {}
         (Some(a), Some(b)) if a.ctes.len() == b.ctes.len() => {
             for (x, y) in a.ctes.iter().zip(&b.ctes) {
-                if x.name.value != y.name.value {
+                let name_differs = if ci {
+                    !x.name.value.eq_ignore_ascii_case(&y.name.value)
+                } else {
+                    x.name.value != y.name.value
+                };
+                if name_differs {
                     return Some(found(
                         path,
                         "WITH",
@@ -738,11 +1170,13 @@ fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>) -> Option<Difference
                         Some(format!("CTE {}", y.name.value)),
                     ));
                 }
-                if x.query != y.query {
+                if !same_query(&x.query, &y.query, ci) {
                     path.push(format!("CTE `{}`", x.name.value));
-                    let d = diff_query(&x.query, &y.query, path);
+                    let d = diff_query(&x.query, &y.query, path, ci);
                     path.pop();
-                    return d;
+                    if d.is_some() {
+                        return d;
+                    }
                 }
             }
         }
@@ -754,10 +1188,12 @@ fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>) -> Option<Difference
             return Some(found(path, "WITH", Some(count(a)), Some(count(b))));
         }
     }
-    if l.body != r.body {
-        return diff_body(&l.body, &r.body, path);
+    if !same_body(&l.body, &r.body, ci) {
+        if let Some(d) = diff_body(&l.body, &r.body, path, ci) {
+            return Some(d);
+        }
     }
-    if l.order_by != r.order_by {
+    if !same_order_by(&l.order_by, &r.order_by, ci) {
         let text = |q: &Query| {
             Some(clip(
                 q.order_by
@@ -780,10 +1216,10 @@ fn diff_query(l: &Query, r: &Query, path: &mut Vec<String>) -> Option<Difference
     None
 }
 
-fn diff_body(l: &SetExpr, r: &SetExpr, path: &mut Vec<String>) -> Option<Difference> {
+fn diff_body(l: &SetExpr, r: &SetExpr, path: &mut Vec<String>, ci: bool) -> Option<Difference> {
     match (l, r) {
-        (SetExpr::Select(a), SetExpr::Select(b)) => diff_select(a, b, path),
-        (SetExpr::Query(a), SetExpr::Query(b)) => diff_query(a, b, path),
+        (SetExpr::Select(a), SetExpr::Select(b)) => diff_select(a, b, path, ci),
+        (SetExpr::Query(a), SetExpr::Query(b)) => diff_query(a, b, path, ci),
         (
             SetExpr::SetOperation {
                 op: o1,
@@ -806,14 +1242,16 @@ fn diff_body(l: &SetExpr, r: &SetExpr, path: &mut Vec<String>) -> Option<Differe
                 };
                 return Some(found(path, "set operation", text(o1, q1), text(o2, q2)));
             }
-            if l1 != l2 {
+            if !same_body(l1, l2, ci) {
                 path.push("left branch".to_string());
-                let d = diff_body(l1, l2, path);
+                let d = diff_body(l1, l2, path, ci);
                 path.pop();
-                return d;
+                if d.is_some() {
+                    return d;
+                }
             }
             path.push("right branch".to_string());
-            let d = diff_body(r1, r2, path);
+            let d = diff_body(r1, r2, path, ci);
             path.pop();
             d
         }
@@ -851,7 +1289,7 @@ fn quantifier_name(q: &SetQuantifier) -> &'static str {
     }
 }
 
-fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>) -> Option<Difference> {
+fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>, ci: bool) -> Option<Difference> {
     if l.distinct != r.distinct {
         let text = |s: &Select| {
             Some(
@@ -870,7 +1308,7 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>) -> Option<Differe
         return Some(found(path, "SELECT list", text(l), text(r)));
     }
     for (i, (a, b)) in l.projection.iter().zip(&r.projection).enumerate() {
-        if a != b {
+        if !same_item(a, b, ci) {
             return Some(found(
                 path,
                 &format!("output column {}", i + 1),
@@ -884,10 +1322,10 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>) -> Option<Differe
         return Some(found(path, "FROM", text(l), text(r)));
     }
     for (a, b) in l.from.iter().zip(&r.from) {
-        if a == b {
+        if same_twj(a, b, ci) {
             continue;
         }
-        if a.relation != b.relation {
+        if !same_factor(&a.relation, &b.relation, ci) {
             if let (
                 TableFactor::Derived {
                     subquery: x,
@@ -901,7 +1339,7 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>) -> Option<Differe
                     Some(alias) => format!("derived table `{}`", alias.value),
                     None => "derived table".to_string(),
                 });
-                let d = diff_query(x, y, path);
+                let d = diff_query(x, y, path, ci);
                 path.pop();
                 if d.is_some() {
                     return d;
@@ -919,16 +1357,16 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>) -> Option<Differe
             return Some(found(path, "JOIN", text(a), text(b)));
         }
         for (x, y) in a.joins.iter().zip(&b.joins) {
-            if x != y {
+            if !same_join(x, y, ci) {
                 return Some(found(path, "JOIN", Some(join_text(x)), Some(join_text(y))));
             }
         }
     }
-    if l.where_clause != r.where_clause {
+    if !same_opt_expr(&l.where_clause, &r.where_clause, ci) {
         let text = |s: &Select| s.where_clause.as_ref().map(expr_text);
         return Some(found(path, "WHERE", text(l), text(r)));
     }
-    if l.group_by != r.group_by {
+    if !same_group_by(&l.group_by, &r.group_by, ci) {
         return Some(found(
             path,
             "GROUP BY",
@@ -936,15 +1374,19 @@ fn diff_select(l: &Select, r: &Select, path: &mut Vec<String>) -> Option<Differe
             group_text(&r.group_by),
         ));
     }
-    if l.having != r.having {
+    if !same_opt_expr(&l.having, &r.having, ci) {
         let text = |s: &Select| s.having.as_ref().map(expr_text);
         return Some(found(path, "HAVING", text(l), text(r)));
     }
-    if l.qualify != r.qualify {
+    if !same_opt_expr(&l.qualify, &r.qualify, ci) {
         let text = |s: &Select| s.qualify.as_ref().map(expr_text);
         return Some(found(path, "QUALIFY", text(l), text(r)));
     }
-    Some(found(path, "SELECT", None, None))
+    if ci {
+        None
+    } else {
+        Some(found(path, "SELECT", None, None))
+    }
 }
 
 // ------------------------------------------------------------------ nondeterminism
@@ -1421,5 +1863,25 @@ mod tests {
             locate_difference(&l, &r).unwrap().path,
             ["derived table `d`", "WHERE"]
         );
+    }
+
+    #[test]
+    fn locations_skip_case_only_cte_and_alias_diffs_for_real_blocker() {
+        let l = parse_query(
+            "WITH BASE AS (SELECT A AS X FROM T WHERE A > 1) SELECT X FROM BASE WHERE X > 10",
+        )
+        .unwrap();
+        let r = parse_query(
+            "WITH base AS (SELECT a AS x FROM t WHERE a > 1) SELECT x FROM base WHERE x > 20",
+        )
+        .unwrap();
+        let d = locate_difference(&l, &r).unwrap();
+        assert_eq!(d.path, ["WHERE"], "{d:?}");
+
+        // When queries differ ONLY by case (e.g. BigQuery table-name case), fall back to exact diff.
+        let l_case = parse_query("SELECT id FROM sales.Customers").unwrap();
+        let r_case = parse_query("SELECT id FROM sales.customers").unwrap();
+        let d_case = locate_difference(&l_case, &r_case).unwrap();
+        assert_eq!(d_case.path, ["FROM"], "{d_case:?}");
     }
 }
