@@ -61,6 +61,7 @@
         "properties": {
           "check": {"type": "string"},
           "table": {"type": "string"},
+          "file": {"description": "The project-relative file of the model the finding is about, forward slashes; absent when the table has no file.", "type": "string", "minLength": 1},
           "line": {"type": "string"},
           "related": {"type": "array", "items": {"type": "string"}},
           "join_key": {

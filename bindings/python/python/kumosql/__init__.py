@@ -99,6 +99,8 @@ __all__ = [
     "metric_acknowledge",
     "duplicate_drift",
     "job_lineage_compare",
+    "verify",
+    "apply_plan",
     "transforms",
     "untangle",
 ]
@@ -1602,6 +1604,8 @@ def reduce(
     protect_schemas: Sequence[str] | None = None,
     protect_names: Sequence[str] | None = None,
     preview: bool = False,
+    exclude_moves: Sequence[str] | None = None,
+    pin: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
@@ -1619,6 +1623,9 @@ def reduce(
     globs stays, unless ``allow_delete`` names it. ``keep_file`` reuses the ``keep_set`` of an
     earlier result. With ``preview`` nothing is proved or patched: the result lists every planned
     deletion and fold, grouped by reason, with its evidence.
+
+    ``exclude_moves`` leaves moves out of the rewrite search (ids from the ``move_details`` of an
+    earlier result, or the text of a move); ``pin`` keeps actions exactly as written.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -1629,6 +1636,8 @@ def reduce(
         ("allow_delete", allow_delete),
         ("protect_schemas", protect_schemas),
         ("protect_names", protect_names),
+        ("exclude_moves", exclude_moves),
+        ("pin", pin),
     ):
         if isinstance(value, str):
             raise TypeError(f"{name} must be a sequence of strings")
@@ -1653,6 +1662,8 @@ def reduce(
             None if protect_names is None else list(protect_names),
             bool(preview),
             keep_assertions == "strict",
+            None if exclude_moves is None else list(exclude_moves),
+            None if pin is None else list(pin),
         )
     )
 
@@ -1946,6 +1957,93 @@ def duplicate_drift(
         _native.duplicate_drift(
             project_dir,
             timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def verify(
+    base: StrPath,
+    head: StrPath,
+    keep: Sequence[str],
+    *,
+    keep_file: StrPath | None = None,
+    usage: Sequence[StrPath] | None = None,
+    keep_assertions: bool | str = False,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    timeout_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Re-prove every kept output of ``head`` against ``base``, one verdict per output.
+
+    Each side is a project folder or a git revision (read read-only from the object store, committed
+    files only). ``keep`` takes names, ``"auto"`` and the same ``keep_file`` and ``usage`` exports as
+    :func:`reduce`. Each entry of ``outputs`` has a ``label``: ``proven``, ``proven_with_assumptions``,
+    ``unchanged``, ``unknown`` or ``missing``. Nothing is written.
+    """
+    if isinstance(keep, str):
+        raise TypeError("keep must be a sequence of strings")
+    if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
+        raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
+    return _document(
+        _native.verify(
+            base,
+            head,
+            list(keep),
+            keep_file,
+            None if usage is None else list(usage),
+            keep_assertions == "strict",
+            repo,
+            compiled,
+            timeout_seconds,
+            *_schema_args(schema, schema_text),
+        )
+    )
+
+
+def apply_plan(
+    project: StrPath,
+    plan: Mapping[str, Any] | str,
+    *,
+    keep: Sequence[str] | None = None,
+    keep_file: StrPath | None = None,
+    usage: Sequence[StrPath] | None = None,
+    keep_assertions: bool | str = False,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    timeout_seconds: float | None = None,
+    max_seconds: float | None = None,
+    write: bool = False,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+) -> dict[str, Any]:
+    """Apply a plan of steps (``reduce``, ``extract_shared_model``, ``edit``) in memory and prove the
+    final state against the original, one final verdict per kept output.
+
+    ``plan`` is a ``kumosql/plan/v1`` document (a ``dict`` or JSON text; see ``kumosql schema
+    apply-plan``, ``.plan``). The verdicts of the steps are information only. Nothing is written
+    unless ``write`` is true, and then only when every kept output is proved.
+    """
+    if isinstance(keep, str):
+        raise TypeError("keep must be a sequence of strings")
+    if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
+        raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
+    text = plan if isinstance(plan, str) else json.dumps(plan)
+    return _document(
+        _native.apply_plan(
+            project,
+            text,
+            None if keep is None else list(keep),
+            keep_file,
+            None if usage is None else list(usage),
+            keep_assertions == "strict",
+            repo,
+            compiled,
+            timeout_seconds,
+            max_seconds,
+            bool(write),
             *_schema_args(schema, schema_text),
         )
     )

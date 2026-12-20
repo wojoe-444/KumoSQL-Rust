@@ -497,6 +497,8 @@ def reduce(
     protect_names: list[str] | None = None,
     preview: bool = False,
     strict_assertions: bool = False,
+    exclude_moves: list[str] | None = None,
+    pin: list[str] | None = None,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -612,6 +614,34 @@ def job_lineage_compare(
     window_start: str | None = None,
     window_end: str | None = None,
     examples: int | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def verify(
+    base: _Path,
+    head: _Path,
+    keep: list[str],
+    keep_file: _Path | None = None,
+    usage: list[_Path] | None = None,
+    strict_assertions: bool = False,
+    repo: _Path | None = None,
+    compiled: _Path | None = None,
+    timeout_seconds: float | None = None,
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+) -> tuple[int, str]: ...
+def apply_plan(
+    project: _Path,
+    plan: str,
+    keep: list[str] | None = None,
+    keep_file: _Path | None = None,
+    usage: list[_Path] | None = None,
+    strict_assertions: bool = False,
+    repo: _Path | None = None,
+    compiled: _Path | None = None,
+    timeout_seconds: float | None = None,
+    max_seconds: float | None = None,
+    write: bool = False,
     schema: _Path | None = None,
     schema_text: str | None = None,
 ) -> tuple[int, str]: ...

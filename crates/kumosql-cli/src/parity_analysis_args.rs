@@ -513,6 +513,15 @@ pub enum ParityAnalysis {
         /// generated file is never rewritten or deleted, and findings name its spec.
         #[arg(long)]
         include_generated: bool,
+        /// Leave this move out of the rewrite search (repeatable): an id from a `move_details` entry
+        /// of an earlier run (`m-` and ten hex digits), or the exact text of the move. The search
+        /// goes on without it, and the result is proved as always.
+        #[arg(long = "exclude-move", value_name = "ID")]
+        exclude_moves: Vec<String>,
+        /// Keep this action exactly as written, with everything it reads (repeatable; a name or
+        /// path, as for --keep).
+        #[arg(long, value_name = "ACTION")]
+        pin: Vec<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -694,6 +703,88 @@ pub enum ParityAnalysis {
         #[command(flatten)]
         common: Common,
     },
+    /// Re-prove every kept output of an edited project against a base, with one verdict per output.
+    /// Each side is a project folder or a git revision (read-only, committed files only). Reads the
+    /// states you name and writes nothing.
+    Verify {
+        /// The original: a Dataform project folder or a git revision (`origin/main`, a tag, a commit
+        /// id; `git:<name>` forces a revision).
+        #[arg(long, value_name = "FOLDER_OR_REV")]
+        base: PathBuf,
+        /// The edited state to prove: a folder or a git revision, as --base.
+        #[arg(long, value_name = "FOLDER_OR_REV")]
+        head: PathBuf,
+        /// Output model to keep (repeatable): the outputs proved. `auto` also keeps every action that
+        /// no action reads. Give this or `--keep-file`.
+        #[arg(long = "keep", required_unless_present = "keep_file")]
+        keep: Vec<String>,
+        /// A keep-set saved from an earlier reduce run, used as given.
+        #[arg(long, value_name = "FILE")]
+        keep_file: Option<PathBuf>,
+        /// A usage export; every table it names is a kept output (repeatable).
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// Assertions: `--keep-assertions strict` also requires every assertion of the base. The bare
+        /// flag means the default.
+        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
+        keep_assertions: Option<KeepAssertionsMode>,
+        /// A folder inside the git repository that revisions are read from (default: the folder
+        /// side, else the current folder). Only committed files are read; nothing is written.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of BASE.
+        #[arg(long, visible_alias = "compiled", value_name = "FILE")]
+        base_compiled: Option<PathBuf>,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Apply the steps of a plan (reduce, extract a shared model, edit) to a project in memory, then
+    /// prove every kept output of the final state against the ORIGINAL project in one step. One
+    /// final verdict per kept output; the verdicts of the steps are never combined. Writes nothing
+    /// unless --write.
+    ApplyPlan {
+        /// The original: a Dataform project folder or a git revision.
+        #[arg(value_name = "PROJECT")]
+        project: PathBuf,
+        /// The plan: a kumosql/plan/v1 JSON file (`kumosql schema apply-plan`, `$defs.plan`), or `-`
+        /// for stdin.
+        #[arg(long, value_name = "FILE")]
+        plan: PathBuf,
+        /// Output model to keep (repeatable), in addition to the plan's own `keep`.
+        #[arg(long = "keep")]
+        keep: Vec<String>,
+        /// A keep-set saved from an earlier reduce run, used as given.
+        #[arg(long, value_name = "FILE")]
+        keep_file: Option<PathBuf>,
+        /// A usage export; every table it names is a kept output (repeatable).
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// Assertions: `--keep-assertions strict` never drops any assertion. The bare flag means the
+        /// default.
+        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
+        keep_assertions: Option<KeepAssertionsMode>,
+        /// A folder inside the git repository that a revision is read from.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of the project.
+        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+        compiled: Option<PathBuf>,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        /// Optional wall-clock budget of each reduction step, in seconds.
+        #[arg(long)]
+        max_seconds: Option<f64>,
+        /// Write the final state into the project folder, only when every kept output is proved
+        /// against the original. Without it nothing is written.
+        #[arg(long)]
+        write: bool,
+        #[command(flatten)]
+        common: Common,
+    },
 }
 
 impl ParityAnalysis {
@@ -720,6 +811,8 @@ impl ParityAnalysis {
             | Self::MetricCandidates { common, .. }
             | Self::MetricProof { common, .. }
             | Self::DuplicateDrift { common, .. }
+            | Self::Verify { common, .. }
+            | Self::ApplyPlan { common, .. }
             | Self::JobLineageCompare { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -739,6 +832,7 @@ impl ParityAnalysis {
             Self::JoinOrder { sql, stats, .. } => sql == "-" || stats.as_os_str() == "-",
             Self::Incremental { sqlx, .. } => sqlx.as_deref() == Some("-"),
             Self::Minimize { tables, .. } => tables.as_os_str() == "-",
+            Self::ApplyPlan { plan, .. } => plan.as_os_str() == "-",
             Self::Duplicates { .. }
             | Self::FingerprintSql { .. }
             | Self::CiCheck { .. }
@@ -751,6 +845,7 @@ impl ParityAnalysis {
             | Self::MetricCandidates { .. }
             | Self::MetricProof { .. }
             | Self::DuplicateDrift { .. }
+            | Self::Verify { .. }
             | Self::JobLineageCompare { .. } => false,
         }
     }
@@ -1181,6 +1276,8 @@ impl ParityAnalysis {
                 protect_schemas,
                 protect_names,
                 preview,
+                exclude_moves,
+                pin,
                 common,
             } => (
                 Request::Reduce {
@@ -1207,6 +1304,8 @@ impl ParityAnalysis {
                         protect_names,
                         strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
                         preview,
+                        exclude_moves,
+                        pin,
                     },
                     schema: common.schema,
                 },
@@ -1352,6 +1451,80 @@ impl ParityAnalysis {
                 },
                 common.pretty,
             ),
+            Self::Verify {
+                base,
+                head,
+                keep,
+                keep_file,
+                usage,
+                keep_assertions,
+                repo,
+                base_compiled,
+                timeout_seconds,
+                common,
+            } => (
+                Request::Verify {
+                    base,
+                    head,
+                    args: kumosql_cli::StackArgs {
+                        keep,
+                        repo,
+                        compiled: base_compiled,
+                        keep_args: kumosql_cli::ReduceKeepArgs {
+                            usage,
+                            keep_file,
+                            strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
+                            ..kumosql_cli::ReduceKeepArgs::default()
+                        },
+                        timeout_seconds: parse_float(timeout_seconds)?,
+                    },
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
+            Self::ApplyPlan {
+                project,
+                plan,
+                keep,
+                keep_file,
+                usage,
+                keep_assertions,
+                repo,
+                compiled,
+                timeout_seconds,
+                max_seconds,
+                write,
+                common,
+            } => {
+                let plan = if plan.as_os_str() == "-" {
+                    kumosql_cli::PlanInput::Text(read_stdin("plan")?)
+                } else {
+                    kumosql_cli::PlanInput::File(plan)
+                };
+                (
+                    Request::ApplyPlan {
+                        project,
+                        plan,
+                        args: kumosql_cli::StackArgs {
+                            keep,
+                            repo,
+                            compiled,
+                            keep_args: kumosql_cli::ReduceKeepArgs {
+                                usage,
+                                keep_file,
+                                strict_assertions: keep_assertions
+                                    == Some(KeepAssertionsMode::Strict),
+                                ..kumosql_cli::ReduceKeepArgs::default()
+                            },
+                            timeout_seconds: parse_float(timeout_seconds)?,
+                        },
+                        max_seconds: parse_float(max_seconds)?,
+                        write,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
         })
     }
 }

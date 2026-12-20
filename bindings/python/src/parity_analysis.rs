@@ -481,7 +481,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -505,6 +505,8 @@ fn reduce(
     protect_names: Option<Vec<String>>,
     preview: bool,
     strict_assertions: bool,
+    exclude_moves: Option<Vec<String>>,
+    pin: Option<Vec<String>>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -540,6 +542,8 @@ fn reduce(
                 protect_names: protect_names.unwrap_or_default(),
                 preview,
                 strict_assertions,
+                exclude_moves: exclude_moves.unwrap_or_default(),
+                pin: pin.unwrap_or_default(),
             },
             schema,
         },
@@ -844,6 +848,102 @@ fn duplicate_drift(
 }
 
 #[pyfunction]
+#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn verify(
+    py: Python<'_>,
+    base: PathBuf,
+    head: PathBuf,
+    keep: Vec<String>,
+    keep_file: Option<PathBuf>,
+    usage: Option<Vec<PathBuf>>,
+    strict_assertions: bool,
+    repo: Option<PathBuf>,
+    compiled: Option<PathBuf>,
+    timeout_seconds: Option<f64>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::Verify {
+            base,
+            head,
+            args: kumosql_api::StackArgs {
+                keep,
+                repo,
+                compiled,
+                keep_args: kumosql_api::ReduceKeepArgs {
+                    usage: usage.unwrap_or_default(),
+                    keep_file,
+                    strict_assertions,
+                    ..Default::default()
+                },
+                timeout_seconds,
+            },
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+fn apply_plan(
+    py: Python<'_>,
+    project: PathBuf,
+    plan: String,
+    keep: Option<Vec<String>>,
+    keep_file: Option<PathBuf>,
+    usage: Option<Vec<PathBuf>>,
+    strict_assertions: bool,
+    repo: Option<PathBuf>,
+    compiled: Option<PathBuf>,
+    timeout_seconds: Option<f64>,
+    max_seconds: Option<f64>,
+    write: bool,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+) -> (i32, String) {
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let max_seconds = match opt_float_arg(max_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::ApplyPlan {
+            project,
+            plan: kumosql_api::PlanInput::Text(plan),
+            args: kumosql_api::StackArgs {
+                keep: keep.unwrap_or_default(),
+                repo,
+                compiled,
+                keep_args: kumosql_api::ReduceKeepArgs {
+                    usage: usage.unwrap_or_default(),
+                    keep_file,
+                    strict_assertions,
+                    ..Default::default()
+                },
+                timeout_seconds,
+            },
+            max_seconds,
+            write,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
 #[pyo3(signature = (project_dir, job_lineage, mapping=Vec::new(), window_start=None, window_end=None, examples=None, schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn job_lineage_compare(
@@ -902,5 +1002,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(metric_acknowledge, m)?)?;
     m.add_function(wrap_pyfunction!(duplicate_drift, m)?)?;
     m.add_function(wrap_pyfunction!(job_lineage_compare, m)?)?;
+    m.add_function(wrap_pyfunction!(verify, m)?)?;
+    m.add_function(wrap_pyfunction!(apply_plan, m)?)?;
     Ok(())
 }

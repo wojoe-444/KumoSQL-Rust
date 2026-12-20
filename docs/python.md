@@ -1,3 +1,5 @@
+| `verify(base, head, keep, keep_file=None, usage=None, keep_assertions=False, repo=None, compiled=None, timeout_seconds=None)` | `kumosql verify` (each side a folder or a git revision) |
+| `apply_plan(project, plan, keep=None, ..., write=False)` | `kumosql apply-plan` (`plan` is a `dict` or JSON text; nothing is written unless `write=True`) |
 # Python bindings
 
 The `kumosql` Python package runs the [`kumosql` command](cli.md)'s analyses in-process and returns each JSON document as a `dict`. It is a thin [PyO3](https://pyo3.rs) wrapper in [`bindings/python`](../bindings/python) over the `kumosql_api` library functions that the binary calls. It has the same offline guarantee: the package opens no network connection, sends no telemetry, writes no files, and is built without the BigQuery HTTPS transport.

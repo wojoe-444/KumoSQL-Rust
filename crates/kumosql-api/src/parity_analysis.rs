@@ -113,11 +113,11 @@ impl FloatArg {
     }
 }
 
-fn bad_args(message: impl Into<String>) -> CliError {
+pub(crate) fn bad_args(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadArguments, message)
 }
 
-fn bad_input(message: impl Into<String>) -> CliError {
+pub(crate) fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
 }
 
@@ -170,7 +170,10 @@ pub fn read_parity_text(reader: impl std::io::Read, role: &str) -> Result<String
     Ok(text)
 }
 
-fn parse_timeout(seconds: Option<FloatArg>, flag: &str) -> Result<Option<Duration>, CliError> {
+pub(crate) fn parse_timeout(
+    seconds: Option<FloatArg>,
+    flag: &str,
+) -> Result<Option<Duration>, CliError> {
     let Some(secs) = seconds else {
         return Ok(None);
     };
@@ -265,7 +268,7 @@ fn schema_column_names(schema: Option<&SchemaFile>) -> BTreeMap<String, Vec<Stri
         .collect()
 }
 
-fn schema_to_sources_map(schema: Option<&SchemaFile>) -> Map<String, Value> {
+pub(crate) fn schema_to_sources_map(schema: Option<&SchemaFile>) -> Map<String, Value> {
     let Some(schema) = schema else {
         return Map::new();
     };
@@ -2256,6 +2259,16 @@ pub struct ReduceOutput {
     /// What the proof cache did, when one was given.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proof_cache: Option<Value>,
+    /// Every move with its stable id (`{id, move}`), in the order taken. Pass an id to
+    /// `--exclude-move` to leave the move out.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub move_details: Vec<Value>,
+    /// What became of each excluded move: `{id, move, status}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub excluded_moves: Vec<Value>,
+    /// The actions pinned with `--pin`, as project keys.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pinned: Vec<String>,
 }
 
 /// Limits that make a reduction reproducible, and the opt-in proof cache.
@@ -2418,7 +2431,10 @@ pub(crate) fn reduce_with_schema(
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
         include_generated: limits.include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
+        generated_header_lines: crate::project_scan::configured_generated_header_lines(),
         keep_policy: limits.keep_args.policy()?,
+        exclude_moves: limits.keep_args.exclude_moves.clone(),
+        pin: limits.keep_args.pin.clone(),
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2487,6 +2503,12 @@ pub(crate) fn reduce_with_schema(
                 .unwrap_or_default(),
             usage_exports: json.get_mut("usage_exports").map(Value::take),
             preview: json["preview"].as_bool().unwrap_or(false),
+            move_details: json["move_details"].as_array().cloned().unwrap_or_default(),
+            excluded_moves: json["excluded_moves"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            pinned: reduction.pinned,
         },
     ))
 }

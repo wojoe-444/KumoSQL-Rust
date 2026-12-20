@@ -127,6 +127,34 @@
         "complete": { "type": "boolean" }
       }
     },
+    "move_details": {
+      "description": "Every move of the search with its stable id, in the order taken. Pass an id to --exclude-move to leave the move out (the search then goes on without it and the result is proved again).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "move"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^m-[0-9a-f]{10}$" },
+          "move": { "type": "string" }
+        }
+      }
+    },
+    "excluded_moves": {
+      "description": "What became of each move excluded with --exclude-move: excluded (the search met it and left it out) or not_found (no such move came up; the id may come from another project or other options).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "move", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^m-[0-9a-f]{10}$" },
+          "move": { "type": ["string", "null"] },
+          "status": { "enum": ["excluded", "not_found"] }
+        }
+      }
+    },
+    "pinned": { "description": "The actions pinned with --pin, as project keys. Each stays exactly as written, with everything it reads.", "$ref": "#/$defs/strings" },
     "proof_cache": {
       "type": "object",
       "required": ["lookups", "hits", "misses", "stored", "hit_rate"],

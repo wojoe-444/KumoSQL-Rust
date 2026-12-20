@@ -139,6 +139,10 @@ pub struct Finding {
     /// the file and line of the condition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub join_key: Option<crate::join_types::JoinKeyDetail>,
+    /// The project-relative file of the model the finding is about (forward slashes), when it
+    /// has one. A join-key finding names the file of its condition in `join_key`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 /// The last two parts of a key.
@@ -199,6 +203,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
                     ),
                     related: Vec::new(),
                     join_key: None,
+                    file: None,
                 });
             }
         }
@@ -237,6 +242,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
             ),
             related: readers,
             join_key: None,
+            file: None,
         });
     }
     let mut by_name: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -266,6 +272,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
             line: format!("{name} is declared in {} places ({shown})", keys.len()),
             related: keys,
             join_key: None,
+            file: None,
         });
     }
     for item in &pipeline.diagnostics {
@@ -276,6 +283,7 @@ fn static_findings(pipeline: &Pipeline) -> Vec<Finding> {
                 line: clip(&format!("{} {}", item.model, item.message), 150),
                 related: Vec::new(),
                 join_key: None,
+                file: None,
             });
         }
     }
@@ -424,6 +432,7 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 line: clip(&line, 150 - suffix.len()) + &suffix,
                 related: vec![issue.table.clone()],
                 join_key: None,
+                file: None,
             });
         }
         for (why, kinds) in unchecked {
@@ -439,6 +448,7 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 line: clip(&line, 150),
                 related: Vec::new(),
                 join_key: None,
+                file: None,
             });
         }
     }
@@ -466,6 +476,7 @@ pub fn ratio_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<Find
             line: f.line,
             related: f.related,
             join_key: None,
+            file: None,
         })
         .collect()
 }
@@ -499,6 +510,7 @@ pub fn definition_findings(
                 line: term.summary(),
                 related: related.into_iter().collect(),
                 join_key: None,
+                file: None,
             }
         })
         .collect()

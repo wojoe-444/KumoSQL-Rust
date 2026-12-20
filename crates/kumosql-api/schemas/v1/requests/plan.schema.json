@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/plan.schema.json",
+  "title": "kumosql plan",
+  "description": "A plan for kumosql apply-plan: the outputs to keep, and an ordered list of transformations applied to the project in memory. The final state's kept outputs are proved against the ORIGINAL project in one step; the proofs of the steps are never combined. Nothing is written unless apply-plan is run with --write.",
+  "type": "object",
+  "required": ["steps"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "description": "The plan format.", "const": "kumosql/plan/v1" },
+    "keep": {
+      "description": "Outputs that must stay, by name or path (`auto` as for reduce --keep). Joined with the --keep given on the command line.",
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "steps": {
+      "description": "The transformations, in the order they are applied. At most 32.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "oneOf": [
+          { "$ref": "#/$defs/reduce_step" },
+          { "$ref": "#/$defs/extract_shared_model_step" },
+          { "$ref": "#/$defs/edit_step" }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "reduce_step": {
+      "description": "Reduce the current state around the kept outputs (see kumosql reduce). Applied only when the reduction verified against the state it started from; otherwise the step reports not_applied and the state is unchanged.",
+      "type": "object",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "reduce" },
+        "exclude_moves": {
+          "description": "Moves the rewrite search must not take: an id from `move_details` of a reduce document (`m-` and ten hex digits) or the exact text of the move. The search goes on without them.",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "pin": {
+          "description": "Actions that stay exactly as written, with everything they read (names or paths, as for keep).",
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "rewrite": { "description": "false: only delete what no kept output needs. Default true.", "type": "boolean" },
+        "factor": { "description": "Move repeated queries into a shared table. Default true.", "type": "boolean" },
+        "new_table_type": { "description": "view or table for a new shared table.", "enum": ["view", "table"] },
+        "max_seconds": { "description": "Wall-clock budget of the rewrite search, 1 to 3600.", "type": "number", "minimum": 1, "maximum": 3600 },
+        "max_attempts": { "description": "A deterministic limit on the rewrite search, in prover checks.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "extract_shared_model_step": {
+      "description": "Move a repeated WITH table into a model of its own (see kumosql shared-models). Applied when the patch loads; its own check is reported as step_verdict and never used for the final answer.",
+      "type": "object",
+      "required": ["op", "group"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "extract_shared_model" },
+        "group": { "description": "A group id from kumosql shared-models, or `all` for every extractable group in turn.", "type": "string", "minLength": 1 },
+        "name": { "description": "The new model's name (a single group only).", "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+        "kind": { "enum": ["view", "table"] },
+        "min_nodes": { "description": "The smallest repeated query, in syntax nodes (default 12).", "type": "integer", "minimum": 1 }
+      }
+    },
+    "edit_step": {
+      "description": "A hand edit written down in the plan: whole files replaced, added or deleted. Nothing about it is trusted: the final proof decides whether the kept outputs survived it.",
+      "type": "object",
+      "required": ["op", "files"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "edit" },
+        "files": {
+          "description": "Project-relative path (forward slashes, no ..) to the new text, or null to delete the file.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}
