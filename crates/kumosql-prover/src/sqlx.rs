@@ -138,6 +138,46 @@ impl<'a> Input<'a> {
         !self.blocks.is_empty() || !self.names.is_empty()
     }
 
+    /// Like [`Self::dynamic`], except that standalone calls to literal `ref(...)`/`resolve(...)`
+    /// UDFs (`${ref("ds", "udf")}(col)`) are accepted for tie analysis. Non-literal expressions,
+    /// targets without an explicit path, embedded identifiers (`d.${ref(...)}`), and bare
+    /// value-position references (`SELECT ${ref(...)}`) remain dynamic.
+    pub(crate) fn dynamic_for_ties(&self) -> bool {
+        if !self.dynamic {
+            return false;
+        }
+        if !self.interpolated() {
+            return true;
+        }
+        let mut counts = physical_reads(&self.sql);
+        if let Ok(statements) = kumosql_sql::parse_statements_extended(&self.sql) {
+            struct UdfCounter<'a>(&'a mut BTreeMap<String, usize>);
+            impl kumosql_sql::ast::Visitor for UdfCounter<'_> {
+                fn visit_expr(&mut self, expr: &kumosql_sql::ast::Expr) {
+                    if let kumosql_sql::ast::Expr::Function(f) = expr {
+                        if !f.no_parens && f.name.0.len() == 1 {
+                            let key = f.name.dotted();
+                            *self.0.entry(key).or_default() += 1;
+                        }
+                    }
+                }
+            }
+            let mut counter = UdfCounter(&mut counts);
+            for statement in &statements {
+                kumosql_sql::ast::walk_statement(statement, &mut counter);
+            }
+        }
+        self.names.iter().any(|(key, original)| {
+            let valid_ref = self.targets.contains_key(key)
+                || matches!(
+                    literal_table_reference(original),
+                    Some(TableReference::SelfRef)
+                );
+            !valid_ref
+                || counts.get(key).copied().unwrap_or_default() != self.sql.matches(key).count()
+        })
+    }
+
     pub fn static_query(&self) -> bool {
         self.interpolated() && !self.dynamic && self.blocks.is_empty()
     }

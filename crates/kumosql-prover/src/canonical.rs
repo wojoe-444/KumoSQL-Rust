@@ -2070,7 +2070,7 @@ impl<'a> Canon<'a> {
         }) {
             return;
         }
-        let Some((key, table)) = self.table_of(&alias) else {
+        let Some((key, table)) = self.table_of_ci(&alias) else {
             return;
         };
         let mut seen = HashSet::new();
@@ -2303,6 +2303,13 @@ impl<'a> Canon<'a> {
         let key = self.aliases.get(alias)?.table.clone()?;
         let table = schema.tables.get(&key)?;
         Some((key, table))
+    }
+
+    fn table_of_ci(&self, alias: &str) -> Option<(String, &'a crate::schema::TableSchema)> {
+        let schema = self.opts.schema?;
+        let key = self.aliases.get(alias)?.table.clone()?;
+        let (resolved, table) = crate::schema::resolve_table_ci(&schema.tables, &key)?;
+        Some((resolved.clone(), table))
     }
 
     /// Pairs `(child alias, child column, parent column)` when `on` is a conjunction of
@@ -5494,5 +5501,40 @@ mod tests {
         assert!(!rejects_null_row(&p, "b"));
         let p = kumosql_sql::parse_expr("NOT (b.y IS NULL)").unwrap();
         assert!(rejects_null_row(&p, "b"));
+    }
+
+    #[test]
+    fn select_star_expands_case_insensitively_when_unambiguous() {
+        use crate::schema::TableSchema;
+        let lower =
+            ProverSchema::new().with_table("proj.ds.orders", TableSchema::new(["c0", "c1"]));
+        let upper =
+            ProverSchema::new().with_table("PROJ.DS.ORDERS", TableSchema::new(["c0", "c1"]));
+        for schema in [&lower, &upper] {
+            let result = crate::prove_equivalent(
+                "SELECT * FROM `PROJ.DS.ORDERS`",
+                "SELECT c0, c1 FROM `PROJ.DS.ORDERS`",
+                &crate::ProveOptions::default().with_schema(schema.clone()),
+            );
+            assert_eq!(
+                result.status,
+                crate::EquivalenceStatus::Proven,
+                "{result:?}"
+            );
+        }
+        // Ambiguous differing-case registrations refuse SELECT * expansion.
+        let ambiguous = ProverSchema::new()
+            .with_table("proj.ds.Orders", TableSchema::new(["c0", "c1"]))
+            .with_table("proj.ds.orders", TableSchema::new(["c0", "c1"]));
+        let result = crate::prove_equivalent(
+            "SELECT * FROM `PROJ.DS.ORDERS`",
+            "SELECT c0, c1 FROM `PROJ.DS.ORDERS`",
+            &crate::ProveOptions::default().with_schema(ambiguous),
+        );
+        assert_ne!(
+            result.status,
+            crate::EquivalenceStatus::Proven,
+            "{result:?}"
+        );
     }
 }

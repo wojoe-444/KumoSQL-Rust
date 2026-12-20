@@ -1290,7 +1290,16 @@ pub(crate) fn contracts_admit_loaded(
         .map(|f| ExcludedFactOutput {
             fact: f.fact.to_string(),
             status: f.status,
-            reason_codes: f.reasons.iter().map(|r| r.code.as_str()).collect(),
+            reason_codes: {
+                let mut codes = Vec::new();
+                for r in &f.reasons {
+                    let code = r.code.as_str();
+                    if !codes.contains(&code) {
+                        codes.push(code);
+                    }
+                }
+                codes
+            },
         })
         .collect();
     let claims = set.claims().iter().map(|c| c.summary()).collect();
@@ -1473,28 +1482,38 @@ pub(crate) fn simplify_fd_with_schema(
 /// differ only by case. This lets lowercase `facts` / `SchemaFile` outputs compose seamlessly
 /// with `simplify-fd` on uppercase/mixed-case SQL without weakening case-sensitive lookup.
 fn align_prover_schema_to_sql(schema: &mut ProverSchema, sql: &str) {
+    align_prover_schema_to_sqls(schema, &[sql]);
+}
+
+/// Align schema/facts table keys to the exact case written in `sqls` when there is a unique
+/// case-insensitive match and neither the queries nor the schema contain distinct tables that
+/// differ only by case. This lets lowercase `facts` / `SchemaFile` outputs compose seamlessly
+/// with `simplify-fd` and `prove` on uppercase/mixed-case SQL without weakening case-sensitive lookup.
+pub(crate) fn align_prover_schema_to_sqls(schema: &mut ProverSchema, sqls: &[&str]) {
     if schema.tables.is_empty() {
         return;
     }
-    let parse_src = kumosql_sql::mask_sqlx(sql)
-        .map(|m| m.masked)
-        .unwrap_or_else(|_| sql.to_string());
-    let Ok(query) = kumosql_sql::parse_query(&parse_src) else {
-        return;
-    };
     let mut referenced: Vec<String> = Vec::new();
     let mut ref_lower_counts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for table in query.referenced_tables() {
-        let key = kumosql_prover::schema::normalize_table_key(&table.dotted());
-        if key.is_empty() {
+    for sql in sqls {
+        let parse_src = kumosql_sql::mask_sqlx(sql)
+            .map(|m| m.masked)
+            .unwrap_or_else(|_| (*sql).to_string());
+        let Ok(query) = kumosql_sql::parse_query(&parse_src) else {
             continue;
-        }
-        ref_lower_counts
-            .entry(key.to_lowercase())
-            .or_default()
-            .insert(key.clone());
-        if !referenced.contains(&key) {
-            referenced.push(key);
+        };
+        for table in query.referenced_tables() {
+            let key = kumosql_prover::schema::normalize_table_key(&table.dotted());
+            if key.is_empty() {
+                continue;
+            }
+            ref_lower_counts
+                .entry(key.to_lowercase())
+                .or_default()
+                .insert(key.clone());
+            if !referenced.contains(&key) {
+                referenced.push(key);
+            }
         }
     }
     let mut schema_lower_counts: BTreeMap<String, usize> = BTreeMap::new();

@@ -10,8 +10,12 @@
 //!   neither aggregates nor computes windows (in its projection or `QUALIFY`; or only its
 //!   `HAVING`/`QUALIFY` differ), neither query keeps rows by position (`LIMIT`/`OFFSET`, pipe
 //!   `LIMIT`) or by chance (volatile calls), every differing filter of `narrow` implies the one
-//!   of `broad`, and every other filter keeps the same rows (the three-valued predicate
-//!   procedure decides both);
+//!   of `broad` (via the three-valued predicate procedure, plus sound equality-to-`IN`-list
+//!   implication over uniform non-`NULL` literals), and every other filter keeps the same rows;
+//! * **distinct within bag**: under bag semantics, `SELECT DISTINCT ...` (with no `LIMIT` or
+//!   trailing pipe) is within its un-deduplicated query;
+//! * **limit within unlimited**: a query with `LIMIT` and no `OFFSET` (or trailing pipe) is within
+//!   its unlimited base query in both bag and set semantics;
 //! * **set operations**: `A EXCEPT DISTINCT B` is within `A`, `A INTERSECT B` within `A` and `B`,
 //!   a query within one branch of a `UNION ALL` (or, for sets, a `UNION`) is within the union;
 //!   only for a set operation that nothing wraps (no `WITH`, `ORDER BY`, `LIMIT` or pipe);
@@ -360,6 +364,34 @@ fn prove_contained(
     if depth > 3 {
         return None;
     }
+    // A query with LIMIT and no OFFSET (and no trailing pipes) only draws rows from its
+    // unlimited base query, with multiplicity at most that of the base query. Check this before
+    // `distinct_root` so set semantics does not wrap the LIMIT in a trailing `|> DISTINCT` first.
+    if n.pipes.is_empty() && b.limit.is_none() && b.pipes.is_empty() {
+        if let Some(lim) = &n.limit {
+            if lim.offset.is_none() {
+                let mut n_unlim = n.clone();
+                n_unlim.limit = None;
+                let (b1, j1) =
+                    crate::smt::nondeterminism(&n_unlim, opts.schema, opts.same_tie_breaking);
+                let (b2, j2) = crate::smt::nondeterminism(b, opts.schema, opts.same_tie_breaking);
+                if b1.is_empty() && b2.is_empty() {
+                    if let Some(mut r) =
+                        prove_contained(&n_unlim, b, semantics, opts, depth + 1, unsupported)
+                    {
+                        r.method = Some(match r.method {
+                            Some(m) => format!("limit within unlimited+{m}"),
+                            None => "limit within unlimited".into(),
+                        });
+                        r.assumptions.extend(j1);
+                        r.assumptions.extend(j2);
+                        r.assumptions = crate::util::dedup(r.assumptions);
+                        return Some(r);
+                    }
+                }
+            }
+        }
+    }
     let (n, b) = match semantics {
         ContainmentSemantics::Set => {
             // queries that return the same bag return the same set, whatever picks their rows
@@ -387,6 +419,35 @@ fn prove_contained(
     }
     if let Some(r) = stronger_filter(&n, &b, semantics, opts) {
         return Some(r);
+    }
+    // Under bag semantics, deduplicating rows can only preserve or reduce multiplicities, provided
+    // nothing after the root select chooses rows by position or runs on the select's rows.
+    if semantics == ContainmentSemantics::Bag && n.limit.is_none() && n.pipes.is_empty() {
+        if let SetExpr::Select(s) = &n.body {
+            if s.distinct && !matches!(&b.body, SetExpr::Select(bs) if bs.distinct) {
+                let mut undistinct = n.clone();
+                if let SetExpr::Select(us) = &mut undistinct.body {
+                    us.distinct = false;
+                }
+                let (b1, j1) =
+                    crate::smt::nondeterminism(&undistinct, opts.schema, opts.same_tie_breaking);
+                let (b2, j2) = crate::smt::nondeterminism(&b, opts.schema, opts.same_tie_breaking);
+                if b1.is_empty() && b2.is_empty() {
+                    if let Some(mut r) =
+                        prove_contained(&undistinct, &b, semantics, opts, depth + 1, unsupported)
+                    {
+                        r.method = Some(match r.method {
+                            Some(m) => format!("distinct within bag+{m}"),
+                            None => "distinct within bag".into(),
+                        });
+                        r.assumptions.extend(j1);
+                        r.assumptions.extend(j2);
+                        r.assumptions = crate::util::dedup(r.assumptions);
+                        return Some(r);
+                    }
+                }
+            }
+        }
     }
     // The set-operation steps below reason about the set operation alone, so they apply only
     // when nothing wraps it. A trailing pipe (`A UNION ALL B |> LIMIT 1`, `A EXCEPT B |> SELECT
@@ -579,12 +640,12 @@ fn stronger_filter(
         if !monotone {
             return None;
         }
-        match implies(&a.expr, &c.expr, &PredicateFacts::default()) {
-            Decision::Holds => {}
-            _ => match implies(&a.expr, &c.expr, &a.facts) {
-                Decision::Holds => assumptions.extend(a.fact_texts.iter().cloned()),
-                _ => return None,
-            },
+        if !filter_implies(&a.expr, &c.expr, &PredicateFacts::default()) {
+            if filter_implies(&a.expr, &c.expr, &a.facts) {
+                assumptions.extend(a.fact_texts.iter().cloned());
+            } else {
+                return None;
+            }
         }
         narrowed = true;
     }
@@ -602,6 +663,109 @@ fn stronger_filter(
         "stronger filter over the same rows",
         crate::util::dedup(assumptions),
     ))
+}
+
+/// Three-valued filter implication combining `logic::implies` with sound syntactic
+/// equality-to-`IN`-list checks over uniform non-`NULL` literals (allowing `NULL` elements in
+/// the positive `IN` list, since `TRUE OR UNKNOWN` is `TRUE`).
+fn filter_implies(narrow: &Expr, broad: &Expr, facts: &PredicateFacts) -> bool {
+    if matches!(implies(narrow, broad, facts), Decision::Holds) {
+        return true;
+    }
+    let n_parts = crate::util::split_conjuncts(narrow);
+    crate::util::split_conjuncts(broad)
+        .iter()
+        .all(|bc| conjunct_implied(narrow, &n_parts, bc, facts))
+}
+
+fn conjunct_implied(narrow: &Expr, n_parts: &[Expr], bc: &Expr, facts: &PredicateFacts) -> bool {
+    if matches!(implies(narrow, bc, facts), Decision::Holds) {
+        return true;
+    }
+    if let Expr::BinaryOp {
+        left,
+        op: BinaryOperator::Or,
+        right,
+    } = bc.unnested()
+    {
+        return conjunct_implied(narrow, n_parts, left, facts)
+            || conjunct_implied(narrow, n_parts, right, facts);
+    }
+    let Expr::InList {
+        expr: b_lhs,
+        list,
+        negated: false,
+    } = bc.unnested()
+    else {
+        return false;
+    };
+    if list.is_empty() {
+        return false;
+    }
+    let b_lhs = b_lhs.unnested();
+    n_parts.iter().any(|nc| {
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = nc.unnested()
+        else {
+            return false;
+        };
+        let lit = if left.unnested() == b_lhs {
+            right.unnested()
+        } else if right.unnested() == b_lhs {
+            left.unnested()
+        } else {
+            return false;
+        };
+        let Some(kind) = uniform_literal_kind(lit) else {
+            return false;
+        };
+        // Every non-NULL element in the IN list must share the exact same literal kind so no
+        // implicit type coercion or runtime evaluation error can change the comparison domain.
+        list.iter().all(|item| {
+            let item = item.unnested();
+            matches!(item, Expr::Literal(Literal::Null)) || uniform_literal_kind(item) == Some(kind)
+        }) && list.iter().any(|item| item.unnested() == lit)
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SafeLitKind {
+    Bool,
+    Int,
+    Numeric,
+    BigNumeric,
+    String,
+    Bytes,
+    Date,
+    Datetime,
+    Time,
+    Timestamp,
+}
+
+fn uniform_literal_kind(e: &Expr) -> Option<SafeLitKind> {
+    let Expr::Literal(lit) = e.unnested() else {
+        return None;
+    };
+    match lit {
+        Literal::Bool(_) => Some(SafeLitKind::Bool),
+        Literal::Int(_) => Some(SafeLitKind::Int),
+        Literal::Numeric(_) => Some(SafeLitKind::Numeric),
+        Literal::BigNumeric(_) => Some(SafeLitKind::BigNumeric),
+        Literal::String(_) => Some(SafeLitKind::String),
+        Literal::Bytes(_) => Some(SafeLitKind::Bytes),
+        Literal::Date(_) => Some(SafeLitKind::Date),
+        Literal::Datetime(_) => Some(SafeLitKind::Datetime),
+        Literal::Time(_) => Some(SafeLitKind::Time),
+        Literal::Timestamp(_) => Some(SafeLitKind::Timestamp),
+        Literal::Null
+        | Literal::Float(_)
+        | Literal::Interval(_)
+        | Literal::Json(_)
+        | Literal::Range { .. } => None,
+    }
 }
 
 // ------------------------------------------------------------------ admission
@@ -1393,5 +1557,132 @@ mod tests {
             );
             assert_eq!(r.status, ContainmentStatus::Unknown, "{broad}: {r:?}");
         }
+    }
+
+    #[test]
+    fn distinct_within_bag_is_sound() {
+        let r = check_containment("SELECT DISTINCT a FROM t", "SELECT a FROM t", None);
+        assert!(r.contained(), "{r:?}");
+        assert!(
+            r.method
+                .as_deref()
+                .is_some_and(|m| m.starts_with("distinct within bag")),
+            "{r:?}"
+        );
+        // Composes with stronger filter.
+        let r = check_containment(
+            "SELECT DISTINCT a FROM t WHERE a > 10",
+            "SELECT a FROM t WHERE a > 5",
+            None,
+        );
+        assert!(r.contained(), "{r:?}");
+        // Reverse direction is NOT contained as bags.
+        let rev = check_containment("SELECT a FROM t", "SELECT DISTINCT a FROM t", None);
+        assert_eq!(rev.status, ContainmentStatus::NotContained, "{rev:?}");
+        // DISTINCT before LIMIT must not be stripped.
+        let limited = check_containment(
+            "SELECT DISTINCT a FROM t ORDER BY a LIMIT 2",
+            "SELECT a FROM t ORDER BY a LIMIT 2",
+            None,
+        );
+        assert!(!limited.contained(), "{limited:?}");
+    }
+
+    #[test]
+    fn equality_implies_positive_in_list_soundly() {
+        for (narrow, broad) in [
+            (
+                "SELECT a FROM t WHERE x = 'A'",
+                "SELECT a FROM t WHERE x IN ('A', 'B')",
+            ),
+            (
+                "SELECT a FROM t WHERE 'A' = x",
+                "SELECT a FROM t WHERE x IN ('A', 'B')",
+            ),
+            (
+                "SELECT a FROM t WHERE x = 'A'",
+                "SELECT a FROM t WHERE x IN ('A', 'B', NULL)",
+            ),
+            (
+                "SELECT a FROM t WHERE x = 'A' AND y > 10",
+                "SELECT a FROM t WHERE x IN ('A', 'B') AND y > 5",
+            ),
+            (
+                "SELECT a FROM t WHERE x = 'A'",
+                "SELECT a FROM t WHERE x IN ('A', 'B') OR z = 1",
+            ),
+        ] {
+            let r = check_containment(narrow, broad, None);
+            assert!(r.contained(), "{narrow} <= {broad}: {r:?}");
+        }
+        // Negative/unsound cases must not be proven contained.
+        for (narrow, broad) in [
+            (
+                "SELECT a FROM t WHERE x = 'A'",
+                "SELECT a FROM t WHERE x IN ('B', 'C')",
+            ),
+            (
+                "SELECT a FROM t WHERE x IN ('A', 'B')",
+                "SELECT a FROM t WHERE x = 'A'",
+            ),
+            (
+                "SELECT a FROM t WHERE x = 'A'",
+                "SELECT a FROM t WHERE x NOT IN ('A', 'B')",
+            ),
+            // Case-insensitive collation could equate 'a' and 'A'.
+            (
+                "SELECT a FROM t WHERE x = 'a'",
+                "SELECT a FROM t WHERE x NOT IN ('A', 'B')",
+            ),
+            // NULL is never matched by `IN ('A', NULL)`.
+            (
+                "SELECT a FROM t WHERE x IS NULL",
+                "SELECT a FROM t WHERE x IN ('A', NULL)",
+            ),
+            (
+                "SELECT a FROM t WHERE x IS NOT NULL",
+                "SELECT a FROM t WHERE x IN ('A', NULL)",
+            ),
+        ] {
+            let r = check_containment(narrow, broad, None);
+            assert!(!r.contained(), "{narrow} <= {broad}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn limit_without_offset_is_within_unlimited_query() {
+        for sem in [ContainmentSemantics::Bag, ContainmentSemantics::Set] {
+            for (narrow, broad) in [
+                ("SELECT a FROM t LIMIT 5", "SELECT a FROM t"),
+                ("SELECT a FROM t ORDER BY a DESC LIMIT 5", "SELECT a FROM t"),
+                (
+                    "SELECT a FROM t WHERE x = 'A' LIMIT 5",
+                    "SELECT a FROM t WHERE x IN ('A', 'B')",
+                ),
+            ] {
+                let r = check_containment_with(narrow, broad, None, sem, &SearchConfig::default());
+                assert!(r.contained(), "{sem:?}: {narrow} <= {broad}: {r:?}");
+                assert!(
+                    r.method
+                        .as_deref()
+                        .is_some_and(|m| m.starts_with("limit within unlimited")),
+                    "{r:?}"
+                );
+            }
+            // Reverse direction, OFFSET, and limited broad query are refused.
+            for (narrow, broad) in [
+                ("SELECT a FROM t", "SELECT a FROM t LIMIT 5"),
+                ("SELECT a FROM t LIMIT 5 OFFSET 2", "SELECT a FROM t"),
+                ("SELECT a FROM t LIMIT 5", "SELECT a FROM t LIMIT 10"),
+            ] {
+                let r = check_containment_with(narrow, broad, None, sem, &SearchConfig::default());
+                assert!(!r.contained(), "{sem:?}: {narrow} <= {broad}: {r:?}");
+            }
+        }
+        // Composes with distinct-within-bag, while refusing plain-within-distinct as bags.
+        let r = check_containment("SELECT DISTINCT a FROM t LIMIT 5", "SELECT a FROM t", None);
+        assert!(r.contained(), "{r:?}");
+        let rev = check_containment("SELECT a FROM t LIMIT 5", "SELECT DISTINCT a FROM t", None);
+        assert!(!rev.contained(), "{rev:?}");
     }
 }

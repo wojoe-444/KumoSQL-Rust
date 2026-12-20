@@ -245,6 +245,68 @@ fn unrecognized_premises_need_the_user_category() {
 }
 
 #[test]
+fn prover_data_premises_are_typed_as_data_and_admitted_only_with_data_policy() {
+    use kumosql_prover::{
+        assess, classify_text, PremiseKind, DECLARED_FACTS_NOTE, EXACT_VALUE_PREMISE,
+    };
+
+    let unique = classify_text("(id) is unique in proj.ds.orders (declared key)");
+    assert_eq!(unique.category, AssumptionCategory::Data);
+    assert_eq!(unique.code, "unique_key");
+    assert_eq!(unique.subject.as_deref(), Some("proj.ds.orders"));
+
+    let exact_text = format!("proj.ds.orders.id {EXACT_VALUE_PREMISE}");
+    let exact = classify_text(&exact_text);
+    assert_eq!(exact.category, AssumptionCategory::Data);
+    assert_eq!(exact.code, "exact_value_comparison");
+    assert_eq!(exact.subject.as_deref(), Some("proj.ds.orders.id"));
+
+    let note = classify_text(DECLARED_FACTS_NOTE);
+    assert_eq!(note.category, AssumptionCategory::Data);
+    assert_eq!(note.code, "declared_facts");
+    assert_eq!(note.subject, None);
+
+    // Untyped declared key: the policy layer classifies all three notes as Data (admitted with
+    // `universal,execution,data`, refused by default or `universal,execution`), while the raw
+    // admission layer keeps the untyped exact-value premise unrecognized for rewrite safety.
+    let left = "SELECT DISTINCT id FROM proj.ds.orders";
+    let right = "SELECT id FROM proj.ds.orders";
+    let opts = ProveOptions::default().with_unique_key("proj.ds.orders", ["id"]);
+    let result = prove_equivalent(left, right, &opts);
+    assert!(result.proven(), "{result:?}");
+
+    let raw = assess(left, right, &result, &opts);
+    assert!(raw
+        .premises
+        .iter()
+        .any(|p| p.text == exact_text && p.kind == PremiseKind::Unrecognized));
+
+    let report = assess_assumptions(left, right, &result, &opts);
+    assert!(
+        !report
+            .assumptions()
+            .iter()
+            .any(|a| a.category == AssumptionCategory::User || a.code == "unclassified"),
+        "{:?}",
+        report.assumptions()
+    );
+    assert!(
+        !report
+            .decide(&AssumptionPolicy::default())
+            .admission
+            .permitted
+    );
+    assert!(
+        !report
+            .decide(&policy("universal,execution", None))
+            .admission
+            .permitted
+    );
+    let admitted = report.decide(&policy("universal,execution,data", None));
+    assert!(admitted.admission.permitted, "{admitted:?}");
+}
+
+#[test]
 fn policy_parsing_rejects_unknown_names() {
     assert!(AssumptionPolicy::parse("universal, execution", Some("require_check_sql")).is_ok());
     assert!(AssumptionPolicy::parse("everything", None).is_err());

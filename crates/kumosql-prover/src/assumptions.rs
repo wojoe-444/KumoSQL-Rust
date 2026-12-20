@@ -26,7 +26,7 @@ use crate::canonical::{
 };
 use crate::equivalence::{EquivalenceResult, ProveOptions};
 use crate::error_preservation::{analyze, ErrorPreservation, PRESERVED_REASON};
-use crate::schema::DECLARED_FACTS_NOTE;
+use crate::schema::{DECLARED_FACTS_NOTE, EXACT_VALUE_PREMISE};
 use crate::smt::SAME_TIE_BREAKING_ASSUMPTION;
 use crate::star_columns::star_columns_subject;
 
@@ -161,6 +161,20 @@ impl Assumption {
     }
 }
 
+fn is_declared_key_note(text: &str) -> bool {
+    text.contains(" is unique in ") && text.ends_with(" (declared key)")
+}
+
+fn exact_value_subject(text: &str) -> Option<String> {
+    let suffix = format!(" {EXACT_VALUE_PREMISE}");
+    let subject = text.strip_suffix(&suffix)?.trim();
+    (!subject.is_empty()).then(|| subject.to_string())
+}
+
+fn is_prover_data_note(text: &str) -> bool {
+    text == DECLARED_FACTS_NOTE || is_declared_key_note(text) || exact_value_subject(text).is_some()
+}
+
 /// Classify a recorded text without a proof: the category, code and subject the prover gives
 /// it, still open. A text the prover did not record is `user` with the code `unclassified`.
 pub fn classify_text(text: &str) -> Assumption {
@@ -178,7 +192,7 @@ pub fn classify_text(text: &str) -> Assumption {
         PremiseKind::Routine
     } else if text == USING_ASSUMPTION || text == QUALIFIED_ASSUMPTION {
         PremiseKind::NameResolution
-    } else if text == DECLARED_FACTS_NOTE || star_columns_subject(text).is_some() {
+    } else if is_prover_data_note(text) || star_columns_subject(text).is_some() {
         PremiseKind::DeclaredFact
     } else {
         PremiseKind::Unrecognized
@@ -224,6 +238,8 @@ fn code_and_subject(kind: PremiseKind, text: &str) -> (&'static str, Option<Stri
                 ("not_null", before(" is NOT NULL"))
             } else if text.ends_with(" is not NaN (declared)") {
                 ("not_nan", before(" is not NaN"))
+            } else if let Some(column) = exact_value_subject(text) {
+                ("exact_value_comparison", Some(column))
             } else if text.ends_with("(declared key)") {
                 let table = text
                     .split(" is unique in ")
@@ -385,6 +401,17 @@ pub fn assess_assumptions(
         _ => ErrorPreservation::unanalyzed(),
     };
     let mut adjusted = assessment.clone();
+    // Classify prover-generated data notes (declared keys, exact-value comparison assumptions,
+    // and the declared-facts summary note) under `Data` in the policy layer without weakening
+    // `crate::admission::assess`, which keeps untyped exact-value premises unrecognized.
+    for p in &mut adjusted.premises {
+        if p.kind == PremiseKind::Unrecognized
+            && p.discharge == Discharge::External
+            && is_prover_data_note(&p.text)
+        {
+            p.kind = PremiseKind::DeclaredFact;
+        }
+    }
     if error_preservation.preserved {
         for p in &mut adjusted.premises {
             if p.kind == PremiseKind::SuccessfulResultsScope && p.discharge == Discharge::Scope {
