@@ -466,3 +466,166 @@ fn closed_scalar_subquery_with_known_columns_stays_ready() {
         proposals.iter().map(|p| p.to_json()).collect::<Vec<_>>()
     );
 }
+
+// ----------------------------------------------------------------- repeated joins
+
+fn join_items(p: &Pipeline) -> Vec<RepeatedWork> {
+    by_kind(
+        &find_repeated_work(p, &RepeatOptions::default()),
+        "repeated_join",
+    )
+}
+
+#[test]
+fn a_multi_table_join_repeated_across_models_is_one_cluster() {
+    // Aliases, filters, projections, join order and the side of each equality differ; the
+    // joined tables and keys are the same.
+    let p = mart(
+        &[
+            (
+                "a",
+                "SELECT o.id FROM `proj.raw.orders` o JOIN `proj.raw.customers` c ON o.customer_id = c.id"
+                    .to_string(),
+            ),
+            (
+                "b",
+                "SELECT cu.id, ord.amount FROM `proj.raw.customers` AS cu JOIN `proj.raw.orders` AS ord ON cu.id = ord.customer_id WHERE ord.amount > 10"
+                    .to_string(),
+            ),
+            (
+                "c",
+                "SELECT COUNT(*) AS n FROM `proj.raw.orders` x, `proj.raw.customers` y WHERE y.id = x.customer_id AND x.status = 'paid'"
+                    .to_string(),
+            ),
+        ],
+        &raw(),
+        SourceSchema::new(),
+    );
+    let items = join_items(&p);
+    assert_eq!(items.len(), 1, "{items:#?}");
+    let item = &items[0];
+    assert_eq!(item.certainty, "same_source");
+    assert_eq!(item.scope, "across_assets");
+    assert_eq!(
+        item.tables,
+        vec![
+            "proj.raw.customers".to_string(),
+            "proj.raw.orders".to_string()
+        ]
+    );
+    assert_eq!(
+        item.join_keys,
+        vec!["proj.raw.customers.id = proj.raw.orders.customer_id".to_string()]
+    );
+    assert_eq!(
+        item.models(),
+        vec!["proj.mart.a", "proj.mart.b", "proj.mart.c"]
+    );
+    assert!(item.id.starts_with("rw-join-"));
+    assert_eq!(item.to_json()["join_keys"][0], item.join_keys[0]);
+    // Single-table behavior is unchanged: the tables are still reported as repeated scans.
+    let scans = by_kind(
+        &find_repeated_work(&p, &RepeatOptions::default()),
+        "repeated_scan",
+    );
+    assert_eq!(scans.len(), 2, "{scans:#?}");
+    // The result is deterministic.
+    assert_eq!(
+        find_repeated_work(&p, &RepeatOptions::default()),
+        find_repeated_work(&p, &RepeatOptions::default())
+    );
+}
+
+#[test]
+fn different_join_keys_or_table_sets_do_not_cluster() {
+    let p = mart(
+        &[
+            (
+                "a",
+                "SELECT o.id FROM `proj.raw.orders` o JOIN `proj.raw.customers` c ON o.customer_id = c.id"
+                    .to_string(),
+            ),
+            (
+                "b",
+                "SELECT o.id FROM `proj.raw.orders` o JOIN `proj.raw.customers` c ON o.id = c.id"
+                    .to_string(),
+            ),
+            (
+                "c",
+                "SELECT o.id FROM `proj.raw.orders` o LEFT JOIN `proj.raw.customers` c ON o.customer_id = c.id"
+                    .to_string(),
+            ),
+            (
+                "d",
+                "SELECT o.id FROM `proj.raw.orders` o JOIN `other.raw.orders` x ON o.id = x.id"
+                    .to_string(),
+            ),
+        ],
+        &raw(),
+        SourceSchema::new(),
+    );
+    assert!(join_items(&p).is_empty(), "{:#?}", join_items(&p));
+}
+
+#[test]
+fn a_join_repeated_inside_one_model_clusters_by_its_places() {
+    let p = mart(
+        &[(
+            "a",
+            "SELECT * FROM (SELECT o.id FROM `proj.raw.orders` o JOIN `proj.raw.customers` c ON o.customer_id = c.id) p JOIN (SELECT c.id FROM `proj.raw.customers` c JOIN `proj.raw.orders` o ON c.id = o.customer_id WHERE o.amount > 5) q ON p.id = q.id"
+                .to_string(),
+        )],
+        &raw(),
+        SourceSchema::new(),
+    );
+    // With the logic detectors out of the way (they already report these two selects as similar
+    // logic, which the join cluster then defers to), the join itself is the repeat.
+    let items = by_kind(
+        &find_repeated_work(
+            &p,
+            &RepeatOptions {
+                min_nodes: 10_000,
+                ..RepeatOptions::default()
+            },
+        ),
+        "repeated_join",
+    );
+    assert_eq!(items.len(), 1, "{items:#?}");
+    assert_eq!(items[0].scope, "within_query");
+    assert!(
+        join_items(&p).is_empty(),
+        "already reported as similar logic"
+    );
+    assert_eq!(items[0].repeats.len(), 2);
+    let places: BTreeSet<&str> = items[0]
+        .repeats
+        .iter()
+        .map(|r| r.r#where.as_str())
+        .collect();
+    assert_eq!(places.len(), 2, "{places:?}");
+    assert!(places
+        .iter()
+        .all(|p| p.starts_with("join of proj.raw.customers, proj.raw.orders (")));
+}
+
+#[test]
+fn joins_already_reported_as_identical_logic_are_not_reported_twice() {
+    let p = mart(
+        &[
+            ("a", format!("WITH base AS ({BASE}) SELECT id FROM base")),
+            (
+                "b",
+                format!("WITH base AS ({BASE}) SELECT amount FROM base"),
+            ),
+            (
+                "c",
+                format!("WITH base AS ({BASE}) SELECT created_at FROM base"),
+            ),
+        ],
+        &raw(),
+        SourceSchema::new(),
+    );
+    let all = find_repeated_work(&p, &RepeatOptions::default());
+    assert_eq!(by_kind(&all, "identical_logic").len(), 1, "{all:#?}");
+    assert!(by_kind(&all, "repeated_join").is_empty(), "{all:#?}");
+}
