@@ -133,6 +133,7 @@ fn options(
             .transpose()?,
         generated_marker: crate::project_scan::configured_generated_marker(),
         keep_policy: args.keep_args.policy()?,
+        ranking: args.keep_args.ranking()?,
         ..ReduceOptions::default()
     })
 }
