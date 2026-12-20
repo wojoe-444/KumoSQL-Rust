@@ -307,8 +307,8 @@ fn every_sample_case_has_an_explicit_scope_and_translation_outcome() {
         ("excluded:proto_or_enum", 4),
         ("excluded:reads_non_bigquery_table", 5),
         ("excluded:unsupported_encoding", 2),
-        ("refused", 43),
-        ("translated", 18),
+        ("refused", 32),
+        ("translated", 29),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))

@@ -5,13 +5,14 @@
 //! type that is not listed here is refused by name (`Err`), so a query never runs on DuckDB with a
 //! different meaning than it has in BigQuery. What is translated:
 //!
-//! * `SELECT` (`DISTINCT`, `* EXCEPT/REPLACE`, `t.*`), `FROM` (tables, subqueries, `INNER`, `LEFT`,
-//!   `RIGHT`, `FULL` and `CROSS JOIN`, `ON`/`USING`), `WHERE`, `GROUP BY` (expressions, ordinals,
-//!   `ALL`), `HAVING`, `QUALIFY`, named windows, `ORDER BY`, `LIMIT`/`OFFSET`, `WITH`, `UNION` /
-//!   `INTERSECT` / `EXCEPT` with an explicit `ALL` or `DISTINCT`;
+//! * `SELECT` (`DISTINCT`, `* EXCEPT/REPLACE`, `t.*`), `FROM` (tables, subqueries, `UNNEST(...) AS alias`,
+//!   `INNER`, `LEFT`, `RIGHT`, `FULL` and `CROSS JOIN`, `ON`/`USING`), `WHERE`, `GROUP BY`
+//!   (expressions, ordinals, `ALL`), `HAVING`, `QUALIFY`, named windows, `ORDER BY`, `LIMIT`/`OFFSET`,
+//!   `WITH`, `UNION` / `INTERSECT` / `EXCEPT` with an explicit `ALL` or `DISTINCT`;
 //! * operators, `CASE`, `CAST`/`SAFE_CAST`, `IN`, `BETWEEN`, `LIKE`, `IS [NOT] NULL/TRUE/FALSE`,
-//!   `EXTRACT` of a few parts, array literals, scalar and `EXISTS` subqueries, and the functions
-//!   in [`scalar`], [`aggregate`] and [`window`].
+//!   `EXTRACT` of a few parts, array literals, array subscripts (`OFFSET`, `ORDINAL`, `SAFE_OFFSET`,
+//!   `SAFE_ORDINAL`, `[i]`), scalar and `EXISTS` subqueries, and the functions in [`scalar`],
+//!   [`aggregate`] and [`window`].
 //!
 //! Where DuckDB's own behaviour differs from BigQuery's for a construct that is translated, the
 //! difference is closed in the SQL, not left in place:
@@ -19,8 +20,11 @@
 //! * a float literal is a `DOUBLE` (DuckDB reads `1.5` as `DECIMAL(2,1)`);
 //! * `/` and `MOD` by zero raise an error (DuckDB returns infinity or `NULL`);
 //! * `LIKE` uses `\` as its escape character, `\` and control characters in strings are exact;
-//! * `SUBSTR` treats position 0 as 1; `CONCAT` returns `NULL` for a `NULL` argument; `COUNTIF`
-//!   counts true values; `STRING_AGG` joins with `,` by default;
+//! * `SUBSTR` treats position 0 as 1; `LEFT` raises on a negative length (DuckDB drops trailing
+//!   characters); `CONCAT` returns `NULL` for a `NULL` argument; `COUNTIF` counts true values;
+//!   `STRING_AGG` joins with `,` by default;
+//! * `SAFE_OFFSET` / `SAFE_ORDINAL` return `NULL` for negative indices (DuckDB wraps from the end);
+//!   `OFFSET` / `ORDINAL` / `[i]` raise when out of bounds;
 //! * `ORDER BY` puts `NULL`s first when ascending and last when descending (a session setting the
 //!   runner makes, see `duckdb.rs`);
 //! * `DAYOFWEEK` is 1 for Sunday;
@@ -29,9 +33,9 @@
 //! Two entry points share the one translator. [`translate`] is the strict one `q run --duckdb`
 //! uses on a person's query. [`translate_generated`] is for the SQL KumoSQL writes itself (data
 //! profiles, reconciliation, key checks, join profiles); it also accepts the few constructs those
-//! generators emit and that have a sound DuckDB form: `TABLESAMPLE SYSTEM`, `CROSS JOIN UNNEST`,
-//! `STRUCT(x AS name)`, `TO_JSON_STRING`, `ARRAY_AGG(x IGNORE NULLS ORDER BY .. LIMIT n)`,
-//! `array[SAFE_OFFSET(i)]`, `GREATEST`/`LEAST` and `IS_NAN`/`IS_INF`. Anything else is still refused.
+//! generators emit and that have a sound DuckDB form: `TABLESAMPLE SYSTEM`, `STRUCT(x AS name)`,
+//! `TO_JSON_STRING`, `ARRAY_AGG(x IGNORE NULLS ORDER BY .. LIMIT n)`, `GREATEST`/`LEAST` and
+//! `IS_NAN`/`IS_INF`. Anything else is still refused.
 //!
 //! The output is one line: strings with control characters use `E'..'` escapes, so the text can
 //! never carry a line that starts with a DuckDB shell dot command.
@@ -370,6 +374,11 @@ impl Translator {
                     out.push_str(&format!(" USING ({})", names?.join(", ")));
                 }
                 (JoinConstraint::None, JoinKind::Cross) => {}
+                (JoinConstraint::None, JoinKind::Left)
+                    if matches!(join.relation, TableFactor::Unnest { .. }) =>
+                {
+                    out.push_str(" ON TRUE");
+                }
                 (JoinConstraint::None, _) => return no("a join without ON or USING"),
             }
         }
@@ -442,9 +451,6 @@ impl Translator {
                 alias,
                 with_offset,
             } => {
-                if !self.generated {
-                    return no("UNNEST");
-                }
                 if with_offset.is_some() {
                     return no("UNNEST ... WITH OFFSET");
                 }
@@ -661,23 +667,7 @@ impl Translator {
                 Ok(format!("[{}]", items?.join(", ")))
             }
             Expr::ArraySubquery(_) => no("ARRAY(SELECT ...)"),
-            // SAFE_OFFSET / SAFE_ORDINAL are NULL out of range, as DuckDB's list_extract (a negative
-            // index counts from the end there, so it is closed off); OFFSET and ORDINAL raise in
-            // BigQuery, so they stay refused
-            Expr::Subscript { expr, kind, index }
-                if self.generated
-                    && matches!(kind, SubscriptKind::SafeOffset | SubscriptKind::SafeOrdinal) =>
-            {
-                let (array, index) = (self.expr(expr)?, self.expr(index)?);
-                let (first, shift) = match kind {
-                    SubscriptKind::SafeOffset => (0, " + 1"),
-                    _ => (1, ""),
-                };
-                Ok(format!(
-                    "CASE WHEN {index} < {first} THEN NULL ELSE list_extract({array}, {index}{shift}) END"
-                ))
-            }
-            Expr::Subscript { .. } => no("array subscripts (OFFSET, ORDINAL, SAFE_OFFSET, [i])"),
+            Expr::Subscript { expr, kind, index } => self.subscript(expr, *kind, index),
             Expr::FieldAccess { expr, field } => Ok(format!(
                 "struct_extract({}, {})",
                 self.expr(expr)?,
@@ -828,6 +818,13 @@ impl Translator {
                     "CURRENT_DATE" | "CURRENT_DATETIME" | "CURRENT_TIMESTAMP"
                 ))
         {
+            if over.is_some()
+                || !nulls.is_empty()
+                || !function.order_by.is_empty()
+                || function.distinct
+            {
+                return no(format!("{name} in this form"));
+            }
             return match name.as_str() {
                 "CURRENT_DATE" => Ok("current_date".into()),
                 "CURRENT_DATETIME" => Ok("CAST(current_timestamp AS TIMESTAMP)".into()),
@@ -836,9 +833,24 @@ impl Translator {
             };
         }
         if matches!(name.as_str(), "CURRENT_DATE" | "CURRENT_DATETIME") {
-            return no(format!("{name} with a time zone argument"));
+            if over.is_some()
+                || !nulls.is_empty()
+                || !function.order_by.is_empty()
+                || function.distinct
+            {
+                return no(format!("{name} in this form"));
+            }
+            return self.current_with_tz(&name, function);
         }
-        if matches!(name.as_str(), "DATE_ADD" | "DATE_SUB") {
+        if matches!(
+            name.as_str(),
+            "DATE_ADD"
+                | "DATE_SUB"
+                | "DATETIME_ADD"
+                | "DATETIME_SUB"
+                | "TIMESTAMP_ADD"
+                | "TIMESTAMP_SUB"
+        ) {
             if over.is_some()
                 || !nulls.is_empty()
                 || !function.order_by.is_empty()
@@ -1019,6 +1031,52 @@ impl Translator {
                 }
                 Ok(format!("date_diff('{part}', {}, {})", args[1], args[0]))
             }
+            "DATETIME_DIFF" => {
+                check_arity(name, args, 3, 3)?;
+                let Some(Expr::Identifier(part)) = exprs.get(2).map(|e| e.unnested()) else {
+                    return no("DATETIME_DIFF with this part");
+                };
+                let part = part.value.to_ascii_lowercase();
+                if !matches!(
+                    part.as_str(),
+                    "microsecond"
+                        | "millisecond"
+                        | "second"
+                        | "minute"
+                        | "hour"
+                        | "day"
+                        | "month"
+                        | "quarter"
+                        | "year"
+                ) {
+                    return no(format!("DATETIME_DIFF by {}", part.to_ascii_uppercase()));
+                }
+                Ok(format!(
+                    "date_diff('{part}', CAST({} AS TIMESTAMP), CAST({} AS TIMESTAMP))",
+                    args[1], args[0]
+                ))
+            }
+            // BigQuery raises for a negative length; DuckDB drops trailing characters
+            "LEFT" => {
+                check_arity(name, args, 2, 2)?;
+                let length = match exprs.get(1).map(|e| e.unnested()) {
+                    Some(Expr::Literal(Literal::Int(n))) if all_digits(n) => args[1].clone(),
+                    _ => {
+                        if args[0]
+                            .len()
+                            .saturating_add(args[1].len().saturating_mul(2))
+                            > MAX_TEXT
+                        {
+                            return no("a query that is too large to translate");
+                        }
+                        format!(
+                            "CASE WHEN {} < 0 THEN error('LEFT length cannot be negative') ELSE {} END",
+                            args[1], args[1]
+                        )
+                    }
+                };
+                Ok(format!("left({}, {length})", args[0]))
+            }
             "DATE" => match args.len() {
                 1 => Ok(format!("CAST({} AS DATE)", args[0])),
                 2 => no("DATE with a time zone argument"),
@@ -1050,8 +1108,91 @@ impl Translator {
         }
     }
 
+    /// BigQuery array subscripts mapped to DuckDB's 1-based `list_extract`:
+    /// - `SAFE_OFFSET` / `SAFE_ORDINAL` return `NULL` out of bounds (negative indices are guarded
+    ///   because DuckDB counts them from the end);
+    /// - `OFFSET` / `ORDINAL` / plain `[i]` raise on out-of-bounds, returning `NULL` only when the
+    ///   array or index itself is `NULL`.
+    fn subscript(&self, array_expr: &Expr, kind: SubscriptKind, index_expr: &Expr) -> Out {
+        if kind == SubscriptKind::Plain
+            && matches!(
+                index_expr.unnested(),
+                Expr::Literal(
+                    Literal::String(_)
+                        | Literal::Bytes(_)
+                        | Literal::Bool(_)
+                        | Literal::Date(_)
+                        | Literal::Datetime(_)
+                        | Literal::Time(_)
+                        | Literal::Timestamp(_)
+                        | Literal::Interval(_)
+                        | Literal::Json(_)
+                        | Literal::Range { .. }
+                        | Literal::Float(_)
+                        | Literal::Numeric(_)
+                        | Literal::BigNumeric(_),
+                )
+            )
+        {
+            return no("array subscript with a non-integer index");
+        }
+        let array = self.expr(array_expr)?;
+        let index = self.expr(index_expr)?;
+        let (first, shift, cmp) = match kind {
+            SubscriptKind::SafeOffset | SubscriptKind::Offset | SubscriptKind::Plain => {
+                (0, " + 1", ">=")
+            }
+            SubscriptKind::SafeOrdinal | SubscriptKind::Ordinal => (1, "", ">"),
+        };
+        match kind {
+            SubscriptKind::SafeOffset | SubscriptKind::SafeOrdinal => {
+                if array.len().saturating_add(index.len().saturating_mul(2)) > MAX_TEXT {
+                    return no("a query that is too large to translate");
+                }
+                Ok(format!(
+                    "CASE WHEN {index} < {first} THEN NULL ELSE list_extract({array}, {index}{shift}) END"
+                ))
+            }
+            SubscriptKind::Offset | SubscriptKind::Ordinal | SubscriptKind::Plain => {
+                if array
+                    .len()
+                    .saturating_mul(3)
+                    .saturating_add(index.len().saturating_mul(3))
+                    > MAX_TEXT
+                {
+                    return no("a query that is too large to translate");
+                }
+                Ok(format!(
+                    "CASE WHEN {array} IS NULL OR {index} IS NULL THEN NULL WHEN {index} < {first} OR {index} {cmp} len({array}) THEN error('array subscript out of bounds') ELSE list_extract({array}, {index}{shift}) END"
+                ))
+            }
+        }
+    }
+
+    /// `CURRENT_DATE(tz)` / `CURRENT_DATETIME(tz)` for a string-literal time zone.
+    fn current_with_tz(&self, name: &str, function: &Function) -> Out {
+        let [FunctionArg::Expr(tz_expr)] = function.args.as_slice() else {
+            return no(format!("{name} with {} arguments", function.args.len()));
+        };
+        let Expr::Literal(Literal::String(tz)) = tz_expr.unnested() else {
+            return no(format!("{name} with a non-literal time zone argument"));
+        };
+        if tz.value.is_empty() || tz.value.chars().any(char::is_control) {
+            return no(format!("{name} with an invalid time zone argument"));
+        }
+        let target = if name == "CURRENT_DATE" {
+            "DATE"
+        } else {
+            "TIMESTAMP"
+        };
+        let tz_sql = string_literal(&tz.value)?;
+        Ok(format!(
+            "CAST((current_timestamp AT TIME ZONE {tz_sql}) AS {target})"
+        ))
+    }
+
     fn date_add_sub(&self, name: &str, function: &Function) -> Out {
-        let [FunctionArg::Expr(date_expr), FunctionArg::Expr(interval_expr)] =
+        let [FunctionArg::Expr(value_expr), FunctionArg::Expr(interval_expr)] =
             function.args.as_slice()
         else {
             return no(format!("{name} with {} arguments", function.args.len()));
@@ -1062,21 +1203,36 @@ impl Translator {
         if interval.trailing.is_some() {
             return no(format!("{name} with a compound INTERVAL"));
         }
-        let date = self.expr(date_expr)?;
+        let value = self.expr(value_expr)?;
         let amount = self.expr(&interval.value)?;
         let part = interval.leading.to_ascii_uppercase();
+        let (target_type, allow_time_parts, allow_month_year) = match name {
+            "DATE_ADD" | "DATE_SUB" => ("DATE", false, true),
+            "DATETIME_ADD" | "DATETIME_SUB" => ("TIMESTAMP", true, true),
+            "TIMESTAMP_ADD" | "TIMESTAMP_SUB" => ("TIMESTAMPTZ", true, false),
+            _ => return no(format!("the function {name}")),
+        };
         let interval_sql = match part.as_str() {
+            "MICROSECOND" if allow_time_parts => {
+                format!("to_microseconds(CAST({amount} AS BIGINT))")
+            }
+            "MILLISECOND" if allow_time_parts => {
+                format!("to_milliseconds(CAST({amount} AS BIGINT))")
+            }
+            "SECOND" if allow_time_parts => format!("to_seconds(CAST({amount} AS BIGINT))"),
+            "MINUTE" if allow_time_parts => format!("to_minutes(CAST({amount} AS BIGINT))"),
+            "HOUR" if allow_time_parts => format!("to_hours(CAST({amount} AS BIGINT))"),
             "DAY" => format!("to_days(CAST({amount} AS INTEGER))"),
-            "WEEK" => format!("to_days(CAST(({amount} * 7) AS INTEGER))"),
-            "MONTH" => format!("to_months(CAST({amount} AS INTEGER))"),
-            "QUARTER" => format!("to_months(CAST(({amount} * 3) AS INTEGER))"),
-            "YEAR" => format!("to_years(CAST({amount} AS INTEGER))"),
+            "WEEK" if allow_month_year => format!("to_days(CAST(({amount} * 7) AS INTEGER))"),
+            "MONTH" if allow_month_year => format!("to_months(CAST({amount} AS INTEGER))"),
+            "QUARTER" if allow_month_year => format!("to_months(CAST(({amount} * 3) AS INTEGER))"),
+            "YEAR" if allow_month_year => format!("to_years(CAST({amount} AS INTEGER))"),
             _ => return no(format!("{name} by {part}")),
         };
-        let op = if name == "DATE_ADD" { "+" } else { "-" };
-        // DuckDB returns TIMESTAMP for DATE +/- INTERVAL; cast back to DATE to match BigQuery.
+        let op = if name.ends_with("_ADD") { "+" } else { "-" };
+        // DuckDB returns TIMESTAMP for DATE +/- INTERVAL; cast back to match BigQuery's return type.
         Ok(format!(
-            "CAST((CAST({date} AS DATE) {op} {interval_sql}) AS DATE)"
+            "CAST((CAST({value} AS {target_type}) {op} {interval_sql}) AS {target_type})"
         ))
     }
 
@@ -1421,8 +1577,12 @@ mod tests {
                 "SELECT SAFE.DIVIDE(a, b) FROM t",
                 "the function SAFE.DIVIDE",
             ),
-            ("SELECT * FROM t, UNNEST(a)", "UNNEST"),
-            ("SELECT a[OFFSET(0)] FROM t", "array subscripts"),
+            ("SELECT * FROM t, UNNEST(a)", "UNNEST without an alias"),
+            ("SELECT * FROM t, UNNEST(a) AS e WITH OFFSET", "WITH OFFSET"),
+            (
+                "SELECT a['k'] FROM t",
+                "array subscript with a non-integer index",
+            ),
             ("SELECT STRUCT(a AS x) FROM t", "STRUCT values"),
             ("SELECT AS STRUCT a FROM t", "SELECT AS STRUCT"),
             (
@@ -1460,12 +1620,24 @@ mod tests {
         assert_eq!(go("SELECT CURRENT_DATE").unwrap(), "SELECT current_date");
         assert_eq!(go("SELECT CURRENT_DATE()").unwrap(), "SELECT current_date");
         assert_eq!(
+            go("SELECT CURRENT_DATE('UTC')").unwrap(),
+            "SELECT CAST((current_timestamp AT TIME ZONE 'UTC') AS DATE)"
+        );
+        assert_eq!(
+            go("SELECT CURRENT_DATE('America/New_York')").unwrap(),
+            "SELECT CAST((current_timestamp AT TIME ZONE 'America/New_York') AS DATE)"
+        );
+        assert_eq!(
             go("SELECT CURRENT_DATETIME").unwrap(),
             "SELECT CAST(current_timestamp AS TIMESTAMP)"
         );
         assert_eq!(
             go("SELECT CURRENT_DATETIME()").unwrap(),
             "SELECT CAST(current_timestamp AS TIMESTAMP)"
+        );
+        assert_eq!(
+            go("SELECT CURRENT_DATETIME('America/New_York')").unwrap(),
+            "SELECT CAST((current_timestamp AT TIME ZONE 'America/New_York') AS TIMESTAMP)"
         );
         assert_eq!(
             go("SELECT CURRENT_TIMESTAMP()").unwrap(),
@@ -1512,13 +1684,83 @@ mod tests {
             "SELECT CAST((CAST(\"d\" AS DATE) + to_years(CAST(\"n\" AS INTEGER))) AS DATE) FROM \"t\""
         );
         assert_eq!(
+            go("SELECT DATETIME_ADD(dt, INTERVAL 3 HOUR) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"dt\" AS TIMESTAMP) + to_hours(CAST(3 AS BIGINT))) AS TIMESTAMP) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_SUB(dt, INTERVAL 15 MINUTE) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"dt\" AS TIMESTAMP) - to_minutes(CAST(15 AS BIGINT))) AS TIMESTAMP) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_ADD(dt, INTERVAL 30 SECOND) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"dt\" AS TIMESTAMP) + to_seconds(CAST(30 AS BIGINT))) AS TIMESTAMP) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_SUB(dt, INTERVAL 1 MONTH) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"dt\" AS TIMESTAMP) - to_months(CAST(1 AS INTEGER))) AS TIMESTAMP) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT TIMESTAMP_ADD(ts, INTERVAL 2 HOUR) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"ts\" AS TIMESTAMPTZ) + to_hours(CAST(2 AS BIGINT))) AS TIMESTAMPTZ) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT TIMESTAMP_SUB(ts, INTERVAL 45 SECOND) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"ts\" AS TIMESTAMPTZ) - to_seconds(CAST(45 AS BIGINT))) AS TIMESTAMPTZ) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT TIMESTAMP_ADD(ts, INTERVAL 500 MILLISECOND) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"ts\" AS TIMESTAMPTZ) + to_milliseconds(CAST(500 AS BIGINT))) AS TIMESTAMPTZ) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT TIMESTAMP_SUB(ts, INTERVAL 100 MICROSECOND) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"ts\" AS TIMESTAMPTZ) - to_microseconds(CAST(100 AS BIGINT))) AS TIMESTAMPTZ) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT TIMESTAMP_ADD(ts, INTERVAL 1 DAY) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"ts\" AS TIMESTAMPTZ) + to_days(CAST(1 AS INTEGER))) AS TIMESTAMPTZ) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_DIFF(a, b, HOUR) FROM t").unwrap(),
+            "SELECT date_diff('hour', CAST(\"b\" AS TIMESTAMP), CAST(\"a\" AS TIMESTAMP)) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_DIFF(a, b, MINUTE) FROM t").unwrap(),
+            "SELECT date_diff('minute', CAST(\"b\" AS TIMESTAMP), CAST(\"a\" AS TIMESTAMP)) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_DIFF(a, b, SECOND) FROM t").unwrap(),
+            "SELECT date_diff('second', CAST(\"b\" AS TIMESTAMP), CAST(\"a\" AS TIMESTAMP)) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_DIFF(a, b, DAY) FROM t").unwrap(),
+            "SELECT date_diff('day', CAST(\"b\" AS TIMESTAMP), CAST(\"a\" AS TIMESTAMP)) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME_DIFF(a, b, YEAR) FROM t").unwrap(),
+            "SELECT date_diff('year', CAST(\"b\" AS TIMESTAMP), CAST(\"a\" AS TIMESTAMP)) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT LEFT(s, 3), LEFT(s, 0), LEFT(s, n) FROM t").unwrap(),
+            "SELECT left(\"s\", 3), left(\"s\", 0), left(\"s\", CASE WHEN \"n\" < 0 THEN error('LEFT length cannot be negative') ELSE \"n\" END) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT LEFT(s, -1) FROM t").unwrap(),
+            "SELECT left(\"s\", CASE WHEN (-1) < 0 THEN error('LEFT length cannot be negative') ELSE (-1) END) FROM \"t\""
+        );
+        assert_eq!(
             go("SELECT REGEXP_REPLACE(s, 'a+', 'b') FROM t").unwrap(),
             "SELECT regexp_replace(\"s\", 'a+', 'b', 'g') FROM \"t\""
         );
 
         for (sql, what) in [
-            ("SELECT CURRENT_DATE('UTC')", "time zone"),
-            ("SELECT CURRENT_DATETIME('UTC')", "time zone"),
+            ("SELECT CURRENT_DATE(tz) FROM t", "non-literal time zone"),
+            (
+                "SELECT CURRENT_DATETIME(tz) FROM t",
+                "non-literal time zone",
+            ),
+            ("SELECT CURRENT_DATE('')", "invalid time zone"),
+            ("SELECT CURRENT_DATETIME('UTC', 'extra')", "2 arguments"),
+            ("SELECT CURRENT_DATE('UTC') OVER ()", "in this form"),
             ("SELECT DATE(ts, 'UTC') FROM t", "time zone"),
             ("SELECT DATETIME(d, t) FROM tbl", "2 arguments"),
             ("SELECT TIMESTAMP(d, 'UTC') FROM t", "time zone"),
@@ -1530,11 +1772,91 @@ mod tests {
                 "SELECT DATE_SUB(d, INTERVAL 1 SECOND) FROM t",
                 "DATE_SUB by SECOND",
             ),
+            (
+                "SELECT TIMESTAMP_ADD(ts, INTERVAL 1 MONTH) FROM t",
+                "TIMESTAMP_ADD by MONTH",
+            ),
+            (
+                "SELECT TIMESTAMP_SUB(ts, INTERVAL 1 WEEK) FROM t",
+                "TIMESTAMP_SUB by WEEK",
+            ),
             ("SELECT DATE_ADD(d, n) FROM t", "INTERVAL argument"),
+            (
+                "SELECT DATETIME_DIFF(a, b, WEEK) FROM t",
+                "DATETIME_DIFF by WEEK",
+            ),
+            (
+                "SELECT DATETIME_DIFF(a, b, ISOWEEK) FROM t",
+                "DATETIME_DIFF by ISOWEEK",
+            ),
+            ("SELECT LEFT(s, 1, 2) FROM t", "LEFT with 3 arguments"),
             (
                 "SELECT REGEXP_REPLACE(s, 'a') FROM t",
                 "REGEXP_REPLACE with 2 arguments",
             ),
+        ] {
+            let error = go(sql).expect_err(sql);
+            assert!(error.contains(what), "{sql}: {error}");
+        }
+    }
+
+    #[test]
+    fn array_subscripts_and_unnest_translate_soundly() {
+        assert_eq!(
+            go("SELECT items[SAFE_OFFSET(0)] FROM orders").unwrap(),
+            "SELECT CASE WHEN 0 < 0 THEN NULL ELSE list_extract(\"items\", 0 + 1) END FROM \"orders\""
+        );
+        assert_eq!(
+            go("SELECT items[SAFE_ORDINAL(1)] FROM orders").unwrap(),
+            "SELECT CASE WHEN 1 < 1 THEN NULL ELSE list_extract(\"items\", 1) END FROM \"orders\""
+        );
+        assert_eq!(
+            go("SELECT items[OFFSET(i)] FROM orders").unwrap(),
+            "SELECT CASE WHEN \"items\" IS NULL OR \"i\" IS NULL THEN NULL WHEN \"i\" < 0 OR \"i\" >= len(\"items\") THEN error('array subscript out of bounds') ELSE list_extract(\"items\", \"i\" + 1) END FROM \"orders\""
+        );
+        assert_eq!(
+            go("SELECT items[ORDINAL(1)] FROM orders").unwrap(),
+            "SELECT CASE WHEN \"items\" IS NULL OR 1 IS NULL THEN NULL WHEN 1 < 1 OR 1 > len(\"items\") THEN error('array subscript out of bounds') ELSE list_extract(\"items\", 1) END FROM \"orders\""
+        );
+        assert_eq!(
+            go("SELECT items[0] FROM orders").unwrap(),
+            "SELECT CASE WHEN \"items\" IS NULL OR 0 IS NULL THEN NULL WHEN 0 < 0 OR 0 >= len(\"items\") THEN error('array subscript out of bounds') ELSE list_extract(\"items\", 0 + 1) END FROM \"orders\""
+        );
+        assert_eq!(
+            generated("SELECT ARRAY_AGG(x IGNORE NULLS)[SAFE_OFFSET(1)] FROM t").unwrap(),
+            "SELECT CASE WHEN 1 < 0 THEN NULL ELSE list_extract(list(\"x\") FILTER (WHERE (\"x\" IS NOT NULL)), 1 + 1) END FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT elem FROM orders, UNNEST(orders.items) AS elem").unwrap(),
+            "SELECT \"elem\" FROM \"orders\", UNNEST(\"orders\".\"items\") AS \"kumo_unnest_elem\"(\"elem\")"
+        );
+        assert_eq!(
+            go("SELECT elem FROM orders CROSS JOIN UNNEST(orders.items) AS elem").unwrap(),
+            "SELECT \"elem\" FROM \"orders\" CROSS JOIN UNNEST(\"orders\".\"items\") AS \"kumo_unnest_elem\"(\"elem\")"
+        );
+        assert_eq!(
+            go("SELECT elem FROM orders LEFT JOIN UNNEST(orders.items) AS elem").unwrap(),
+            "SELECT \"elem\" FROM \"orders\" LEFT JOIN UNNEST(\"orders\".\"items\") AS \"kumo_unnest_elem\"(\"elem\") ON TRUE"
+        );
+        assert_eq!(
+            go("SELECT elem FROM orders LEFT JOIN UNNEST(orders.items) AS elem ON elem = orders.id")
+                .unwrap(),
+            "SELECT \"elem\" FROM \"orders\" LEFT JOIN UNNEST(\"orders\".\"items\") AS \"kumo_unnest_elem\"(\"elem\") ON (\"elem\" = \"orders\".\"id\")"
+        );
+        for (sql, what) in [
+            (
+                "SELECT * FROM orders, UNNEST(orders.items) AS elem WITH OFFSET AS pos",
+                "WITH OFFSET",
+            ),
+            (
+                "SELECT * FROM orders, UNNEST(orders.items)",
+                "without an alias",
+            ),
+            (
+                "SELECT * FROM orders RIGHT JOIN UNNEST(orders.items) AS elem",
+                "without ON or USING",
+            ),
+            ("SELECT payload['key'] FROM events", "non-integer index"),
         ] {
             let error = go(sql).expect_err(sql);
             assert!(error.contains(what), "{sql}: {error}");
@@ -1562,11 +1884,6 @@ mod tests {
                 "SELECT \"a\" FROM \"t\" TABLESAMPLE bernoulli (10 PERCENT)",
             ),
             (
-                "SELECT e1 FROM t CROSS JOIN UNNEST(tags) AS e1",
-                "UNNEST",
-                "SELECT \"e1\" FROM \"t\" CROSS JOIN UNNEST(\"tags\") AS \"kumo_unnest_e1\"(\"e1\")",
-            ),
-            (
                 "SELECT TO_JSON_STRING(s) FROM t",
                 "the function TO_JSON_STRING",
                 "SELECT COALESCE(CAST(to_json(\"s\") AS VARCHAR), 'null') FROM \"t\"",
@@ -1580,11 +1897,6 @@ mod tests {
                 "SELECT ARRAY_AGG(x IGNORE NULLS ORDER BY k DESC LIMIT 3) FROM t",
                 "ARRAY_AGG ... LIMIT",
                 "SELECT list_slice(list(\"x\" ORDER BY \"k\" DESC) FILTER (WHERE (\"x\" IS NOT NULL)), 1, 3) FROM \"t\"",
-            ),
-            (
-                "SELECT ARRAY_AGG(x IGNORE NULLS)[SAFE_OFFSET(1)] FROM t",
-                "array subscripts",
-                "SELECT CASE WHEN 1 < 0 THEN NULL ELSE list_extract(list(\"x\") FILTER (WHERE (\"x\" IS NOT NULL)), 1 + 1) END FROM \"t\"",
             ),
             (
                 "SELECT GREATEST(a, 2) FROM t",
@@ -1612,9 +1924,6 @@ mod tests {
                 "SELECT ARRAY_AGG(DISTINCT x IGNORE NULLS) FROM t",
                 "ARRAY_AGG in this form",
             ),
-            // OFFSET and ORDINAL raise out of range in BigQuery
-            ("SELECT a[OFFSET(1)] FROM t", "array subscripts"),
-            ("SELECT a[ORDINAL(1)] FROM t", "array subscripts"),
             ("SELECT STRUCT(a, b) FROM t", "unnamed field"),
             (
                 "SELECT STRUCT(a AS x, b AS X) FROM t",
