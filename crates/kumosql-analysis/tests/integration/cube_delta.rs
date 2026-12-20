@@ -715,3 +715,69 @@ fn a_bare_table_name_shared_by_two_tables_does_not_match_either() {
     assert_eq!(d.existing_cubes[0].spec.fact, "proj.raw.sales");
     assert!(d.new[0].considered.is_empty());
 }
+
+#[test]
+fn tables_that_need_not_equal_their_query_are_never_reused() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "workflow_settings.yaml", WORKFLOW);
+    for (path, text) in DECLARATIONS {
+        write(dir.path(), path, text);
+    }
+    let query = "SELECT s.region AS region_name, SUM(f.amount) AS net_sales\n\
+         FROM ${ref(\"raw\", \"sales\")} AS f\n\
+         LEFT JOIN ${ref(\"raw\", \"stores\")} AS s ON f.store_id = s.store_id\n\
+         GROUP BY 1\n";
+    let models = [
+        (
+            "kept_incremental",
+            "type: \"incremental\", uniqueKey: [\"region_name\"]",
+            "",
+        ),
+        (
+            "kept_post_ops",
+            "type: \"table\"",
+            "post_operations { DELETE FROM ${self()} WHERE region_name = 'x' }\n",
+        ),
+        (
+            "kept_pre_ops",
+            "type: \"table\"",
+            "pre_operations { DECLARE x INT64 DEFAULT 1 }\n",
+        ),
+        ("kept_computed", "type: dataset_type", ""),
+        ("kept_plain", "type: \"table\"", ""),
+    ];
+    for (name, config, extra) in models {
+        write(
+            dir.path(),
+            &format!("definitions/agg/{name}.sqlx"),
+            &format!("config {{ {config}, schema: \"agg\" }}\n{extra}{query}"),
+        );
+    }
+    let outputs = vec![output(
+        "net_by_region",
+        json!(["stores.region"]),
+        json!([]),
+        json!([sum_amount("net_sales")]),
+    )];
+    let (plan, _) = plan(outputs, dir.path(), &selector());
+    let d = delta(&plan);
+    // only the plain table answers the consumer
+    assert_eq!(reuse_ids(d), [("net_by_region", "proj.agg.kept_plain")]);
+    let codes: Vec<(&str, &str)> = d
+        .unread
+        .iter()
+        .map(|u| (u.model.as_str(), u.code))
+        .collect();
+    for (model, code) in [
+        ("kept_incremental", "incremental_table"),
+        ("kept_post_ops", "has_operations"),
+        ("kept_pre_ops", "has_operations"),
+        ("kept_computed", "unknown_kind"),
+    ] {
+        assert!(
+            codes.iter().any(|(m, c)| m.ends_with(model) && *c == code),
+            "{model} {code}: {codes:?}"
+        );
+    }
+    assert!(d.extend.iter().all(|e| e.cube == "proj.agg.kept_plain"));
+}

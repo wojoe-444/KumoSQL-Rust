@@ -249,7 +249,9 @@ impl NameContext {
 }
 
 /// Read the selected models of `pipeline` as cubes, in key order. A model that cannot be read is
-/// listed in `unread` with the reason.
+/// listed in `unread` with the reason. Incremental tables, models of unknown kind, models with
+/// operations and models with masked expressions are never read: their table need not equal their
+/// query.
 pub fn read_existing_cubes(
     pipeline: &Pipeline,
     selector: &ExistingSelector,
@@ -266,7 +268,11 @@ pub fn read_existing_cubes(
             continue;
         }
         let table = model.target.key();
-        match existing_cube_from_sql(key, &table, &model.sql, names) {
+        let read = match not_the_query(model) {
+            Some(refusal) => Err(refusal),
+            None => existing_cube_from_sql(key, &table, &model.sql, names),
+        };
+        match read {
             Ok(mut cube) => {
                 cube.model = Some(key.clone());
                 cube.path = model.path.clone();
@@ -290,6 +296,39 @@ pub fn read_existing_cubes(
         }
     }
     out
+}
+
+/// Why the stored table of `model` may differ from its query, if it may. A reuse proof reads the
+/// query as the table's content, so such models are never cubes.
+fn not_the_query(model: &Model) -> Option<(&'static str, String)> {
+    let some = |ops: &Option<Vec<String>>| ops.as_ref().is_some_and(|o| !o.is_empty());
+    if model.kind == ModelKind::Incremental {
+        Some(unread(
+            "incremental_table",
+            "an incremental table holds rows from past runs, not the result of its query",
+        ))
+    } else if model.kind == ModelKind::Unknown {
+        Some(unread(
+            "unknown_kind",
+            "the model's type is computed, so it may be an incremental table",
+        ))
+    } else if !model.pre_operations.is_empty()
+        || !model.post_operations.is_empty()
+        || some(&model.incremental_pre_operations)
+        || some(&model.incremental_post_operations)
+    {
+        Some(unread(
+            "has_operations",
+            "pre or post operations can change the table after its query ran",
+        ))
+    } else if !model.masked_expressions.is_empty() || !model.masked_tokens.is_empty() {
+        Some(unread(
+            "masked_expression",
+            "the query holds Dataform expressions that are not resolved, so its text is not the real SQL",
+        ))
+    } else {
+        None
+    }
 }
 
 /// Read the query of one model as a cube with the given `id`, stored in `table`.

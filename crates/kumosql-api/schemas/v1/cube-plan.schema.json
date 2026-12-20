@@ -174,7 +174,7 @@
       "additionalProperties": false,
       "properties": {
         "model": {"type": "string"},
-        "code": {"enum": ["sql_unparseable", "shape_not_representable", "fact_not_a_table", "join_not_representable", "filter_not_representable", "ambiguous_column", "not_an_aggregate", "grouping_not_representable", "grain_not_representable", "group_by_not_selected", "no_measure_read", "name_collision"]},
+        "code": {"enum": ["sql_unparseable", "shape_not_representable", "fact_not_a_table", "join_not_representable", "filter_not_representable", "ambiguous_column", "not_an_aggregate", "grouping_not_representable", "grain_not_representable", "group_by_not_selected", "no_measure_read", "name_collision", "incremental_table", "unknown_kind", "has_operations", "masked_expression"]},
         "detail": {"type": "string"}
       }
     },
