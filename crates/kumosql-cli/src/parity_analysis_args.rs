@@ -59,10 +59,31 @@ fn parse_unique_keys_map(
     serde_json::from_str(&text).map_err(|_| bad_args(format!("{flag} must be a valid JSON object")))
 }
 
+/// `AXIS=N` pairs of `--score-weight`.
+fn parse_weights(items: &[String]) -> Result<BTreeMap<String, FloatArg>, CliError> {
+    let mut out = BTreeMap::new();
+    for item in items {
+        let bad = || {
+            CliError::new(
+                ErrorKind::BadArguments,
+                format!("--score-weight takes AXIS=N (a number not below 0), not '{item}'"),
+            )
+        };
+        let (axis, value) = item.split_once('=').ok_or_else(bad)?;
+        let value: f64 = value.trim().parse().map_err(|_| bad())?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(bad());
+        }
+        out.insert(axis.trim().to_string(), FloatArg::from_f64(value)?);
+    }
+    Ok(out)
+}
+
 fn parse_float(value: Option<f64>) -> Result<Option<FloatArg>, CliError> {
     value.map(FloatArg::from_f64).transpose()
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Subcommand)]
 pub enum ParityAnalysis {
     /// Profile every model in a Dataform project or a single SQL query with roles and source grains.
@@ -530,6 +551,22 @@ pub enum ParityAnalysis {
         /// path, as for --keep).
         #[arg(long, value_name = "ACTION")]
         pin: Vec<String>,
+        /// Weight an axis of the moves (repeatable, `AXIS=N`; also the `score_weights` config key):
+        /// `complexity`, `duplication` or `depth`, default 1. With any weight the search takes a
+        /// move only when the weighted change of the axes is below 0, and moves are ranked with
+        /// the weights.
+        #[arg(long = "score-weight", value_name = "AXIS=N")]
+        score_weights: Vec<String>,
+        /// Refuse a move that improves one axis while worsening another by more than N (weighted
+        /// units; also the `max_axis_worsening` config key). The refusal is reported and the
+        /// patch is proved as always. Without it no move is refused for its axes.
+        #[arg(long, value_name = "N")]
+        max_axis_worsening: Option<f64>,
+        /// Take moves --max-axis-worsening would refuse (they stay flagged).
+        #[arg(long)]
+        allow_worsening: bool,
+        #[command(flatten)]
+        cost: crate::cost_args::CostArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -1290,6 +1327,10 @@ impl ParityAnalysis {
                 preview,
                 exclude_moves,
                 pin,
+                score_weights,
+                max_axis_worsening,
+                allow_worsening,
+                cost,
                 common,
             } => (
                 Request::Reduce {
@@ -1318,6 +1359,10 @@ impl ParityAnalysis {
                         preview,
                         exclude_moves,
                         pin,
+                        score_weights: parse_weights(&score_weights)?,
+                        max_axis_worsening: parse_float(max_axis_worsening)?,
+                        allow_worsening,
+                        cost: cost.options(),
                     },
                     schema: common.schema,
                 },

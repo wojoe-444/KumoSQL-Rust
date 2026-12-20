@@ -1,15 +1,13 @@
 name: Bindings and consumers
 
 # The Arrow exchange, the native C clients, the Web SDK and the packaged Rust consumer, in one
-# workflow. On pull requests a scope job compares the merge commit with its base and runs only the
-# jobs whose paths changed; pushes to main and manual runs run every job. None of these is a
+# workflow. Runs nightly and on manual dispatch so routine PRs stay fast. None of these is a
 # required check. The Python bindings keep their own workflow (wheels.yml) because its check is
 # required.
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 permissions:

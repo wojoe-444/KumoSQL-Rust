@@ -12,7 +12,7 @@ use crate::paths::data_dir;
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The state file's name inside the data folder.
@@ -28,7 +28,6 @@ const READ_RETRY: Duration = Duration::from_secs(2);
 const COMMAND_NAMES: &[&str] = &["kumosql", "kumosql-mcp", "kumosql-ui"];
 
 static WRITES_ALLOWED: AtomicBool = AtomicBool::new(false);
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Path to KumoSQL's shared persistent local state file (`state.json`).
 pub fn state_file_path() -> PathBuf {
@@ -188,27 +187,18 @@ fn stamp() -> String {
 /// file beside it). Refused in the user's real data folder unless [`writes_allowed`].
 pub fn save_state_at(path: &Path, state: &Map<String, Value>) -> Result<()> {
     require_writes_at(path, "the saved settings")?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent)?;
-        }
-    }
-    let unique = format!(
-        ".state-{}-{}-{}.tmp",
-        std::process::id(),
-        TEMP_COUNTER.fetch_add(1, Ordering::SeqCst),
-        stamp()
-    );
-    let tmp = path.with_file_name(unique);
     let json = serde_json::to_string_pretty(&Value::Object(state.clone()))?;
-    if let Err(error) = fs::write(&tmp, format!("{json}\n")) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error.into());
-    }
-    if let Err(error) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(error.into());
-    }
+    let bytes = format!("{json}\n");
+    crate::fs::write_atomic_with(
+        path,
+        bytes.as_bytes(),
+        crate::fs::AtomicWriteOptions {
+            create_parents: true,
+            sync: false,
+            unix_mode: None,
+            preserve_permissions: false,
+        },
+    )?;
     Ok(())
 }
 

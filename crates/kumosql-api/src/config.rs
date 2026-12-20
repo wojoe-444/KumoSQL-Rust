@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 19] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -48,6 +48,7 @@ pub const KEYS: [&str; 18] = [
     "cache",
     "generated_header_lines",
     "existing_cubes",
+    "max_axis_worsening",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -169,6 +170,12 @@ pub struct ProjectConfig {
     /// The aggregate models `cube-plan` starts from, selected by schema, name or tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub existing_cubes: Option<ExistingCubesConfig>,
+    /// `reduce`: refuse a move that improves one of `complexity`, `duplication` and `depth` while
+    /// worsening another by more than this (in weighted units, see `score_weights`).
+    /// `--max-axis-worsening` wins and `--allow-worsening` turns the refusal off. Absent: no move
+    /// is refused for its axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_axis_worsening: Option<f64>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -228,6 +235,14 @@ impl LoadedConfig {
                 return Err(bad(
                     name,
                     "existing_cubes needs at least one of schemas, names or tags",
+                ));
+            }
+        }
+        if let Some(limit) = settings.max_axis_worsening {
+            if !limit.is_finite() || limit < 0.0 {
+                return Err(bad(
+                    name,
+                    "max_axis_worsening must be a finite number, not below 0",
                 ));
             }
         }
@@ -486,6 +501,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.existing_cubes.is_some() {
         origins.insert("existing_cubes", Origin::File);
     }
+    if from_file.max_axis_worsening.is_some() {
+        origins.insert("max_axis_worsening", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -612,6 +630,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             cache: Some(true),
             generated_header_lines: Some(40),
             existing_cubes: Some(Default::default()),
+            max_axis_worsening: Some(1.0),
             ..ProjectConfig::default()
         };
         let value = serde_json::to_value(full).unwrap();
@@ -634,6 +653,18 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             parse("# nothing\n").unwrap().settings,
             ProjectConfig::default()
         );
+    }
+
+    #[test]
+    fn max_axis_worsening_parses_and_is_checked() {
+        let loaded = parse("max_axis_worsening: 1.5\n").unwrap();
+        assert_eq!(loaded.settings.max_axis_worsening, Some(1.5));
+        let resolved = resolve(Some(&loaded), &ConfigOverrides::default());
+        assert_eq!(resolved.origins["max_axis_worsening"], Origin::File);
+        let none = serde_json::to_value(&parse("").unwrap().settings).unwrap();
+        assert!(none.get("max_axis_worsening").is_none());
+        assert!(parse("max_axis_worsening: -1\n").is_err());
+        assert!(parse("max_axis_worsening: .nan\n").is_err());
     }
 
     #[test]

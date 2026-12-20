@@ -9,7 +9,7 @@ use kumosql_pipeline::loader::parse_information_schema_columns_str;
 use kumosql_pipeline::*;
 
 /// One `INFORMATION_SCHEMA.JOBS` row as JSON lines, with the columns the guide asks for.
-fn job(id: &str, end: &str, kind: &str, destination: &str, query: &str) -> String {
+pub(crate) fn job(id: &str, end: &str, kind: &str, destination: &str, query: &str) -> String {
     // each job starts ten minutes before it ends
     let start = end.replace(":10:00Z", ":00:00Z");
     serde_json::json!({
@@ -28,7 +28,7 @@ fn job(id: &str, end: &str, kind: &str, destination: &str, query: &str) -> Strin
     .to_string()
 }
 
-fn history() -> String {
+pub(crate) fn history() -> String {
     [
         // a script: temporary table -> intermediate table (dropped) -> mart
         job(
@@ -127,7 +127,7 @@ acme,reference,fx_rates,currency,1,STRING
 acme,reference,fx_rates,rate,2,NUMERIC
 ";
 
-fn inputs() -> LineageTableInputs {
+pub(crate) fn inputs() -> LineageTableInputs {
     let snapshot = parse_information_schema_columns_str(COLUMNS, "columns.csv")
         .unwrap()
         .with_captured_at("2026-12-01T00:00:00Z");
@@ -552,7 +552,7 @@ fn a_project_session_traces_with_roots() {
 
 /// A synthetic warehouse: per chain, a raw table, a script with a temporary table that builds a
 /// staging table, and a mart that joins it with the previous chain's staging table.
-fn synthetic_history(tables: usize) -> String {
+pub(crate) fn synthetic_history(tables: usize) -> String {
     let mut out = Vec::with_capacity(tables * 2);
     for i in 0..tables {
         out.push(job(

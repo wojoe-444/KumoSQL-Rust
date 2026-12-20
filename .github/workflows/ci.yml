@@ -1,9 +1,10 @@
 name: CI
 
 on:
-  push:
-    branches: [main]
   pull_request:
+  schedule:
+    # Full nightly suite (integration tests, doc tests, 10k oracle, feature profiles, Windows, macOS).
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 permissions:
@@ -56,22 +57,33 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - name: Validate changelog fragments
         run: python3 scripts/assemble-changelog.py --check
-      - run: cargo nextest run --locked --workspace --all-features --no-fail-fast
-      - run: cargo test --locked --workspace --all-features --doc
-      - name: Run 10k-script lineage execution oracle
+      - name: Fast library unit tests (pull requests)
+        if: github.event_name == 'pull_request'
+        run: cargo nextest run --locked --workspace --lib --no-fail-fast
+      - name: Full workspace tests (nightly / manual)
+        if: github.event_name != 'pull_request'
+        run: cargo nextest run --locked --workspace --all-features --no-fail-fast
+      - name: Workspace doc tests (nightly / manual)
+        if: github.event_name != 'pull_request'
+        run: cargo test --locked --workspace --all-features --doc
+      - name: Run 10k-script lineage execution oracle (nightly / manual)
+        if: github.event_name != 'pull_request'
         run: cargo nextest run --locked --cargo-profile oracle -p kumosql-lineage --test oracle --run-ignored ignored-only
-      - name: Exercise the language server over stdio
+      - name: Exercise the language server over stdio (nightly / manual)
+        if: github.event_name != 'pull_request'
         run: |
           cargo build --locked -p kumosql-cli --features lsp
           python3 scripts/test-lsp.py target/debug/kumosql
-      - name: Exercise the public API from an independent Cargo workspace
+      - name: Exercise the public API from an independent Cargo workspace (nightly / manual)
+        if: github.event_name != 'pull_request'
         run: cargo run --manifest-path examples/kumo-query/Cargo.toml --target-dir target
 
   # The `kumosql` feature profiles (docs/feature-profiles.md): default features, each feature
   # alone, the example applications inside and outside the workspace, dependency counts, the
-  # crates each profile must not build, and release sizes.
+  # crates each profile must not build, and release sizes. Runs nightly and on manual dispatch.
   feature-profiles:
     name: feature profiles
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

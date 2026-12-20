@@ -174,6 +174,9 @@ pub struct ProjectReduction {
     pub excluded_moves: Vec<Value>,
     /// The actions the caller pinned, as project keys.
     pub pinned: Vec<String>,
+    /// Axes, flags, rank and score of each move, the moves refused for their axes and the project
+    /// totals (see [`crate::table_minimizer::RankingConfig`]); `Null` when nothing was ranked.
+    pub move_ranking: Value,
 }
 
 impl ProjectReduction {
@@ -367,6 +370,9 @@ impl ProjectReduction {
         }
         if !self.pinned.is_empty() {
             out["pinned"] = json!(self.pinned);
+        }
+        if !self.move_ranking.is_null() {
+            out["move_ranking"] = self.move_ranking.clone();
         }
         if let Some(resume) = &self.resume {
             out["resume"] = resume.clone();
@@ -1725,6 +1731,11 @@ pub struct ReduceOptions {
     /// Actions that stay exactly as written, and so does everything they read. Names or paths,
     /// as for the keep list.
     pub pin: Vec<String>,
+    /// How the rewrite search weighs the axes of a move, which moves it refuses and how the moves
+    /// are ranked (see [`crate::table_minimizer::RankingConfig`]). The default measures and ranks
+    /// the moves and refuses none. Its `usage` is filled from the usage exports of
+    /// [`ReduceOptions::keep_policy`].
+    pub ranking: crate::table_minimizer::RankingConfig,
 }
 
 impl Default for ReduceOptions {
@@ -1752,6 +1763,7 @@ impl Default for ReduceOptions {
             keep_policy: keep_set::KeepPolicy::default(),
             exclude_moves: Vec::new(),
             pin: Vec::new(),
+            ranking: Default::default(),
         }
     }
 }
@@ -1859,6 +1871,18 @@ pub fn reduce_queries(
     reduce_pipeline(&pipeline, keep, options)
 }
 
+/// The ranking options of a run: the caller's, plus the tables the usage exports name.
+fn ranking_config(options: &ReduceOptions) -> crate::table_minimizer::RankingConfig {
+    let mut config = options.ranking.clone();
+    config.usage = options
+        .keep_policy
+        .usage
+        .iter()
+        .map(|u| u.table.clone())
+        .collect();
+    config
+}
+
 fn run_reduction(
     project: &Project,
     keep: &[String],
@@ -1909,6 +1933,7 @@ fn run_reduction(
             progress: options.progress.clone(),
             admission: plan.admission,
             exclude_moves: options.exclude_moves.clone(),
+            ranking: Some(std::sync::Arc::new(ranking_config(options))),
             ..MinimizeOptions::default()
         };
         match minimize_tables(&plan.tables, &plan.protected, &minimize) {
@@ -2382,6 +2407,7 @@ fn build_with_state(
         result.timed_out = m.timed_out_proofs > 0;
         result.work_units = m.work_units;
         result.move_ids = m.move_ids.clone();
+        result.move_ranking = m.ranking.as_ref().map_or(Value::Null, |r| r.json.clone());
         result.excluded_moves = m.excluded_moves.clone();
     }
     result.pinned = plan.pinned.clone();

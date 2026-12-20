@@ -14,7 +14,7 @@ use kumosql::refactor::pipeline_equivalence::{inlined, prover_schema, resolve_mo
 
 use std::collections::BTreeSet;
 
-use crate::format::{Case, Mode, LEFT_MODEL, RIGHT_MODEL};
+use super::format::{Case, Mode, LEFT_MODEL, RIGHT_MODEL};
 
 /// How long one prover call may take before it counts as timed out.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -118,7 +118,7 @@ fn project_input(case: &Case) -> Result<(String, String, ProverSchema, Vec<Strin
     // inlining that could replace a distinct physical source with a model.
     let mut sqls = vec![case.left_sql.as_str(), case.right_sql.as_str()];
     sqls.extend(case.project_models.values().map(String::as_str));
-    let names = crate::shape::physical_names(&sqls);
+    let names = super::shape::physical_names(&sqls);
     let mut seen = std::collections::BTreeMap::new();
     for name in case
         .schema
@@ -156,7 +156,7 @@ fn project_input(case: &Case) -> Result<(String, String, ProverSchema, Vec<Strin
         .cloned()
         .collect();
     for name in names {
-        let physical = crate::shape::table_key(&name, &known)?;
+        let physical = super::shape::table_key(&name, &known)?;
         let project = pipeline.resolve(&name);
         if project.as_ref().is_some_and(|key| key != &physical)
             || (project.is_none() && known.contains(&physical))

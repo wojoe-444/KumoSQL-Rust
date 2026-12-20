@@ -7,8 +7,8 @@
 //! disappear quietly nor be mistaken for a pass. When a fix changes an outcome, this test fails:
 //! update `tracked`, the baseline and the document together.
 
-use crate::conformance::score::{score_files, Config};
-use crate::synthetic_file;
+use super::conformance::score::{score_files, Config};
+use super::synthetic_file;
 
 struct Regression {
     name: &'static str,

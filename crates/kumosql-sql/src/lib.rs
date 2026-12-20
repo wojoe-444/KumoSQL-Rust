@@ -14,11 +14,14 @@
 //! * [`udf`]: scalar SQL user-defined functions: definitions and safe inlining of their calls.
 
 pub mod ast;
+pub mod catalog;
 pub mod error;
+pub mod expr_walk;
 pub mod formatting;
 pub mod js;
 pub mod parser;
 pub mod printer;
+pub mod quote;
 pub mod scripts;
 pub mod source_map;
 pub mod splice;
@@ -30,21 +33,26 @@ pub mod validation;
 
 pub use ast::*;
 pub use error::{Result, SqlError};
+pub use expr_walk::{
+    expr_any, visit_expr_mut_top_down, visit_queries_cf, visit_queries_mut_cf,
+    visit_query_exprs_cf, visit_selects_cf, visit_tables_cf, walk_expr_cf, TopDown,
+};
 pub use formatting::{complexity, format_sql, Complexity, ComplexityBand, FormatPreferences};
 pub use parser::{
     parse_data_type, parse_expr, parse_query, parse_query_extended, parse_script, parse_statement,
     parse_statements, parse_statements_extended,
 };
 pub use printer::{expr_to_sql, query_to_sql, to_sql, to_sql_compact};
+pub use quote::{quote_backtick_ident_escaped, quote_backtick_ident_strict, quote_string_literal};
 pub use scripts::{analyse_script, split_script, ScriptAnalysis, ScriptStatement};
 pub use source_map::{
     parse_expr_with_spans, parse_query_with_spans, parse_statement_with_spans, BoundSourceMap,
     ExprKey, ItemSpans, SourceMap, SpanUnavailable, Spanned,
 };
 pub use sqlx::{
-    decode_sqlx_bytes, looks_like_sqlx, mask_sqlx, parse_sqlx_config, restore_sqlx,
-    split_sqlx_sections, MaskedSqlx, RefCall, SqlxAssertionItem, SqlxAssertionKind, SqlxConfig,
-    SqlxSection,
+    decode_sqlx_bytes, has_sqlx_placeholder, looks_like_sqlx, mask_sqlx, parse_sqlx_config,
+    restore_sqlx, split_sqlx_sections, MaskedSqlx, RefCall, SqlxAssertionItem, SqlxAssertionKind,
+    SqlxConfig, SqlxSection,
 };
 pub use token::{tokenize, tokenize_with_trivia, Span, Token, TokenKind};
 pub use validation::{quote_table_path, validate_readonly_query, validate_readonly_query_with_max};

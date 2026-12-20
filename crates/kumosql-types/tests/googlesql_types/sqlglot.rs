@@ -9,7 +9,7 @@ use kumosql_googlesql_fixtures::{Case, FixtureFile};
 use kumosql_types::GType;
 use serde_json::{json, Value as Json};
 
-use crate::bench::{file_inputs, select, Prediction, SCHEME};
+use super::bench::{file_inputs, select, Prediction, SCHEME};
 
 /// The SQLGlot version the comparison is pinned to (also in `sqlglot_types.py`).
 pub const SQLGLOT_VERSION: &str = "30.21.0";

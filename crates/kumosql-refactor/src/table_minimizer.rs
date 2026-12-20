@@ -32,8 +32,10 @@ use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, Replac
 
 mod compose;
 mod exclusions;
+mod ranking;
 mod search_state;
 pub use exclusions::move_id;
+pub use ranking::{MoveRanking, RankingConfig, RefusedMove, OBJECTIVE_AXES};
 
 pub use compose::Provenance;
 pub use search_state::{Branch, SearchState};
@@ -207,6 +209,8 @@ pub struct TableMinimization {
     pub move_ids: Vec<Value>,
     /// What became of each move the caller excluded: `{id, move, status}`.
     pub excluded_moves: Vec<Value>,
+    /// The axes, flags and ranking of the moves, when [`MinimizeOptions::ranking`] was given.
+    pub ranking: Option<MoveRanking>,
 }
 
 impl TableMinimization {
@@ -287,6 +291,10 @@ pub struct MinimizeOptions {
     /// Moves the search must not take, by id (see [`move_id`]) or by the exact text of the move.
     /// The search goes on from the state before such a move and takes the best remaining one.
     pub exclude_moves: Vec<String>,
+    /// Measure every move on separate axes, rank them, and (with weights or a worsening limit)
+    /// refuse moves the axes rule out (see [`RankingConfig`]). `None` leaves the search and the
+    /// result as they were.
+    pub ranking: Option<std::sync::Arc<RankingConfig>>,
 }
 
 // ---------------------------------------------------------------------------------- setup
@@ -2126,6 +2134,32 @@ fn factor_moves(
     out
 }
 
+/// The state after each move of `path`, found by taking the same moves again (no proofs: the
+/// search already proved them). `None` when a move does not come up, which must not happen.
+fn replay(
+    setup: &Setup,
+    start: &BTreeMap<String, String>,
+    path: &[String],
+) -> Option<Vec<BTreeMap<String, String>>> {
+    let mut states: Vec<BTreeMap<String, String>> = Vec::new();
+    let mut state = start.clone();
+    for (index, label) in path.iter().enumerate() {
+        let columns = state_columns(setup, &state);
+        let next = moves(setup, &state, &columns)
+            .into_iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, candidate)| candidate)
+            .or_else(|| {
+                fold_all(setup, &state)
+                    .filter(|(l, _)| index == 0 && l == label)
+                    .map(|(_, folded)| folded)
+            })?;
+        states.push(next.clone());
+        state = next;
+    }
+    Some(states)
+}
+
 fn fold_all(
     setup: &Setup,
     state: &BTreeMap<String, String>,
@@ -2391,6 +2425,43 @@ pub fn minimize_tables(
         rejected = saved.rejected;
         rejected_moves = saved.rejected_moves.clone();
     }
+    let ranking_config: Option<std::sync::Arc<RankingConfig>> = options.ranking.clone();
+    let measurer = ranking::Measurer::new(&ranking_config.clone().unwrap_or_default());
+    let refused: RefCell<Vec<RefusedMove>> = RefCell::new(Vec::new());
+    let assumed: RefCell<BTreeMap<String, Vec<String>>> = RefCell::new(BTreeMap::new());
+    if let Some(saved) = &options.resume {
+        *assumed.borrow_mut() = saved.assumed.clone();
+        *refused.borrow_mut() = saved.refused.clone();
+    }
+    // A move the axes rule out is skipped like an excluded one: the search goes on from the state
+    // before it, so the answer is proved as always.
+    let refuses_move = |state: &BTreeMap<String, String>,
+                        label: &str,
+                        candidate: &BTreeMap<String, String>|
+     -> bool {
+        let Some(config) = ranking_config.as_deref().filter(|c| c.refuses()) else {
+            return false;
+        };
+        let measure = |tables: &BTreeMap<String, String>| {
+            let shown = render(&setup, tables, &table_map, &order).0;
+            measurer.measure(&shown, pipeline_score(&shown))
+        };
+        let evaluation = ranking::evaluate(config, &measure(state), &measure(candidate));
+        let Some(reason) = evaluation.refusal else {
+            return false;
+        };
+        let text = setup.label(label);
+        let mut list = refused.borrow_mut();
+        if list.len() < 50 && !list.iter().any(|r| r.text == text) {
+            list.push(RefusedMove {
+                text,
+                reason,
+                axes: evaluation.axes,
+                flags: evaluation.flags.iter().map(|f| f.to_string()).collect(),
+            });
+        }
+        true
+    };
     let better = |a: (f64, usize), b: (f64, usize)| {
         if options.lower_score_only {
             a.0 < b.0
@@ -2409,7 +2480,10 @@ pub fn minimize_tables(
                        rejected: &mut usize|
      -> bool {
         *tried += 1;
-        let (ok, _, why, _) = check(&setup, candidate, None);
+        let (ok, assumptions, why, _) = check(&setup, candidate, None);
+        if ok {
+            assumed.borrow_mut().insert(label.to_string(), assumptions);
+        }
         if !ok {
             *rejected += 1;
             if rejected_moves.len() < 20 && !rejected_moves.iter().any(|m| m["move"] == label) {
@@ -2479,6 +2553,9 @@ pub fn minimize_tables(
                 if index < skip {
                     continue;
                 }
+                if refuses_move(&state, &label, &candidate) {
+                    continue;
+                }
                 if work::remaining() == Some(0) {
                     *stop = "work limit".into();
                     *position = index;
@@ -2540,10 +2617,12 @@ pub fn minimize_tables(
             stop = "attempt limit".into();
         } else if let Some((label, folded)) = fold_all(&setup, &start)
             .filter(|(label, _)| exclusions.is_empty() || !exclusions.skips(&setup.label(label)))
+            .filter(|(label, folded)| !refuses_move(&start, label, folded))
         {
             tried += 1;
-            let (ok, _, _, _) = check(&setup, &folded, None);
+            let (ok, assumptions, _, _) = check(&setup, &folded, None);
             if ok {
+                assumed.borrow_mut().insert(label.clone(), assumptions);
                 folded_branch = Some(Branch {
                     tables: folded,
                     moves: vec![label],
@@ -2597,6 +2676,8 @@ pub fn minimize_tables(
         rejected,
         rejected_moves: rejected_moves.clone(),
         added_tables: search_state::added_tables(&setup),
+        assumed: assumed.borrow().clone(),
+        refused: refused.borrow().clone(),
     };
     let work_units = work::used().wrapping_sub(work_start);
     drop(work_scope);
@@ -2646,8 +2727,40 @@ pub fn minimize_tables(
         .filter_map(|p| parts_of(p).ok())
         .filter_map(|parts| setup.names.get(&parts).cloned())
         .collect();
+    let ranking = options.ranking.as_deref().and_then(|config| {
+        let measure = |tables: &BTreeMap<String, String>| {
+            let shown = render(&setup, tables, &table_map, &order).0;
+            measurer.measure(&shown, pipeline_score(&shown))
+        };
+        let states = replay(&setup, &start, &moves_taken)?;
+        if states.last().unwrap_or(&start) != &result_state {
+            return None;
+        }
+        let assumed = assumed.borrow();
+        let mut steps = Vec::new();
+        let mut before = start.clone();
+        for (label, after) in moves_taken.iter().zip(states) {
+            steps.push(ranking::Step {
+                text: setup.label(label),
+                before_measure: measure(&before),
+                after_measure: measure(&after),
+                assumptions: assumed.get(label).cloned().unwrap_or_default(),
+                before: render(&setup, &before, &table_map, &order).0,
+                after: render(&setup, &after, &table_map, &order).0,
+            });
+            before = after;
+        }
+        Some(ranking::build(
+            config,
+            &steps,
+            &refused.borrow(),
+            &measure(&start),
+            &measure(&result_state),
+        ))
+    });
     let unscored = *setup.unscored.borrow();
     Ok(TableMinimization {
+        ranking,
         score: pipeline_score(&out),
         tables: out,
         order: out_order,

@@ -19,10 +19,10 @@ use kumosql::eval::{EvalType, Value};
 use kumosql::prover::ProverSchema;
 use serde_json::{json, Map, Value as Json};
 
-use crate::classify::{check, Question};
-use crate::execute::{Output, Side};
-use crate::generate::{databases, Bounds, Rows, Shape, GENERATOR};
-use crate::premises::{premises, repair};
+use super::classify::{check, Question};
+use super::execute::{Output, Side};
+use super::generate::{databases, Bounds, Rows, Shape, GENERATOR};
+use super::premises::{premises, repair};
 
 pub const FORMAT: &str = "kumosql-proof-challenge-replay-1";
 

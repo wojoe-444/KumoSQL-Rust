@@ -8,6 +8,7 @@ use kumosql_analysis::untangle::{UsageTable, MAX_USAGE_BYTES};
 use kumosql_refactor::project_reduction::keep_set::{KeepPolicy, KeepSet, UsageRef};
 use serde_json::Value;
 
+use crate::parity_analysis::FloatArg;
 use crate::{display_name, require_file, CliError, ErrorKind};
 
 /// The schema id of a `kumosql assets` report, accepted as a usage export.
@@ -38,6 +39,19 @@ pub struct ReduceKeepArgs {
     pub exclude_moves: Vec<String>,
     /// Actions that stay exactly as written, with everything they read.
     pub pin: Vec<String>,
+    /// `--score-weight AXIS=N` (and the `score_weights` config key): a multiplier per axis
+    /// (`complexity`, `duplication`, `depth`; the other axes of `untangle` do not apply to a
+    /// move). Giving any switches the weighted objective on: the search takes a move only when the
+    /// weighted change of the axes is below 0.
+    pub score_weights: std::collections::BTreeMap<String, FloatArg>,
+    /// `--max-axis-worsening N` (config `max_axis_worsening`): refuse a move that improves one axis
+    /// while worsening another by more than this, in weighted units.
+    pub max_axis_worsening: Option<FloatArg>,
+    /// `--allow-worsening`: take such moves anyway (they stay flagged).
+    pub allow_worsening: bool,
+    /// `--stats`, `--dry-run-bytes` and the rates: add the estimated scan bytes as an axis of each
+    /// move.
+    pub cost: crate::CostOptions,
 }
 
 fn refs_of(tables: impl IntoIterator<Item = String>, source: &str) -> Vec<UsageRef> {
@@ -130,6 +144,45 @@ fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
 }
 
 impl ReduceKeepArgs {
+    /// The ranking options these arguments give (the usage tables are added by the reduction).
+    pub(crate) fn ranking(
+        &self,
+    ) -> Result<kumosql_refactor::table_minimizer::RankingConfig, CliError> {
+        let weights: std::collections::BTreeMap<String, f64> = self
+            .score_weights
+            .iter()
+            .map(|(axis, weight)| (axis.clone(), weight.get()))
+            .collect();
+        crate::check_score_weights(&weights)
+            .map_err(|detail| CliError::new(ErrorKind::BadArguments, detail))?;
+        if let Some(axis) = weights
+            .keys()
+            .find(|a| !kumosql_refactor::table_minimizer::OBJECTIVE_AXES.contains(&a.as_str()))
+        {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                format!(
+                    "score_weights.{axis} does not apply to a move (use {})",
+                    kumosql_refactor::table_minimizer::OBJECTIVE_AXES.join(", ")
+                ),
+            ));
+        }
+        let max_worsening = self.max_axis_worsening.map(FloatArg::get);
+        if max_worsening.is_some_and(|v| v < 0.0) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--max-axis-worsening must be a finite number, not below 0",
+            ));
+        }
+        Ok(kumosql_refactor::table_minimizer::RankingConfig {
+            weights,
+            max_worsening,
+            allow_worsening: self.allow_worsening,
+            cost: self.cost.context()?.map(std::sync::Arc::new),
+            usage: Vec::new(),
+        })
+    }
+
     /// Read the named files into the policy the reduction takes.
     pub(crate) fn policy(&self) -> Result<KeepPolicy, CliError> {
         let mut usage = Vec::new();
@@ -266,5 +319,33 @@ mod tests {
         .policy()
         .unwrap_err();
         assert_eq!(missing.kind, ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn ranking_options_are_checked() {
+        let weight = |axis: &str, v: f64| ReduceKeepArgs {
+            score_weights: [(axis.to_string(), FloatArg::from_f64(v).unwrap())].into(),
+            ..ReduceKeepArgs::default()
+        };
+        let ok = weight("duplication", 2.5).ranking().unwrap();
+        assert_eq!(ok.weights["duplication"], 2.5);
+        assert!(ok.max_worsening.is_none() && !ok.allow_worsening && ok.cost.is_none());
+        // an axis of untangle that a move does not change, a made-up axis and a negative weight
+        assert!(weight("wrappers", 1.0).ranking().is_err());
+        assert!(weight("speed", 1.0).ranking().is_err());
+        assert!(weight("depth", -1.0).ranking().is_err());
+        let limit = ReduceKeepArgs {
+            max_axis_worsening: Some(FloatArg::from_f64(-0.5).unwrap()),
+            ..ReduceKeepArgs::default()
+        };
+        assert!(limit.ranking().is_err());
+        let limit = ReduceKeepArgs {
+            max_axis_worsening: Some(FloatArg::from_f64(1.5).unwrap()),
+            allow_worsening: true,
+            ..ReduceKeepArgs::default()
+        };
+        let config = limit.ranking().unwrap();
+        assert_eq!(config.max_worsening, Some(1.5));
+        assert!(config.allow_worsening);
     }
 }

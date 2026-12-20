@@ -10,10 +10,10 @@ use kumosql_googlesql_fixtures::Split;
 use serde::Serialize;
 use serde_json::{json, Value as Json};
 
-use crate::bench::{
+use super::bench::{
     CaseResult, ColumnOutcome, NameVerdict, QueryOutcome, Run, SCHEME, SCORER_VERSION,
 };
-use crate::tags;
+use super::tags;
 
 /// Query, column and name counts for one slice. Every key is present, zeros included.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -49,7 +49,7 @@ impl Counts {
             .expect("key") += 1;
     }
 
-    fn add_column(&mut self, column: &crate::bench::ColumnResult) {
+    fn add_column(&mut self, column: &super::bench::ColumnResult) {
         self.columns += 1;
         *self
             .column_outcomes

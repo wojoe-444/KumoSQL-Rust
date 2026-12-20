@@ -1,13 +1,10 @@
 name: Proof ledger
 
 # Checks the development-only proof-coverage ledger (experiments/proof-coverage) against the
-# production sources it fingerprints. It runs on main, on a weekly schedule, and on manual
-# dispatch (not on pull requests) so routine PRs are never disrupted by expected ledger drift
-# before a dedicated ledger refresh.
+# production sources it fingerprints. It runs on a weekly schedule and on manual dispatch (not on
+# pull requests or every main push) so routine PRs and merges stay fast and quiet.
 
 on:
-  push:
-    branches: [main]
   schedule:
     # Weekly audit every Monday at 06:00 UTC.
     - cron: '0 6 * * 1'

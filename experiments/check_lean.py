@@ -162,16 +162,11 @@ def build(sources, out, paths, cache_dir=None, external_keys=None):
 
 REPLAY_BUILD_TARGETS = [
     ("kumosql-bq", True, []),
-    ("kumosql-eval", True, [
-        "lean_behavior", "lean_arrays", "lean_text", "lean_codecs",
-        "safe_boundaries", "lean_conditionals", "lean_search",
-    ]),
-    ("kumosql-pipeline", False, ["lean_scanner"]),
-    ("kumosql-prover", True, [
-        "closed_bags", "containment_admission", "dynamic_identity", "lean_rule_boundaries",
-    ]),
-    ("kumosql-rewrite", True, ["lean_ordered", "ternary_partition"]),
-    ("kumosql-sql", True, ["lean_operators", "lean_literals", "lean_sentinels"]),
+    ("kumosql-eval", True, ["integration"]),
+    ("kumosql-pipeline", False, ["integration"]),
+    ("kumosql-prover", True, ["integration"]),
+    ("kumosql-rewrite", True, ["integration"]),
+    ("kumosql-sql", True, ["integration"]),
 ]
 
 
@@ -229,7 +224,7 @@ def _run_cargo_test(cmd):
 
 
 def observations(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_behavior",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "integration", "lean_behavior::",
          "--", "--ignored", "--nocapture", "--test-threads=1"])
     lines = result.stdout.splitlines()
     summary = next(line for line in lines if line.startswith("COVERAGE "))
@@ -521,8 +516,8 @@ def closed_terms(raw=False):
 
 def closed_projections(tmp):
     """Reconstruct types and single-row results from parsed SELECT items."""
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
-         "closed_projection_observations", "--", "--ignored", "--exact", "--nocapture"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "integration",
+         "closed_bags::closed_projection_observations", "--", "--ignored", "--exact", "--nocapture"])
     term, cell, string, boolean = closed_terms()
     lines = ["import ClosedProjection", "open ClosedKeys ClosedTypes"]
 
@@ -572,8 +567,8 @@ def closed_layout(tmp):
 
 def float_walk(tmp):
     """Reconstruct the fixture trees from serde, independently of visitor callbacks."""
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "containment_admission",
-         "float_walk_observations", "--", "--ignored", "--exact", "--nocapture"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "integration",
+         "containment_admission::float_walk_observations", "--", "--ignored", "--exact", "--nocapture"])
     string, _, boolean, _, _ = warehouse_terms()
 
     def nodes(xs):
@@ -699,8 +694,8 @@ def closed_trees(tmp, kind, expected):
 
     The Lean models describe the bounded evaluator. The route also requires the closed kernel,
     whose decision Rust reports alongside, so each guard checks `model && kernel == route`."""
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
-         f"closed_{kind}_observations", "--", "--ignored", "--exact", "--nocapture"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "integration",
+         f"closed_bags::closed_{kind}_observations", "--", "--ignored", "--exact", "--nocapture"])
     raw = kind == "syntax"
     term, cell, string, boolean = closed_terms(raw)
     derived = kind in {"source", "layout", "syntax"}
@@ -824,8 +819,8 @@ def closed_bags(tmp):
 
     The Lean model describes the bounded evaluator. The route also requires the closed kernel,
     so the evaluator's verdict is checked only where Rust reports a kernel success."""
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "closed_bags",
-         "closed_observations", "--", "--ignored", "--exact", "--nocapture"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "integration",
+         "closed_bags::closed_observations", "--", "--ignored", "--exact", "--nocapture"])
     string, _, boolean, number, _ = warehouse_terms()
     lines = ["import ClosedProof", "open ClosedKeys"]
     decimal, debug = [], []
@@ -1004,8 +999,8 @@ def warehouse_text(tmp):
 
 def dynamic_disclosure(tmp):
     """Check public successes, refusals and all labels against independent visits."""
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "dynamic_identity",
-         "disclosure_observations", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-prover", "--test", "integration",
+         "dynamic_identity::disclosure_observations", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     lines = ["import DisclosureExamples", "open VolatilityGate", "#guard fixtures.length == 12"]
     seen = passed = 0
     # Rust Debug strings on this fixed corpus use only this literal alphabet.
@@ -1276,8 +1271,8 @@ def predicate_verdicts(tmp):
 
 
 def partitions(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "ternary_partition",
-         "lean_partition_replay", "--", "--ignored", "--exact", "--nocapture"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "integration",
+         "ternary_partition::lean_partition_replay", "--", "--ignored", "--exact", "--nocapture"])
     examples = re.findall(r"TLP (example : Ternary\.replay .+)", result.stdout)
     if len(examples) != 4:
         sys.exit("Incomplete ternary partition replay")
@@ -1348,7 +1343,7 @@ def targets(tmp):
 
 
 def operators(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_operators",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "integration", "lean_operators::",
          "--", "--ignored", "--nocapture", "--test-threads=1"])
     examples = re.findall(r"OPERATOR (example : .+)", result.stdout)
     # Binary powers, each binary pair parsed and built in both associations,
@@ -1365,7 +1360,7 @@ def operators(tmp):
 
 
 def literals(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_literals",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "integration", "lean_literals::",
          "--", "--ignored", "--nocapture", "--test-threads=1"])
     examples = re.findall(r"LITERAL (example : \(spelling .+)", result.stdout)
     # ASCII in 8 chunks, bytes in 16 chunks, 22 mixed strings including
@@ -1381,7 +1376,7 @@ def literals(tmp):
 
 
 def sentinels(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "lean_sentinels",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-sql", "--test", "integration", "lean_sentinels::",
          "--", "--ignored", "--nocapture", "--test-threads=1"])
     examples = re.findall(r"SENTINEL (example : inspectMask .+)", result.stdout)
     # Three ordinals, three choices on either side, three positions and six controls.
@@ -1414,8 +1409,8 @@ def ordered(tmp):
     )
     compile_module(src, tmp, [tmp])
     print("Lean checked 16 predicate encodings and 256 nullable FLOAT64 pairs")
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "lean_ordered",
-         "replay_evidence", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-rewrite", "--test", "integration",
+         "lean_ordered::replay_evidence", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     examples = []
     for tag in ("NANSQL", "NANX"):
         cases = re.findall(rf"\b{tag} (example : plan .+)", result.stdout)
@@ -1444,8 +1439,8 @@ def ordered(tmp):
 
 
 def grouped_replay(tmp, suite, groups, imports, package="kumosql-eval"):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", package, "--test", f"lean_{suite}",
-         f"replay_{suite}", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", package, "--test", "integration",
+         f"lean_{suite}::replay_{suite}", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     examples = []
     for tag, function, count in groups:
         cases = re.findall(rf"\b{tag} (example : {re.escape(function)} .+)", result.stdout)
@@ -1524,7 +1519,7 @@ def safe_boundaries(tmp):
              test, "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"]).stdout
 
     messages = replay(["--lib"], "functions::lean::replay_message_boundaries")
-    evaluations = replay(["--test", "safe_boundaries"], "replay_safe")
+    evaluations = replay(["--test", "integration"], "safe_boundaries::replay_safe")
     examples = []
     for source, tag, function, count in (
         (messages, "MARK", "inspect", 10 * 7),
@@ -1545,8 +1540,8 @@ def safe_boundaries(tmp):
 
 
 def conditionals(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_conditionals",
-         "replay_conditionals", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "integration",
+         "lean_conditionals::replay_conditionals", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     cases = re.findall(r"\bCHOICE (example : observed .+)", result.stdout)
     if len(cases) != 5**3 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
         sys.exit("Incomplete conditional evaluation replay")
@@ -1571,8 +1566,8 @@ def conditionals(tmp):
 
 
 def search_predicates(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "lean_search",
-         "replay_search", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-eval", "--test", "integration",
+         "lean_search::replay_search", "--", "--ignored", "--exact", "--nocapture", "--test-threads=1"])
     cases = re.findall(r"\bSEARCH (example : observed .+)", result.stdout)
     if len(cases) != 5**3 or len({c.partition(" = ")[0] for c in cases}) != len(cases):
         sys.exit("Incomplete membership and range replay")
@@ -1731,7 +1726,7 @@ def scripts(tmp, files):
 
 
 def scanner(tmp):
-    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "lean_scanner",
+    result = _run_cargo_test(["cargo", "test", "--locked", "-p", "kumosql-pipeline", "--test", "integration", "lean_scanner::",
          "--", "--ignored", "--nocapture", "--test-threads=1"])
     groups = re.findall(r"GROUP (example : endPos .+)", result.stdout)
     scans = re.findall(r"SCAN (example : observe .+)", result.stdout)
@@ -1803,7 +1798,7 @@ def check_rules(tmp, cache_dir=None):
     sources = [HERE / "sql-foundations/behavior/Aggregates.lean",
                *sorted((HERE / "rule-research").glob("*.lean"))]
     build(sources, tmp, [tmp], cache_dir=cache_dir)
-    prebuild_replay_tests([("kumosql-prover", False, ["lean_rule_boundaries"])])
+    prebuild_replay_tests([("kumosql-prover", False, ["integration"])])
     rule_boundaries(tmp)
 
 

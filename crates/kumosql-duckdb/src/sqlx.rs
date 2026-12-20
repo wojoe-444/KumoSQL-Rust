@@ -18,19 +18,7 @@ const BLOCK: &str = "expected leading SQLX config/js blocks and a single query b
 const DYNAMIC: &str = "unsupported SQLX expression or placeholder; supply compiled SQL";
 const UNBOUND: &str = "SQLX relation needs an explicit local schema.table binding";
 
-// Both the loader's positional tokens and content-derived sentinels are
-// reserved. Ordinary names such as __sqlx_count are still ordinary names.
-pub(super) fn has_placeholder(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.match_indices("__sqlx_").any(|(i, prefix)| {
-        let tail = &lower[i + prefix.len()..];
-        if let Some(token) = tail.strip_prefix("token_") {
-            let digits = token.bytes().take_while(u8::is_ascii_digit).count();
-            return digits > 0 && token[digits..].starts_with("__");
-        }
-        tail.get(16..18) == Some("__") && tail.as_bytes()[..16].iter().all(u8::is_ascii_hexdigit)
-    })
-}
+pub(super) use kumosql_sql::has_sqlx_placeholder as has_placeholder;
 
 /// Translate one GoogleSQL SELECT or a static SQLX query body with the strict allowlist.
 /// No Dataform action, JS block or project code is executed. For relation calls use

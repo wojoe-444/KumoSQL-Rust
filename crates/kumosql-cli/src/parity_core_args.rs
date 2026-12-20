@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use kumosql_cli::{
     read_bounded_json, AdmitPolicy, CliError, ErrorKind, ImpactKind, ImpactView, JsonInput,
-    ParityCoreRequest, RecordFormat, RepresentativeKind, Request, WarehouseRowView,
+    ParityCoreRequest, RecordFormat, RepresentativeKind, Request, WarehouseChains, WarehouseFormat,
+    WarehouseOutputOptions, WarehouseRowView,
 };
 
 use super::Common;
@@ -286,6 +287,22 @@ pub enum ParityCore {
         /// End of the history window (exclusive, ISO timestamp or YYYY-MM-DD).
         #[arg(long, value_name = "TIME")]
         window_end: Option<String>,
+        /// Output form: json (one document, the default) or jsonl (one record per line: a
+        /// header, the inputs, the summary, then each table, column row and shared chain step).
+        #[arg(long, value_enum, default_value_t = WarehouseFormat::Json)]
+        format: WarehouseFormat,
+        /// How each column row writes its upstream chain: inline (the default), shared (each
+        /// step once in chain_steps, rows list chain_refs) or omit.
+        #[arg(long, value_enum, default_value_t = WarehouseChains::Inline)]
+        chains: WarehouseChains,
+        /// Leave out detail that grows with the graph rather than the targets: inline chains,
+        /// the column lists of star expansions, and all but the first --detail-job-ids writers
+        /// and readers of a table row.
+        #[arg(long)]
+        compact: bool,
+        /// Job ids a table's detail lists before "and K more" (default 10; 0 gives a count).
+        #[arg(long, value_name = "N")]
+        detail_job_ids: Option<usize>,
         #[command(flatten)]
         common: Common,
     },
@@ -631,6 +648,10 @@ impl ParityCore {
                 rows,
                 window_start,
                 window_end,
+                format,
+                chains,
+                compact,
+                detail_job_ids,
                 common,
             } => (
                 ParityCoreRequest::WarehouseLineage {
@@ -643,6 +664,12 @@ impl ParityCore {
                     window_start,
                     window_end,
                     schema: common.schema,
+                    output: WarehouseOutputOptions {
+                        format,
+                        chains,
+                        compact,
+                        detail_job_ids,
+                    },
                 },
                 common.pretty,
             ),

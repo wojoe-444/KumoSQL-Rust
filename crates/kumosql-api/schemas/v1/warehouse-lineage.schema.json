@@ -99,6 +99,7 @@
           "aggregation_keys": {"type": ["array", "null"], "items": {"type": "string"}},
           "sources": {"type": "array", "items": {"$ref": "#/$defs/column_ref"}},
           "chain": {"type": "array", "items": {"$ref": "#/$defs/chain_step"}},
+          "chain_refs": {"description": "With --chains shared: the chain as references to the top-level chain_steps, in the order of the chain it replaces. Absent otherwise.", "type": "array", "items": {"$ref": "#/$defs/chain_ref"}},
           "ends": {"type": "array", "items": {"$ref": "#/$defs/end"}},
           "roots_reached": {"type": "array", "items": {"type": "string"}},
           "filters": {"type": "array", "items": {"$ref": "#/$defs/row_filter"}},
@@ -145,12 +146,18 @@
           "writers_traced": {"type": "integer", "minimum": 0},
           "last_end_time": {"type": ["string", "null"]},
           "readers": {"type": "array", "items": {"type": "string"}},
+          "readers_total": {"description": "How many models read the table, present only when readers is cut short (--compact).", "type": "integer", "minimum": 0},
           "column_rows": {"type": "integer", "minimum": 0},
           "complete_rows": {"type": "integer", "minimum": 0},
           "notes": {"type": "array", "items": {"type": "string"}},
           "detail": {"type": "string"}
         }
       }
+    },
+    "chain_steps": {
+      "description": "With --chains shared: every distinct chain step once, numbered by its index.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/shared_chain_step"}
     },
     "summary": {
       "type": "object",
@@ -219,6 +226,36 @@
       "additionalProperties": false,
       "properties": {
         "depth": {"type": "integer", "minimum": 0},
+        "table": {"type": "string"},
+        "column": {"type": "string"},
+        "field": {"type": "string"},
+        "job_id": {"type": "string"},
+        "step": {"type": "integer", "minimum": 0},
+        "statements": {"type": "array", "items": {"type": "integer", "minimum": 0}},
+        "lifecycle": {"enum": ["persistent", "temporary", "dropped"]},
+        "status": {"enum": ["traced", "constant", "unknown"]},
+        "transform": {"type": "string"},
+        "expression": {"type": "string"},
+        "reason": {"type": "string"},
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/column_ref"}},
+        "filters_unknown": {"type": "boolean"}
+      }
+    },
+    "chain_ref": {
+      "type": "object",
+      "required": ["step", "depth"],
+      "additionalProperties": false,
+      "properties": {
+        "step": {"description": "The id of the step in chain_steps.", "type": "integer", "minimum": 0},
+        "depth": {"description": "Hops upstream of the row's column (1: a direct source).", "type": "integer", "minimum": 0}
+      }
+    },
+    "shared_chain_step": {
+      "type": "object",
+      "required": ["id", "table", "column", "lifecycle", "status", "transform", "sources"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "integer", "minimum": 0},
         "table": {"type": "string"},
         "column": {"type": "string"},
         "field": {"type": "string"},

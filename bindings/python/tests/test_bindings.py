@@ -398,6 +398,28 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["warehouse-lineage", "--jobs", HISTORY, "--schema", SCHEMA],
     ),
     (
+        "warehouse-lineage-shaped",
+        lambda: kumosql.warehouse_lineage(
+            jobs=[HISTORY],
+            schema=SCHEMA,
+            chains="shared",
+            compact=True,
+            detail_job_ids=2,
+        ),
+        [
+            "warehouse-lineage",
+            "--jobs",
+            HISTORY,
+            "--schema",
+            SCHEMA,
+            "--chains",
+            "shared",
+            "--compact",
+            "--detail-job-ids",
+            "2",
+        ],
+    ),
+    (
         "lineage-graph",
         lambda: kumosql.lineage(compiled_graph=GRAPH),
         ["lineage", "--compiled-graph", GRAPH],
@@ -1235,6 +1257,26 @@ def test_lineage_keeps_query_and_file_inputs_separate() -> None:
             kumosql.lineage("SELECT 'private'", **kwargs)
         assert caught.value.kind == "bad_arguments"
         assert "private" not in caught.value.message
+
+
+def test_warehouse_lineage_jsonl_returns_records() -> None:
+    document = kumosql.warehouse_lineage(jobs=[HISTORY], schema=SCHEMA)
+    records = kumosql.warehouse_lineage(jobs=[HISTORY], schema=SCHEMA, format="jsonl")
+    assert isinstance(records, list)
+    assert records[0]["record"] == "header"
+    assert records[0]["schema"] == "kumosql/warehouse-lineage-records/v1"
+    kinds = [record["record"] for record in records]
+    assert kinds[:3] == ["header", "inputs", "summary"]
+    tables = [record for record in records if record["record"] == "table"]
+    assert len(tables) == len(document["tables"])
+    assert kumosql.warehouse_lineage(jobs=[HISTORY], schema=SCHEMA, format="jsonl") == records
+
+
+def test_warehouse_lineage_output_options_are_checked() -> None:
+    for kwargs in ({"format": "xml"}, {"chains": "some"}):
+        with pytest.raises(kumosql.KumoSQLError) as caught:
+            kumosql.warehouse_lineage(jobs=[HISTORY], schema=SCHEMA, **kwargs)
+        assert caught.value.kind == "bad_arguments"
 
 
 def test_resolve_fields_needs_a_path() -> None:

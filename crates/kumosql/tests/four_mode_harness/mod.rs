@@ -14,15 +14,15 @@
 
 mod adapters;
 mod certificates;
-mod evidence;
-mod facts;
-mod format;
-mod modes;
+pub(crate) mod evidence;
+pub(crate) mod facts;
+pub(crate) mod format;
+pub(crate) mod modes;
 mod report;
-mod score;
+pub(crate) mod score;
 mod scoring;
-mod shape;
-mod witness;
+pub(crate) mod shape;
+pub(crate) mod witness;
 
 use format::{Case, Mode};
 use modes::{run, Prover, PublicProver};

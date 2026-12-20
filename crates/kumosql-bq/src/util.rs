@@ -1,8 +1,7 @@
 //! Small shared helpers: clocks, atomic file writes, text clipping, URL encoding and a
 //! Python-compatible JSON writer (so hashed namespaces match the Python KumoSQL's).
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -65,31 +64,17 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Write `bytes` to `path` in one step: a private temporary file in the same folder, then a rename.
 /// The temporary file is removed when anything fails.
-pub(crate) fn atomic_write(path: &Path, bytes: &[u8], prefix: &str) -> std::io::Result<()> {
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
-    fs::create_dir_all(parent)?;
-    let temp = parent.join(format!("{prefix}{}.tmp", uuid::Uuid::new_v4().simple()));
-    let result = (|| {
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&temp, path)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp);
-    }
-    result
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8], _prefix: &str) -> std::io::Result<()> {
+    kumosql_core::write_atomic_with(
+        path,
+        bytes,
+        kumosql_core::AtomicWriteOptions {
+            create_parents: true,
+            sync: true,
+            unix_mode: Some(0o600),
+            preserve_permissions: false,
+        },
+    )
 }
 
 /// Create a folder (and its parents) readable only by the user where the platform supports it.
@@ -110,14 +95,7 @@ pub(crate) fn create_private_dir(path: &Path) -> std::io::Result<()> {
 
 /// Collapse whitespace and cut `text` to `limit` characters, ending a cut text with `...`.
 pub fn clip(text: &str, limit: usize) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= limit {
-        return collapsed;
-    }
-    let keep = limit.saturating_sub(3).max(1);
-    let mut out: String = collapsed.chars().take(keep).collect();
-    out.push_str("...");
-    out
+    kumosql_core::clip_ellipsis(text, limit)
 }
 
 /// `1234567` -> `"1,234,567"`.

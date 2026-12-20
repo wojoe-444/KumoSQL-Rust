@@ -1,20 +1,13 @@
-use sha2::{Digest, Sha256};
-
-/// Compute a stable lowercase hex SHA-256 hash of a string.
-pub fn sha256_hex(input: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(input.as_bytes());
-    hex::encode(hasher.finalize())
-}
+pub use crate::hash::sha256_hex;
 
 /// Short 12-character hex digest for redacted placeholders and cache keys.
 pub fn short_hash(input: &str) -> String {
-    sha256_hex(input)[..12].to_string()
+    crate::hash::sha256_prefix(input.as_bytes(), 12)
 }
 
 /// Redact a model or table name into a deterministic non-identifying placeholder (`model#abc123`).
 pub fn redact_model_name(name: &str) -> String {
-    format!("model#{}", &sha256_hex(name)[..8])
+    format!("model#{}", crate::hash::sha256_prefix(name.as_bytes(), 8))
 }
 
 /// Clip and JSON-quote a data value so values from tables are clearly marked as data, never instructions.
