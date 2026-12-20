@@ -1658,12 +1658,17 @@ def shared_models(
     schema_text: str | None = None,
     compiled: StrPath | None = None,
     tiers: bool = False,
+    near_duplicates: bool = False,
 ) -> dict[str, Any]:
     """Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files).
 
     With ``tiers=True`` every group is also placed in a tier (``proved``, ``conditional`` ranked
     after the proved ones with the ``unlockers`` that would settle each, ``unknown`` or
     ``refuted``). Placing an extractable group checks its patch, so it costs a proof per group.
+
+    With ``near_duplicates=True`` the result also has ``near_duplicate_groups``: a shared superset
+    model for each near-duplicate cluster (an extra column, an extra filter, a different
+    constant), with a thin caller per variant proved equal to it. Only proven groups carry SQL.
     """
     return _document(
         _native.shared_models(
@@ -1676,6 +1681,7 @@ def shared_models(
             *_schema_args(schema, schema_text),
             compiled,
             bool(tiers),
+            bool(near_duplicates),
         )
     )
 

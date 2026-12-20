@@ -1825,6 +1825,10 @@ pub enum Request {
         /// Place every group in a tier (proved, conditional with ranked unlockers, unknown,
         /// refuted); each extractable group costs a patch check.
         tiers: bool,
+        /// Also propose shared superset models for near-duplicate SELECTs (an extra column, an
+        /// extra filter, a different constant), each thin caller proved
+        /// ([`kumosql_refactor::shared_models::near_duplicate_supersets`]).
+        near_duplicates: bool,
         schema: Option<PathBuf>,
     },
     Minimize {
@@ -2964,6 +2968,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             min_nodes,
             conventions,
             tiers,
+            near_duplicates,
             ..
         } => Output::document(
             parity_analysis::shared_models_with_schema(
@@ -2975,6 +2980,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *min_nodes,
                 conventions.as_deref(),
                 *tiers,
+                *near_duplicates,
                 schema,
             ),
             pretty,

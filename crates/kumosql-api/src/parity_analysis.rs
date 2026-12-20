@@ -83,8 +83,8 @@ use kumosql_refactor::pipeline_equivalence::prover_schema;
 use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
 use kumosql_refactor::proof_tiers::{ProvedBy, Tier, Unlocker};
 use kumosql_refactor::shared_models::{
-    candidate_tiers, extract_shared_model, read_project_files, repeated_ctes, ExtractOptions,
-    RepeatedCte,
+    candidate_tiers, extract_shared_model, near_duplicate_supersets, read_project_files,
+    repeated_ctes, ExtractOptions, NearDuplicateSuperset, NearSupersetOptions, RepeatedCte,
 };
 use kumosql_refactor::static_advice::{advise_static, StaticOptions};
 use kumosql_refactor::table_minimizer::{
@@ -2217,6 +2217,11 @@ pub struct SharedModelsOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files. A patch over a compiled model is proved on the graph's SQL.
     pub resolution: InputResolution,
+    /// With `near_duplicates`: a shared superset model for each near-duplicate cluster, proved
+    /// groups first (see [`kumosql_refactor::shared_models::near_duplicate_supersets`]). Only a
+    /// proved and admitted group carries SQL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub near_duplicate_groups: Option<Vec<Value>>,
 }
 
 /// Dry-run repeated-CTE detection and shared-model extraction proposals. Never writes files.
@@ -2265,6 +2270,37 @@ pub fn shared_models_with_tiers(
         min_nodes,
         conventions,
         tiers,
+        false,
+        load_schema(schema)?.as_ref(),
+    )
+}
+
+/// [`shared_models_with_tiers`], and with `near_duplicates` also a shared superset model for each
+/// near-duplicate cluster (an extra column, an extra filter, a different constant): planned from
+/// the variants themselves, with every thin caller proved equal to its variant. Costs a proof per
+/// variant of each absorbable cluster.
+#[allow(clippy::too_many_arguments)]
+pub fn shared_models_with_near_duplicates(
+    project_dir: &Path,
+    group_id: Option<&str>,
+    name: Option<&str>,
+    kind: Option<&str>,
+    min_nodes: usize,
+    conventions: Option<&Path>,
+    tiers: bool,
+    near_duplicates: bool,
+    schema: Option<&Path>,
+) -> Result<Envelope<SharedModelsOutput>, CliError> {
+    shared_models_with_schema(
+        project_dir,
+        None,
+        group_id,
+        name,
+        kind,
+        min_nodes,
+        conventions,
+        tiers,
+        near_duplicates,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2279,6 +2315,7 @@ pub(crate) fn shared_models_with_schema(
     min_nodes: usize,
     conventions: Option<&Path>,
     tiers: bool,
+    near_duplicates: bool,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     if min_nodes < 1 {
@@ -2367,6 +2404,18 @@ pub(crate) fn shared_models_with_schema(
             tiers: tier_summary,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
+            near_duplicate_groups: near_duplicates.then(|| {
+                near_duplicate_supersets(
+                    &pipeline,
+                    &NearSupersetOptions {
+                        min_nodes,
+                        ..NearSupersetOptions::default()
+                    },
+                )
+                .iter()
+                .map(NearDuplicateSuperset::to_json)
+                .collect()
+            }),
         },
     ))
 }

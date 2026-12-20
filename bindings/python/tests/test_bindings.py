@@ -806,6 +806,21 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "shared-models-near-duplicates",
+        lambda: kumosql.shared_models(
+            PARITY_PROJECT, min_nodes=1, schema=PARITY_SCHEMA, near_duplicates=True
+        ),
+        [
+            "shared-models",
+            PARITY_PROJECT,
+            "--min-nodes",
+            "1",
+            "--schema",
+            PARITY_SCHEMA,
+            "--near-duplicates",
+        ],
+    ),
+    (
         "minimize",
         lambda: kumosql.minimize(
             PARITY_TABLES, ["sales_daily"], max_steps=10, schema=PARITY_SCHEMA
@@ -2157,3 +2172,17 @@ def test_admit_execution_lets_minimize_rely_on_stable_calls_and_matches_the_bina
     )
     assert out.returncode == 0, out.stderr
     assert_same_document(admitted, out.stdout)
+
+
+def test_shared_models_near_duplicates_is_opt_in() -> None:
+    plain = kumosql.shared_models(PARITY_PROJECT, min_nodes=1, schema=PARITY_SCHEMA)
+    assert "near_duplicate_groups" not in plain
+    near = kumosql.shared_models(
+        PARITY_PROJECT, min_nodes=1, schema=PARITY_SCHEMA, near_duplicates=True
+    )
+    assert isinstance(near["near_duplicate_groups"], list)
+    for group in near["near_duplicate_groups"]:
+        # only a proven group carries SQL
+        if group["status"] != "proven":
+            assert group["shared_sql"] is None
+            assert all(c["sql"] is None for c in group["callers"])

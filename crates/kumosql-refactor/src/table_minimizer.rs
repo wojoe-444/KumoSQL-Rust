@@ -35,6 +35,7 @@ mod exclusions;
 mod ranking;
 mod rejections;
 mod search_state;
+mod subsume;
 pub use exclusions::move_id;
 pub use ranking::{MoveRanking, RankingConfig, RefusedMove, OBJECTIVE_AXES};
 
@@ -459,6 +460,11 @@ struct Setup {
     new_tables: RefCell<BTreeMap<String, String>>,
     /// How the last successful check proved each table it proved (see [`Provenance`]).
     provenance: RefCell<BTreeMap<String, Provenance>>,
+    /// `(table SQL, superset SQL)` -> the proved thin query over the superset (see
+    /// [`subsume`]).
+    reuse: RefCell<BTreeMap<(String, String), Option<String>>>,
+    /// The near-duplicate clusters of a state, by its text (see [`subsume`]).
+    near: RefCell<BTreeMap<String, Vec<kumosql_analysis::duplicates::NearDuplicateCluster>>>,
 }
 
 impl Setup {
@@ -834,6 +840,8 @@ fn prepare(
         reads_cache: RefCell::default(),
         new_tables: RefCell::default(),
         provenance: RefCell::default(),
+        reuse: RefCell::default(),
+        near: RefCell::default(),
     };
     // cycles
     let keys: Vec<String> = setup.original.keys().cloned().collect();
@@ -1899,6 +1907,8 @@ fn moves(
             }
         }
     }
+    // merge a table onto a superset table that answers it through a proved thin query
+    out.extend(subsume::subsume_moves(setup, state, columns, &readers));
     // columns no reader uses
     for key in &editable {
         let users = &readers[*key];
@@ -1939,6 +1949,7 @@ fn moves(
     }
     if setup.factor {
         out.extend(factor_moves(setup, state, columns));
+        out.extend(subsume::near_factor_moves(setup, state, columns));
     }
     out
 }

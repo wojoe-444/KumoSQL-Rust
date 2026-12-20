@@ -24,6 +24,13 @@
 //! ([`PatchAdvice::lint`]), an existing model that already holds the query is proposed for reuse
 //! when every consumer is proved against it ([`PatchAdvice::reuse`]), and the view-or-table advice
 //! comes with its evidence ([`PatchAdvice::materialization`]).
+//!
+//! Near duplicates ([`near_duplicate_supersets`]) are SELECTs that drifted apart: an extra column,
+//! an extra filter, a different constant. For each absorbable cluster of
+//! [`kumosql_analysis::duplicates::find_near_duplicates`] a shared superset model is planned from
+//! the variants' own SQL (never from the cluster's suggested text), every variant becomes a thin
+//! caller over it, and each caller is proved equal to its variant with the superset inlined. Only
+//! proved and admitted groups carry SQL.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -48,6 +55,9 @@ use crate::shared_model_advice::{
     ReuseProposal,
 };
 use crate::sqltools::{bare_reads, cte_names, print, query_or_error, run_dependent, single_query};
+
+pub(crate) mod near_dup;
+pub use near_dup::{PlanRefusal, SupersetPlan, Widen};
 
 pub const KINDS: &[&str] = &["view", "table"];
 pub const PROVEN: &str = "proven";
@@ -1884,4 +1894,402 @@ impl PatchAdvice {
             materialization,
         }
     }
+}
+
+// ---------------------------------------------------------------------------------- near duplicates
+
+/// The cluster kinds a shared superset can absorb.
+pub const NEAR_DUPLICATE_KINDS: &[&str] = &[
+    "extra_columns",
+    "extra_filters",
+    "extra_columns_and_filters",
+    "literal_parameters",
+];
+
+/// Options of [`near_duplicate_supersets`].
+#[derive(Debug, Clone)]
+pub struct NearSupersetOptions {
+    /// The smallest SELECT (in AST nodes) that is compared.
+    pub min_nodes: usize,
+    /// The least multiset Jaccard similarity of a cluster member to its representative.
+    pub threshold: f64,
+    /// What an automatic proof may rest on.
+    pub admission: AdmissionPolicy,
+    /// Admit execution assumptions (stable-per-query calls such as `CURRENT_DATE`), as
+    /// [`Authority::admit_execution`] does; without it such variants are not planned.
+    pub admit_execution: bool,
+}
+
+impl Default for NearSupersetOptions {
+    fn default() -> Self {
+        NearSupersetOptions {
+            min_nodes: 12,
+            threshold: 0.7,
+            admission: AdmissionPolicy::default(),
+            admit_execution: false,
+        }
+    }
+}
+
+/// One variant of a near-duplicate cluster, read through the shared superset.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SupersetCaller {
+    pub fingerprint: String,
+    /// `model (location)` of every copy of this variant.
+    pub occurrences: Vec<String>,
+    /// `proven` (proved and admitted), `proven_with_assumptions` (proved, not admitted),
+    /// `differs` or `unknown`.
+    pub status: String,
+    /// The thin caller, reading the shared model by its name. Only when the group is proven.
+    pub sql: Option<String>,
+    /// The variant's own filters as the caller writes them. Only when the group is proven.
+    pub residual_filters: Vec<String>,
+    pub assumptions: Vec<String>,
+    pub admission: Admission,
+}
+
+/// A shared superset model for one near-duplicate cluster, with its thin callers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NearDuplicateSuperset {
+    /// `near-<digest>` of the variants' fingerprints.
+    pub id: String,
+    /// The cluster kind (`extra_columns`, `extra_filters`, `extra_columns_and_filters`,
+    /// `literal_parameters` or `mixed`).
+    pub kind: String,
+    /// The name the shared model is proposed under.
+    pub name: String,
+    /// `proven` when every caller is proved and admitted, `proven_with_assumptions` when every
+    /// caller is proved and one is not admitted, `unproven` when a caller is not proved, and
+    /// `unsupported` when no superset was planned.
+    pub status: String,
+    /// A stable code for a group that is not proven.
+    pub reason_code: Option<String>,
+    /// Why the group is not proven. Names no SQL.
+    pub reason: String,
+    /// The shared superset model. Only when the group is proven.
+    pub shared_sql: Option<String>,
+    /// The shared model's columns. Only when the group is proven.
+    pub columns: Vec<String>,
+    /// The disjunction of the variants' own filters the shared model keeps. Only when the group
+    /// is proven.
+    pub widened_filter: Option<String>,
+    pub callers: Vec<SupersetCaller>,
+}
+
+impl NearDuplicateSuperset {
+    /// Proved and admitted for every caller.
+    pub fn proven(&self) -> bool {
+        self.status == PROVEN
+    }
+
+    pub fn to_json(&self) -> Value {
+        let mut out = json!({
+            "id": self.id,
+            "kind": self.kind,
+            "name": self.name,
+            "status": self.status,
+            "reason": self.reason,
+            "shared_sql": self.shared_sql,
+            "columns": self.columns,
+            "callers": self.callers.iter().map(|c| json!({
+                "fingerprint": c.fingerprint,
+                "occurrences": c.occurrences,
+                "status": c.status,
+                "sql": c.sql,
+                "residual_filters": c.residual_filters,
+                "assumptions": c.assumptions,
+                "admission": c.admission.summary(),
+            })).collect::<Vec<_>>(),
+        });
+        if let Some(code) = &self.reason_code {
+            out["reason_code"] = json!(code);
+        }
+        if let Some(filter) = &self.widened_filter {
+            out["widened_filter"] = json!(filter);
+        }
+        out
+    }
+}
+
+fn superset_name(
+    cluster: &kumosql_analysis::duplicates::NearDuplicateCluster,
+    taken: &BTreeSet<String>,
+    texts: &[&str],
+) -> String {
+    let hint = cluster
+        .variants
+        .iter()
+        .flat_map(|v| v.occurrences.iter())
+        .find_map(|(_, location)| {
+            location
+                .strip_prefix("cte:")
+                .or_else(|| location.strip_prefix("subquery:"))
+                .map(str::to_lowercase)
+        })
+        .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or_else(|| "shared".to_string());
+    let lower: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
+    let base = format!("{hint}_superset");
+    let mut name = base.clone();
+    let mut n = 1;
+    while taken.contains(&name) || lower.iter().any(|t| t.contains(&name)) {
+        n += 1;
+        name = format!("{base}_{n}");
+    }
+    name
+}
+
+/// The thin caller with the shared model inlined in place of its read of `name`.
+pub(crate) fn inline_superset(caller: &Query, shared: &Query, name: &str) -> Query {
+    let mut out = caller.clone();
+    if let SetExpr::Select(select) = &mut out.body {
+        for twj in &mut select.from {
+            if let TableFactor::Table { name: read, .. } = &twj.relation {
+                if read
+                    .parts()
+                    .last()
+                    .is_some_and(|p| p.eq_ignore_ascii_case(name))
+                {
+                    twj.relation = TableFactor::Derived {
+                        subquery: Box::new(shared.clone()),
+                        alias: Some(Ident::new(name)),
+                        sample: None,
+                    };
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Shared superset models for the near-duplicate SELECTs of `pipeline`, each caller proved.
+///
+/// Every absorbable cluster gets a superset planned from its variants' own SQL ([`SupersetPlan`];
+/// the cluster's suggested `shared_sql` is never used); each variant's thin caller, with the
+/// superset inlined, is proved equal to the variant under `options.admission`. A group carries
+/// SQL only when every caller is proved and admitted; other groups keep their status and a reason
+/// that names no SQL. Volatile variants (per-row random or run-dependent calls, and
+/// stable-per-query calls unless `admit_execution`) are never planned.
+pub fn near_duplicate_supersets(
+    pipeline: &Pipeline,
+    options: &NearSupersetOptions,
+) -> Vec<NearDuplicateSuperset> {
+    let clusters = kumosql_analysis::duplicates::find_near_duplicates(
+        pipeline.parsed_queries(),
+        &kumosql_analysis::duplicates::NearOptions {
+            min_nodes: options.min_nodes,
+            threshold: options.threshold,
+            ..Default::default()
+        },
+    );
+    let taken: BTreeSet<String> = model_names(pipeline);
+    let schema = crate::pipeline_equivalence::prover_schema(pipeline);
+    let prove_options = crate::pipeline_equivalence::pair_options(&schema, false, None);
+    let authority = Authority {
+        admit_execution: options.admit_execution,
+        ..Authority::from(options.admission)
+    };
+    let mut out: Vec<NearDuplicateSuperset> = clusters
+        .iter()
+        .map(|cluster| superset_for(cluster, &taken, &schema, &prove_options, authority))
+        .collect();
+    out.sort_by(|a, b| (!a.proven()).cmp(&!b.proven()).then(a.id.cmp(&b.id)));
+    out
+}
+
+fn occurrence_labels(variant: &kumosql_analysis::duplicates::NearDuplicateVariant) -> Vec<String> {
+    variant
+        .occurrences
+        .iter()
+        .map(|(m, l)| format!("{m} ({l})"))
+        .collect()
+}
+
+fn superset_for(
+    cluster: &kumosql_analysis::duplicates::NearDuplicateCluster,
+    taken: &BTreeSet<String>,
+    schema: &kumosql_prover::ProverSchema,
+    prove_options: &ProveOptions,
+    authority: Authority,
+) -> NearDuplicateSuperset {
+    let mut fingerprints: Vec<&str> = cluster
+        .variants
+        .iter()
+        .map(|v| v.fingerprint.as_str())
+        .collect();
+    fingerprints.sort();
+    let id = format!(
+        "near-{}",
+        crate::util::short_digest(&fingerprints.join("|"), 12)
+    );
+    let texts: Vec<&str> = cluster.variants.iter().map(|v| v.sql.as_str()).collect();
+    let name = superset_name(cluster, taken, &texts);
+    let unsupported = |code: &str, reason: &str| NearDuplicateSuperset {
+        id: id.clone(),
+        kind: cluster.kind.clone(),
+        name: name.clone(),
+        status: "unsupported".into(),
+        reason_code: Some(code.into()),
+        reason: reason.into(),
+        shared_sql: None,
+        columns: Vec::new(),
+        widened_filter: None,
+        callers: cluster
+            .variants
+            .iter()
+            .map(|v| SupersetCaller {
+                fingerprint: v.fingerprint.clone(),
+                occurrences: occurrence_labels(v),
+                status: UNKNOWN.into(),
+                sql: None,
+                residual_filters: Vec::new(),
+                assumptions: Vec::new(),
+                admission: Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, reason)),
+            })
+            .collect(),
+    };
+    if !NEAR_DUPLICATE_KINDS.contains(&cluster.kind.as_str()) {
+        return unsupported(
+            "mixed",
+            "the variants differ in more than columns, filters and constants",
+        );
+    }
+    if texts.iter().any(|t| t.contains("__sqlx_token_")) {
+        return unsupported(
+            "dataform_expression",
+            "a variant uses Dataform expressions the prover cannot read",
+        );
+    }
+    if texts
+        .iter()
+        .any(|t| crate::sqltools::volatile_under(t, authority.admit_execution))
+    {
+        return unsupported(
+            "volatile",
+            "a variant calls a nondeterministic function, so its rows may differ between runs",
+        );
+    }
+    let variants: Option<Vec<Query>> = texts.iter().map(|t| single_query(t)).collect();
+    let Some(variants) = variants else {
+        return unsupported("not_readable", "a variant could not be read");
+    };
+    let target = ObjectName::new([name.as_str()]);
+    let plans = match near_dup::plans(&variants, &target) {
+        Ok(plans) => plans,
+        Err(refusal) => return unsupported(refusal.code(), refusal.reason()),
+    };
+    // the most narrowed plan whose callers are all proved; else the one proving the most
+    let mut best: Option<(usize, SupersetPlan, Vec<SupersetCaller>)> = None;
+    for plan in plans {
+        let callers = prove_callers(cluster, &plan, &name, schema, prove_options, authority);
+        let proved = callers.iter().filter(|c| c.status == PROVEN).count();
+        let done = proved == callers.len();
+        if best.as_ref().is_none_or(|(p, _, _)| proved > *p) {
+            best = Some((proved, plan, callers));
+        }
+        if done {
+            break;
+        }
+    }
+    let Some((_, plan, mut callers)) = best else {
+        return unsupported("not_planned", "no superset was planned");
+    };
+    let (status, code, reason) = if callers.iter().all(|c| c.status == PROVEN) {
+        (PROVEN, None, "")
+    } else if callers
+        .iter()
+        .all(|c| c.status == PROVEN || c.status == PROVEN_WITH_ASSUMPTIONS)
+    {
+        (
+            PROVEN_WITH_ASSUMPTIONS,
+            Some("not_admitted"),
+            "every caller is proved, but a proof rests on premises automatic use does not admit",
+        )
+    } else if callers.iter().any(|c| c.status == DIFFERS) {
+        (
+            "unproven",
+            Some("differs"),
+            "a caller over the superset returns different rows than its variant",
+        )
+    } else {
+        (
+            "unproven",
+            Some("not_proved"),
+            "a caller over the superset was not proved equal to its variant",
+        )
+    };
+    let proven = status == PROVEN;
+    if !proven {
+        for c in &mut callers {
+            c.sql = None;
+            c.residual_filters.clear();
+        }
+    }
+    NearDuplicateSuperset {
+        id,
+        kind: cluster.kind.clone(),
+        name,
+        status: status.into(),
+        reason_code: code.map(str::to_string),
+        reason: reason.into(),
+        shared_sql: proven.then(|| print(&plan.shared)),
+        columns: if proven { plan.columns } else { Vec::new() },
+        widened_filter: if proven { plan.widened } else { None },
+        callers,
+    }
+}
+
+fn prove_callers(
+    cluster: &kumosql_analysis::duplicates::NearDuplicateCluster,
+    plan: &SupersetPlan,
+    name: &str,
+    schema: &kumosql_prover::ProverSchema,
+    prove_options: &ProveOptions,
+    authority: Authority,
+) -> Vec<SupersetCaller> {
+    let mut callers = Vec::new();
+    for (index, variant) in cluster.variants.iter().enumerate() {
+        let inlined = print(&inline_superset(&plan.callers[index], &plan.shared, name));
+        let result = kumosql_prover::work::prove_equivalent(&variant.sql, &inlined, prove_options);
+        let decision = decide_proof(
+            &variant.fingerprint,
+            &variant.sql,
+            &inlined,
+            &result,
+            prove_options,
+            authority,
+            false,
+        );
+        let status = match result.status {
+            EquivalenceStatus::Proven if decision.admission.permitted => PROVEN,
+            EquivalenceStatus::Proven => PROVEN_WITH_ASSUMPTIONS,
+            EquivalenceStatus::NotEquivalent => DIFFERS,
+            EquivalenceStatus::Unknown => UNKNOWN,
+        };
+        let mut assumptions = Vec::new();
+        if result.status == EquivalenceStatus::Proven {
+            assumptions = schema.notes();
+            assumptions.extend(result.assumptions.iter().cloned());
+            assumptions = crate::util::dedup_keep_order(assumptions);
+        }
+        callers.push(SupersetCaller {
+            fingerprint: variant.fingerprint.clone(),
+            occurrences: occurrence_labels(variant),
+            status: status.into(),
+            sql: Some(print(&plan.callers[index])),
+            residual_filters: plan.residuals[index].clone(),
+            assumptions,
+            admission: decision.admission,
+        });
+    }
+    callers
+}
+
+/// [`near_duplicate_supersets`] over `(name, sql)` pairs without a project.
+pub fn near_duplicate_supersets_sql(
+    models: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    options: &NearSupersetOptions,
+) -> Vec<NearDuplicateSuperset> {
+    let pipeline = Pipeline::from_queries(models, None);
+    near_duplicate_supersets(&pipeline, options)
 }
