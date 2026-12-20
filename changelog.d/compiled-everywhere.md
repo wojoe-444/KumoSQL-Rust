@@ -1,0 +1,7 @@
+### New
+
+- **`--compiled` and the `compiled` key of `kumosql.yaml` on every project command.** `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff` and `incremental` now accept a compiled Dataform graph (`--compiled FILE`, alias `--compiled-graph`; `compiled=` in the Python package; a `compiled` field on the matching `kumosql_api::Request` variants). Actions that only the graph lists, such as JavaScript-generated tables, are part of the project for these commands. A flag beats the file's `compiled` key and `--no-config` ignores it, as for `actions`, `transforms`, `untangle` and `reduce`. Each report carries the same `resolution` block as the other compiled-aware commands (`from_compiled_graph`, `from_sqlx` and their `assertions`); `table-profile --sql`, `view-candidates --workload` and `incremental --sqlx` have no project and no `resolution`. `model-reuse` compares two SQL texts and has nothing to compile.
+
+### Fixed
+
+- **`shared-models` proves a patch on a compiled model's SQL.** When a repeated WITH table sits in a model of a compiled graph, the prover compares the graph's compiled queries before and after the patch instead of re-reading the `.sqlx` text, whose `${...}` template syntax made every such proof `unknown`. The patch still edits the original files.

@@ -619,14 +619,14 @@ impl Block {
     }
 }
 
-fn unsupported_in(e: &Expr) -> Option<Reject> {
+fn unsupported_in(e: &Expr, allow_window: bool) -> Option<Reject> {
     if sqlutil::has_subquery(e) {
         return Some(Reject::new(
             ReasonCode::UnsupportedExpression,
             "unsupported construct: Subquery",
         ));
     }
-    if sqlutil::has_window(e) {
+    if !allow_window && sqlutil::has_window(e) {
         return Some(Reject::new(
             ReasonCode::UnsupportedExpression,
             "unsupported construct: Window",
@@ -665,13 +665,20 @@ fn unsupported_in_qualify(e: &Expr) -> Option<Reject> {
 }
 
 fn block_of(q: &Query) -> Result<Block, Unsupported> {
-    if q.with.is_some() {
+    block_with(q, false)
+}
+
+/// The block of a query. With `mining`, a query with LIMIT or window functions is read as well,
+/// and a `WITH` is ignored (the caller reads each CTE as its own query): what view mining needs
+/// is the join under them, not their semantics.
+fn block_with(q: &Query, mining: bool) -> Result<Block, Unsupported> {
+    if !mining && q.with.is_some() {
         return Err(Reject::new(
             ReasonCode::CteNotInlinable,
             "a WITH that was not spliced into the query",
         ));
     }
-    if q.limit.is_some() || !q.pipes.is_empty() {
+    if (!mining && q.limit.is_some()) || !q.pipes.is_empty() {
         return Err(Reject::new(
             ReasonCode::LimitOrOffset,
             "LIMIT, OFFSET or pipe syntax",
@@ -819,7 +826,7 @@ fn block_of(q: &Query) -> Result<Block, Unsupported> {
         .chain(group.iter())
         .chain(having.iter())
     {
-        if let Some(problem) = unsupported_in(part) {
+        if let Some(problem) = unsupported_in(part, mining) {
             return Err(problem);
         }
     }
@@ -2656,36 +2663,147 @@ pub fn describe_expr(e: &Expr) -> String {
 
 // --------------------------------------------------------------- for view mining
 
-/// The join graph inputs of one query: `(tables, conjuncts, columns read)`, or `None` when the
-/// reuse engine cannot read it.
+/// The join graph inputs of one query: `(tables, conjuncts, columns read)`.
 pub(crate) struct ReadQuery {
     pub tables: Vec<(String, String)>,
     pub conjuncts: Vec<Expr>,
     pub roots: Vec<Expr>,
 }
 
-pub(crate) fn read_query(sql: &str, options: &ReuseOptions) -> Option<ReadQuery> {
-    let q = prepare(sql, options).ok()?;
-    let block = block_of(&q).ok()?;
-    let mut roots: Vec<Expr> = block.outputs.iter().map(|(e, _)| e.clone()).collect();
-    roots.extend(block.conjuncts.iter().cloned());
-    roots.extend(block.group.iter().cloned());
-    roots.extend(block.order.iter().map(|o| o.expr.clone()));
-    roots.extend(block.having.iter().cloned());
-    roots.extend(block.qualify.iter().cloned());
-    // a LEFT JOIN is not part of the inner join a view could hold: its keys are read, and a
-    // condition that reads it is no join edge
-    roots.extend(block.outer.iter().flat_map(|o| o.on.iter().cloned()));
-    let outer = block.outer_aliases();
-    let conjuncts = expand_conjuncts(&block.conjuncts)
-        .into_iter()
-        .filter(|c| !outer.iter().any(|a| reads_alias(c, a)))
-        .collect();
-    Some(ReadQuery {
-        tables: block.tables,
-        conjuncts,
-        roots,
-    })
+/// What view mining read from one workload query.
+pub(crate) struct MinedRead {
+    /// The query's own SELECT and, for each CTE, the CTE's SELECT: every one that could be read.
+    pub units: Vec<ReadQuery>,
+    /// Features of the query that keep the reuse engine from proving a rewrite of it over a view
+    /// (`with`, `window`, `qualify`, `limit`). The join under them is still mined.
+    pub features: BTreeSet<&'static str>,
+}
+
+fn collect_units(q: Query, cte_names: &mut BTreeSet<String>, units: &mut Vec<Query>) {
+    let mut q = q;
+    let with = q.with.take();
+    units.push(q);
+    if let Some(with) = with {
+        for cte in &with.ctes {
+            cte_names.insert(cte.name.value.clone());
+        }
+        for cte in with.ctes {
+            collect_units(*cte.query, cte_names, units);
+        }
+    }
+}
+
+/// The stable skip code of a query the mining reader could not read.
+fn mining_code(reject: &Reject) -> &'static str {
+    match reject.code {
+        ReasonCode::ParseError => "parse_error",
+        ReasonCode::NotAQuery => "not_a_single_query",
+        ReasonCode::UnresolvedColumn | ReasonCode::NameClash => "unresolved_columns",
+        ReasonCode::UnsupportedQueryForm if reject.message == "no FROM" => "no_from",
+        ReasonCode::DerivedTable => "derived_table",
+        ReasonCode::StarProjection => "star",
+        ReasonCode::UnsupportedGrouping => "grouping",
+        ReasonCode::UnsupportedExpression if reject.message.contains("Unnest") => "unnest",
+        ReasonCode::UnsupportedExpression => "subquery",
+        ReasonCode::NamedWindow => "named_window",
+        ReasonCode::UnsupportedJoin
+        | ReasonCode::LeftJoinOrder
+        | ReasonCode::LeftJoinNotUnique
+        | ReasonCode::LeftJoinUnmatched
+        | ReasonCode::LeftJoinOverAggregate => "outer_join",
+        ReasonCode::UsingJoin => "using_join",
+        ReasonCode::RecursiveCte => "recursive_cte",
+        ReasonCode::LimitOrOffset => "pipe_syntax",
+        _ => "set_operation",
+    }
+}
+
+/// Read a workload query for view mining, or the stable code of why it cannot be read. A
+/// non-recursive `WITH` is read as one query per CTE plus the main query (a CTE's own name is not
+/// a table); window functions, `QUALIFY` and `LIMIT` do not change the join under them. A `LEFT
+/// JOIN` is not part of the inner join a view could hold: its keys are read, and a condition that
+/// reads it is no join edge.
+pub(crate) fn read_for_mining(
+    sql: &str,
+    options: &ReuseOptions,
+) -> Result<MinedRead, &'static str> {
+    let statements = kumosql_sql::parse_statements(sql).map_err(|_| "parse_error")?;
+    let Ok([Statement::Query(q)]) = <[Statement; 1]>::try_from(statements) else {
+        return Err("not_a_single_query");
+    };
+    let mut q = *q;
+    lowercase_query(&mut q);
+    if q.with.as_ref().is_some_and(|w| w.recursive) {
+        return Err("recursive_cte");
+    }
+    let mut features: BTreeSet<&'static str> = BTreeSet::new();
+    if q.with.is_some() {
+        features.insert("with");
+    }
+    let mut cte_names = BTreeSet::new();
+    let mut parsed = Vec::new();
+    collect_units(q, &mut cte_names, &mut parsed);
+    let mut units = Vec::new();
+    let mut first_error: Option<&'static str> = None;
+    for (index, unit) in parsed.into_iter().enumerate() {
+        let limited = unit.limit.is_some();
+        let read = qualify_plain(unit, options)
+            .and_then(|prepared| block_with(&prepared, true))
+            .map_err(|e| mining_code(&e));
+        let block = match read {
+            Ok(found) => found,
+            Err(code) => {
+                // The main query decides the code a skipped query is reported with.
+                if index == 0 || first_error.is_none() {
+                    first_error = Some(code);
+                }
+                continue;
+            }
+        };
+        if limited {
+            features.insert("limit");
+        }
+        if block.qualify.is_some() {
+            features.insert("qualify");
+        }
+        let windowed = block
+            .outputs
+            .iter()
+            .map(|(e, _)| e)
+            .chain(block.conjuncts.iter())
+            .chain(block.group.iter())
+            .chain(block.having.iter())
+            .chain(block.qualify.iter())
+            .any(sqlutil::has_window);
+        if windowed {
+            features.insert("window");
+        }
+        let mut roots: Vec<Expr> = block.outputs.iter().map(|(e, _)| e.clone()).collect();
+        roots.extend(block.conjuncts.iter().cloned());
+        roots.extend(block.group.iter().cloned());
+        roots.extend(block.order.iter().map(|o| o.expr.clone()));
+        roots.extend(block.having.iter().cloned());
+        roots.extend(block.qualify.iter().cloned());
+        roots.extend(block.outer.iter().flat_map(|o| o.on.iter().cloned()));
+        let outer = block.outer_aliases();
+        let conjuncts = expand_conjuncts(&block.conjuncts)
+            .into_iter()
+            .filter(|c| !outer.iter().any(|a| reads_alias(c, a)))
+            .collect();
+        units.push(ReadQuery {
+            tables: block
+                .tables
+                .into_iter()
+                .filter(|(_, table)| !cte_names.contains(table))
+                .collect(),
+            conjuncts,
+            roots,
+        });
+    }
+    if units.is_empty() {
+        return Err(first_error.unwrap_or("unresolved_columns"));
+    }
+    Ok(MinedRead { units, features })
 }
 
 #[allow(dead_code)]

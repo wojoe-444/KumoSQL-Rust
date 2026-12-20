@@ -4,9 +4,20 @@
   "title": "kumosql rollups",
   "description": "Finer-grain source tables and derivability checks for a target model or SQL query.",
   "type": "object",
-  "required": ["schema", "kumosql_version", "summary", "target", "rollups", "compared", "skipped", "candidates_in_scope", "unread"],
+  "required": ["schema", "kumosql_version", "summary", "target", "rollups", "compared", "skipped", "candidates_in_scope", "unread", "resolution"],
   "additionalProperties": false,
   "properties": {
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": ["from_compiled_graph", "from_sqlx", "assertions"],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
+        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 },
+        "assertions": { "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": { "from_compiled_graph": { "type": "integer", "minimum": 0 }, "from_sqlx": { "type": "integer", "minimum": 0 } } }
+      }
+    },
     "schema": { "const": "kumosql/rollups/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
@@ -127,9 +138,25 @@
         "confidence": { "type": "string" }
       }
     },
+    "coverage": {
+      "description": "How much of the target could be compared with this table: known_columns of total_columns (a roll-up counts non-key columns). A ratio below 1 means the verdict holds for the known columns only. null when the table was not compared.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["known_columns", "total_columns", "ratio"],
+          "additionalProperties": false,
+          "properties": {
+            "known_columns": { "type": "integer", "minimum": 0 },
+            "total_columns": { "type": "integer", "minimum": 0 },
+            "ratio": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
     "rollup": {
       "type": "object",
-      "required": ["table", "attribute", "derivability", "aggregate", "columns", "conditions", "missing", "checks", "role", "reason"],
+      "required": ["table", "attribute", "derivability", "aggregate", "columns", "conditions", "missing", "checks", "role", "reason", "coverage", "unknown_columns"],
       "additionalProperties": false,
       "properties": {
         "table": { "type": "string" },
@@ -141,7 +168,9 @@
         "missing": { "$ref": "#/$defs/strings" },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
         "role": { "anyOf": [{ "$ref": "#/$defs/match_role" }, { "type": "null" }] },
-        "reason": { "type": "string" }
+        "reason": { "type": "string" },
+        "coverage": { "$ref": "#/$defs/coverage" },
+        "unknown_columns": { "description": "Non-key target columns that could not be compared (names only), sorted.", "type": "array", "items": { "type": "string" } }
       }
     }
   }

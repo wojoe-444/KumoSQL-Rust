@@ -104,6 +104,8 @@ Project folders nested below long directory names can pass Windows' 260-characte
 
 ## Shared models: conventions, reuse and materialization
 
+When the project was loaded from a compiled graph (`kumosql shared-models --compiled FILE`, or a `Pipeline` whose `compiled_keys` name the edited models), each edited model is proved on the SQL the graph holds: the checker builds the patched queries in memory from `Model::sql` and compares them with the queries before the patch. It never reloads the patched `.sqlx` text for such a model, where `${...}` expressions the loader cannot resolve would stay masked and leave the proof `unknown`. The patch (`diff`, `files`) still edits the original files as written.
+
 `kumosql shared-models PROJECT_DIR --group-id ID` (and `shared_models::extract_shared_model`) builds a reviewable patch that moves a repeated CTE into a new model. Beyond the proved rewrite, the patch carries four more things. Everything is local and read-only: nothing is written and nothing is contacted.
 
 **Name.** A CTE name that says something (`paid`) is kept. A generic one (`base`, `data`, `src`, `misses`, ...) gets a descriptive name from the table the query reads and its role: `orders_filtered`, `orders_aggregated`, `orders_joined`. The convention file's `name_prefix` is added. A taken name gets the existing `_shared` suffix. `name_proposal` shows the basis, the role and whether a suffix was needed.
@@ -129,7 +131,11 @@ naming_pattern: "^int_[a-z0-9_]+$"   # a regular expression every new name must 
 required_tags: [shared]
 require_description: true
 schemas: { int_: analytics_int }     # name prefix -> the schema such a model lives in
+partition_by: sold_on                # cube-plan --emit-sqlx: partition cubes on this grain column
+cluster_by: [channel, store_id]      # cube-plan --emit-sqlx: cluster cubes on these, in order (at most 4)
 ```
+
+`partition_by` and `cluster_by` (a column, or `table.column`) are read by [`cube-plan --emit-sqlx`](cube-plan.md#writing-the-plan-as-sqlx) only: a generated cube is partitioned and clustered on them when its grain has the columns.
 
 The loaded patch is linted: the convention rules are checked on the new model, and the project's own checks ([`project-checks`](cli.md)) are run before and after; `lint.new_findings` lists those the patch introduces. `lint.passed` is true only when both lists are empty. A name given with `--name` is never changed, so a name that breaks `naming_pattern` is reported, not corrected. The file is read once (up to 256 KiB), never written, and an error names the file but never repeats its text.
 

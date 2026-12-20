@@ -437,6 +437,7 @@ fn repeated_work_runs_and_matches_its_schema() {
     let direct = run(
         &Request::RepeatedWork {
             project_dir: PathBuf::from(&project),
+            compiled: None,
             min_nodes: 1,
             similarity: kumosql_cli::FloatArg::from_f64(0.7).unwrap(),
             min_readers: 2,

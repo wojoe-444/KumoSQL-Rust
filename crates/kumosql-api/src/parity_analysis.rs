@@ -52,7 +52,7 @@ use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions, Rollu
 use kumosql_analysis::source_grain::{self, GrainClaim};
 use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGrains};
 use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
-use kumosql_analysis::view_candidates::{mine as mine_views, select as select_views};
+use kumosql_analysis::view_candidates::{mine_report as mine_views, select as select_views};
 use kumosql_assets::bi_metrics::{
     bi_metrics, read_bi_assets, BiAssetSummary, BiField, BiMetrics, UnparsedField,
 };
@@ -83,6 +83,7 @@ use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
 use kumosql_refactor::shared_models::{
     extract_shared_model, read_project_files, repeated_ctes, ExtractOptions, RepeatedCte,
 };
+use kumosql_refactor::static_advice::{advise_static, StaticOptions};
 use kumosql_refactor::table_minimizer::{
     effective_max_sql_bytes, minimize_tables, MinimizeOptions, Rejections, MAX_SQL_BYTES_CEILING,
 };
@@ -91,7 +92,8 @@ use serde::Serialize;
 use serde_json::{json, Map, Value};
 
 use crate::{
-    display_name, load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind,
+    display_name, load_project, load_project_with, load_schema, require_file, CliError, Command,
+    Envelope, ErrorKind,
 };
 
 /// Maximum UTF-8 bytes accepted for inline JSON/SQL/stats payloads on these commands.
@@ -519,6 +521,10 @@ pub struct TableProfileOutput {
     pub roles: BTreeMap<String, Value>,
     pub source_grains: BTreeMap<String, GrainClaim>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files; absent for a single `--sql` query, which has no project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InputResolution>,
 }
 
 /// Profile every model of a Dataform project or a single SQL query, with roles and source grains.
@@ -531,6 +537,7 @@ pub fn table_profile(
 ) -> Result<Envelope<TableProfileOutput>, CliError> {
     table_profile_with_schema(
         project_dir,
+        None,
         sql,
         assume_grain,
         role_declared,
@@ -540,6 +547,7 @@ pub fn table_profile(
 
 pub(crate) fn table_profile_with_schema(
     project_dir: Option<&Path>,
+    compiled: Option<&Path>,
     sql: Option<&str>,
     assume_grain: &[String],
     role_declared: &[String],
@@ -551,7 +559,7 @@ pub(crate) fn table_profile_with_schema(
     };
     match (project_dir, sql) {
         (Some(dir), None) => {
-            let pipeline = load_project(dir, schema)?;
+            let pipeline = load_project_with(dir, schema, compiled)?;
             let (source_grains, declared) = collect_project_grains(dir, &pipeline, assume_grain)?;
             let profiles = profile_pipeline(&pipeline, &declared)
                 .into_iter()
@@ -568,10 +576,12 @@ pub(crate) fn table_profile_with_schema(
                     roles,
                     source_grains,
                     unread: read_gaps(&pipeline),
+                    resolution: Some(pipeline.input_resolution()),
                 },
             ))
         }
         (None, Some(sql_text)) => {
+            // a single query has no project, so no compiled graph
             check_project_sql(sql_text)?;
             let pipeline = Pipeline::from_sql_with_schema(sql_text, schema);
             let claims = parse_assume_grain(assume_grain, &pipeline)?;
@@ -591,6 +601,7 @@ pub(crate) fn table_profile_with_schema(
                     roles,
                     source_grains,
                     unread: Vec::new(),
+                    resolution: None,
                 },
             ))
         }
@@ -665,6 +676,19 @@ pub struct OverlapOutput {
     pub skipped: BTreeMap<String, usize>,
     pub candidates_in_scope: usize,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
+}
+
+/// `--min-coverage` as a share between 0 and 1.
+fn check_min_coverage(value: Option<FloatArg>) -> Result<Option<f64>, CliError> {
+    match value.map(FloatArg::get) {
+        Some(v) if !(0.0..=1.0).contains(&v) => {
+            Err(bad_args("--min-coverage must be between 0 and 1"))
+        }
+        other => Ok(other),
+    }
 }
 
 /// Check overlap between a model or SQL query and models in a Dataform project.
@@ -673,25 +697,31 @@ pub fn overlap(
     model: Option<&str>,
     sql: Option<&str>,
     assume_grain: &[String],
+    min_coverage: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<OverlapOutput>, CliError> {
     overlap_with_schema(
         project_dir,
+        None,
         model,
         sql,
         assume_grain,
+        min_coverage.map(FloatArg::from_f64).transpose()?,
         load_schema(schema)?.as_ref(),
     )
 }
 
 pub(crate) fn overlap_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     model: Option<&str>,
     sql: Option<&str>,
     assume_grain: &[String],
+    min_coverage: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<OverlapOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let min_coverage = check_min_coverage(min_coverage)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let target = match (model, sql) {
         (Some(m), None) if !m.trim().is_empty() => OverlapTarget::Model(m.trim()),
@@ -706,6 +736,7 @@ pub(crate) fn overlap_with_schema(
         target,
         &OverlapOptions {
             declared_grain: Some(&declared),
+            min_coverage,
             ..OverlapOptions::default()
         },
     )
@@ -724,6 +755,7 @@ pub(crate) fn overlap_with_schema(
             skipped: result.skipped,
             candidates_in_scope: result.candidates_in_scope,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -739,6 +771,9 @@ pub struct RollupsOutput {
     pub skipped: BTreeMap<String, usize>,
     pub candidates_in_scope: usize,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
 }
 
 /// Find finer-grain source tables and derivability for a target model or SQL query.
@@ -748,27 +783,34 @@ pub fn rollups(
     sql: Option<&str>,
     mappings: &[String],
     assume_grain: &[String],
+    min_coverage: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<RollupsOutput>, CliError> {
     rollups_with_schema(
         project_dir,
+        None,
         model,
         sql,
         mappings,
         assume_grain,
+        min_coverage.map(FloatArg::from_f64).transpose()?,
         load_schema(schema)?.as_ref(),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rollups_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     model: Option<&str>,
     sql: Option<&str>,
     mappings: &[String],
     assume_grain: &[String],
+    min_coverage: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<RollupsOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let min_coverage = check_min_coverage(min_coverage)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let parsed_mappings = parse_grain_mappings(mappings)?;
     let target = match (model, sql) {
@@ -784,6 +826,7 @@ pub(crate) fn rollups_with_schema(
         target,
         &RollupOptions {
             declared_grain: Some(&declared),
+            min_coverage,
             mappings: parsed_mappings,
             ..RollupOptions::default()
         },
@@ -803,6 +846,7 @@ pub(crate) fn rollups_with_schema(
             skipped: result.skipped,
             candidates_in_scope: result.candidates_in_scope,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -873,6 +917,8 @@ pub struct ViewCandidateEntry {
     pub columns: Vec<BTreeSet<String>>,
     pub queries: BTreeSet<String>,
     pub size: usize,
+    /// Features of a query that keep a rewrite over this view from being proven (empty for most).
+    pub rewrite_limits: BTreeMap<String, BTreeSet<String>>,
     pub sql: String,
 }
 
@@ -884,10 +930,18 @@ impl From<kumosql_analysis::view_candidates::Candidate> for ViewCandidateEntry {
             shape: c.shape,
             columns: c.columns,
             queries: c.queries,
+            rewrite_limits: c.rewrite_limits,
             size,
             sql,
         }
     }
+}
+
+/// A query the miner could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewSkip {
+    pub query: String,
+    pub code: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -895,6 +949,16 @@ pub struct ViewCandidatesOutput {
     pub candidates: Vec<ViewCandidateEntry>,
     pub selected: Vec<ViewCandidateEntry>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files; absent for a `--workload`, which has no project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InputResolution>,
+    /// Queries looked at.
+    pub queries: usize,
+    /// Queries that could not be read, with a typed code and no SQL, sorted by query.
+    pub skip_reasons: Vec<ViewSkip>,
+    /// The skipped queries counted by code.
+    pub skipped_by_code: BTreeMap<String, usize>,
 }
 
 fn parse_workload_json(text: &str) -> Result<BTreeMap<String, String>, CliError> {
@@ -973,6 +1037,7 @@ pub fn view_candidates(
 ) -> Result<Envelope<ViewCandidatesOutput>, CliError> {
     view_candidates_with_schema(
         project_dir,
+        None,
         workload,
         workload_json,
         min_support,
@@ -982,8 +1047,10 @@ pub fn view_candidates(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn view_candidates_with_schema(
     project_dir: Option<&Path>,
+    compiled: Option<&Path>,
     workload: Option<&Path>,
     workload_json: Option<&str>,
     min_support: usize,
@@ -1001,25 +1068,37 @@ pub(crate) fn view_candidates_with_schema(
         )));
     }
     let col_schema = schema_column_names(schema);
-    let (queries, unread) = match (project_dir, workload, workload_json) {
+    let (queries, unread, resolution) = match (project_dir, workload, workload_json) {
         (Some(dir), None, None) => {
-            let pipeline = load_project(dir, schema)?;
+            let pipeline = load_project_with(dir, schema, compiled)?;
             let mut map = BTreeMap::new();
             for (key, model) in &pipeline.models {
                 if !model.sql.trim().is_empty() {
                     map.insert(key.clone(), model.sql.clone());
                 }
             }
-            (map, read_gaps(&pipeline))
+            (map, read_gaps(&pipeline), Some(pipeline.input_resolution()))
         }
+        // a workload has no project, so no compiled graph
         (None, Some(path), None) => {
             let text = read_utf8_file(path, "workload file")?;
-            (parse_workload_json(&text)?, Vec::new())
+            (parse_workload_json(&text)?, Vec::new(), None)
         }
-        (None, None, Some(text)) => (parse_workload_json(text)?, Vec::new()),
+        (None, None, Some(text)) => (parse_workload_json(text)?, Vec::new(), None),
         _ => return Err(bad_args("give exactly one of project_dir and --workload")),
     };
-    let found = mine_views(&queries, &col_schema, min_support, max_tables);
+    let mined = mine_views(&queries, &col_schema, min_support, max_tables);
+    let skipped_by_code = mined.skipped_by_code();
+    let skip_reasons: Vec<ViewSkip> = mined
+        .skips
+        .iter()
+        .map(|s| ViewSkip {
+            query: s.query.clone(),
+            code: s.code.clone(),
+        })
+        .collect();
+    let query_count = mined.queries;
+    let found = mined.candidates;
     let chosen = budget.map(|b| select_views(&found, b)).unwrap_or_default();
     Ok(Envelope::new(
         Command::ViewCandidates,
@@ -1027,6 +1106,10 @@ pub(crate) fn view_candidates_with_schema(
             candidates: found.into_iter().map(ViewCandidateEntry::from).collect(),
             selected: chosen.into_iter().map(ViewCandidateEntry::from).collect(),
             unread,
+            resolution,
+            queries: query_count,
+            skip_reasons,
+            skipped_by_code,
         },
     ))
 }
@@ -1648,6 +1731,10 @@ pub struct IncrementalOutput {
     pub models: Vec<kumosql_analysis::incremental::ScanRow>,
     pub summary: BTreeMap<String, BTreeMap<String, usize>>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// files; absent for a single `--sqlx` model, which has no project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<InputResolution>,
 }
 
 /// Analyze incremental models in a Dataform project or a single SQLX model offline.
@@ -1663,6 +1750,7 @@ pub fn incremental(
 ) -> Result<Envelope<IncrementalOutput>, CliError> {
     incremental_with_schema(
         project_dir,
+        None,
         sqlx,
         seeds,
         batches,
@@ -1672,8 +1760,10 @@ pub fn incremental(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn incremental_with_schema(
     project_dir: Option<&Path>,
+    compiled: Option<&Path>,
     sqlx: Option<&str>,
     seeds: u64,
     batches: usize,
@@ -1700,7 +1790,7 @@ pub(crate) fn incremental_with_schema(
                     "--change-kind is only supported with single-model SQLX input",
                 ));
             }
-            let pipeline = load_project(dir, schema)?;
+            let pipeline = load_project_with(dir, schema, compiled)?;
             let models = scan_pipeline(&pipeline, &search);
             let summary = summarise_incremental(&models);
             Ok(Envelope::new(
@@ -1709,10 +1799,12 @@ pub(crate) fn incremental_with_schema(
                     models,
                     summary,
                     unread: read_gaps(&pipeline),
+                    resolution: Some(pipeline.input_resolution()),
                 },
             ))
         }
         (None, Some(text)) => {
+            // a single model has no project, so no compiled graph
             check_project_sql(text)?;
             let model = kumosql_analysis::incremental::parse_incremental_sqlx(text, "model")
                 .map_err(|_| bad_input("could not parse incremental SQLX model"))?;
@@ -1766,6 +1858,7 @@ pub(crate) fn incremental_with_schema(
                     models,
                     summary,
                     unread: Vec::new(),
+                    resolution: None,
                 },
             ))
         }
@@ -1879,6 +1972,9 @@ pub struct ConsolidateOutput {
     /// `original_sql` and `sql` (`kumosql/output-proof-record/v1`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<Value>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
 }
 
 /// Dry-run consolidation proposal folding `tables` into `target`. Never writes files.
@@ -1893,6 +1989,7 @@ pub fn consolidate(
     let timeout = timeout_seconds.map(FloatArg::from_f64).transpose()?;
     consolidate_with_schema(
         project_dir,
+        None,
         tables,
         target,
         stable_selection,
@@ -1902,8 +1999,10 @@ pub fn consolidate(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn consolidate_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     tables: &[String],
     target: &str,
     stable_selection: bool,
@@ -1918,7 +2017,7 @@ pub(crate) fn consolidate_with_schema(
         return Err(bad_args("--target must not be empty"));
     }
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let options = ConsolidateOptions {
         schema: Some(prover_schema(&pipeline)),
         stable_selection,
@@ -1960,6 +2059,7 @@ pub(crate) fn consolidate_with_schema(
             timed_out: result.timed_out.then_some(true),
             unread: read_gaps(&pipeline),
             record,
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -1994,6 +2094,9 @@ pub struct SharedModelsOutput {
     pub groups: Vec<Value>,
     pub patch: Option<Value>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files. A patch over a compiled model is proved on the graph's SQL.
+    pub resolution: InputResolution,
 }
 
 /// Dry-run repeated-CTE detection and shared-model extraction proposals. Never writes files.
@@ -2008,6 +2111,7 @@ pub fn shared_models(
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     shared_models_with_schema(
         project_dir,
+        None,
         group_id,
         name,
         kind,
@@ -2017,8 +2121,10 @@ pub fn shared_models(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn shared_models_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     group_id: Option<&str>,
     name: Option<&str>,
     kind: Option<&str>,
@@ -2035,7 +2141,7 @@ pub(crate) fn shared_models_with_schema(
         }
     }
     let conventions = conventions.map(load_conventions).transpose()?;
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let files = read_project_files(project_dir);
     let mut groups = repeated_ctes(&pipeline, &files, min_nodes);
     groups.sort_by(|a, b| {
@@ -2071,6 +2177,7 @@ pub(crate) fn shared_models_with_schema(
             groups: groups.iter().map(RepeatedCte::to_json).collect(),
             patch,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -2680,8 +2787,14 @@ pub(crate) fn reduce_with_schema(
 pub struct AdvisorOutput {
     pub materialization: Value,
     pub incremental_fit: Value,
+    /// Advice from the project alone (evidence basis `static`): present with or without job
+    /// history, never from telemetry.
+    pub static_advice: Value,
     pub jobs_loaded: usize,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
 }
 
 /// Offline materialization, incremental-fit, and cost advice over a Dataform project.
@@ -2698,6 +2811,7 @@ pub fn advisor(
 ) -> Result<Envelope<AdvisorOutput>, CliError> {
     advisor_with_schema(
         project_dir,
+        None,
         jobs,
         sizes,
         refresh_per_day.map(FloatArg::from_f64).transpose()?,
@@ -2711,6 +2825,7 @@ pub fn advisor(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn advisor_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     jobs: Option<&Path>,
     sizes: Option<&Path>,
     refresh_per_day: Option<FloatArg>,
@@ -2719,7 +2834,7 @@ pub(crate) fn advisor_with_schema(
     limit: Option<usize>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<AdvisorOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let loaded_jobs = match jobs {
         Some(path) => {
             require_file(path, "jobs file")?;
@@ -2779,13 +2894,16 @@ pub(crate) fn advisor_with_schema(
         ..IncrementalFitOptions::default()
     };
     let fit_advice = advise_incremental_fit(&pipeline, &fit_options);
+    let static_advice = advise_static(&pipeline, &StaticOptions::default());
     Ok(Envelope::new(
         Command::Advisor,
         AdvisorOutput {
             materialization: mat_advice.to_json(),
             incremental_fit: incremental_fit_report_json(&fit_advice),
+            static_advice: static_advice.to_json(),
             jobs_loaded: loaded_jobs.len(),
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -2886,6 +3004,9 @@ pub struct MetricDiffOutput {
     #[serde(flatten)]
     pub diff: MetricDiff,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
 }
 
 /// How two output columns of a Dataform project differ as metrics. `left` and `right` are
@@ -2899,6 +3020,7 @@ pub fn metric_diff(
 ) -> Result<Envelope<MetricDiffOutput>, CliError> {
     metric_diff_with_schema(
         project_dir,
+        None,
         left,
         right,
         assume_grain,
@@ -2938,12 +3060,13 @@ fn metric_column(
 
 pub(crate) fn metric_diff_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     left: &str,
     right: &str,
     assume_grain: &[String],
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricDiffOutput>, CliError> {
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let options = MetricDefinitionOptions {
         declared_grains: declared,
@@ -2957,6 +3080,7 @@ pub(crate) fn metric_diff_with_schema(
         MetricDiffOutput {
             diff: diff_metrics_with(&a, &b, &MetricDiffOptions::default()),
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -3003,6 +3127,9 @@ pub struct MetricCandidatesOutput {
     #[serde(flatten)]
     pub bi: Option<BiSection>,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
 }
 
 /// A BI field as one side of a comparison: where it is written.
@@ -3103,7 +3230,7 @@ pub fn metric_candidates(
     params: &MetricCandidateParams,
     schema: Option<&Path>,
 ) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
-    metric_candidates_with_schema(project_dir, params, load_schema(schema)?.as_ref())
+    metric_candidates_with_schema(project_dir, None, params, load_schema(schema)?.as_ref())
 }
 
 /// What a run of the metric commands compares: the settings, the loaded project and the metrics
@@ -3120,6 +3247,7 @@ struct CandidateSetup {
 /// Combine flags, the config file and the defaults, load the project and read the workbooks.
 fn candidate_setup(
     project_dir: &Path,
+    compiled: Option<&Path>,
     params: &MetricCandidateParams,
     schema: Option<&SchemaFile>,
 ) -> Result<CandidateSetup, CliError> {
@@ -3143,7 +3271,7 @@ fn candidate_setup(
     // Unless somebody sets it, the split threshold follows a raised pair threshold.
     let explicit_split = params.split_threshold.or(file.split_threshold);
     let split_threshold = explicit_split.unwrap_or(DEFAULT_SPLIT_THRESHOLD.max(pair_threshold));
-    let mut pipeline = load_project(project_dir, schema)?;
+    let mut pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, &params.assume_grain)?;
     let options = MetricCandidateOptions {
         selection: MetricSelection {
@@ -3201,6 +3329,7 @@ fn candidate_setup(
 
 pub(crate) fn metric_candidates_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     params: &MetricCandidateParams,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MetricCandidatesOutput>, CliError> {
@@ -3211,7 +3340,7 @@ pub(crate) fn metric_candidates_with_schema(
         inputs,
         not_metrics,
         bi,
-    } = candidate_setup(project_dir, params, schema)?;
+    } = candidate_setup(project_dir, compiled, params, schema)?;
     let mut candidates = cluster_metrics(&inputs, &options);
     candidates.stats.not_metrics = not_metrics;
     let bi = bi.map(|bi| BiSection {
@@ -3227,6 +3356,7 @@ pub(crate) fn metric_candidates_with_schema(
             candidates,
             bi,
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }
@@ -3538,7 +3668,7 @@ pub(crate) fn metric_consistency_with_schema(
         inputs,
         not_metrics,
         bi,
-    } = candidate_setup(project_dir, &params.candidates, schema)?;
+    } = candidate_setup(project_dir, None, &params.candidates, schema)?;
     let dir = params
         .data_dir
         .clone()
@@ -3752,6 +3882,9 @@ pub struct DuplicateDriftOutput {
     #[serde(flatten)]
     pub report: DriftReport,
     pub unread: Vec<ActionUnknown>,
+    /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
+    /// SQLX, SQL or JavaScript files.
+    pub resolution: InputResolution,
 }
 
 /// How the definitions of each table defined by more than one file compare: identical,
@@ -3764,6 +3897,7 @@ pub fn duplicate_drift(
 ) -> Result<Envelope<DuplicateDriftOutput>, CliError> {
     duplicate_drift_with_schema(
         project_dir,
+        None,
         timeout_seconds.map(FloatArg::from_f64).transpose()?,
         load_schema(schema)?.as_ref(),
     )
@@ -3771,16 +3905,18 @@ pub fn duplicate_drift(
 
 pub(crate) fn duplicate_drift_with_schema(
     project_dir: &Path,
+    compiled: Option<&Path>,
     timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<DuplicateDriftOutput>, CliError> {
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
-    let pipeline = load_project(project_dir, schema)?;
+    let pipeline = load_project_with(project_dir, schema, compiled)?;
     Ok(Envelope::new(
         Command::DuplicateDrift,
         DuplicateDriftOutput {
             report: compare_duplicates(&pipeline, &DriftOptions { timeout }),
             unread: read_gaps(&pipeline),
+            resolution: pipeline.input_resolution(),
         },
     ))
 }

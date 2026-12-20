@@ -4,9 +4,20 @@
   "title": "kumosql view-candidates",
   "description": "Shared join shapes mined across a Dataform project or SQL workload, with optional greedy selection.",
   "type": "object",
-  "required": ["schema", "kumosql_version", "candidates", "selected", "unread"],
+  "required": ["schema", "kumosql_version", "candidates", "selected", "unread", "queries", "skip_reasons", "skipped_by_code"],
   "additionalProperties": false,
   "properties": {
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files. Absent when the command ran on a single query or workload instead of a project folder.",
+      "type": "object",
+      "required": ["from_compiled_graph", "from_sqlx", "assertions"],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
+        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 },
+        "assertions": { "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": { "from_compiled_graph": { "type": "integer", "minimum": 0 }, "from_sqlx": { "type": "integer", "minimum": 0 } } }
+      }
+    },
     "schema": { "const": "kumosql/view-candidates/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
@@ -14,7 +25,10 @@
     "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
     "candidates": { "type": "array", "items": { "$ref": "#/$defs/candidate" } },
     "selected": { "type": "array", "items": { "$ref": "#/$defs/candidate" } },
-    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } },
+    "queries": { "description": "Queries looked at.", "type": "integer", "minimum": 0 },
+    "skip_reasons": { "description": "Queries that could not be read, sorted by query; a code and the model or workload key, never SQL.", "type": "array", "items": { "$ref": "#/$defs/skip" } },
+    "skipped_by_code": { "description": "The skipped queries counted by code.", "type": "object", "propertyNames": { "$ref": "#/$defs/skip_code" }, "additionalProperties": { "type": "integer", "minimum": 1 } }
   },
   "$defs": {
     "projectLocation": {
@@ -54,6 +68,18 @@
         "reason": { "type": "string" }
       }
     },
+    "skip_code": {
+      "enum": ["parse_error", "not_a_single_query", "recursive_cte", "set_operation", "pipe_syntax", "no_from", "outer_join", "using_join", "derived_table", "subquery", "unnest", "star", "unresolved_columns", "grouping", "named_window"]
+    },
+    "skip": {
+      "type": "object",
+      "required": ["query", "code"],
+      "additionalProperties": false,
+      "properties": {
+        "query": { "type": "string" },
+        "code": { "$ref": "#/$defs/skip_code" }
+      }
+    },
     "edge": {
       "type": "array",
       "prefixItems": [
@@ -77,7 +103,7 @@
     },
     "candidate": {
       "type": "object",
-      "required": ["shape", "columns", "queries", "size", "sql"],
+      "required": ["shape", "columns", "queries", "size", "rewrite_limits", "sql"],
       "additionalProperties": false,
       "properties": {
         "shape": { "$ref": "#/$defs/shape" },
@@ -87,6 +113,11 @@
         },
         "queries": { "type": "array", "items": { "type": "string" } },
         "size": { "type": "integer", "minimum": 2 },
+        "rewrite_limits": {
+          "description": "Per query that uses WITH, window functions, QUALIFY or LIMIT: the features that keep a rewrite over this view from being proven. The view is still proposed; no rewrite is.",
+          "type": "object",
+          "additionalProperties": { "type": "array", "items": { "enum": ["with", "window", "qualify", "limit"] } }
+        },
         "sql": { "type": "string" }
       }
     }

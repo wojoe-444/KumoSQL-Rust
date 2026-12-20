@@ -81,6 +81,7 @@ fn the_output_validates_and_equals_the_library() {
     let api = kumosql_cli::run(
         &Request::MetricDiff {
             project_dir: project.clone(),
+            compiled: None,
             left: "revenue_a.revenue".into(),
             right: "revenue_b.revenue".into(),
             assume_grain: Vec::new(),

@@ -113,6 +113,7 @@ Building from a table or cube of `R` rows costs `scan_row * R`, plus `join_row *
 - `stats_applied` and `cost_estimate`: present only with cost inputs (see above).
 - `semantic`: present only with `--outputs`; the share of the spec's measures planned and a typed reason for each that was not (see [semantic inputs](#semantic-inputs-malloy-models-and-output-specs)).
 - `distinct_options`: present when an output counts distinct values: the bridge and the sketch of each (see above).
+- `sqlx`: present with `--emit-sqlx`: the plan as a patch to the project, one verdict per consumer, the late joins and the build order (see [writing the plan as SQLX](#writing-the-plan-as-sqlx)).
 - `refusals`: for each output and pinned cube, every cube of the plan on the same fact table it could not be computed from, with the reason (and a `code` for distinct counts).
 
 Grain columns are named `<table>__<column>` in every cube and sketch; measures keep their names. Shared cubes are named `shared_1`, `shared_2`, ... and their measures after the aggregate and column (`sum_sales__amount`, with `_f1` for a measure filter set).
@@ -225,6 +226,68 @@ The reader is strict, because the proof rests on the cube's definition being exa
 - Rows are estimated when the cube declares none.
 
 The reader is the library type `kumosql_analysis::cube_existing::ExistingCube` (a `CubeSpec` with its model, readers and physical column names); `plan_cubes_against` plans a request against any such cubes.
+
+## Writing the plan as SQLX
+
+`kumosql cube-plan REQUEST --project DIR --emit-sqlx` turns the plan into a patch to the Dataform project in `DIR`: the cubes as models, the consumers rewired to read them, and what could not be proved listed with a reason. The `sqlx` section of the document holds it. The project, the convention file, the documentation pages and the schema snapshot are read; nothing is written and no SQL runs. The patch is a unified diff (`sqlx.patch.diff`, relative to the project folder, `git apply` accepts it) and the whole new text of each file (`sqlx.patch.files[].contents`).
+
+```bash
+kumosql cube-plan request.json --project . --emit-sqlx --conventions docs/model_conventions.yaml \
+  --schema schema.json --schedule DAILY=06:00 --schedule NIGHTLY="30 2 * * *" > plan.json
+```
+
+An output of the request is the **consumer** of the model of the project whose table name is its `table` (else its `id`): `shop.sales_by_region`, `sales_by_region` when that names one model. The model is read from its own query, not from the request's description of it.
+
+### The cubes
+
+Every pinned and chosen shared cube becomes a model with `type: "table"`: a table rebuilt from its query on every run, never incremental, so it holds exactly its query. The model follows the project:
+
+- **Name, schema and folder**: the convention file's `name_prefix` and `schemas`, else the project's default dataset; the folder where the project keeps the models of that schema. A name the project already uses is not overwritten: the cube is skipped (`cube_name_in_use`) and its consumers stay as they are.
+- **References**: every table the project declares is written as `${ref(...)}` in the style the project writes (`ref("name")` or `ref("schema", "name")`); a table it does not declare stays as written and is listed in `notes`. A cube that reads another cube reads it through `ref()` too.
+- **Config**: `tags` (the convention's `required_tags`, and the schedule tag below), a description when the convention requires one, and `assertions` with `uniqueKey` (the cube's grain, a proved fact) and `nonNull` (the columns its filters reject `NULL` for, or documented keys). Every field is in `cubes[].config` with the source of its value, as in [`to-sqlx --project`](refactor.md).
+- **Partitioning and clustering** (`bigquery.partitionBy`, `bigquery.clusterBy`) on the cube's grain, only where the source has the column. The convention file's `partition_by` and `cluster_by` (a column, or `table.column`) win: a cube is partitioned and clustered on them when its grain has them, and a configured column the grain lacks is reported in `storage.notes`, not replaced. Without them, the first grain column the schema snapshot types `DATE`, `DATETIME` or `TIMESTAMP` partitions the cube (`TIMESTAMP_TRUNC(col, DAY)` for a timestamp), and up to four other grain columns with at least 1,000 distinct values (declared in the request or from `--stats`) cluster it, most distinct first, leaving out types that cannot cluster (`FLOAT64`, `ARRAY`, `STRUCT`, `JSON`) and columns the snapshot's table lacks. Without a schema snapshot nothing is partitioned, and the note says why.
+
+### The consumers
+
+Each output that names a model gets a verdict in `consumers`:
+
+| `verdict` | Meaning |
+| --- | --- |
+| `proven` | The model is rewritten in the patch to read the cube, keeping its own column names and order. `kind` is `filter_only` (the model's grain is the cube's, with filters on grain columns), `roll_up` (it aggregates the cube further) or `late_join` (it also joins dimensions after the aggregation). `parity_sql` is the read-only comparison below. |
+| `untouched` | The model is not in the patch. `reason` is typed. |
+
+A rewrite is proved by the [roll-up rules](#roll-up-rules) from the cube to the model's own query, plus the **late join** rules below. Nothing else moves a model. The reasons a model stays untouched:
+
+| Code | Why |
+| --- | --- |
+| `no_project_model`, `ambiguous_model` | No model, or several, have the output's table name. |
+| `incremental_table`, `unknown_kind`, `has_operations`, `masked_expression` | The model's table need not equal its query (see [how a model is read as a cube](#how-a-model-is-read-as-a-cube)). |
+| `sql_unparseable`, `shape_not_representable`, `fact_not_a_table`, `join_not_representable`, `filter_not_representable`, `ambiguous_column`, `not_an_aggregate`, `grouping_not_representable`, `grain_not_representable`, `group_by_not_selected`, `no_measure_read` | The query is not one the planner can read as a cube. |
+| `columns_not_read` | An output column of the model (a ratio, a conditional aggregate, ...) is not a measure the planner understands; a rewrite could drop it. |
+| `not_served_by_a_cube`, `served_by_existing_cube`, `source_is_an_output` | The plan computes the output from the base tables, from a cube that already exists (its readers are not rewritten), or from another output. |
+| `cube_not_generated` | The cube it needs was skipped (`cube_name_in_use`). |
+| `join_shortcut_assumption` | The plan dropped a dimension join on a contract's assumption, so the cube is not proved equal to the model's query. |
+| `no_rollup_proof` | The roll-up proof failed; `detail` names the rule. |
+| `join_may_fan_out`, `join_key_not_in_grain`, `inner_join_may_drop_rows`, `join_differs_from_cube` | A late join is not safe (below). |
+| `column_not_mapped`, `rewrite_not_written`, `file_not_found` | The rewrite could not be written back to the model's file. |
+
+### Late joins
+
+A dimension the model joins that its cube does not may be joined after the aggregation only when all of these hold; `late_joins` lists every such join with the facts it was judged on and whether it `moved`:
+
+1. every fact-side join column is in the cube's grain (`keys_in_grain`);
+2. the join cannot fan out: its dimension columns are the dimension's declared `key` in the request's `tables` (`unique_key`);
+3. it cannot drop rows differently: a `left` join, or an `inner` join the request declares `every_row_matches` (`preserves_rows`).
+
+The roll-up proof itself accepts more (it also moves joins that can fan out); the patch is stricter, because it is built to be applied. A join that fails a rule is not moved, the model is untouched, and the reason is typed. Keys from contracts and documentation pages are not read here: declare the key in the request.
+
+### Parity
+
+`parity_sql` of a proven consumer is one read-only query: the cube and the cubes it reads inlined as CTEs from their build queries over the current tables, the model's current query, the rewrite, and the number of rows only in the current result (`current_only`), only in the rewrite (`rewrite_only`) and in each (`current_total`, `rewrite_total`). Both counts of differing rows are 0 when the rewrite returns the same rows. It is not run; a floating-point `SUM` re-aggregated in another order can differ in the last digits.
+
+### Build order
+
+`build_order.steps` lists the cubes in the order to build them: a cube after every cube it reads (`after`), then by the time it must be fresh. With tag schedules (`--schedule TAG=WHEN`, or `schedules` in [`kumosql.yaml`](config.md)), the time a cube must be fresh is the earliest schedule among the models that read it, and among the cubes that read it (`refresh_before`, `HH:MM`); the cube is tagged with that schedule's tag (`tag`, and in its config) so it runs with its earliest reader and before it, in the same run. `WHEN` is `HH:MM` or a daily cron expression `M H * * *`; another expression is reported in `build_order.notes` and not used. With no schedules the basis is `dependency` and the note says so: no project data says when anything runs.
 
 ## Rust
 

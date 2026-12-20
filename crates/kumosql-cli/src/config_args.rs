@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 7] = [
+const SCHEMA_COMMANDS: [&str; 8] = [
     "actions",
     "transforms",
     "untangle",
@@ -67,6 +67,7 @@ const SCHEMA_COMMANDS: [&str; 7] = [
     "assertions",
     "serve",
     "rewrite",
+    "cube-plan",
 ];
 
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
@@ -80,7 +81,10 @@ const COST_COMMANDS: [&str; 4] = ["untangle", "change-report", "cube-plan", "red
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
     match command {
-        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" => Some("compiled"),
+        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" | "shared-models"
+        | "overlap" | "rollups" | "consolidate" | "view-candidates" | "repeated-work"
+        | "advisor" | "table-profile" | "duplicate-drift" | "metric-candidates" | "metric-diff"
+        | "incremental" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,
@@ -175,7 +179,19 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
-        if top && name == "shared-models" && id == "conventions" {
+        if top && name == "cube-plan" && id == "schedule" {
+            if let Some(schedules) = &settings.schedules {
+                if !schedules.is_empty() {
+                    return arg.default_values(
+                        schedules
+                            .iter()
+                            .map(|(tag, when)| leak(format!("{tag}={when}")))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+        }
+        if top && matches!(name.as_str(), "shared-models" | "cube-plan") && id == "conventions" {
             if let Some(path) = &settings.conventions {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
@@ -229,7 +245,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
             }
         }
         if top
-            && matches!(name.as_str(), "assertions" | "to-sqlx")
+            && matches!(name.as_str(), "assertions" | "to-sqlx" | "cube-plan")
             && id == "documented_keys"
             && !settings.documented_keys.is_empty()
         {

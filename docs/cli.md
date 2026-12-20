@@ -60,7 +60,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql usage <file>...` | [Readers outside the project](external-consumers.md) (BI workbooks, scheduled jobs, warehouse readers) from usage exports, as one `kumosql/usage/v1` document |
 | `kumosql duplicate-drift <project-dir> [--timeout-seconds N]` | For each table that more than one file defines: every file in load order, the kept file and the rule that picked it, and a class (`identical`, `equivalent` or `drifted`) with a unified diff for the drifted ones, plus a count of groups by class. See [duplicate definitions](pipeline-analysis.md#duplicate-definitions) |
 | `kumosql job-lineage-compare <project-dir> --job-lineage FILE [--map FIELD=COLUMN] [--from T --to T]` | A staged table of what jobs read (CSV or JSON lines) against the project's lineage, both ways: reads no model explains and project edges no job exercised in the window, with counts and bounded examples. See [job-lineage table](job-lineage-compare.md) |
-| `kumosql repeated-work <project-dir>` | Repeated logic and repeated table scans across the models of a Dataform project |
+| `kumosql repeated-work <project-dir>` | Repeated logic, repeated table scans and repeated joins of several tables across the models of a Dataform project |
 | `kumosql infer-schema <project-dir>` | The columns of undeclared source tables, derived from how the project reads them: [labeled `inferred_from_usage`](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage), never complete, with a read-only SQL existence check |
 | `kumosql capabilities` | The commands, schemas, input formats and optional features of this binary, as `kumosql/capabilities/v1` |
 
@@ -190,12 +190,14 @@ Most teams already run `dataform compile --json` (or an equivalent compile scrip
 
 | Command | Flag |
 | --- | --- |
-| `actions`, `transforms`, `reduce` | `--compiled FILE` for `PROJECT_DIR` |
+| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental` | `--compiled FILE` for `PROJECT_DIR` |
 | `untangle` | `--compiled FILE` for `PROJECT_DIR`, `--compare-compiled FILE` for `--compare` |
 | `change-report` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
 | `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
 
-`cube-plan` and `semantic-parity` take a request file or SQL rather than a project, so they have no project to compile.
+`cube-plan` and `semantic-parity` take a request file or SQL rather than a project, so they have no project to compile. The same holds for `model-reuse`, which compares two SQL texts, and for `table-profile --sql`, `view-candidates --workload` and `incremental --sqlx`, which run on a query, a workload or a single model instead of a project folder: there `--compiled` (and the `compiled` key of `kumosql.yaml`) is ignored and the output has no `resolution` member. `--compiled` and the `compiled` key work the same on every command in the table: the flag wins over the file, and `--no-config` ignores the file.
+
+A model that only the graph lists (for example one a JavaScript loop publishes) is part of the project for every command in the table, so it shows up in `overlap` and `rollups` targets and candidates, `view-candidates` and `repeated-work` findings, `advisor` and `metric-candidates` entries and `incremental` scans, and `metric-diff` and `consolidate` can name it. `shared-models` proves its patches on the graph's SQL (`Pipeline::compiled_keys`): a model whose `.sqlx` text holds `${...}` expressions that the loader cannot resolve is checked on the compiled query, never on the masked template, while the patch itself still edits the `.sqlx` file as written. A copy of a repeated WITH table in an action that has no `.sqlx` file (a JavaScript-generated one) is listed in its group but marks the group as not extractable, since there is no file to patch.
 
 With a graph, its SQL, targets, dependencies and declarations are the source of truth for every action it lists. `PROJECT_DIR` still supplies the project-relative `.sqlx` paths (reports point at them and patches are written to them) and any action the graph does not list, which stays read from raw files. The graph never replaces file text: a patch from a compiled run edits the original `.sqlx`, and `${...}` expressions and `js` blocks stay byte for byte where it does not edit them.
 
@@ -612,6 +614,8 @@ Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for std
 
 `--project DIR` with `--existing-schema GLOB`, `--existing-name GLOB` and `--existing-tag TAG` (each repeatable; a model matching any is a cube) reads the selected aggregate models of a Dataform project as existing cubes (grain, filters, joins and measures parsed from their queries) and plans against them. The plan gains a `delta` that separates `reuse` (outputs an existing cube answers, each with a roll-up proof), `extend` (existing cubes that should gain a measure or grain column, with the impact on their current readers) and `new` (outputs that need new cubes, with the reason each existing cube was not used); models that could not be read as cubes are listed in `delta.unread` with a code. `existing_cubes` of `kumosql.yaml` supplies the selection (and `project_dir` the folder). The project is read from local files; nothing is written. See [existing cubes](cube-plan.md#existing-cubes-as-the-baseline).
 
+`--emit-sqlx` (needs `--project DIR`; the existing-cube flags are then optional) writes the plan as SQLX: a `sqlx` section with a patch (`files`, each with its full `contents`, and a unified `diff` that `git apply` accepts, relative to the project folder), the generated cubes, one verdict per output that names a model of the project, the late joins, and the `build_order`. A model is moved onto a cube only when the rewrite is proved; every other model is left as it is and listed with a typed reason. `--conventions FILE` (default: `conventions` of `kumosql.yaml`) gives names, tags, schemas and the `partition_by` and `cluster_by` columns, `--schema FILE` (default: `schema`) the column types that pick partition columns, `--documented-keys PATH` the documented keys, and `--schedule TAG=WHEN` (default: `schedules`) when tags run. The files of the project are read; nothing is written and no SQL runs. See [writing the plan as SQLX](cube-plan.md#writing-the-plan-as-sqlx).
+
 `--outputs SPEC --model DIR` plans the outputs of a `kumosql/output-spec/v1` YAML or JSON file over the Malloy sources in `DIR`, instead of (or, with a request file, together with) a hand-written request. The plan gains a `semantic` section: the share of the spec's measures that were planned, a typed reason for each one that was not, the checked join plan of every nested path, and how families merge. See [semantic inputs](cube-plan.md#semantic-inputs-malloy-models-and-output-specs). `--model` and `--outputs` go together; the request file is then optional.
 
 ### `kumosql cache clear [--cache-dir DIR]`
@@ -633,6 +637,24 @@ Reads one or more usage exports and prints the consumers they describe (who read
 ### `kumosql repeated-work <project-dir> [--min-nodes N] [--similarity X] [--min-readers N]`
 
 Finds work that repeats across the models of a Dataform project: identical logic, similar logic (Jaccard similarity of at least `--similarity`, default 0.7, for SELECTs of at least `--min-nodes` nodes, default 12) and tables read by at least `--min-readers` models (default 3). Each finding carries `certainty` (`identical_text`, `similar` or `same_source`) so similarity is never mistaken for identity. Detection only: it never says how often something runs or what it costs.
+
+A `repeated_join` finding is the same join of several tables read in several models (or twice in one): the same set of base tables joined on the same keys, whatever the aliases, the order of the tables or the side of each equality. Its cluster key is the sorted table set plus the normalized join predicates (`join_keys`, one `table.column = table.column` each); only inner and cross joins of plain tables count, and a cluster whose places are all already reported as identical or similar logic is not reported again. Single-table scans (`repeated_scan`) are unchanged.
+
+### `kumosql overlap <project-dir> (--model MODEL | --sql SQL) [--min-coverage RATIO]`
+
+Compares the target with every other table of the project. A column whose lineage or type is unknown no longer rules a table out: the known columns are compared and each match carries `coverage` (`known_columns`, `total_columns`, `ratio`) and `unknown_columns` (names only). A match that holds for the known columns of a partly known target has the kind `known_columns_match` (confidence `low`), never `same_meaning` or `contains`, and sorts after both. `--min-coverage` (0 to 1, default 0.5) is the smallest share of the target's columns that must be known; a table under it, or a target with no known column, is skipped as `incomplete_lineage` and counted in `skipped`.
+
+### `kumosql rollups <project-dir> (--model MODEL | --sql SQL) [--mapping CHILD=PARENT]... [--min-coverage RATIO]`
+
+The same fallback for finer-grain sources: coverage counts the target's non-key columns (a measure a hidden-column table cannot supply is unknown), each result carries `coverage` and `unknown_columns`, and `--min-coverage` (0 to 1, default 0: at least one known column) skips a table as `incomplete_lineage` below it. The summary counts the tables compared on the known columns only.
+
+### `kumosql view-candidates [<project-dir> | --workload FILE] [--min-support N] [--max-tables N] [--budget N]`
+
+Mines the join shapes that several queries share. Non-recursive `WITH` (each CTE body is mined on its own), window functions, `QUALIFY` and `LIMIT` are accepted. A query that uses `WITH`, windows, `QUALIFY` or `LIMIT` still supports the candidate, but a rewrite of it on top of the view cannot be proven, so none is proposed: the candidate's `rewrite_limits` names the features per query. Every query that is still skipped has a typed entry in `skip_reasons` (`query`, `code`; no SQL), `skipped_by_code` counts them by code, and `queries` is the number looked at. `outer_join` is a `RIGHT` or `FULL` join (a `LEFT JOIN` is mined for its inner-join part). Codes: `parse_error`, `not_a_single_query`, `recursive_cte`, `set_operation`, `pipe_syntax`, `no_from`, `outer_join`, `using_join`, `derived_table`, `subquery`, `unnest`, `star`, `unresolved_columns`, `grouping`, `named_window`.
+
+### `kumosql advisor <project-dir> [--jobs FILE] [--sizes FILE] ...`
+
+Besides the materialization and incremental-fit advice, the report has `static_advice`: advice read from the project alone, each item marked `evidence.basis: "static"` (job-history advice is a different basis) and returned with or without `--jobs`. It reuses the project analyses and collects nothing: `unread_model` (a leaf table nothing reads), `view_could_be_table` (a costly, deterministic view with three or more readers), `repeated_join` and `repeated_logic` (from `repeated-work`), `missing_partition` (an incremental table with a date- or time-named output column and no `partitionBy`) and `missing_cluster` (an incremental table with a merge or unique key and no `clusterBy`). Confidence is `low` or `medium`, never higher, because a static signal does not know how often anything runs. Items are capped per kind; `summary` counts them in full and `truncated` says how many were left out.
 
 ### `kumosql shared-models <project-dir> [--group-id ID] [--name NAME] [--kind view|table] [--min-nodes N] [--conventions FILE]`
 

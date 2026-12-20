@@ -6,6 +6,16 @@
 //! every column of its tables that any query reads. [`select`] keeps the views that save the most
 //! joins across the workload (greedy; each query is served by its best view).
 //!
+//! A view is the join itself, so what sits above the join does not change a candidate. Queries
+//! with a non-recursive `WITH` (the main query and each CTE are mined; a CTE's own name is not a
+//! table), window functions, `QUALIFY` and `LIMIT` are mined like any other. The reuse engine
+//! cannot prove a rewrite of such a query over a view (a filter, window or limit above the view
+//! would change meaning if moved), so the candidate keeps the query in `queries` and lists the
+//! features in [`Candidate::rewrite_limits`]: the view is proposed, an unsafe rewrite is not.
+//!
+//! Every query that cannot be read is reported in [`Mined::skips`] with a typed [`SKIP_CODES`]
+//! code and its name, never its SQL.
+//!
 //! The candidates are only proposals: [`crate::model_reuse::rewrite_over_model`] decides whether a
 //! query can read one, and only a proven rewrite counts.
 
@@ -14,11 +24,75 @@ use std::collections::{BTreeMap, BTreeSet};
 use kumosql_sql::ast::*;
 use serde::{Deserialize, Serialize};
 
-use crate::model_reuse::{read_query, ReuseOptions};
+use crate::model_reuse::{read_for_mining, ReadQuery, ReuseOptions};
 use crate::sqlutil;
 
 /// Views over more tables than this are not proposed.
 pub const MAX_TABLES: usize = 4;
+
+/// Why a workload query was not mined, as a stable code.
+pub const SKIP_CODES: [&str; 15] = [
+    "parse_error",
+    "not_a_single_query",
+    "recursive_cte",
+    "set_operation",
+    "pipe_syntax",
+    "no_from",
+    "outer_join",
+    "using_join",
+    "derived_table",
+    "subquery",
+    "unnest",
+    "star",
+    "unresolved_columns",
+    "grouping",
+    "named_window",
+];
+
+/// The query features that keep a rewrite over a view from being proven.
+pub const REWRITE_LIMITS: [&str; 4] = ["limit", "qualify", "window", "with"];
+
+/// A query that was not mined.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Skip {
+    /// The model or workload key.
+    pub query: String,
+    /// One of [`SKIP_CODES`].
+    pub code: String,
+}
+
+/// Candidates plus what was read and what was skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mined {
+    pub candidates: Vec<Candidate>,
+    /// Queries that could not be read, sorted by query name.
+    pub skips: Vec<Skip>,
+    /// Queries looked at.
+    pub queries: usize,
+}
+
+impl Mined {
+    /// Number of skipped queries per code.
+    pub fn skipped_by_code(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for skip in &self.skips {
+            *counts.entry(skip.code.clone()).or_default() += 1;
+        }
+        counts
+    }
+}
+
+/// The skip code of a block-reading failure: grouping extensions share one code.
+fn skip_code(code: &str) -> &'static str {
+    SKIP_CODES
+        .iter()
+        .find(|c| **c == code)
+        .copied()
+        .unwrap_or(match code {
+            "group_by_all" | "grouping_extension" => "grouping",
+            _ => "unresolved_columns",
+        })
+}
 
 /// A join, independent of aliases: its tables in a canonical order and the column equalities.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -46,6 +120,11 @@ pub struct Candidate {
     /// Per position: columns exposed.
     pub columns: Vec<BTreeSet<String>>,
     pub queries: BTreeSet<String>,
+    /// For the queries in `queries` that use `WITH`, window functions, `QUALIFY` or `LIMIT`:
+    /// the features ([`REWRITE_LIMITS`]) that keep a rewrite of the query over this view from
+    /// being proven. The view is still proposed for them; no rewrite is.
+    #[serde(default)]
+    pub rewrite_limits: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Candidate {
@@ -94,13 +173,32 @@ fn parts(e: &Expr) -> Option<(String, String)> {
     }
 }
 
-/// The query's join graph, or `None` when the reuse engine cannot read the query.
+/// The join graph of the query's own SELECT, or `None` when the query cannot be read (see
+/// [`Mined::skips`]). A query with CTEs has one graph per CTE as well; [`mine`] reads them all.
 pub fn graph_of(sql: &str, schema: &BTreeMap<String, Vec<String>>) -> Option<Graph> {
+    graphs_of(sql, schema).ok()?.0.into_iter().next()
+}
+
+/// Every join graph of a query (its own SELECT, then one per CTE that could be read) and the
+/// features that keep a rewrite over a view from being proven, or the [`SKIP_CODES`] code of why
+/// the query cannot be read.
+pub fn graphs_of(
+    sql: &str,
+    schema: &BTreeMap<String, Vec<String>>,
+) -> Result<(Vec<Graph>, BTreeSet<&'static str>), &'static str> {
     let options = ReuseOptions {
         schema: schema.clone(),
         ..ReuseOptions::default()
     };
-    let read = read_query(sql, &options)?;
+    let read = read_for_mining(sql, &options).map_err(skip_code)?;
+    Ok((
+        read.units.into_iter().map(graph_from).collect(),
+        read.features,
+    ))
+}
+
+fn graph_from(read: ReadQuery) -> Graph {
+    let tables: BTreeMap<String, String> = read.tables.into_iter().collect();
     let mut parents: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
     fn find(
         parents: &mut BTreeMap<(String, String), (String, String)>,
@@ -146,11 +244,24 @@ pub fn graph_of(sql: &str, schema: &BTreeMap<String, Vec<String>>) -> Option<Gra
             }
         }
     }
-    Some(Graph {
-        tables: read.tables.into_iter().collect(),
-        classes: groups.into_values().collect(),
+    // A CTE's name is not a table: its columns are not part of any join shape, but equalities
+    // that pass through it still tie the real tables together (the classes were closed first).
+    let classes = groups
+        .into_values()
+        .map(|members| {
+            members
+                .into_iter()
+                .filter(|(alias, _)| tables.contains_key(alias))
+                .collect::<BTreeSet<_>>()
+        })
+        .filter(|members| !members.is_empty())
+        .collect();
+    columns.retain(|alias, _| tables.contains_key(alias));
+    Graph {
+        tables,
+        classes,
         columns,
-    })
+    }
 }
 
 fn subsets(graph: &Graph, max_tables: usize) -> BTreeSet<BTreeSet<String>> {
@@ -273,21 +384,48 @@ pub fn mine(
     min_support: usize,
     max_tables: usize,
 ) -> Vec<Candidate> {
+    mine_report(queries, schema, min_support, max_tables).candidates
+}
+
+/// [`mine`], plus the queries that were looked at and the ones that could not be read.
+pub fn mine_report(
+    queries: &BTreeMap<String, String>,
+    schema: &BTreeMap<String, Vec<String>>,
+    min_support: usize,
+    max_tables: usize,
+) -> Mined {
     let mut candidates: BTreeMap<Shape, Candidate> = BTreeMap::new();
+    let mut skips = Vec::new();
     for (name, sql) in queries {
-        let Some(graph) = graph_of(sql, schema) else {
-            continue;
+        let (graphs, features) = match graphs_of(sql, schema) {
+            Ok(read) => read,
+            Err(code) => {
+                skips.push(Skip {
+                    query: name.clone(),
+                    code: code.to_string(),
+                });
+                continue;
+            }
         };
-        for (s, order) in shapes_of(&graph, max_tables) {
-            let candidate = candidates.entry(s.clone()).or_insert_with(|| Candidate {
-                columns: vec![BTreeSet::new(); s.tables.len()],
-                shape: s.clone(),
-                queries: BTreeSet::new(),
-            });
-            candidate.queries.insert(name.clone());
-            for (position, alias) in order.iter().enumerate() {
-                if let Some(cols) = graph.columns.get(alias) {
-                    candidate.columns[position].extend(cols.iter().cloned());
+        for graph in &graphs {
+            for (s, order) in shapes_of(graph, max_tables) {
+                let candidate = candidates.entry(s.clone()).or_insert_with(|| Candidate {
+                    columns: vec![BTreeSet::new(); s.tables.len()],
+                    shape: s.clone(),
+                    queries: BTreeSet::new(),
+                    rewrite_limits: BTreeMap::new(),
+                });
+                candidate.queries.insert(name.clone());
+                if !features.is_empty() {
+                    candidate.rewrite_limits.insert(
+                        name.clone(),
+                        features.iter().map(|f| f.to_string()).collect(),
+                    );
+                }
+                for (position, alias) in order.iter().enumerate() {
+                    if let Some(cols) = graph.columns.get(alias) {
+                        candidate.columns[position].extend(cols.iter().cloned());
+                    }
                 }
             }
         }
@@ -309,7 +447,12 @@ pub fn mine(
             .then(b.size().cmp(&a.size()))
             .then(a.sql().cmp(&b.sql()))
     });
-    kept
+    skips.sort();
+    Mined {
+        candidates: kept,
+        skips,
+        queries: queries.len(),
+    }
 }
 
 /// Greedy choice of `budget` views: each query is served by its largest chosen view.

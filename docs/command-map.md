@@ -258,6 +258,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::consumer_usage` | `usage` | |
 | `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
 | `kumosql_refactor::costs` | `advisor` | |
+| `kumosql_refactor::cube_sqlx` | `cube-plan` | |
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |
 | `kumosql_refactor::duplicate_drift` | `duplicate-drift` | |
 | `kumosql_refactor::incremental_fit` | `advisor` | |
@@ -282,6 +283,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::shared_models` | `shared-models` | |
 | `kumosql_refactor::sqlx_project` | `to-sqlx` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
+| `kumosql_refactor::static_advice` | `advisor` | |
 | `kumosql_refactor::table_minimizer` | `minimize` | |
 | `kumosql_refactor::tags` | | Application state: tags. |
 | `kumosql_refactor::util` | | Support module: text helpers. |

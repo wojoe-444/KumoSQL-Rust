@@ -74,6 +74,11 @@
         },
         "cache": { "description": "Whether runs keep the analysis cache; absent when the file does not set it.", "type": "boolean" },
         "generated_header_lines": { "description": "How many lines at the top of a file are searched for the generated-file marker, not counting a leading config block; absent when the file does not set it.", "type": "integer", "minimum": 1, "maximum": 1000 },
+        "schedules": {
+          "description": "When tags run, for cube-plan --emit-sqlx: tag to HH:MM or a daily cron expression; absent when the file sets none.",
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
         "existing_cubes": {
           "description": "The models cube-plan starts from as existing cubes; absent when the file sets none.",
           "type": "object",
@@ -112,6 +117,7 @@
         "cache": { "$ref": "#/$defs/origin" },
         "generated_header_lines": { "$ref": "#/$defs/origin" },
         "existing_cubes": { "$ref": "#/$defs/origin" },
+        "schedules": { "$ref": "#/$defs/origin" },
         "max_axis_worsening": { "$ref": "#/$defs/origin" },
         "max_sql_bytes": { "$ref": "#/$defs/origin" }
       }

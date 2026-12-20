@@ -1,0 +1,3 @@
+### New
+
+- **`cube-plan --emit-sqlx`.** Writes the cube plan as an applicable SQLX patch with a per-consumer verdict. Cubes carry the configured or schema-derived partition and cluster columns, only consumers with a proven rewrite are changed, the rest are listed with reasons, late joins are checked against declared keys, and the output includes a parity query and a schedule-aware build order. New `--conventions`, `--schema`, `--documented-keys` and `--schedule` flags, a `schedules` config key, and `partition_by` / `cluster_by` convention keys. The cube-plan schema gains an optional `sqlx` section.

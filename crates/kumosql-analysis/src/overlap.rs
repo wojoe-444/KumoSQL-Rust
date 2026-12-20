@@ -11,10 +11,20 @@
 //!   of the candidate, the grain keys mean the same, and the row scope is identical and comparable.
 //! * `contains` (`medium`): same attributes and grain, and the candidate's filters are a strict
 //!   subset of the target's, so the target can filter it.
+//! * `known_columns_match` (`low`): every column whose lineage is known has the same meaning (and
+//!   the grain keys do), but some target columns could not be compared. It is never a full
+//!   match: the match carries `coverage` and the names of the `unknown_columns`.
 //! * `partial` (`low`): some attributes match at the same grain, or all do but the row scope
 //!   differs or cannot be compared.
-//! * `unknown`: the comparison could not be made (grain or lineage unknown on either side). The
-//!   reason is listed; it is never a match.
+//! * `unknown`: the comparison could not be made (grain or lineage unknown on either side, or
+//!   too few columns known). The reason is listed; it is never a match.
+//!
+//! A column with unknown lineage no longer hides the whole comparison. The known columns are
+//! compared and each match reports `coverage` (`known_columns` of `total_columns` target
+//! columns, and their `ratio`) plus the names of the columns that could not be compared. A
+//! comparison needs at least one known column and a `ratio` of at least
+//! [`OverlapOptions::min_coverage`] ([`DEFAULT_MIN_COVERAGE`]); below that the table is skipped
+//! as `incomplete_lineage`.
 //!
 //! The result always states how many tables were compared and how many were skipped and why.
 
@@ -53,6 +63,59 @@ impl Check {
     }
 }
 
+/// The default [`OverlapOptions::min_coverage`]: at least half of the target's columns must be
+/// comparable.
+pub const DEFAULT_MIN_COVERAGE: f64 = 0.5;
+
+/// How much of the target a comparison could decide.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Coverage {
+    /// Columns whose lineage was known and could be compared.
+    pub known_columns: usize,
+    /// Columns of the target (or, for a roll-up, its non-key columns).
+    pub total_columns: usize,
+    /// `known_columns / total_columns`, rounded to four places.
+    pub ratio: f64,
+}
+
+impl Eq for Coverage {}
+
+impl Coverage {
+    pub fn new(known_columns: usize, total_columns: usize) -> Self {
+        let ratio = if total_columns == 0 {
+            1.0
+        } else {
+            ((known_columns as f64 / total_columns as f64) * 10_000.0).round() / 10_000.0
+        };
+        Coverage {
+            known_columns,
+            total_columns,
+            ratio,
+        }
+    }
+
+    /// Every column could be compared.
+    pub fn complete(&self) -> bool {
+        self.known_columns >= self.total_columns
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "known_columns": self.known_columns,
+            "total_columns": self.total_columns,
+            "ratio": self.ratio,
+        })
+    }
+}
+
+/// `min_coverage` limited to `0..=1` (a NaN or infinite value falls back to the default).
+pub(crate) fn clamp_coverage(min: Option<f64>, default: f64) -> f64 {
+    match min {
+        Some(v) if v.is_finite() => v.clamp(0.0, 1.0),
+        _ => default,
+    }
+}
+
 /// The candidate's inferred role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchRole {
@@ -70,7 +133,7 @@ impl MatchRole {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Match {
     pub table: String,
-    /// `same_meaning`, `contains`, `partial` or `unknown`.
+    /// `same_meaning`, `contains`, `known_columns_match`, `partial` or `unknown`.
     pub kind: String,
     /// `high`, `medium` or `low`.
     pub confidence: String,
@@ -79,6 +142,10 @@ pub struct Match {
     pub checks: Vec<Check>,
     pub role: Option<MatchRole>,
     pub reason: String,
+    /// What part of the target could be compared; `None` when the table was not compared.
+    pub coverage: Option<Coverage>,
+    /// Target columns that could not be compared (names only), sorted.
+    pub unknown_columns: Vec<String>,
 }
 
 impl Match {
@@ -91,6 +158,8 @@ impl Match {
             "checks": self.checks.iter().map(Check::to_json).collect::<Vec<_>>(),
             "role": self.role.as_ref().map(MatchRole::to_json),
             "reason": self.reason,
+            "coverage": self.coverage.as_ref().map(Coverage::to_json),
+            "unknown_columns": self.unknown_columns,
         })
     }
 }
@@ -125,11 +194,21 @@ impl OverlapResult {
     pub fn summary(&self) -> String {
         let mut text = coverage_summary(self.compared, &self.skipped);
         let found = self.matches.iter().filter(|m| m.kind != "unknown").count();
+        let known_only = self
+            .matches
+            .iter()
+            .filter(|m| m.kind == "known_columns_match")
+            .count();
         if found > 0 {
             text.push_str(&format!(
                 ". {found} existing table{} match",
                 if found == 1 { "" } else { "s" }
             ));
+            if known_only > 0 {
+                text.push_str(&format!(
+                    " ({known_only} on the known columns only; some target columns could not be compared)"
+                ));
+            }
         } else {
             text.push_str(". No match among the compared tables");
         }
@@ -165,6 +244,9 @@ pub struct OverlapOptions<'a> {
     pub declared_grain: Option<&'a DeclaredGrains>,
     /// The target's profile when the caller already has it.
     pub target_profile: Option<&'a TableProfile>,
+    /// Smallest share (`0..=1`) of the target's columns that must be comparable; the default is
+    /// [`DEFAULT_MIN_COVERAGE`]. At least one column must always be known.
+    pub min_coverage: Option<f64>,
 }
 
 /// Errors of [`find_overlaps`] and [`find_rollups`].
@@ -178,8 +260,9 @@ fn kind_order(kind: &str) -> u8 {
     match kind {
         "same_meaning" => 0,
         "contains" => 1,
-        "partial" => 2,
-        _ => 3,
+        "known_columns_match" => 2,
+        "partial" => 3,
+        _ => 4,
     }
 }
 
@@ -237,6 +320,7 @@ pub fn find_overlaps(
             &inferred
         }
     };
+    let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_MIN_COVERAGE);
     let mut matches = Vec::new();
     let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut compared = 0;
@@ -252,7 +336,7 @@ pub fn find_overlaps(
             }
         }
         in_scope += 1;
-        let Some(mut m) = compare(&target_profile, &profiles[key], key) else {
+        let Some(mut m) = compare(&target_profile, &profiles[key], key, min_coverage) else {
             compared += 1;
             continue;
         };
@@ -303,6 +387,8 @@ fn unknown(table: &str, reason: &str, pairs: Vec<(String, String)>, lineage: &st
         ],
         role: None,
         reason: reason.into(),
+        coverage: None,
+        unknown_columns: Vec::new(),
     }
 }
 
@@ -321,7 +407,12 @@ pub(crate) fn key_meanings(profile: &TableProfile) -> Option<BTreeSet<String>> {
         .collect()
 }
 
-fn compare(target: &TableProfile, candidate: &TableProfile, key: &str) -> Option<Match> {
+fn compare(
+    target: &TableProfile,
+    candidate: &TableProfile,
+    key: &str,
+    min_coverage: f64,
+) -> Option<Match> {
     if !target.grain.known() {
         return Some(unknown(
             key,
@@ -330,10 +421,29 @@ fn compare(target: &TableProfile, candidate: &TableProfile, key: &str) -> Option
             "unknown",
         ));
     }
-    if target.attributes.is_empty() || target.attributes.iter().any(|a| !a.is_known()) {
+    let total = target.attributes.len();
+    let target_unknown: BTreeSet<String> = target
+        .attributes
+        .iter()
+        .filter(|a| !a.is_known())
+        .map(|a| a.column.clone())
+        .collect();
+    let target_known = total - target_unknown.len();
+    if target_known == 0 {
         return Some(unknown(
             key,
             "incomplete_lineage: the target's lineage is incomplete",
+            Vec::new(),
+            "unknown",
+        ));
+    }
+    if Coverage::new(target_known, total).ratio < min_coverage {
+        return Some(unknown(
+            key,
+            &format!(
+                "incomplete_lineage: only {target_known} of {total} target columns have known lineage (minimum {}%)",
+                (min_coverage * 100.0).round()
+            ),
             Vec::new(),
             "unknown",
         ));
@@ -366,7 +476,7 @@ fn compare(target: &TableProfile, candidate: &TableProfile, key: &str) -> Option
         .collect();
     let hidden =
         candidate.attributes.is_empty() || candidate.attributes.iter().any(|a| !a.is_known());
-    let all_attrs = pairs.len() == target.attributes.len();
+    let all_attrs = pairs.len() == target_known;
     if pairs.is_empty() {
         if hidden {
             return Some(unknown(
@@ -378,14 +488,33 @@ fn compare(target: &TableProfile, candidate: &TableProfile, key: &str) -> Option
         }
         return None;
     }
+    // A target column the table's hidden columns could hold cannot be ruled in or out.
+    let mut unknown_columns = target_unknown;
     if hidden && !all_attrs {
+        let matched: BTreeSet<&String> = pairs.iter().map(|(t, _)| t).collect();
+        unknown_columns.extend(
+            target
+                .attributes
+                .iter()
+                .filter(|a| a.is_known() && !matched.contains(&a.column))
+                .map(|a| a.column.clone()),
+        );
+    }
+    let coverage = Coverage::new(total - unknown_columns.len(), total);
+    if coverage.ratio < min_coverage {
         return Some(unknown(
             key,
-            "incomplete_lineage: the table's lineage is incomplete",
+            &format!(
+                "incomplete_lineage: the table's lineage is incomplete (only {} of {total} target columns could be compared; minimum {}%)",
+                coverage.known_columns,
+                (min_coverage * 100.0).round()
+            ),
             pairs,
             "unknown",
         ));
     }
+    let unknown_columns: Vec<String> = unknown_columns.into_iter().collect();
+    let complete = unknown_columns.is_empty();
     if !candidate.grain.known() {
         return Some(unknown(
             key,
@@ -405,15 +534,18 @@ fn compare(target: &TableProfile, candidate: &TableProfile, key: &str) -> Option
     if c_keys != t_keys {
         return None;
     }
-    let lineage = Check::new(
-        "lineage",
-        "matched",
-        format!(
-            "{} of {} attributes have the same meaning",
-            pairs.len(),
-            target.attributes.len()
-        ),
+    let mut lineage_detail = format!(
+        "{} of {total} attributes have the same meaning",
+        pairs.len()
     );
+    if !complete {
+        lineage_detail.push_str(&format!(
+            "; {} could not be compared: {}",
+            unknown_columns.len(),
+            unknown_columns.join(", ")
+        ));
+    }
+    let lineage = Check::new("lineage", "matched", lineage_detail);
     let grain = Check::new("grain", "matched", "grain keys have the same meaning");
     let (scope, contained) = scope_check(target, candidate, &by_meaning);
     let scope_matched = scope.outcome == "matched";
@@ -426,8 +558,25 @@ fn compare(target: &TableProfile, candidate: &TableProfile, key: &str) -> Option
         checks: checks.clone(),
         role: None,
         reason: reason.into(),
+        coverage: Some(coverage.clone()),
+        unknown_columns: unknown_columns.clone(),
     };
-    Some(if all_attrs && scope_matched {
+    let partial_note = format!(
+        "{} of {total} target columns could not be compared, so this is not a full match",
+        unknown_columns.len()
+    );
+    Some(if all_attrs && !complete && (scope_matched || contained) {
+        let basis = if scope_matched {
+            "same attributes, grain and row scope"
+        } else {
+            "same attributes and grain; the table has a wider row scope that the target can filter"
+        };
+        make(
+            "known_columns_match",
+            "low",
+            &format!("the known columns have {basis}; {partial_note}"),
+        )
+    } else if all_attrs && scope_matched {
         make(
             "same_meaning",
             "high",

@@ -76,9 +76,176 @@
       "type": "array",
       "items": {"$ref": "#/$defs/distinct_option"}
     },
-    "delta": {"$ref": "#/$defs/delta"}
+    "delta": {"$ref": "#/$defs/delta"},
+    "sqlx": {"$ref": "#/$defs/sqlx"}
   },
   "$defs": {
+    "sqlx": {
+      "description": "The plan as SQLX for the project given with --project (--emit-sqlx): a patch that adds the cubes and moves the models that are proved onto them, one verdict per output that names a model, the dimension joins that move after the aggregation, and the order the cubes are built in. Nothing is written or run.",
+      "type": "object",
+      "required": ["patch", "cubes", "consumers", "late_joins", "build_order", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "patch": {
+          "type": "object",
+          "required": ["files", "diff"],
+          "additionalProperties": false,
+          "properties": {
+            "files": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "action", "contents"],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {"type": "string", "minLength": 1},
+                  "action": {"enum": ["add", "modify"]},
+                  "contents": {"description": "The whole file after the patch.", "type": "string"}
+                }
+              }
+            },
+            "diff": {"description": "A unified diff that git apply accepts, relative to the project folder.", "type": "string"}
+          }
+        },
+        "cubes": {"type": "array", "items": {"$ref": "#/$defs/sqlx_cube"}},
+        "consumers": {"type": "array", "items": {"$ref": "#/$defs/sqlx_consumer"}},
+        "late_joins": {"type": "array", "items": {"$ref": "#/$defs/sqlx_late_join"}},
+        "build_order": {
+          "type": "object",
+          "required": ["basis", "steps", "notes"],
+          "additionalProperties": false,
+          "properties": {
+            "basis": {"enum": ["schedule", "dependency"]},
+            "steps": {"type": "array", "items": {"$ref": "#/$defs/sqlx_build_step"}},
+            "notes": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "sqlx_reason": {
+      "type": "object",
+      "required": ["code", "detail"],
+      "additionalProperties": false,
+      "properties": {"code": {"type": "string", "minLength": 1}, "detail": {"type": "string"}}
+    },
+    "sqlx_cube": {
+      "type": "object",
+      "required": ["id", "model", "reference", "type", "config", "storage"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "model": {"type": "string"},
+        "schema": {"type": "string"},
+        "path": {"type": "string"},
+        "reference": {"description": "How consumers read the cube: the ${ref(...)} in the project's style.", "type": "string"},
+        "type": {"const": "table"},
+        "config": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["field", "values", "sources"],
+            "additionalProperties": false,
+            "properties": {
+              "field": {"type": "string"},
+              "values": {"type": "array", "items": {"type": "string"}},
+              "sources": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["kind", "detail"],
+                  "additionalProperties": false,
+                  "properties": {"kind": {"type": "string"}, "detail": {"type": "string"}}
+                }
+              }
+            }
+          }
+        },
+        "storage": {
+          "type": "object",
+          "required": ["cluster_by", "notes"],
+          "additionalProperties": false,
+          "properties": {
+            "partition_by": {
+              "type": "object",
+              "required": ["column", "expression", "source", "detail"],
+              "additionalProperties": false,
+              "properties": {
+                "column": {"type": "string"},
+                "expression": {"type": "string"},
+                "source": {"enum": ["convention", "schema"]},
+                "detail": {"type": "string"}
+              }
+            },
+            "cluster_by": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["column", "source", "detail"],
+                "additionalProperties": false,
+                "properties": {"column": {"type": "string"}, "source": {"enum": ["convention", "stats"]}, "detail": {"type": "string"}}
+              }
+            },
+            "notes": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "skipped": {"$ref": "#/$defs/sqlx_reason"}
+      }
+    },
+    "sqlx_consumer": {
+      "type": "object",
+      "required": ["output", "verdict", "late_joins"],
+      "additionalProperties": false,
+      "properties": {
+        "output": {"type": "string"},
+        "model": {"type": "string"},
+        "path": {"type": "string"},
+        "cube": {"type": "string"},
+        "verdict": {"description": "proven: the model is rewritten in the patch. untouched: it is not changed, and reason says why.", "enum": ["proven", "untouched"]},
+        "kind": {"enum": ["filter_only", "roll_up", "late_join"]},
+        "late_joins": {"type": "array", "items": {"type": "string"}},
+        "reason": {"$ref": "#/$defs/sqlx_reason"},
+        "parity_sql": {"description": "A read-only comparison of the model's current query with the rewrite over the current tables. Not run.", "type": "string"}
+      }
+    },
+    "sqlx_late_join": {
+      "type": "object",
+      "required": ["consumer", "cube", "dim", "on", "kind", "keys_in_grain", "preserves_rows", "moved"],
+      "additionalProperties": false,
+      "properties": {
+        "consumer": {"type": "string"},
+        "cube": {"type": "string"},
+        "dim": {"type": "string"},
+        "on": {"type": "array", "items": {"type": "object", "required": ["fact", "dim"], "additionalProperties": false, "properties": {"fact": {"type": "string"}, "dim": {"type": "string"}}}},
+        "kind": {"enum": ["inner", "left"]},
+        "keys_in_grain": {"type": "boolean"},
+        "unique_key": {"description": "The declared key of the dimension the join columns are, so a row finds at most one.", "type": "array", "items": {"type": "string"}},
+        "preserves_rows": {"type": "boolean"},
+        "moved": {"type": "boolean"},
+        "reason": {"$ref": "#/$defs/sqlx_reason"}
+      }
+    },
+    "sqlx_build_step": {
+      "type": "object",
+      "required": ["cube", "model", "after", "readers"],
+      "additionalProperties": false,
+      "properties": {
+        "cube": {"type": "string"},
+        "model": {"type": "string"},
+        "after": {"type": "array", "items": {"type": "string"}},
+        "tag": {"type": "string"},
+        "refresh_before": {"type": "string", "pattern": "^[0-9]{2}:[0-9]{2}$"},
+        "readers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "kind"],
+            "additionalProperties": false,
+            "properties": {"name": {"type": "string"}, "kind": {"enum": ["model", "cube"]}, "tag": {"type": "string"}, "at": {"type": "string"}}
+          }
+        }
+      }
+    },
     "projectLocation": {
       "description": "Where the project folder (--project) was found under the folder the command was given, and the folders skipped on the way. Present when a project was read.",
       "type": "object",

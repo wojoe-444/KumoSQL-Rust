@@ -47,6 +47,7 @@ pub mod scopes;
 pub mod tags;
 
 pub mod consolidate;
+pub mod cube_sqlx;
 pub mod duplicate_drift;
 pub mod metric_proof;
 pub mod minimizer_identity;
@@ -76,6 +77,7 @@ pub mod proposal_readiness;
 pub mod query_sources;
 pub mod recommendations;
 pub mod savings;
+pub mod static_advice;
 pub mod workload;
 
 pub use scopes::{
