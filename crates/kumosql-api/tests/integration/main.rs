@@ -3,6 +3,7 @@ mod assumption_sql;
 mod calendar_checks;
 mod ci_formats;
 mod compiled_change_report;
+mod compiled_everywhere;
 mod cost_estimates;
 mod cross_schema_refs;
 mod cube_plan_existing;
