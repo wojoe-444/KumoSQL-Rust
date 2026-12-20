@@ -23,6 +23,18 @@
 //! [`LineageTable::write_columns_file`] / [`LineageTable::write_tables_file`] create or replace
 //! the one file the caller names. Nothing else is written.
 //!
+//! # Scale
+//!
+//! Job-history exports are read as a stream ([`job_sql::read_job_history`]): runs of one
+//! scheduled query fold into one writer as they arrive, so memory grows with the number of
+//! distinct (destination, SQL) pairs, not with the number of jobs. With [`TableFilter`] targets,
+//! only the targets and everything upstream of them are column-traced
+//! ([`Pipeline::trace_upstream_of`]); the rows are the same as the full table's rows for the
+//! cone. A job-id list in a table's `detail` is capped ([`DEFAULT_DETAIL_JOB_IDS`]). A row's
+//! `chain` repeats the steps upstream of every column, so [`ChainOutput`] can share each step
+//! once, or leave chains out, and [`LineageTableOptions::compact`] drops the other bulky detail;
+//! [`LineageTable::write_records`] writes the table as JSON lines, one record per line.
+//!
 //! All of it runs locally on what the caller loaded. Nothing contacts BigQuery or any other
 //! service; the caller runs the export queries themselves (see `docs/warehouse-lineage.md`).
 //!
@@ -223,8 +235,47 @@ impl RowKind {
     }
 }
 
+/// The most job ids a table's `detail` lists before it says "and K more".
+pub const DEFAULT_DETAIL_JOB_IDS: usize = 10;
+
+/// How the upstream chain of a column row is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChainOutput {
+    /// Each row carries its own `chain` (the default).
+    #[default]
+    Inline,
+    /// Each distinct step is written once, in [`LineageTable::chain_steps`], and a row lists
+    /// `chain_refs` (the step's number and its depth from the row's column) instead of a
+    /// `chain`.
+    Shared,
+    /// Rows have no chain. The `sources` and `ends` of a row are still given.
+    Omit,
+}
+
+impl ChainOutput {
+    /// `inline`, `shared` or `omit`.
+    pub fn code(self) -> &'static str {
+        match self {
+            ChainOutput::Inline => "inline",
+            ChainOutput::Shared => "shared",
+            ChainOutput::Omit => "omit",
+        }
+    }
+
+    /// The mode a code names (`inline`, `shared`, `omit`; `none` is `omit`).
+    pub fn from_code(code: &str) -> Option<ChainOutput> {
+        match code.trim() {
+            "inline" => Some(ChainOutput::Inline),
+            "shared" => Some(ChainOutput::Shared),
+            "omit" | "none" => Some(ChainOutput::Omit),
+            _ => None,
+        }
+    }
+}
+
 /// How a [`LineageTable`] is built from a loaded pipeline.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct LineageTableOptions {
     /// The tables lineage is meant to end at: a trace stops there, complete.
@@ -235,12 +286,54 @@ pub struct LineageTableOptions {
     pub targets: TableFilter,
     /// Per-writer rows, union rows or both.
     pub rows: RowView,
+    /// How many job ids a table's `detail` lists before "and K more" ([`DEFAULT_DETAIL_JOB_IDS`]).
+    /// With 0 it gives the number of jobs only.
+    pub detail_job_ids: usize,
+    /// How the chains of the column rows are written.
+    pub chains: ChainOutput,
+    /// Leave out detail that grows with the size of the graph rather than with the targets: the
+    /// chains (unless they are [`ChainOutput::Shared`]), the column lists of `*` expansions, and
+    /// all but the first `detail_job_ids` writers and readers of a table row (its
+    /// `writers_total` and `readers_total` say how many there are).
+    pub compact: bool,
+}
+
+impl Default for LineageTableOptions {
+    fn default() -> Self {
+        LineageTableOptions {
+            roots: RootSet::default(),
+            window: HistoryWindow::default(),
+            targets: TableFilter::default(),
+            rows: RowView::default(),
+            detail_job_ids: DEFAULT_DETAIL_JOB_IDS,
+            chains: ChainOutput::default(),
+            compact: false,
+        }
+    }
 }
 
 impl LineageTableOptions {
-    /// Every table, per-writer rows, no roots, no window.
+    /// Every table, per-writer rows, no roots, no window, inline chains, ten job ids in a detail.
     pub fn new() -> Self {
         LineageTableOptions::default()
+    }
+
+    /// The options listing at most `n` job ids in a table's detail.
+    pub fn with_detail_job_ids(mut self, n: usize) -> Self {
+        self.detail_job_ids = n;
+        self
+    }
+
+    /// The options writing chains this way.
+    pub fn with_chains(mut self, chains: ChainOutput) -> Self {
+        self.chains = chains;
+        self
+    }
+
+    /// The options with or without the compact output.
+    pub fn with_compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
     }
 
     /// The options with these roots.
@@ -395,7 +488,10 @@ impl LineageTableInputs {
 
     /// Load everything and build the lineage table.
     pub fn build(&self) -> LineageTable {
-        let pipeline = self.pipeline();
+        let mut pipeline = self.pipeline();
+        if !self.options.targets.is_all() {
+            pipeline.trace_upstream_of(|key| self.options.targets.matches(key));
+        }
         let mut table = LineageTable::from_pipeline(&pipeline, &self.options);
         table.inputs.job_sources = self.job_history.iter().map(|s| s.source.clone()).collect();
         table.inputs.jobs = self
@@ -536,6 +632,42 @@ pub struct ChainStep {
     pub filters_unknown: bool,
 }
 
+/// A step of a shared chain, without the depth that depends on the row it is reached from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedChainStep {
+    /// The step's number: its index in [`LineageTable::chain_steps`].
+    pub id: usize,
+    pub table: String,
+    pub column: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub statements: Vec<usize>,
+    pub lifecycle: TableLifecycle,
+    pub status: LineageStatus,
+    pub transform: Transform,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub sources: Vec<ColumnRef>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub filters_unknown: bool,
+}
+
+/// A row's use of a [`SharedChainStep`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainRef {
+    /// The step's number ([`SharedChainStep::id`]).
+    pub step: usize,
+    /// How many hops upstream of the row's column it is (1: a direct source).
+    pub depth: usize,
+}
+
 /// One reason a row's lineage is incomplete: the kind, where it is and what was found.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct RowGap {
@@ -623,8 +755,13 @@ pub struct LineageColumnRow {
     pub aggregation_keys: Option<Vec<String>>,
     /// The columns the value is built from, one hop back (fully qualified keys).
     pub sources: Vec<ColumnRef>,
-    /// Every column upstream on the way to the ends, nearest first.
+    /// Every column upstream on the way to the ends, nearest first (empty with
+    /// [`ChainOutput::Shared`] or [`ChainOutput::Omit`]).
     pub chain: Vec<ChainStep>,
+    /// With [`ChainOutput::Shared`]: the chain as references to [`LineageTable::chain_steps`],
+    /// in the order of the `chain` it replaces.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_refs: Vec<ChainRef>,
     /// Where the lineage ends and how.
     pub ends: Vec<LineageEnd>,
     /// The root tables the lineage reached.
@@ -667,8 +804,11 @@ pub struct LineageTableRow {
     pub writers_traced: usize,
     /// The latest end time of any of its writers.
     pub last_end_time: Option<String>,
-    /// The models that read it.
+    /// The models that read it (the first `detail_job_ids` of them in a compact table).
     pub readers: Vec<String>,
+    /// How many models read it, when `readers` is cut short (a compact table).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub readers_total: Option<usize>,
     /// How many column rows the table has (0 when it is not a target or has no lineage).
     pub column_rows: usize,
     /// How many of those are complete.
@@ -719,6 +859,9 @@ pub struct LineageTable {
     /// Table rows, by table key.
     pub tables: Vec<LineageTableRow>,
     pub summary: LineageSummary,
+    /// With [`ChainOutput::Shared`]: every distinct chain step once, by number.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain_steps: Vec<SharedChainStep>,
 }
 
 // ------------------------------------------------------------------------ building
@@ -753,6 +896,16 @@ struct Builder<'p> {
 impl LineageTable {
     /// Build the table from a loaded pipeline (jobs, snapshot and project already in it).
     pub fn from_pipeline(pipeline: &Pipeline, options: &LineageTableOptions) -> LineageTable {
+        // with targets, column-trace only their upstream cone (the table graph stays whole)
+        let scoped;
+        let pipeline = if options.targets.is_all() || pipeline.is_trace_scoped() {
+            pipeline
+        } else {
+            let mut copy = pipeline.clone();
+            copy.trace_upstream_of(|key| options.targets.matches(key));
+            scoped = copy;
+            &scoped
+        };
         let statuses = pipeline.table_statuses(&options.roots);
         let mut builder = Builder {
             pipeline,
@@ -822,7 +975,7 @@ impl LineageTable {
             entry.0 += 1;
             entry.1 += usize::from(row.complete);
         }
-        let tables: Vec<LineageTableRow> = wanted
+        let mut tables: Vec<LineageTableRow> = wanted
             .iter()
             .map(|table| {
                 let (rows, complete) = counts.get(table.as_str()).copied().unwrap_or_default();
@@ -835,6 +988,7 @@ impl LineageTable {
                 )
             })
             .collect();
+        let chain_steps = shape_output(&mut columns, &mut tables, options);
 
         let mut summary = LineageSummary {
             column_rows: columns.len(),
@@ -871,6 +1025,7 @@ impl LineageTable {
             columns,
             tables,
             summary,
+            chain_steps,
         }
     }
 
@@ -1091,6 +1246,7 @@ impl<'p> Builder<'p> {
             aggregation_keys: record.aggregation_keys.clone(),
             sources: record.sources.iter().cloned().collect(),
             chain: Vec::new(),
+            chain_refs: Vec::new(),
             ends: Vec::new(),
             roots_reached: Vec::new(),
             filters: Vec::new(),
@@ -1421,6 +1577,7 @@ impl<'p> Builder<'p> {
             writers_traced,
             last_end_time,
             readers: status.readers.iter().cloned().collect(),
+            readers_total: None,
             column_rows,
             complete_rows,
             notes,
@@ -1444,10 +1601,17 @@ impl<'p> Builder<'p> {
                 .filter(|w| !only_traced || w.traced)
                 .filter_map(|w| w.job_id.as_deref())
                 .collect();
+            let cap = self.options.detail_job_ids;
             if ids.is_empty() {
                 String::new()
-            } else {
+            } else if ids.len() <= cap {
                 format!(" (jobs {})", ids.into_iter().collect::<Vec<_>>().join(", "))
+            } else if cap == 0 {
+                format!(" ({} jobs)", ids.len())
+            } else {
+                let more = ids.len() - cap;
+                let shown: Vec<&str> = ids.into_iter().take(cap).collect();
+                format!(" (jobs {} and {more} more)", shown.join(", "))
             }
         };
         let untraced = if traced < total {
@@ -1503,6 +1667,77 @@ impl<'p> Builder<'p> {
             ),
         }
     }
+}
+
+/// Write the chains of the column rows as the options say and drop the bulky detail of a compact
+/// table. Returns the shared chain steps.
+fn shape_output(
+    columns: &mut [LineageColumnRow],
+    tables: &mut [LineageTableRow],
+    options: &LineageTableOptions,
+) -> Vec<SharedChainStep> {
+    let mut steps: Vec<SharedChainStep> = Vec::new();
+    match (options.chains, options.compact) {
+        (ChainOutput::Shared, _) => {
+            let mut ids: HashMap<StepKey, usize> = HashMap::new();
+            for row in columns.iter_mut() {
+                for step in std::mem::take(&mut row.chain) {
+                    let key: StepKey = (
+                        step.table.clone(),
+                        step.column.clone(),
+                        step.field.iter().cloned().collect(),
+                        step.job_id.clone(),
+                        step.step,
+                    );
+                    let id = *ids.entry(key).or_insert_with(|| {
+                        steps.push(SharedChainStep {
+                            id: steps.len(),
+                            table: step.table.clone(),
+                            column: step.column.clone(),
+                            field: step.field.clone(),
+                            job_id: step.job_id.clone(),
+                            step: step.step,
+                            statements: step.statements.clone(),
+                            lifecycle: step.lifecycle,
+                            status: step.status,
+                            transform: step.transform,
+                            expression: step.expression.clone(),
+                            reason: step.reason.clone(),
+                            sources: step.sources.clone(),
+                            filters_unknown: step.filters_unknown,
+                        });
+                        steps.len() - 1
+                    });
+                    row.chain_refs.push(ChainRef {
+                        step: id,
+                        depth: step.depth,
+                    });
+                }
+            }
+        }
+        (ChainOutput::Omit, _) | (ChainOutput::Inline, true) => {
+            for row in columns.iter_mut() {
+                row.chain.clear();
+            }
+        }
+        (ChainOutput::Inline, false) => {}
+    }
+    if options.compact {
+        for row in columns.iter_mut() {
+            for e in &mut row.expansions {
+                e.expansion.columns.clear();
+            }
+        }
+        let cap = options.detail_job_ids.max(1);
+        for table in tables.iter_mut() {
+            table.writers.truncate(cap);
+            if table.readers.len() > cap {
+                table.readers_total = Some(table.readers.len());
+                table.readers.truncate(cap);
+            }
+        }
+    }
+    steps
 }
 
 /// A writer report for a table built by one model (a project model, or a job model whose
@@ -1829,6 +2064,56 @@ impl LineageTable {
         self.write_tables(ExportFormat::from_path(path), create_file(path)?)
     }
 
+    /// Write the whole table as JSON lines, one record per line, in this order: an optional
+    /// `header` (`{"record": "header", "schema": .., "kumosql_version": ..}` from the pair
+    /// `(schema, version)` the caller gives), `inputs`, `summary`, one `table` record per table
+    /// row, one `column` record per column row, one `chain_step` record per shared chain step.
+    /// Each record is `{"record": <kind>, ...the fields of the row}`. The records are written in
+    /// the order of the table, so the same inputs give the same bytes, and one record is held at
+    /// a time.
+    pub fn write_records<W: Write>(&self, mut out: W, header: Option<(&str, &str)>) -> Result<()> {
+        #[derive(Serialize)]
+        #[serde(tag = "record", rename_all = "snake_case")]
+        enum Record<'a> {
+            Header {
+                schema: &'a str,
+                kumosql_version: &'a str,
+            },
+            Inputs(&'a LineageTableSource),
+            Summary(&'a LineageSummary),
+            Table(&'a LineageTableRow),
+            Column(&'a LineageColumnRow),
+            ChainStep(&'a SharedChainStep),
+        }
+        fn line<W: Write>(out: &mut W, record: &Record<'_>) -> Result<()> {
+            serde_json::to_writer(&mut *out, record)?;
+            out.write_all(b"\n")?;
+            Ok(())
+        }
+        if let Some((schema, kumosql_version)) = header {
+            line(
+                &mut out,
+                &Record::Header {
+                    schema,
+                    kumosql_version,
+                },
+            )?;
+        }
+        line(&mut out, &Record::Inputs(&self.inputs))?;
+        line(&mut out, &Record::Summary(&self.summary))?;
+        for table in &self.tables {
+            line(&mut out, &Record::Table(table))?;
+        }
+        for row in &self.columns {
+            line(&mut out, &Record::Column(row))?;
+        }
+        for step in &self.chain_steps {
+            line(&mut out, &Record::ChainStep(step))?;
+        }
+        out.flush()?;
+        Ok(())
+    }
+
     /// Column rows read back from a CSV export of [`LineageTable::write_columns`].
     pub fn read_columns_csv(text: &str) -> Result<Vec<LineageColumnRow>> {
         read_csv_rows(text, COLUMN_TEXT)
@@ -1883,6 +2168,7 @@ mod tests {
             writers_traced: 0,
             last_end_time: None,
             readers: Vec::new(),
+            readers_total: None,
             column_rows: 0,
             complete_rows: 0,
             notes: Vec::new(),

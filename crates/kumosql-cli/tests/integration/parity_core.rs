@@ -767,3 +767,167 @@ fn untangle_reports_no_cycle_for_a_view_over_a_same_named_declaration() {
     assert!(doc.get("cycles").is_none(), "{}", doc["cycles"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A history of chains that read one hub, each scheduled query run twice, and one table with
+/// many writers.
+fn scale_history() -> String {
+    let mut rows = Vec::new();
+    for run in 0..2 {
+        for i in 0..8 {
+            rows.push(json!({
+                "job_id": format!("mart_{i}_run{run}"),
+                "project_id": "proj",
+                "start_time": format!("2026-11-1{run}T06:00:00Z"),
+                "end_time": format!("2026-11-1{run}T06:10:00Z"),
+                "statement_type": "CREATE_TABLE_AS_SELECT",
+                "destination_table": format!("proj.mart.m{i}"),
+                "query": format!("CREATE OR REPLACE TABLE proj.mart.m{i} AS SELECT id, v + {run} AS v FROM proj.raw.hub"),
+            }));
+        }
+    }
+    for i in 0..12 {
+        rows.push(json!({
+            "job_id": format!("big_{i:02}"),
+            "project_id": "proj",
+            "end_time": "2026-11-10T06:10:00Z",
+            "statement_type": "INSERT",
+            "destination_table": "proj.mart.big",
+            "query": format!("INSERT INTO proj.mart.big (id) SELECT id FROM proj.raw.src{i}"),
+        }));
+    }
+    rows.iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn warehouse_lineage_streams_records_and_shapes_its_output() {
+    let tmp = make_temp_dir("warehouse-scale");
+    let jobs = tmp.join("jobs.jsonl");
+    std::fs::write(&jobs, scale_history()).unwrap();
+    let jobs = jobs.to_str().unwrap();
+    let base = ["warehouse-lineage", "--jobs", jobs, "--root", "proj.raw.*"];
+    let with = |extra: &[&str]| {
+        let mut args: Vec<&str> = base.to_vec();
+        args.extend_from_slice(extra);
+        cli(&args, b"")
+    };
+
+    // the default document: ten job ids at most in a detail, repeated runs folded
+    let (out, _, code) = with(&["--target", "proj.mart.big"]);
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::WarehouseLineage, &out);
+    let big = doc["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["table"] == "proj.mart.big")
+        .unwrap();
+    assert!(big["detail"]
+        .as_str()
+        .unwrap()
+        .contains("big_09 and 2 more)"));
+    assert!(doc.get("chain_steps").is_none());
+    let (out, _, _) = with(&["--target", "proj.mart.big", "--detail-job-ids", "0"]);
+    assert!(out.contains("(12 jobs)"), "{out}");
+
+    // a target's cone is the full document's rows for it
+    let (full, _, _) = with(&[]);
+    let full: Value = serde_json::from_str(&full).unwrap();
+    let (one, _, _) = with(&["--target", "proj.mart.m3"]);
+    let one: Value = serde_json::from_str(&one).unwrap();
+    let rows_of = |doc: &Value| -> Vec<Value> {
+        doc["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r["table"] == "proj.mart.m3")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(rows_of(&one), rows_of(&full));
+    assert_eq!(
+        one["columns"].as_array().unwrap().len(),
+        rows_of(&one).len()
+    );
+    assert_eq!(rows_of(&one)[0]["writer_runs"], 2);
+
+    // shared chains and compact output
+    let (out, _, code) = with(&[
+        "--target",
+        "proj.mart.m3",
+        "--chains",
+        "shared",
+        "--compact",
+        "--detail-job-ids",
+        "3",
+    ]);
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::WarehouseLineage, &out);
+    let hub = doc["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["table"] == "proj.raw.hub")
+        .unwrap();
+    assert_eq!(hub["readers"].as_array().unwrap().len(), 3);
+    assert_eq!(hub["readers_total"], 8);
+}
+
+#[test]
+fn warehouse_lineage_jsonl_is_one_valid_record_per_line() {
+    let tmp = make_temp_dir("warehouse-jsonl");
+    let jobs = tmp.join("jobs.jsonl");
+    std::fs::write(&jobs, scale_history()).unwrap();
+    let args = [
+        "warehouse-lineage",
+        "--jobs",
+        jobs.to_str().unwrap(),
+        "--root",
+        "proj.raw.*",
+        "--target",
+        "proj.mart.m1",
+        "--format",
+        "jsonl",
+        "--chains",
+        "shared",
+    ];
+    let (out, _, code) = cli(&args, b"");
+    assert_eq!(code, Some(0), "{out}");
+    let (again, _, _) = cli(&args, b"");
+    assert_eq!(out, again, "the same inputs give the same bytes");
+
+    let schema: Value =
+        serde_json::from_str(kumosql_cli::WAREHOUSE_LINEAGE_RECORDS_SCHEMA).unwrap();
+    jsonschema::meta::validate(&schema).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let records: Vec<Value> = out
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    for record in &records {
+        if !validator.is_valid(record) {
+            let errors: Vec<String> = validator
+                .iter_errors(record)
+                .map(|e| e.to_string())
+                .collect();
+            panic!(
+                "record failed schema validation:\n{}\n{record:#}",
+                errors.join("\n")
+            );
+        }
+    }
+    let kinds: Vec<&str> = records
+        .iter()
+        .map(|r| r["record"].as_str().unwrap())
+        .collect();
+    assert_eq!(&kinds[..3], ["header", "inputs", "summary"]);
+    assert!(kinds.contains(&"table") && kinds.contains(&"column"));
+    assert_eq!(records[0]["schema"], "kumosql/warehouse-lineage-records/v1");
+
+    // an unknown form is an argument error
+    let bad = [&args[..8], &["--format", "xml"]].concat();
+    let (_, _, code) = cli(&bad, b"");
+    assert_ne!(code, Some(0));
+}

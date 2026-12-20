@@ -24,6 +24,7 @@ mod job_writers;
 mod join_types;
 mod lineage;
 mod lineage_goldens;
+mod lineage_scale;
 mod lineage_status;
 mod lineage_table;
 mod malloy_check;

@@ -28,9 +28,13 @@ use crate::types::{
 /// Which models a targeted analysis traces (see the module documentation).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TraceScope {
+    /// The model whose neighborhood is traced (empty: none, only `upstream_of`).
     pub(crate) model: String,
     pub(crate) up: Option<usize>,
     pub(crate) down: Option<usize>,
+    /// Models traced with everything upstream of them and nothing downstream (the cone of a set
+    /// of lineage targets).
+    pub(crate) upstream_of: BTreeSet<String>,
 }
 
 impl TraceScope {
@@ -41,13 +45,19 @@ impl TraceScope {
         &self,
         upstream: &BTreeMap<String, BTreeSet<String>>,
     ) -> (BTreeSet<String>, BTreeSet<String>) {
-        let (ancestors, descendants) = reach(upstream, &self.model, self.up, self.down);
-        let mut shown: BTreeSet<String> = ancestors
-            .keys()
-            .chain(descendants.keys())
-            .cloned()
-            .collect();
-        shown.insert(self.model.clone());
+        let mut shown: BTreeSet<String> = BTreeSet::new();
+        if !self.model.is_empty() {
+            let (ancestors, descendants) = reach(upstream, &self.model, self.up, self.down);
+            shown.extend(ancestors.keys().chain(descendants.keys()).cloned());
+            shown.insert(self.model.clone());
+        }
+        // the cone of the upstream-only roots, in one walk however many there are
+        let mut pending: Vec<&String> = self.upstream_of.iter().collect();
+        while let Some(key) = pending.pop() {
+            if shown.insert(key.clone()) {
+                pending.extend(upstream.get(key).into_iter().flatten());
+            }
+        }
         let mut needed = shown.clone();
         let mut pending: Vec<String> = needed.iter().cloned().collect();
         while let Some(key) = pending.pop() {
@@ -278,9 +288,39 @@ impl Pipeline {
             model: key,
             up,
             down,
+            upstream_of: BTreeSet::new(),
         });
         scoped.invalidate();
         Ok(scoped)
+    }
+
+    /// Column-trace only the upstream cone of the models of this pipeline whose keys `keep`
+    /// accepts: each of them and everything it reads, directly or not, and nothing built on them.
+    /// The table graph (reads, writers, readers) still covers every model; only the column
+    /// tracing of the rest is skipped. A pipeline already scoped by [`Pipeline::traced_around`]
+    /// is left as it is.
+    pub fn trace_upstream_of(&mut self, keep: impl Fn(&str) -> bool) {
+        if self.trace_scope.is_some() {
+            return;
+        }
+        self.trace_scope = Some(TraceScope {
+            model: String::new(),
+            up: None,
+            down: Some(0),
+            upstream_of: self
+                .models
+                .keys()
+                .filter(|key| keep(key))
+                .cloned()
+                .collect(),
+        });
+        self.invalidate();
+    }
+
+    /// Whether the pipeline column-traces only part of its models (see
+    /// [`Pipeline::trace_upstream_of`] and [`Pipeline::traced_around`]).
+    pub fn is_trace_scoped(&self) -> bool {
+        self.trace_scope.is_some()
     }
 
     /// The models whose columns the analysis traced (every model, unless the pipeline came from

@@ -326,6 +326,10 @@ def warehouse_lineage(
     window_end: str | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    format: str = "json",
+    chains: str = "inline",
+    compact: bool = False,
+    detail_job_ids: int | None = None,
 ) -> tuple[int, str]: ...
 def json_schema(command: str) -> tuple[int, str]: ...
 def command_names() -> list[str]: ...

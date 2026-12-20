@@ -4,7 +4,8 @@ use std::path::PathBuf;
 
 use kumosql_api::{
     AdmitPolicy, CliError, ErrorKind, ImpactKind, JsonInput, Output, ParityCoreRequest,
-    RepresentativeKind, Request, WarehouseRowView,
+    RepresentativeKind, Request, WarehouseChains, WarehouseFormat, WarehouseOutputOptions,
+    WarehouseRowView,
 };
 use pyo3::prelude::*;
 
@@ -352,7 +353,7 @@ fn coverage(
 }
 
 #[pyfunction]
-#[pyo3(signature = (jobs, project=None, columns=None, roots=vec![], targets=vec![], rows="per_writer", window_start=None, window_end=None, schema=None, schema_text=None))]
+#[pyo3(signature = (jobs, project=None, columns=None, roots=vec![], targets=vec![], rows="per_writer", window_start=None, window_end=None, schema=None, schema_text=None, format="json", chains="inline", compact=false, detail_job_ids=None))]
 #[allow(clippy::too_many_arguments)]
 fn warehouse_lineage(
     py: Python<'_>,
@@ -366,9 +367,21 @@ fn warehouse_lineage(
     window_end: Option<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    format: &str,
+    chains: &str,
+    compact: bool,
+    detail_job_ids: Option<usize>,
 ) -> (i32, String) {
     let rows = match WarehouseRowView::parse(rows) {
         Ok(r) => r,
+        Err(e) => return err(e),
+    };
+    let format = match WarehouseFormat::parse(format) {
+        Ok(f) => f,
+        Err(e) => return err(e),
+    };
+    let chains = match WarehouseChains::parse(chains) {
+        Ok(c) => c,
         Err(e) => return err(e),
     };
     run(
@@ -383,6 +396,12 @@ fn warehouse_lineage(
             window_start,
             window_end,
             schema,
+            output: WarehouseOutputOptions {
+                format,
+                chains,
+                compact,
+                detail_job_ids,
+            },
         }),
         schema_text,
     )

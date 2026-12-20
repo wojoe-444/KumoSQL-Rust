@@ -86,7 +86,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch`; `--format markdown\|sarif` for pull requests |
 | `kumosql column-docs <project-dir>` | Column documentation and its coverage |
 | `kumosql coverage <project-dir>` | Pipeline coverage metrics and optional release-gate thresholds |
-| `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project |
+| `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project; `--chains`, `--compact`, `--detail-job-ids` and `--format jsonl` [size the output](warehouse-lineage.md#6-large-histories-and-small-outputs) |
 | `kumosql table-profile [project-dir]` | Every model, or one SQL query, profiled with roles and source grains |
 | `kumosql duplicates <project-dir>` | Exact canonical duplicates and near-duplicate clusters |
 | `kumosql overlap <project-dir>` | Overlap between a model or SQL query and the project's models |
