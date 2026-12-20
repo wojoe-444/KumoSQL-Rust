@@ -118,7 +118,27 @@ fn refuse_ambiguous_blocks_and_unsafe_or_oversized_bodies() {
             .expect_err(sqlx)
             .contains("private_value"));
     }
-    assert!(translate_sql(&format!("js {{ {} }}\nSELECT 1", " ".repeat(20_000))).is_err());
+    // A large config/js header does not fail when the extracted SQL body fits the limit.
+    let large_header = format!(
+        "config {{ type: \"view\", description: \"{}\" }}\nSELECT 1",
+        "d".repeat(25_000)
+    );
+    assert_eq!(translate_sql(&large_header).unwrap(), "SELECT 1");
+    // An oversized extracted SQL body is still rejected.
+    let large_body = format!(
+        "config {{ type: \"view\" }}\nSELECT {}",
+        " ".repeat(20_000) + "1"
+    );
+    assert!(translate_sql(&large_body).is_err());
+    // A known standard BigQuery built-in error is forwarded, while custom UDFs are redacted.
+    let builtin_err =
+        translate_sql("config { type: \"view\" }\nSELECT FORMAT_DATE('%Y', d) FROM t").unwrap_err();
+    assert!(builtin_err.contains("FORMAT_DATE"), "{builtin_err}");
+    let custom_err =
+        translate_sql("config { type: \"view\" }\nSELECT private_udf_marker(x) FROM t")
+            .unwrap_err();
+    assert!(!custom_err.contains("private_udf_marker"), "{custom_err}");
+    assert!(custom_err.contains("unsupported function"), "{custom_err}");
 }
 
 #[test]

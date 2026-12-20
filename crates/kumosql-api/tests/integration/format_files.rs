@@ -684,6 +684,36 @@ fn fix_follows_the_selected_and_excluded_rules_of_the_sqlfluff() {
 }
 
 #[test]
+fn fix_allows_st05_to_reorder_pure_relation_refs_while_preserving_am05() {
+    let model = "config { type: \"view\" }\n\
+        SELECT o.id, i.sku\n\
+        FROM ${ref(\"orders\")} o\n\
+        JOIN (SELECT order_id, sku FROM ${ref(\"items\")}) i ON o.id = i.order_id\n";
+    let project = Project::new();
+    project.put("fixes/st05.sqlx", model.as_bytes());
+    let options = FileOptions {
+        paths: vec![project.path("fixes/st05.sqlx")],
+        write: true,
+        ..FileOptions::default()
+    };
+    let none = kumosql_rewrite::UniqueKeys::new();
+    let rules = vec!["ST05".to_string(), "AM05".to_string()];
+    let doc = fix_files(&options, &rules, None, &none).unwrap().report;
+    assert_eq!(doc.files[0].status, "changed", "{:?}", doc.files);
+    assert_eq!(doc.files[0].applied, vec!["ST05", "AM05"]);
+    assert_eq!(doc.written, 1);
+    let after = project.read("fixes/st05.sqlx");
+    assert!(after.contains("WITH "), "{after}");
+    assert!(after.contains("INNER JOIN"), "{after}");
+    // Exact same relation references exist (items lifted before orders).
+    assert_eq!(after.matches("${ref(\"orders\")}").count(), 1);
+    assert_eq!(after.matches("${ref(\"items\")}").count(), 1);
+    assert!(after.find("${ref(\"items\")}").unwrap() < after.find("${ref(\"orders\")}").unwrap());
+    // Config block preserved verbatim.
+    assert!(after.starts_with("config { type: \"view\" }\n"));
+}
+
+#[test]
 fn fix_check_exits_non_zero() {
     let project = Project::new();
     project.put("fixes/join.sqlx", JOIN_MODEL.as_bytes());

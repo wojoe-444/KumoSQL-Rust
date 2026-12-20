@@ -235,6 +235,18 @@ pub fn simplify_sql(
     let bound = input.schema(schema);
     let mut result = simplify_query(&q, bound.as_ref().unwrap_or(schema), opts);
     if input.is_sqlx() {
+        if input.interpolated() {
+            for rewrite in &mut result.applied {
+                rewrite.location = input.restore(std::mem::take(&mut rewrite.location));
+                rewrite.detail = input.restore(std::mem::take(&mut rewrite.detail));
+                input.restore_assumptions(&mut rewrite.premises);
+            }
+            for declined in &mut result.declined {
+                declined.location = input.restore(std::mem::take(&mut declined.location));
+                declined.reason = input.restore(std::mem::take(&mut declined.reason));
+            }
+            input.restore_assumptions(&mut result.assumptions);
+        }
         result.sqlx = Some(if result.changed() {
             input.document(result.sql())
         } else {

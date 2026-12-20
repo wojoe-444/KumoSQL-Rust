@@ -823,13 +823,30 @@ impl Translator {
         };
         if function.no_parens
             || (function.args.is_empty()
-                && matches!(name.as_str(), "CURRENT_DATE" | "CURRENT_TIMESTAMP"))
+                && matches!(
+                    name.as_str(),
+                    "CURRENT_DATE" | "CURRENT_DATETIME" | "CURRENT_TIMESTAMP"
+                ))
         {
             return match name.as_str() {
                 "CURRENT_DATE" => Ok("current_date".into()),
+                "CURRENT_DATETIME" => Ok("CAST(current_timestamp AS TIMESTAMP)".into()),
                 "CURRENT_TIMESTAMP" => Ok("current_timestamp".into()),
                 _ => no(format!("{name} without parentheses")),
             };
+        }
+        if matches!(name.as_str(), "CURRENT_DATE" | "CURRENT_DATETIME") {
+            return no(format!("{name} with a time zone argument"));
+        }
+        if matches!(name.as_str(), "DATE_ADD" | "DATE_SUB") {
+            if over.is_some()
+                || !nulls.is_empty()
+                || !function.order_by.is_empty()
+                || function.distinct
+            {
+                return no(format!("{name} in this form"));
+            }
+            return self.date_add_sub(&name, function);
         }
         let order_by = if function.order_by.is_empty() {
             String::new()
@@ -1002,8 +1019,65 @@ impl Translator {
                 }
                 Ok(format!("date_diff('{part}', {}, {})", args[1], args[0]))
             }
+            "DATE" => match args.len() {
+                1 => Ok(format!("CAST({} AS DATE)", args[0])),
+                2 => no("DATE with a time zone argument"),
+                3 => Ok(format!("make_date({}, {}, {})", args[0], args[1], args[2])),
+                n => no(format!("DATE with {n} arguments")),
+            },
+            "DATETIME" => match args.len() {
+                1 => Ok(format!("CAST({} AS TIMESTAMP)", args[0])),
+                6 => Ok(format!(
+                    "make_timestamp({}, {}, {}, {}, {}, CAST({} AS DOUBLE))",
+                    args[0], args[1], args[2], args[3], args[4], args[5]
+                )),
+                n => no(format!("DATETIME with {n} arguments")),
+            },
+            "TIMESTAMP" => match args.len() {
+                1 => Ok(format!("CAST({} AS TIMESTAMPTZ)", args[0])),
+                2 => no("TIMESTAMP with a time zone argument"),
+                n => no(format!("TIMESTAMP with {n} arguments")),
+            },
+            // BigQuery replaces all matches; DuckDB replaces only the first without 'g'.
+            "REGEXP_REPLACE" => {
+                check_arity(name, args, 3, 3)?;
+                Ok(format!(
+                    "regexp_replace({}, {}, {}, 'g')",
+                    args[0], args[1], args[2]
+                ))
+            }
             _ => no(format!("the function {}", function.name.dotted())),
         }
+    }
+
+    fn date_add_sub(&self, name: &str, function: &Function) -> Out {
+        let [FunctionArg::Expr(date_expr), FunctionArg::Expr(interval_expr)] =
+            function.args.as_slice()
+        else {
+            return no(format!("{name} with {} arguments", function.args.len()));
+        };
+        let Expr::Literal(Literal::Interval(interval)) = interval_expr.unnested() else {
+            return no(format!("{name} requires an INTERVAL argument"));
+        };
+        if interval.trailing.is_some() {
+            return no(format!("{name} with a compound INTERVAL"));
+        }
+        let date = self.expr(date_expr)?;
+        let amount = self.expr(&interval.value)?;
+        let part = interval.leading.to_ascii_uppercase();
+        let interval_sql = match part.as_str() {
+            "DAY" => format!("to_days(CAST({amount} AS INTEGER))"),
+            "WEEK" => format!("to_days(CAST(({amount} * 7) AS INTEGER))"),
+            "MONTH" => format!("to_months(CAST({amount} AS INTEGER))"),
+            "QUARTER" => format!("to_months(CAST(({amount} * 3) AS INTEGER))"),
+            "YEAR" => format!("to_years(CAST({amount} AS INTEGER))"),
+            _ => return no(format!("{name} by {part}")),
+        };
+        let op = if name == "DATE_ADD" { "+" } else { "-" };
+        // DuckDB returns TIMESTAMP for DATE +/- INTERVAL; cast back to DATE to match BigQuery.
+        Ok(format!(
+            "CAST((CAST({date} AS DATE) {op} {interval_sql}) AS DATE)"
+        ))
     }
 
     fn window_spec(&self, spec: &WindowSpec) -> Out {
@@ -1375,6 +1449,92 @@ mod tests {
             ("SELECT 0x1F", "hexadecimal"),
             ("SELECT BIGNUMERIC '1'", "BIGNUMERIC"),
             ("SELECT a FROM t PIVOT (SUM(b) FOR c IN ('x'))", "PIVOT"),
+        ] {
+            let error = go(sql).expect_err(sql);
+            assert!(error.contains(what), "{sql}: {error}");
+        }
+    }
+
+    #[test]
+    fn date_datetime_timestamp_and_regexp_replace_translate_soundly() {
+        assert_eq!(go("SELECT CURRENT_DATE").unwrap(), "SELECT current_date");
+        assert_eq!(go("SELECT CURRENT_DATE()").unwrap(), "SELECT current_date");
+        assert_eq!(
+            go("SELECT CURRENT_DATETIME").unwrap(),
+            "SELECT CAST(current_timestamp AS TIMESTAMP)"
+        );
+        assert_eq!(
+            go("SELECT CURRENT_DATETIME()").unwrap(),
+            "SELECT CAST(current_timestamp AS TIMESTAMP)"
+        );
+        assert_eq!(
+            go("SELECT CURRENT_TIMESTAMP()").unwrap(),
+            "SELECT current_timestamp"
+        );
+        assert_eq!(
+            go("SELECT DATE(2026, 1, 15)").unwrap(),
+            "SELECT make_date(2026, 1, 15)"
+        );
+        assert_eq!(
+            go("SELECT DATE(ts) FROM t").unwrap(),
+            "SELECT CAST(\"ts\" AS DATE) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME(d) FROM t").unwrap(),
+            "SELECT CAST(\"d\" AS TIMESTAMP) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATETIME(2026, 1, 15, 8, 30, 0)").unwrap(),
+            "SELECT make_timestamp(2026, 1, 15, 8, 30, CAST(0 AS DOUBLE))"
+        );
+        assert_eq!(
+            go("SELECT TIMESTAMP(d) FROM t").unwrap(),
+            "SELECT CAST(\"d\" AS TIMESTAMPTZ) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATE_ADD(d, INTERVAL 7 DAY) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"d\" AS DATE) + to_days(CAST(7 AS INTEGER))) AS DATE) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATE_SUB(d, INTERVAL 2 WEEK) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"d\" AS DATE) - to_days(CAST((2 * 7) AS INTEGER))) AS DATE) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATE_ADD(d, INTERVAL 1 MONTH) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"d\" AS DATE) + to_months(CAST(1 AS INTEGER))) AS DATE) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATE_SUB(d, INTERVAL 1 QUARTER) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"d\" AS DATE) - to_months(CAST((1 * 3) AS INTEGER))) AS DATE) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT DATE_ADD(d, INTERVAL n YEAR) FROM t").unwrap(),
+            "SELECT CAST((CAST(\"d\" AS DATE) + to_years(CAST(\"n\" AS INTEGER))) AS DATE) FROM \"t\""
+        );
+        assert_eq!(
+            go("SELECT REGEXP_REPLACE(s, 'a+', 'b') FROM t").unwrap(),
+            "SELECT regexp_replace(\"s\", 'a+', 'b', 'g') FROM \"t\""
+        );
+
+        for (sql, what) in [
+            ("SELECT CURRENT_DATE('UTC')", "time zone"),
+            ("SELECT CURRENT_DATETIME('UTC')", "time zone"),
+            ("SELECT DATE(ts, 'UTC') FROM t", "time zone"),
+            ("SELECT DATETIME(d, t) FROM tbl", "2 arguments"),
+            ("SELECT TIMESTAMP(d, 'UTC') FROM t", "time zone"),
+            (
+                "SELECT DATE_ADD(d, INTERVAL 1 HOUR) FROM t",
+                "DATE_ADD by HOUR",
+            ),
+            (
+                "SELECT DATE_SUB(d, INTERVAL 1 SECOND) FROM t",
+                "DATE_SUB by SECOND",
+            ),
+            ("SELECT DATE_ADD(d, n) FROM t", "INTERVAL argument"),
+            (
+                "SELECT REGEXP_REPLACE(s, 'a') FROM t",
+                "REGEXP_REPLACE with 2 arguments",
+            ),
         ] {
             let error = go(sql).expect_err(sql);
             assert!(error.contains(what), "{sql}: {error}");

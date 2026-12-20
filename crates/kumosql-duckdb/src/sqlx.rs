@@ -17,6 +17,44 @@ const INVALID: &str = "expected one read-only SELECT within the local query size
 const BLOCK: &str = "expected leading SQLX config/js blocks and a single query body";
 const DYNAMIC: &str = "unsupported SQLX expression or placeholder; supply compiled SQL";
 const UNBOUND: &str = "SQLX relation needs an explicit local schema.table binding";
+/// Guard against pathological multi-megabyte SQLX headers while letting real column-documented
+/// models exceed the SQL query-body character cap.
+const MAX_SQLX_SOURCE_CHARS: usize = 1_000_000;
+
+fn is_public_builtin_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    let bare = upper.strip_prefix("SAFE.").unwrap_or(&upper);
+    !bare.contains(['.', '`', '"', '\'', '\n', '\r'])
+        && kumosql_sql::formatting::is_builtin_function(bare)
+}
+
+/// Sanitize a DuckDB translation refusal reason so standard BigQuery built-ins and static
+/// construct categories stay readable while unknown/custom UDFs, identifier names, types,
+/// and SQL excerpts are redacted.
+pub fn sanitize_reason(reason: &str) -> String {
+    let trimmed = reason.trim();
+    if trimmed.starts_with("the name ") {
+        "an unsupported identifier name".to_string()
+    } else if let Some(name) = trimmed.strip_prefix("the table function ") {
+        if is_public_builtin_name(name) {
+            format!("the table function {}", name.to_ascii_uppercase())
+        } else {
+            "an unsupported table function".to_string()
+        }
+    } else if let Some(name) = trimmed.strip_prefix("the function ") {
+        if is_public_builtin_name(name) {
+            format!("the function {}", name.to_ascii_uppercase())
+        } else {
+            "an unsupported function".to_string()
+        }
+    } else if trimmed.starts_with("the type ") || trimmed.starts_with("CAST to ") {
+        "an unsupported type or cast".to_string()
+    } else if trimmed.contains(['"', '\'', '`', '\n', '\r']) {
+        "unsupported construct for offline DuckDB translation".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
 
 pub(super) use kumosql_sql::has_sqlx_placeholder as has_placeholder;
 
@@ -54,20 +92,26 @@ impl SqlxBindings {
         sql: &str,
         render: fn(&Statement) -> Result<String, Unsupported>,
     ) -> Result<String, Unsupported> {
-        // Count the original text too. Dropping a large header must not evade the limit.
-        if sql.chars().count() > MAX_READONLY_QUERY_CHARS {
-            return Err(INVALID.into());
-        }
         let sql = sql.strip_prefix('\u{feff}').unwrap_or(sql);
         let sqlx = looks_like_sqlx(sql);
         let statement = if sqlx {
-            self.bind(query_body(sql)?)?
+            if sql.chars().count() > MAX_SQLX_SOURCE_CHARS {
+                return Err(INVALID.into());
+            }
+            let body = query_body(sql)?;
+            if body.chars().count() > MAX_READONLY_QUERY_CHARS {
+                return Err(INVALID.into());
+            }
+            self.bind(body)?
         } else {
+            if sql.chars().count() > MAX_READONLY_QUERY_CHARS {
+                return Err(INVALID.into());
+            }
             checked(sql)?
         };
         let result = render(&statement).map_err(|reason| {
             if sqlx {
-                "unsupported construct in SQLX query body".to_string()
+                sanitize_reason(&reason)
             } else {
                 reason
             }

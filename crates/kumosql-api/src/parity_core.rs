@@ -40,9 +40,13 @@ use kumosql_prover::UnknownReasonCode;
 use kumosql_sql::formatting::ComplexityMetrics;
 use kumosql_sql::parser::parse_statements_strict;
 use kumosql_sql::scripts::{analyse_script, split_script, Disposition};
-use kumosql_sql::sqlx::RefTarget;
+use kumosql_sql::sqlx::{defuse_comment_templates, is_table_reference, RefTarget, SqlxSectionKind};
 use kumosql_sql::validation::{validate_readonly_query_with_max, MAX_READONLY_QUERY_CHARS};
-use kumosql_sql::{Query, SetExpr, Statement};
+use kumosql_sql::{
+    has_sqlx_placeholder, looks_like_sqlx, mask_sqlx, parse_sqlx_config, parse_statements,
+    split_sqlx_sections, to_sql_compact, tokenize, Ident, ObjectName, Query, SetExpr, Statement,
+    TableFactor,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as JsonValue};
 
@@ -405,7 +409,221 @@ fn is_query_shaped(query: &Query) -> bool {
             .is_none_or(|w| w.ctes.iter().all(|c| is_query_shaped(&c.query)))
 }
 
-/// Validate that `sql` is a single read-only SELECT statement within `max_chars`.
+/// Guard against pathological multi-megabyte SQLX headers while allowing realistic config blocks.
+const MAX_SQLX_SOURCE_CHARS: usize = 1_000_000;
+
+fn validate_sqlx_query_body(body: &str, max_chars: usize) -> Result<(), &'static str> {
+    if has_sqlx_placeholder(body) {
+        return Err("query contains dynamic SQLX interpolation; supply compiled SQL");
+    }
+    let active = defuse_comment_templates(body);
+    for (start, _) in active.match_indices("${") {
+        let rest = &active[start..];
+        let Some(end) = rest.find('}') else {
+            return Err("query contains dynamic SQLX interpolation; supply compiled SQL");
+        };
+        let call = &rest[..=end];
+        if !is_table_reference(call) || call.contains(['`', '\r', '\n']) {
+            return Err("query contains dynamic SQLX interpolation; supply compiled SQL");
+        }
+    }
+    let masked = mask_sqlx(body)
+        .map_err(|_| "query contains dynamic SQLX interpolation; supply compiled SQL")?;
+    if masked.masked.chars().count() > max_chars {
+        return Err("query exceeds the character limit");
+    }
+    let mut expected_tokens: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, r) in masked.restorations.iter().enumerate() {
+        if !is_table_reference(&r.original) || r.original.contains(['`', '\r', '\n']) {
+            return Err("query contains dynamic SQLX interpolation; supply compiled SQL");
+        }
+        expected_tokens.insert(r.token.clone(), idx);
+    }
+    let mut stmts =
+        parse_statements(&masked.masked).map_err(|_| "query could not be parsed strictly")?;
+    if stmts.len() != 1 {
+        return Err("expected exactly one statement");
+    }
+    if !expected_tokens.is_empty() {
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        stmts[0].visit_tables_mut(&mut |factor, _| {
+            let TableFactor::Table { name, .. } = factor else {
+                return;
+            };
+            let [id] = name.0.as_slice() else {
+                return;
+            };
+            if !id.quoted {
+                if let Some(&idx) = expected_tokens.get(&id.value) {
+                    seen.insert(id.value.clone());
+                    *name = ObjectName(vec![Ident::new(format!("kumo_sqlx_ref_{idx}"))]);
+                }
+            }
+        });
+        if seen.len() != expected_tokens.len() {
+            return Err("query contains dynamic SQLX interpolation; supply compiled SQL");
+        }
+    }
+    let concrete = to_sql_compact(&stmts[0]);
+    if has_sqlx_placeholder(&concrete) || concrete.contains("${") {
+        return Err("query contains dynamic SQLX interpolation; supply compiled SQL");
+    }
+    match parse_statements_strict(&concrete) {
+        Err(_) => Err("query could not be parsed strictly"),
+        Ok(checked) if checked.len() != 1 => Err("expected exactly one statement"),
+        Ok(checked) => match &checked[0] {
+            Statement::Query(query) => {
+                if !is_query_shaped(query) || checked[0].contains_dml_or_ddl() {
+                    Err("query contains DML, DDL, or non-query branches")
+                } else {
+                    Ok(())
+                }
+            }
+            _ => Err("statement is not a read-only SELECT query"),
+        },
+    }
+}
+
+fn validate_sqlx_ops_readonly(body: &str) -> bool {
+    if has_sqlx_placeholder(body) {
+        return false;
+    }
+    let has_active_template = defuse_comment_templates(body).contains("${");
+    if !has_active_template && matches!(tokenize(body), Ok(tokens) if tokens.is_empty()) {
+        return true;
+    }
+    let Ok(masked) = mask_sqlx(body) else {
+        return false;
+    };
+    let mut expected_tokens: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, r) in masked.restorations.iter().enumerate() {
+        if !is_table_reference(&r.original) || r.original.contains(['`', '\r', '\n']) {
+            return false;
+        }
+        expected_tokens.insert(r.token.clone(), idx);
+    }
+    let Ok(mut stmts) = parse_statements(&masked.masked) else {
+        return false;
+    };
+    for stmt in &mut stmts {
+        if !expected_tokens.is_empty() {
+            stmt.visit_tables_mut(&mut |factor, _| {
+                let TableFactor::Table { name, .. } = factor else {
+                    return;
+                };
+                let [id] = name.0.as_slice() else {
+                    return;
+                };
+                if !id.quoted {
+                    if let Some(&idx) = expected_tokens.get(&id.value) {
+                        *name = ObjectName(vec![Ident::new(format!("kumo_sqlx_ref_{idx}"))]);
+                    }
+                }
+            });
+        }
+        let concrete = to_sql_compact(stmt);
+        if has_sqlx_placeholder(&concrete) || concrete.contains("${") {
+            return false;
+        }
+        let Ok(checked) = parse_statements_strict(&concrete) else {
+            return false;
+        };
+        if !checked.iter().all(
+            |s| matches!(s, Statement::Query(q) if is_query_shaped(q) && !s.contains_dml_or_ddl()),
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+fn sqlx_validate_reasons(sql: &str, max_chars: usize) -> Vec<String> {
+    let mut reasons = Vec::new();
+    let src = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    if src.chars().count() > MAX_SQLX_SOURCE_CHARS {
+        reasons.push("query exceeds the character limit".to_string());
+        return reasons;
+    }
+    let sections = match split_sqlx_sections(src) {
+        Ok(sections) => sections,
+        Err(_) => {
+            reasons.push("SQLX sections could not be parsed".to_string());
+            return reasons;
+        }
+    };
+    let mut saw_config = false;
+    let mut body: Option<&str> = None;
+    for section in &sections {
+        match section.kind {
+            SqlxSectionKind::Config => {
+                if saw_config {
+                    reasons.push("expected at most one SQLX config block".to_string());
+                    continue;
+                }
+                saw_config = true;
+                match parse_sqlx_config(&section.text) {
+                    Ok(config) => {
+                        if config.computed.iter().any(|k| k == "type")
+                            || !matches!(
+                                config.effective_type(),
+                                "table" | "view" | "incremental" | "assertion"
+                            )
+                        {
+                            reasons.push("SQLX config type is not a read-only query".to_string());
+                        }
+                    }
+                    Err(_) => reasons.push("SQLX config block could not be parsed".to_string()),
+                }
+            }
+            SqlxSectionKind::Js => {}
+            SqlxSectionKind::PreOperations | SqlxSectionKind::PostOperations => {
+                if !validate_sqlx_ops_readonly(section.body()) {
+                    reasons.push(
+                        "SQLX pre_operations/post_operations block is not read-only".to_string(),
+                    );
+                }
+            }
+            SqlxSectionKind::Input(_) => {
+                reasons
+                    .push("SQLX input block is not supported in read-only validation".to_string());
+            }
+            SqlxSectionKind::Sql => {
+                let is_empty = matches!(tokenize(&section.text), Ok(tokens) if tokens.is_empty())
+                    && !defuse_comment_templates(&section.text).contains("${");
+                if is_empty {
+                    continue;
+                }
+                if body.is_some() {
+                    reasons.push("expected exactly one SQL body section".to_string());
+                } else {
+                    body = Some(section.text.as_str());
+                }
+            }
+        }
+    }
+    if !reasons.is_empty() {
+        return reasons;
+    }
+    let Some(body) = body else {
+        reasons.push("query is empty".to_string());
+        return reasons;
+    };
+    if body.chars().count() > max_chars {
+        reasons.push(format!("query exceeds the {max_chars}-character limit"));
+        return reasons;
+    }
+    if let Err(reason) = validate_sqlx_query_body(body, max_chars) {
+        if reason == "query exceeds the character limit" {
+            reasons.push(format!("query exceeds the {max_chars}-character limit"));
+        } else {
+            reasons.push(reason.to_string());
+        }
+    }
+    reasons
+}
+
+/// Validate that `sql` (plain GoogleSQL or static SQLX) is a single read-only SELECT statement
+/// within `max_chars`.
 pub fn sql_validate(
     sql: &str,
     max_chars: Option<usize>,
@@ -415,6 +633,18 @@ pub fn sql_validate(
         return Err(CliError::new(
             ErrorKind::BadArguments,
             "max_chars must be positive",
+        ));
+    }
+    let src = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    if looks_like_sqlx(src) {
+        let reasons = sqlx_validate_reasons(src, max_chars);
+        return Ok(Envelope::new(
+            Command::SqlValidate,
+            SqlValidateOutput {
+                valid: reasons.is_empty(),
+                max_chars,
+                reasons,
+            },
         ));
     }
     if validate_readonly_query_with_max(sql, max_chars).is_ok() {
@@ -503,10 +733,72 @@ fn disposition_label(disposition: Disposition) -> &'static str {
     }
 }
 
-/// Split and classify GoogleSQL script statements without echoing raw SQL text or names.
+fn push_masked_preserving_leading_lines(out: &mut String, text: &str) {
+    let lead_len = text.len() - text.trim_start().len();
+    for _ in 0..text[..lead_len].matches('\n').count() {
+        out.push('\n');
+    }
+    match mask_sqlx(text) {
+        Ok(masked) => out.push_str(&masked.masked),
+        Err(_) => out.push_str(text.trim_start()),
+    }
+}
+
+fn prepare_sqlx_for_script(sql: &str) -> std::borrow::Cow<'_, str> {
+    let src = sql.strip_prefix('\u{feff}').unwrap_or(sql);
+    if !looks_like_sqlx(src) {
+        return std::borrow::Cow::Borrowed(sql);
+    }
+    let Ok(sections) = split_sqlx_sections(src) else {
+        return std::borrow::Cow::Borrowed(sql);
+    };
+    let mut out = String::with_capacity(src.len());
+    let mut need_sep = false;
+    let last_non_ws = |s: &str| s.chars().rev().find(|c| !c.is_whitespace());
+    for section in sections {
+        match section.kind {
+            SqlxSectionKind::Config | SqlxSectionKind::Js | SqlxSectionKind::Input(_) => {
+                for _ in 0..section.text.matches('\n').count() {
+                    out.push('\n');
+                }
+            }
+            SqlxSectionKind::PreOperations | SqlxSectionKind::PostOperations => {
+                let body = section.body();
+                if body.trim().is_empty() {
+                    for _ in 0..section.text.matches('\n').count() {
+                        out.push('\n');
+                    }
+                    continue;
+                }
+                if !out.trim().is_empty() && last_non_ws(&out) != Some(';') {
+                    out.push_str("\n;\n");
+                }
+                push_masked_preserving_leading_lines(&mut out, body);
+                need_sep = true;
+            }
+            SqlxSectionKind::Sql => {
+                if section.text.trim().is_empty() {
+                    for _ in 0..section.text.matches('\n').count() {
+                        out.push('\n');
+                    }
+                    continue;
+                }
+                if need_sep && last_non_ws(&out) != Some(';') {
+                    out.push_str("\n;\n");
+                }
+                push_masked_preserving_leading_lines(&mut out, &section.text);
+                need_sep = false;
+            }
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Split and classify GoogleSQL or SQLX script statements without echoing raw SQL text or names.
 pub fn sql_script(sql: &str) -> Result<Envelope<SqlScriptOutput>, CliError> {
-    let leaf_statements = split_script(sql).len();
-    let analysis = analyse_script(sql);
+    let prepared = prepare_sqlx_for_script(sql);
+    let leaf_statements = split_script(&prepared).len();
+    let analysis = analyse_script(&prepared);
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     counts.insert("kept".to_string(), 0);
     counts.insert("ignored".to_string(), 0);
@@ -616,20 +908,7 @@ fn parse_ref_target(key: &str) -> Result<RefTarget, CliError> {
 }
 
 fn sanitize_duckdb_reason(reason: &str) -> String {
-    let trimmed = reason.trim();
-    if trimmed.starts_with("the name ") {
-        "an unsupported identifier name".to_string()
-    } else if trimmed.starts_with("the table function ") {
-        "an unsupported table function".to_string()
-    } else if trimmed.starts_with("the function ") {
-        "an unsupported function".to_string()
-    } else if trimmed.starts_with("the type ") || trimmed.starts_with("CAST to ") {
-        "an unsupported type or cast".to_string()
-    } else if trimmed.contains(['"', '\'', '`', '\n', '\r']) {
-        "unsupported construct for offline DuckDB translation".to_string()
-    } else {
-        trimmed.to_string()
-    }
+    kumosql_duckdb::sanitize_reason(reason)
 }
 
 /// Pure offline AST translation from GoogleSQL / static SQLX to DuckDB SQL. Never runs DuckDB.
