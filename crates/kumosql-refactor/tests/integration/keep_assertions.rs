@@ -298,3 +298,77 @@ fn a_fact_checked_only_by_a_disabled_assertion_is_not_used_by_a_proof() {
     assert_eq!(fact["stripped"], true);
     assert_eq!(fact["used_by_proofs"], json!([]));
 }
+
+/// A declared source `src.orders`, a kept model reading it and an assertion on it, nothing else.
+fn declared_orders_project() -> BTreeMap<String, String> {
+    let mut files = BTreeMap::new();
+    let mut put = |path: &str, text: &str| {
+        files.insert(path.to_string(), text.to_string());
+    };
+    put(
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: d\n",
+    );
+    put(
+        "definitions/orders.sqlx",
+        "config { type: \"declaration\", database: \"p\", schema: \"src\", name: \"orders\" }\n",
+    );
+    put(
+        "definitions/report.sqlx",
+        "config { type: \"table\" }\nSELECT id, amount FROM ${ref(\"src\", \"orders\")} WHERE amount > 0\n",
+    );
+    put(
+        "definitions/orders_have_ids.sqlx",
+        "config { type: \"assertion\" }\nSELECT id FROM ${ref(\"src\", \"orders\")} WHERE id IS NULL\n",
+    );
+    files
+}
+
+fn reduce_declared_orders(keep_assertions: bool, assertions: AssertionMode) -> ProjectReduction {
+    let options = ReduceOptions {
+        keep_assertions,
+        assertions,
+        max_seconds: 60.0,
+        ..ReduceOptions::default()
+    };
+    reduce_files(declared_orders_project(), &["report".to_string()], &options).unwrap()
+}
+
+#[test]
+fn keep_assertions_retains_an_assertion_on_a_declared_source_a_kept_model_reads() {
+    for mode in [AssertionMode::Guarding, AssertionMode::Strict] {
+        let r = reduce_declared_orders(true, mode);
+        assert!(r.verified, "{}", r.to_json());
+        let kept = entry(&r.retained_assertions, "orders_have_ids")
+            .unwrap_or_else(|| panic!("the assertion is kept in {mode:?}: {}", r.to_json()));
+        assert_eq!(kinds(kept)[0], "checks_kept_input");
+        assert_eq!(kept["kept_by"][0]["table"], "p.src.orders");
+        assert_eq!(kept["kept_by"][0]["read_by"], json!(["p.d.report"]));
+        assert!(
+            r.dropped_assertions.is_empty(),
+            "{:?}",
+            r.dropped_assertions
+        );
+        assert!(
+            !r.files
+                .iter()
+                .any(|f| f.path.ends_with("orders_have_ids.sqlx") && f.action == "delete"),
+            "the patch must not delete the assertion"
+        );
+        // the declaration it reads stays too
+        assert!(!r
+            .files
+            .iter()
+            .any(|f| f.path.ends_with("orders.sqlx") && f.action == "delete"));
+    }
+}
+
+#[test]
+fn without_keep_assertions_the_same_project_reduces_the_same_way() {
+    let with = reduce_declared_orders(true, AssertionMode::Guarding);
+    let without = reduce_declared_orders(false, AssertionMode::Guarding);
+    assert_eq!(with.retained_assertions, without.retained_assertions);
+    assert_eq!(with.dropped_assertions, without.dropped_assertions);
+    assert_eq!(with.removed, without.removed);
+    assert_eq!(with.files.len(), without.files.len());
+}
