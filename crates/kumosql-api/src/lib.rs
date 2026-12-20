@@ -194,7 +194,8 @@ mod stack;
 pub use parity_analysis::*;
 pub use reduce_keep::ReduceKeepArgs;
 pub use stack::{
-    apply_plan, verify, ApplyPlanOutput, PlanInput, StackArgs, VerifyOutput, MAX_PLAN_BYTES,
+    apply_plan, load_stand_in_contracts, plan_refactor, verify, ApplyPlanOutput, PlanInput,
+    PlanRefactorArgs, PlanRefactorOutput, StackArgs, VerifyOutput, MAX_PLAN_BYTES,
     PLAN_REQUEST_SCHEMA,
 };
 
@@ -341,6 +342,7 @@ define_commands! {
     BaselineUpdate => ("baseline-update", false),
     Verify => ("verify", false),
     ApplyPlan => ("apply-plan", false),
+    PlanRefactor => ("plan-refactor", false),
     Config => ("config", false),
     Assertions => ("assertions", false),
     Usage => ("usage", false),
@@ -2024,6 +2026,14 @@ pub enum Request {
         write: bool,
         schema: Option<PathBuf>,
     },
+    /// `kumosql plan-refactor`: plan stand-in replacement, shared cubes, shared models and a
+    /// dead-upstream sweep as a `kumosql/plan/v1` plan, and prove its final state against the
+    /// project (dry run). Writes nothing.
+    PlanRefactor {
+        project: PathBuf,
+        args: PlanRefactorArgs,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -2210,6 +2220,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::BaselineUpdate { schema, .. }
         | Request::Verify { schema, .. }
         | Request::ApplyPlan { schema, .. }
+        | Request::PlanRefactor { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         // handled above: the inner request runs through this function
         Request::Rendered(_) => {
@@ -3276,6 +3287,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ..
         } => Output::document(
             stack::apply_plan_with_schema(project, plan, args, *max_seconds, *write, schema),
+            pretty,
+        ),
+        Request::PlanRefactor { project, args, .. } => Output::document(
+            stack::plan_refactor_with_schema(project, args, schema),
             pretty,
         ),
         Request::Config {

@@ -37,12 +37,17 @@ use kumosql_sql::sqlx::SqlxSectionKind;
 use regex::Regex;
 use serde_json::{json, Map, Value};
 
+mod architect;
 mod assertions;
+mod cube_step;
 pub mod keep_set;
 mod migration;
 pub mod resume;
 pub mod stack;
+mod stand_ins;
 pub mod verify;
+
+pub use architect::{plan_refactor, PlanRefactor, PlanRefactorInputs};
 
 pub use assertions::AssertionMode;
 

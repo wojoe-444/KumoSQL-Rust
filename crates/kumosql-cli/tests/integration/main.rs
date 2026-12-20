@@ -1,6 +1,7 @@
 #[path = "../business/common.rs"]
 mod business_common;
 
+mod architectural_plans;
 mod assumption_policy;
 mod business_checks;
 mod business_checks_schema;

@@ -1,0 +1,936 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/plan-refactor.schema.json",
+  "title": "kumosql plan-refactor",
+  "description": "A dry-run architectural planner: stand-in replacement, shared cubes, shared models and a dead-upstream sweep tried in order on the project in memory, each kept only when the state it leaves still proves every kept output and usage reader against the original. The result is a kumosql/plan/v1 plan ($defs.plan) that kumosql apply-plan --plan - reads, run once more from the original with one final proof. Never writes.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "source",
+    "applied",
+    "plan",
+    "keep",
+    "usage_exports",
+    "verified",
+    "verdict",
+    "stages",
+    "steps",
+    "outputs",
+    "assumptions",
+    "diagnostics",
+    "actions",
+    "files",
+    "changed_files",
+    "diff",
+    "notes",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/plan-refactor/v1"
+    },
+    "kumosql_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "project": {
+      "$ref": "#/$defs/projectLocation"
+    },
+    "projects": {
+      "description": "Several project folders were read (a comparison): one entry per folder, in load order.",
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "$ref": "#/$defs/projectLocation"
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "source": {
+      "$ref": "#/$defs/snapshot_source"
+    },
+    "applied": {
+      "description": "Always false: plan-refactor never writes. Pipe plan into kumosql apply-plan --plan - --write to apply it.",
+      "const": false
+    },
+    "plan": {
+      "description": "The generated kumosql/plan/v1 plan, or null when no stage changed the project.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/plan"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "keep": {
+      "description": "The outputs proved, as project keys (what auto and a keep file expanded to).",
+      "$ref": "#/$defs/strings"
+    },
+    "usage_exports": {
+      "description": "The tables the usage exports name: kept like outputs, never dropped. apply-plan needs the same --usage to keep them.",
+      "$ref": "#/$defs/strings"
+    },
+    "verified": {
+      "description": "True unless some final verdict is unknown or missing.",
+      "type": "boolean"
+    },
+    "verdict": {
+      "description": "The weakest final verdict, from the proof of the final state against the original.",
+      "enum": [
+        "proven",
+        "proven_with_assumptions",
+        "unknown"
+      ]
+    },
+    "stages": {
+      "description": "What each stage found and whether it went into the plan.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/stage"
+      }
+    },
+    "steps": {
+      "description": "What each step did. step_verdict is that step's own check against its own start; it is information only and never part of the final verdict.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "outputs": {
+      "description": "One final verdict per kept output, proved against the original.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/output"
+      }
+    },
+    "assumptions": {
+      "$ref": "#/$defs/strings"
+    },
+    "diagnostics": {
+      "description": "Why nothing could be proved (for instance the head does not load).",
+      "$ref": "#/$defs/strings"
+    },
+    "actions": {
+      "type": "object",
+      "required": [
+        "before",
+        "after"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "files": {
+      "description": "What turns the base into the head.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file_action"
+      }
+    },
+    "changed_files": {
+      "$ref": "#/$defs/strings"
+    },
+    "diff": {
+      "description": "The original to final change as one unified diff.",
+      "type": "string"
+    },
+    "notes": {
+      "description": "For example that no stage changed the project.",
+      "$ref": "#/$defs/strings"
+    },
+    "stand_in_checks": {
+      "description": "Every stand-in contract that was not applied (no Data admission, a contract that does not state equal rows, no compliant reader), with its read-only check query.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/stand_in_check"
+      }
+    },
+    "timed_out": {
+      "description": "Some proof attempt reached --timeout-seconds and counted as not proved.",
+      "type": "boolean"
+    },
+    "evidence": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "output_record": {
+      "description": "What produced a proof of one output, without any SQL. before_fingerprint and after_fingerprint are the SHA-256 of the output's SQL as the project had it and as the candidate has it: if either text changes, the record no longer applies. kumosql replay cannot replay it, because the proof also read the models upstream of the output; a fresh run re-proves it.",
+      "type": "object",
+      "required": [
+        "schema",
+        "kumosql_version",
+        "kumosql_commit",
+        "method",
+        "assumptions",
+        "before_fingerprint",
+        "after_fingerprint"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "const": "kumosql/output-proof-record/v1"
+        },
+        "kumosql_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+        },
+        "kumosql_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "method": {
+          "description": "direct, composed, or consolidation.",
+          "type": "string"
+        },
+        "assumptions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "before_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "after_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "strings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "snapshot_source": {
+      "description": "Where one side was read from.",
+      "type": "object",
+      "required": [
+        "kind",
+        "working_tree_ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "folder",
+            "git"
+          ]
+        },
+        "ref": {
+          "description": "The git revision as given (kind git).",
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "description": "The full commit id the revision resolved to (kind git).",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "working_tree_ignored": {
+          "description": "True when only committed files were read (kind git).",
+          "type": "boolean"
+        }
+      }
+    },
+    "output": {
+      "description": "The verdict of one output.",
+      "type": "object",
+      "required": [
+        "model",
+        "role",
+        "label",
+        "reason",
+        "assumptions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "role": {
+          "description": "kept: a requested output. checked: a surviving table with assertions. read_as_written: a table an action kept as written reads (listed only when it fails). retained_assertion: an assertion that guards a kept input (listed only when the head lacks it).",
+          "enum": [
+            "kept",
+            "checked",
+            "read_as_written",
+            "retained_assertion"
+          ]
+        },
+        "label": {
+          "description": "proven: proved equal to the base. proven_with_assumptions: proved, resting on the assumptions listed. unchanged: its SQL and everything it reads are as in the base. unknown: nothing is claimed, see reason. missing: the head has no such action.",
+          "enum": [
+            "proven",
+            "proven_with_assumptions",
+            "unchanged",
+            "unknown",
+            "missing"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "assumptions": {
+          "$ref": "#/$defs/strings"
+        },
+        "record": {
+          "$ref": "#/$defs/output_record"
+        },
+        "proof": {
+          "description": "How a proved output was proved: direct (one proof against the base) or composed (local proofs of each edited model joined by congruence, see chain).",
+          "enum": [
+            "direct",
+            "composed"
+          ]
+        },
+        "chain": {
+          "description": "With proof composed: the local proofs it rests on, upstream first.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "model",
+              "link",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "link": {
+                "enum": [
+                  "local_proof",
+                  "unchanged_query_over_equal_inputs"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "file_action": {
+      "type": "object",
+      "required": [
+        "path",
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "add",
+            "modify",
+            "delete"
+          ]
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "index",
+        "op",
+        "status",
+        "changed_files",
+        "notes",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "description": "1-based position in the plan.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "op": {
+          "enum": [
+            "reduce",
+            "extract_shared_model",
+            "edit",
+            "apply_cube_plan",
+            "replace_stand_in"
+          ]
+        },
+        "status": {
+          "description": "applied; no_change (the step changed nothing); not_applied (a reduction that did not verify, an extraction or cube patch that did not load, a stand-in contract that was refused: the state is as before the step).",
+          "enum": [
+            "applied",
+            "no_change",
+            "not_applied"
+          ]
+        },
+        "step_verdict": {
+          "description": "The step's own verdict against its own start state. Never combined into the final verdict.",
+          "enum": [
+            "proven",
+            "proven_with_assumptions",
+            "unknown",
+            "differs"
+          ]
+        },
+        "changed_files": {
+          "$ref": "#/$defs/strings"
+        },
+        "notes": {
+          "$ref": "#/$defs/strings"
+        },
+        "detail": {
+          "description": "Step-specific: moves with ids, excluded moves, pinned and removed actions of a reduce; the groups extracted; the files edited; the cubes, consumers, build order and savings of a cube plan; the contracts, readers and checks of a stand-in replacement.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "stand_in_check": {
+      "description": "A stand-in contract that was not applied: why, and the read-only reconciliation query that would establish it (built from the contract alone; it returns no rows when the contract holds). It is never run.",
+      "type": "object",
+      "required": [
+        "contract",
+        "stand_in",
+        "canonical",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "type": "string"
+        },
+        "stand_in": {
+          "type": "string"
+        },
+        "canonical": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "detail"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "enum": [
+                  "data_not_admitted",
+                  "mode_not_equivalent",
+                  "key_coverage_unverified",
+                  "tolerance",
+                  "preconditions_unverified",
+                  "consumer_not_compliant"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "sql": {
+          "description": "The contract's read-only check query (StandInContract::violation_sql).",
+          "type": "string"
+        },
+        "sql_error": {
+          "description": "The contract field that kept the query from being built.",
+          "type": "string"
+        }
+      }
+    },
+    "plan": {
+      "title": "kumosql plan",
+      "description": "A plan for kumosql apply-plan (kumosql plan-refactor writes one): the outputs to keep, and an ordered list of transformations applied to the project in memory. The final state's kept outputs are proved against the ORIGINAL project in one step; the proofs of the steps are never combined. Nothing is written unless apply-plan is run with --write.",
+      "type": "object",
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "description": "The plan format.",
+          "const": "kumosql/plan/v1"
+        },
+        "keep": {
+          "description": "Outputs that must stay, by name or path (`auto` as for reduce --keep). Joined with the --keep given on the command line.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "steps": {
+          "description": "The transformations, in the order they are applied. At most 32.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/plan/$defs/reduce_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/extract_shared_model_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/edit_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/apply_cube_plan_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/replace_stand_in_step"
+              }
+            ]
+          }
+        }
+      },
+      "$defs": {
+        "reduce_step": {
+          "description": "Reduce the current state around the kept outputs (see kumosql reduce). Applied only when the reduction verified against the state it started from; otherwise the step reports not_applied and the state is unchanged.",
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "reduce"
+            },
+            "exclude_moves": {
+              "description": "Moves the rewrite search must not take: an id from `move_details` of a reduce document (`m-` and ten hex digits) or the exact text of the move. The search goes on without them.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "pin": {
+              "description": "Actions that stay exactly as written, with everything they read (names or paths, as for keep).",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "rewrite": {
+              "description": "false: only delete what no kept output needs. Default true.",
+              "type": "boolean"
+            },
+            "factor": {
+              "description": "Move repeated queries into a shared table. Default true.",
+              "type": "boolean"
+            },
+            "new_table_type": {
+              "description": "view or table for a new shared table.",
+              "enum": [
+                "view",
+                "table"
+              ]
+            },
+            "max_seconds": {
+              "description": "Wall-clock budget of the rewrite search, 1 to 3600.",
+              "type": "number",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "max_attempts": {
+              "description": "A deterministic limit on the rewrite search, in prover checks.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "extract_shared_model_step": {
+          "description": "Move a repeated WITH table into a model of its own (see kumosql shared-models). Applied when the patch loads; its own check is reported as step_verdict and never used for the final answer.",
+          "type": "object",
+          "required": [
+            "op",
+            "group"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "extract_shared_model"
+            },
+            "group": {
+              "description": "A group id from kumosql shared-models, or `all` for every extractable group in turn.",
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "description": "The new model's name (a single group only).",
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "kind": {
+              "enum": [
+                "view",
+                "table"
+              ]
+            },
+            "min_nodes": {
+              "description": "The smallest repeated query, in syntax nodes (default 12).",
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "edit_step": {
+          "description": "A hand edit written down in the plan: whole files replaced, added or deleted. Nothing about it is trusted: the final proof decides whether the kept outputs survived it.",
+          "type": "object",
+          "required": [
+            "op",
+            "files"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "edit"
+            },
+            "files": {
+              "description": "Project-relative path (forward slashes, no ..) to the new text, or null to delete the file.",
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        },
+        "apply_cube_plan_step": {
+          "description": "Plan shared cubes over the current state (see kumosql cube-plan --emit-sqlx) and apply the SQLX patch in memory: the new cube table models and the consumer models moved onto them. Without a request, the outputs are the aggregate models of the current state (each model whose query is one aggregate SELECT). Applied only when at least one consumer is rewritten and the result loads; only the cubes a rewritten consumer reads are added. Its own check is reported as step_verdict and never used for the final answer.",
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "apply_cube_plan"
+            },
+            "request": {
+              "description": "A kumosql/cube-plan-request/v1 request (schema: requests/cube-plan.schema.json).",
+              "type": "object"
+            },
+            "existing_schemas": {
+              "description": "Existing cubes the plan starts from: models whose schema (dataset) matches one of these globs.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "existing_names": {
+              "description": "Existing cubes: models whose name matches one of these globs.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "existing_tags": {
+              "description": "Existing cubes: models with one of these tags.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "conventions": {
+              "description": "A convention file's rules (tags, naming, schemas, partition_by, cluster_by) as a JSON object.",
+              "type": "object"
+            },
+            "schedules": {
+              "description": "Tag to when it runs: HH:MM or a daily cron expression. Cubes are built before their earliest consumer.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            }
+          }
+        },
+        "replace_stand_in_step": {
+          "description": "Move the compliant readers of a stand-in table onto its canonical table under a kumosql/stand-in/v1 contract: each reader reads (SELECT keys, canonical columns AS stand-in columns FROM canonical) instead. Applied only under --admit data, and only for a contract with mode equivalent, key_coverage exact, no tolerance and no preconditions, to readers that read nothing but its keys and mapped columns; a refused contract is reported with its read-only check SQL. The final proof rests on the contract, which every output reading a rewritten reader lists as an assumption.",
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "replace_stand_in"
+            },
+            "contract": {
+              "description": "Contract id to apply, or all (the default) for every loaded stand-in contract.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "stand_ins": {
+              "description": "Stand-in contract files or folders (relative to the current folder), merged with --stand-ins and the stand_ins key of kumosql.yaml.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "stage": {
+      "description": "One stage of the planner, tried on the state the stages before it left. It enters the plan only when it changed the state and the state it leaves still proves every kept output (and usage reader) against the original.",
+      "type": "object",
+      "required": [
+        "stage",
+        "op",
+        "included"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "stage": {
+          "enum": [
+            "stand_ins",
+            "cube_plan",
+            "shared_models",
+            "dead_upstream"
+          ]
+        },
+        "op": {
+          "enum": [
+            "replace_stand_in",
+            "apply_cube_plan",
+            "extract_shared_model",
+            "reduce"
+          ]
+        },
+        "included": {
+          "description": "Whether the stage is a step of the plan.",
+          "type": "boolean"
+        },
+        "reason": {
+          "description": "Why it is not: no_input (nothing to try), no_change, not_applied (the step refused), not_proved (the state it left does not prove every kept output against the original), no_savings (the cube plan costs more than reading the base tables).",
+          "enum": [
+            "no_input",
+            "no_change",
+            "not_applied",
+            "not_proved",
+            "no_savings"
+          ]
+        },
+        "status": {
+          "enum": [
+            "applied",
+            "no_change",
+            "not_applied"
+          ]
+        },
+        "step_verdict": {
+          "enum": [
+            "proven",
+            "proven_with_assumptions",
+            "unknown",
+            "differs"
+          ]
+        },
+        "changed_files": {
+          "$ref": "#/$defs/strings"
+        },
+        "notes": {
+          "$ref": "#/$defs/strings"
+        },
+        "detail": {
+          "description": "The step's detail, as in steps.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "opportunities": {
+          "description": "shared_models: the repeated WITH tables found (group ids) and the near-duplicate selects (models and similarity only, no SQL). Only exact repeats are factored.",
+          "type": "object",
+          "required": [
+            "repeated_ctes",
+            "near_duplicates"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "repeated_ctes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "group",
+                  "extractable"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "group": {
+                    "type": "string"
+                  },
+                  "extractable": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "near_duplicates": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "kind",
+                  "variants",
+                  "models",
+                  "min_similarity"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "kind": {
+                    "type": "string"
+                  },
+                  "variants": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "models": {
+                    "$ref": "#/$defs/strings"
+                  },
+                  "min_similarity": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "unproved": {
+          "description": "not_proved: the outputs that did not hold.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "model",
+              "label",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

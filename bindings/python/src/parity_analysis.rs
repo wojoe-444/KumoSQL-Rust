@@ -966,6 +966,7 @@ fn verify(
                     ..Default::default()
                 },
                 timeout_seconds,
+                stand_ins: Vec::new(),
             },
             schema,
         },
@@ -974,7 +975,7 @@ fn verify(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None))]
+#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None, stand_ins=None))]
 #[allow(clippy::too_many_arguments)]
 fn apply_plan(
     py: Python<'_>,
@@ -992,6 +993,7 @@ fn apply_plan(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     admit: Option<String>,
+    stand_ins: Option<Vec<PathBuf>>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1022,9 +1024,80 @@ fn apply_plan(
                     ..Default::default()
                 },
                 timeout_seconds,
+                stand_ins: stand_ins.unwrap_or_default(),
             },
             max_seconds,
             write,
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, schema=None, schema_text=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None))]
+#[allow(clippy::too_many_arguments)]
+fn plan_refactor(
+    py: Python<'_>,
+    project: PathBuf,
+    keep: Vec<String>,
+    keep_file: Option<PathBuf>,
+    usage: Option<Vec<PathBuf>>,
+    strict_assertions: bool,
+    repo: Option<PathBuf>,
+    compiled: Option<PathBuf>,
+    timeout_seconds: Option<f64>,
+    max_seconds: Option<f64>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+    admit: Option<String>,
+    stand_ins: Option<Vec<PathBuf>>,
+    cube_request: Option<PathBuf>,
+    existing_schemas: Option<Vec<String>>,
+    existing_names: Option<Vec<String>>,
+    existing_tags: Option<Vec<String>>,
+    conventions: Option<PathBuf>,
+    schedules: Option<std::collections::BTreeMap<String, String>>,
+) -> (i32, String) {
+    let admit = match edit_admission(admit.as_deref()) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let max_seconds = match opt_float_arg(max_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::PlanRefactor {
+            project,
+            args: kumosql_api::PlanRefactorArgs {
+                stack: kumosql_api::StackArgs {
+                    keep,
+                    repo,
+                    compiled,
+                    keep_args: kumosql_api::ReduceKeepArgs {
+                        usage: usage.unwrap_or_default(),
+                        keep_file,
+                        strict_assertions,
+                        admit,
+                        ..Default::default()
+                    },
+                    timeout_seconds,
+                    stand_ins: stand_ins.unwrap_or_default(),
+                },
+                cube_request,
+                existing_schemas: existing_schemas.unwrap_or_default(),
+                existing_names: existing_names.unwrap_or_default(),
+                existing_tags: existing_tags.unwrap_or_default(),
+                conventions,
+                schedules: schedules.unwrap_or_default(),
+                max_seconds,
+            },
             schema,
         },
         schema_text,
@@ -1092,5 +1165,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(job_lineage_compare, m)?)?;
     m.add_function(wrap_pyfunction!(verify, m)?)?;
     m.add_function(wrap_pyfunction!(apply_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(plan_refactor, m)?)?;
     Ok(())
 }

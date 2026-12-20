@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/apply-plan.schema.json",
   "title": "kumosql apply-plan",
-  "description": "A plan of transformations (reduce, extract a shared model, edit) applied to a project in memory, then every kept output of the final state proved against the ORIGINAL project in one step. The plan format is $defs.plan. Writes nothing unless --write, and then only when every kept output is proved.",
+  "description": "A plan of transformations (reduce, extract a shared model, edit, apply a cube plan, replace a stand-in) applied to a project in memory, then every kept output of the final state proved against the ORIGINAL project in one step. The plan format is $defs.plan. Writes nothing unless --write, and then only when every kept output is proved.",
   "type": "object",
   "required": [
     "schema",
@@ -131,6 +131,13 @@
     "notes": {
       "description": "For example why --write wrote nothing.",
       "$ref": "#/$defs/strings"
+    },
+    "stand_in_checks": {
+      "description": "Every stand-in contract a replace_stand_in step refused, with its check query.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/stand_in_check"
+      }
     },
     "timed_out": {
       "description": "Some proof attempt reached --timeout-seconds and counted as not proved.",
@@ -312,11 +319,13 @@
           "enum": [
             "reduce",
             "extract_shared_model",
-            "edit"
+            "edit",
+            "apply_cube_plan",
+            "replace_stand_in"
           ]
         },
         "status": {
-          "description": "applied; no_change (the step changed nothing); not_applied (a reduction that did not verify, or an extraction that did not load: the state is as before the step).",
+          "description": "applied; no_change (the step changed nothing); not_applied (a reduction that did not verify, an extraction or cube patch that did not load, a stand-in contract that was refused: the state is as before the step).",
           "enum": [
             "applied",
             "no_change",
@@ -339,7 +348,7 @@
           "$ref": "#/$defs/strings"
         },
         "detail": {
-          "description": "Step-specific: moves with ids, excluded moves and pinned actions of a reduce; the groups extracted; the files edited.",
+          "description": "Step-specific: moves with ids, excluded moves, pinned and removed actions of a reduce; the groups extracted; the files edited; the cubes, consumers, build order and savings of a cube plan; the contracts, readers and checks of a stand-in replacement.",
           "type": [
             "object",
             "null"
@@ -347,9 +356,65 @@
         }
       }
     },
+    "stand_in_check": {
+      "description": "A stand-in contract that was not applied: why, and the read-only reconciliation query that would establish it (built from the contract alone; it returns no rows when the contract holds). It is never run.",
+      "type": "object",
+      "required": [
+        "contract",
+        "stand_in",
+        "canonical",
+        "reasons"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "contract": {
+          "type": "string"
+        },
+        "stand_in": {
+          "type": "string"
+        },
+        "canonical": {
+          "type": "string"
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "code",
+              "detail"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "code": {
+                "enum": [
+                  "data_not_admitted",
+                  "mode_not_equivalent",
+                  "key_coverage_unverified",
+                  "tolerance",
+                  "preconditions_unverified",
+                  "consumer_not_compliant"
+                ]
+              },
+              "detail": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "sql": {
+          "description": "The contract's read-only check query (StandInContract::violation_sql).",
+          "type": "string"
+        },
+        "sql_error": {
+          "description": "The contract field that kept the query from being built.",
+          "type": "string"
+        }
+      }
+    },
     "plan": {
       "title": "kumosql plan",
-      "description": "A plan for kumosql apply-plan: the outputs to keep, and an ordered list of transformations applied to the project in memory. The final state's kept outputs are proved against the ORIGINAL project in one step; the proofs of the steps are never combined. Nothing is written unless apply-plan is run with --write.",
+      "description": "A plan for kumosql apply-plan (kumosql plan-refactor writes one): the outputs to keep, and an ordered list of transformations applied to the project in memory. The final state's kept outputs are proved against the ORIGINAL project in one step; the proofs of the steps are never combined. Nothing is written unless apply-plan is run with --write.",
       "type": "object",
       "required": [
         "steps"
@@ -383,6 +448,12 @@
               },
               {
                 "$ref": "#/$defs/plan/$defs/edit_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/apply_cube_plan_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/replace_stand_in_step"
               }
             ]
           }
@@ -500,6 +571,90 @@
                   "string",
                   "null"
                 ]
+              }
+            }
+          }
+        },
+        "apply_cube_plan_step": {
+          "description": "Plan shared cubes over the current state (see kumosql cube-plan --emit-sqlx) and apply the SQLX patch in memory: the new cube table models and the consumer models moved onto them. Without a request, the outputs are the aggregate models of the current state (each model whose query is one aggregate SELECT). Applied only when at least one consumer is rewritten and the result loads; only the cubes a rewritten consumer reads are added. Its own check is reported as step_verdict and never used for the final answer.",
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "apply_cube_plan"
+            },
+            "request": {
+              "description": "A kumosql/cube-plan-request/v1 request (schema: requests/cube-plan.schema.json).",
+              "type": "object"
+            },
+            "existing_schemas": {
+              "description": "Existing cubes the plan starts from: models whose schema (dataset) matches one of these globs.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "existing_names": {
+              "description": "Existing cubes: models whose name matches one of these globs.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "existing_tags": {
+              "description": "Existing cubes: models with one of these tags.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            },
+            "conventions": {
+              "description": "A convention file's rules (tags, naming, schemas, partition_by, cluster_by) as a JSON object.",
+              "type": "object"
+            },
+            "schedules": {
+              "description": "Tag to when it runs: HH:MM or a daily cron expression. Cubes are built before their earliest consumer.",
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              }
+            }
+          }
+        },
+        "replace_stand_in_step": {
+          "description": "Move the compliant readers of a stand-in table onto its canonical table under a kumosql/stand-in/v1 contract: each reader reads (SELECT keys, canonical columns AS stand-in columns FROM canonical) instead. Applied only under --admit data, and only for a contract with mode equivalent, key_coverage exact, no tolerance and no preconditions, to readers that read nothing but its keys and mapped columns; a refused contract is reported with its read-only check SQL. The final proof rests on the contract, which every output reading a rewritten reader lists as an assumption.",
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "replace_stand_in"
+            },
+            "contract": {
+              "description": "Contract id to apply, or all (the default) for every loaded stand-in contract.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "stand_ins": {
+              "description": "Stand-in contract files or folders (relative to the current folder), merged with --stand-ins and the stand_ins key of kumosql.yaml.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
               }
             }
           }

@@ -940,9 +940,10 @@ pub enum ParityAnalysis {
         #[arg(long)]
         write: bool,
         /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
-        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
-        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
-        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
+        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema,
+        /// and the stand-in contracts of replace_stand_in steps) and execution (deterministic
+        /// routines, float aggregation order, same tie-breaking, exact arithmetic, and
+        /// stable_query). With execution, tables whose only nondeterminism
         /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
         /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten by reduce steps and proved by the final proof, and every proof that
         /// relies on them lists the stable_query assumption (one value per run, shared by both
@@ -950,6 +951,79 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        /// A kumosql/stand-in/v1 contract file or folder that every replace_stand_in step reads
+        /// (repeatable; default: `stand_ins` of kumosql.yaml). Applied only with --admit data.
+        #[arg(long = "stand-ins", value_name = "PATH")]
+        stand_ins: Vec<PathBuf>,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Plan an architectural refactoring (dry run): replace stand-ins under their contracts
+    /// (--stand-ins, with --admit data), move aggregate models onto shared cubes, extract repeated
+    /// WITH tables into shared models, then drop every model no kept output or --usage table needs.
+    /// A stage is kept only when the state it leaves still proves every kept output and usage
+    /// reader against the ORIGINAL project. Prints the kumosql/plan/v1 plan (pipe `.plan` into
+    /// `kumosql apply-plan --plan -`) with the final proof. Never writes.
+    PlanRefactor {
+        /// The original: a Dataform project folder or a git revision.
+        #[arg(value_name = "PROJECT_DIR")]
+        project: PathBuf,
+        /// Output model to keep (repeatable). `auto` also keeps every action that no action reads.
+        /// Give this or `--keep-file`.
+        #[arg(long = "keep", required_unless_present = "keep_file")]
+        keep: Vec<String>,
+        /// A keep-set saved from an earlier reduce run, used as given.
+        #[arg(long, value_name = "FILE")]
+        keep_file: Option<PathBuf>,
+        /// A usage export; every table it names is a kept output and is never dropped (repeatable).
+        #[arg(long, value_name = "FILE")]
+        usage: Vec<PathBuf>,
+        /// Assertions: `--keep-assertions strict` never drops any assertion. The bare flag means the
+        /// default.
+        #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
+        keep_assertions: Option<KeepAssertionsMode>,
+        /// A folder inside the git repository that a revision is read from.
+        #[arg(long, value_name = "DIR")]
+        repo: Option<PathBuf>,
+        /// Compiled Dataform graph (dataform compile --json) of the project.
+        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+        compiled: Option<PathBuf>,
+        /// Optional per-proof timeout in seconds.
+        #[arg(long)]
+        timeout_seconds: Option<f64>,
+        /// Optional wall-clock budget of each reduction step, in seconds.
+        #[arg(long)]
+        max_seconds: Option<f64>,
+        /// Assumption categories the plan may rest on, comma-separated: universal, data
+        /// (declared facts of --schema and the stand-in contracts) and execution, as for
+        /// apply-plan. user is refused. Default: none.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
+        /// A kumosql/stand-in/v1 contract file or folder (repeatable; default: `stand_ins` of
+        /// kumosql.yaml). The plan's replace_stand_in step names these paths.
+        #[arg(long = "stand-ins", value_name = "PATH")]
+        stand_ins: Vec<PathBuf>,
+        /// A kumosql/cube-plan-request/v1 file for the cube stage (written into the plan).
+        /// Default: the outputs are the project's aggregate models.
+        #[arg(long = "cube-request", value_name = "FILE")]
+        cube_request: Option<PathBuf>,
+        /// A schema (dataset) glob selecting existing cubes. Repeatable (default:
+        /// `existing_cubes.schemas` of kumosql.yaml).
+        #[arg(long = "existing-schema", value_name = "GLOB")]
+        existing_schema: Vec<String>,
+        /// A model or table name glob selecting existing cubes. Repeatable.
+        #[arg(long = "existing-name", value_name = "GLOB")]
+        existing_name: Vec<String>,
+        /// A tag selecting existing cubes. Repeatable.
+        #[arg(long = "existing-tag", value_name = "TAG")]
+        existing_tag: Vec<String>,
+        /// A YAML convention file for the new cube models (default: `conventions` of kumosql.yaml).
+        #[arg(long, value_name = "FILE")]
+        conventions: Option<PathBuf>,
+        /// When a tag runs, as TAG=HH:MM or TAG="M H * * *" (daily). Repeatable (default:
+        /// `schedules` of kumosql.yaml).
+        #[arg(long = "schedule", value_name = "TAG=WHEN")]
+        schedule: Vec<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -981,6 +1055,7 @@ impl ParityAnalysis {
             | Self::DuplicateDrift { common, .. }
             | Self::Verify { common, .. }
             | Self::ApplyPlan { common, .. }
+            | Self::PlanRefactor { common, .. }
             | Self::JobLineageCompare { common, .. } => Some(common),
             Self::JoinOrder { .. } => None,
         }
@@ -1023,6 +1098,7 @@ impl ParityAnalysis {
             | Self::MetricProof { .. }
             | Self::DuplicateDrift { .. }
             | Self::Verify { .. }
+            | Self::PlanRefactor { .. }
             | Self::JobLineageCompare { .. } => false,
         }
     }
@@ -1751,6 +1827,7 @@ impl ParityAnalysis {
                             ..kumosql_cli::ReduceKeepArgs::default()
                         },
                         timeout_seconds: parse_float(timeout_seconds)?,
+                        stand_ins: Vec::new(),
                     },
                     schema: common.schema,
                 },
@@ -1769,6 +1846,7 @@ impl ParityAnalysis {
                 max_seconds,
                 write,
                 admit,
+                stand_ins,
                 common,
             } => {
                 let plan = if plan.as_os_str() == "-" {
@@ -1793,6 +1871,7 @@ impl ParityAnalysis {
                                 ..kumosql_cli::ReduceKeepArgs::default()
                             },
                             timeout_seconds: parse_float(timeout_seconds)?,
+                            stand_ins,
                         },
                         max_seconds: parse_float(max_seconds)?,
                         write,
@@ -1801,6 +1880,62 @@ impl ParityAnalysis {
                     common.pretty,
                 )
             }
+            Self::PlanRefactor {
+                project,
+                keep,
+                keep_file,
+                usage,
+                keep_assertions,
+                repo,
+                compiled,
+                timeout_seconds,
+                max_seconds,
+                admit,
+                stand_ins,
+                cube_request,
+                existing_schema,
+                existing_name,
+                existing_tag,
+                conventions,
+                schedule,
+                common,
+            } => (
+                Request::PlanRefactor {
+                    project,
+                    args: kumosql_cli::PlanRefactorArgs {
+                        stack: kumosql_cli::StackArgs {
+                            keep,
+                            repo,
+                            compiled,
+                            keep_args: kumosql_cli::ReduceKeepArgs {
+                                usage,
+                                keep_file,
+                                strict_assertions: keep_assertions
+                                    == Some(KeepAssertionsMode::Strict),
+                                admit: kumosql_api::project_edit_admission(admit.as_deref())?,
+                                ..kumosql_cli::ReduceKeepArgs::default()
+                            },
+                            timeout_seconds: parse_float(timeout_seconds)?,
+                            stand_ins,
+                        },
+                        cube_request,
+                        existing_schemas: existing_schema,
+                        existing_names: existing_name,
+                        existing_tags: existing_tag,
+                        conventions,
+                        schedules: schedule
+                            .iter()
+                            .map(|entry| {
+                                let (tag, when) = entry.split_once('=').unwrap_or((entry, ""));
+                                (tag.trim().to_string(), when.trim().to_string())
+                            })
+                            .collect(),
+                        max_seconds: parse_float(max_seconds)?,
+                    },
+                    schema: common.schema,
+                },
+                common.pretty,
+            ),
         })
     }
 }

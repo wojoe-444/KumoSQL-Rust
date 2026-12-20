@@ -95,6 +95,7 @@ schema` name is the first column.
 | `job-lineage-compare` | `kumosql job-lineage-compare` | `kumosql_api::job_lineage_compare` | `kumosql_pipeline::job_reads` | `kumosql/job-lineage-compare/v1` |
 | `verify` | `kumosql verify` | `kumosql_api::verify` | `kumosql_refactor::project_reduction` | `kumosql/verify/v1` |
 | `apply-plan` | `kumosql apply-plan` | `kumosql_api::apply_plan` | `kumosql_refactor::project_reduction` | `kumosql/apply-plan/v1` |
+| `plan-refactor` | `kumosql plan-refactor` | `kumosql_api::plan_refactor` | `kumosql_refactor::project_reduction` | `kumosql/plan-refactor/v1` |
 | `config` | `kumosql config` | `kumosql_api::config_report` | `kumosql_api` | `kumosql/config/v1` |
 | `assertions` | `kumosql assertions` | `kumosql_api::assertions` | `kumosql_analysis::assertion_audit` | `kumosql/assertions/v1` |
 | `usage` | `kumosql usage` | `kumosql_api::usage` | `kumosql_refactor::consumer_usage` | `kumosql/usage/v1` |
@@ -138,7 +139,8 @@ schema (`kumosql schema error`) but no command line of its own.
 | `cost-stats` | A table statistics export for cost estimates: bq show --format=json output, INFORMATION_SCHEMA TABLE_STORAGE, TABLES or PARTITIONS rows, or key profiles with approx_count_distinct (CSV, a JSON array or JSON lines) |
 | `dry-run-bytes` | A file mapping an action key or a query hash to the bytes a dry run reported (CSV, JSON rows or a JSON object) |
 | `output-spec` | An output spec (YAML or JSON, kumosql/output-spec/v1): the outputs a report needs, each a Malloy source with group-by paths, row filters and measures, or merged families; read over a Malloy model folder |
-| `reduction-plan` | A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit) to apply in memory (schema: kumosql schema apply-plan, `$defs.plan`) |
+| `reduction-plan` | A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit, apply_cube_plan, replace_stand_in) to apply in memory (schema: kumosql schema apply-plan, `$defs.plan`) |
+| `stand-in-contracts` | kumosql/stand-in/v1 contracts (YAML or JSON, one per file), as files or folders: a stand-in table, its canonical table, keys and mapped columns |
 
 ## Library modules and their commands
 
@@ -273,7 +275,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::observed_usage` | | Support module: usage facts for application views. |
 | `kumosql_refactor::opportunities` | | Ranking over recommendation records an application keeps. |
 | `kumosql_refactor::pipeline_equivalence` | `consolidate`, `reduce` | |
-| `kumosql_refactor::project_reduction` | `reduce`, `verify`, `apply-plan` | |
+| `kumosql_refactor::project_reduction` | `reduce`, `verify`, `apply-plan`, `plan-refactor` | |
 | `kumosql_refactor::proof_tiers` | `consolidate`, `shared-models` | |
 | `kumosql_refactor::proposal_readiness` | | Readiness gate for proposals in an application review flow. |
 | `kumosql_refactor::query_sources` | | Support module: table reads of SQL; `lineage` and `assets` report them. |

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/plan.schema.json",
   "title": "kumosql plan",
-  "description": "A plan for kumosql apply-plan: the outputs to keep, and an ordered list of transformations applied to the project in memory. The final state's kept outputs are proved against the ORIGINAL project in one step; the proofs of the steps are never combined. Nothing is written unless apply-plan is run with --write.",
+  "description": "A plan for kumosql apply-plan (kumosql plan-refactor writes one): the outputs to keep, and an ordered list of transformations applied to the project in memory. The final state's kept outputs are proved against the ORIGINAL project in one step; the proofs of the steps are never combined. Nothing is written unless apply-plan is run with --write.",
   "type": "object",
   "required": ["steps"],
   "additionalProperties": false,
@@ -22,7 +22,9 @@
         "oneOf": [
           { "$ref": "#/$defs/reduce_step" },
           { "$ref": "#/$defs/extract_shared_model_step" },
-          { "$ref": "#/$defs/edit_step" }
+          { "$ref": "#/$defs/edit_step" },
+          { "$ref": "#/$defs/apply_cube_plan_step" },
+          { "$ref": "#/$defs/replace_stand_in_step" }
         ]
       }
     }
@@ -78,6 +80,32 @@
           "minProperties": 1,
           "additionalProperties": { "type": ["string", "null"] }
         }
+      }
+    },
+    "apply_cube_plan_step": {
+      "description": "Plan shared cubes over the current state (see kumosql cube-plan --emit-sqlx) and apply the SQLX patch in memory: the new cube table models and the consumer models moved onto them. Without a request, the outputs are the aggregate models of the current state (each model whose query is one aggregate SELECT). Applied only when at least one consumer is rewritten and the result loads; only the cubes a rewritten consumer reads are added. Its own check is reported as step_verdict and never used for the final answer.",
+      "type": "object",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "apply_cube_plan" },
+        "request": { "description": "A kumosql/cube-plan-request/v1 request (schema: requests/cube-plan.schema.json).", "type": "object" },
+        "existing_schemas": { "description": "Existing cubes the plan starts from: models whose schema (dataset) matches one of these globs.", "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "existing_names": { "description": "Existing cubes: models whose name matches one of these globs.", "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "existing_tags": { "description": "Existing cubes: models with one of these tags.", "type": "array", "items": { "type": "string", "minLength": 1, "maxLength": 256 } },
+        "conventions": { "description": "A convention file's rules (tags, naming, schemas, partition_by, cluster_by) as a JSON object.", "type": "object" },
+        "schedules": { "description": "Tag to when it runs: HH:MM or a daily cron expression. Cubes are built before their earliest consumer.", "type": "object", "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 256 } }
+      }
+    },
+    "replace_stand_in_step": {
+      "description": "Move the compliant readers of a stand-in table onto its canonical table under a kumosql/stand-in/v1 contract: each reader reads (SELECT keys, canonical columns AS stand-in columns FROM canonical) instead. Applied only under --admit data, and only for a contract with mode equivalent, key_coverage exact, no tolerance and no preconditions, to readers that read nothing but its keys and mapped columns; a refused contract is reported with its read-only check SQL. The final proof rests on the contract, which every output reading a rewritten reader lists as an assumption.",
+      "type": "object",
+      "required": ["op"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "const": "replace_stand_in" },
+        "contract": { "description": "Contract id to apply, or all (the default) for every loaded stand-in contract.", "type": "string", "minLength": 1, "maxLength": 256 },
+        "stand_ins": { "description": "Stand-in contract files or folders (relative to the current folder), merged with --stand-ins and the stand_ins key of kumosql.yaml.", "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     }
   }

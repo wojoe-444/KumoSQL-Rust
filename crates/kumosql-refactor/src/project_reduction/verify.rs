@@ -50,7 +50,7 @@ impl OutputVerdict {
         out
     }
 
-    fn holds(&self) -> bool {
+    pub(super) fn holds(&self) -> bool {
         matches!(
             self.label,
             "proven" | "proven_with_assumptions" | "unchanged"
@@ -399,7 +399,7 @@ pub(super) fn verify_loaded(
 }
 
 /// The models `name` reads, through the project's graph, down to the declared sources.
-fn upstream(project: &Project, name: &str) -> BTreeSet<String> {
+pub(super) fn upstream(project: &Project, name: &str) -> BTreeSet<String> {
     let mut seen = BTreeSet::new();
     let mut todo: Vec<String> = project
         .reads

@@ -101,6 +101,7 @@ __all__ = [
     "job_lineage_compare",
     "verify",
     "apply_plan",
+    "plan_refactor",
     "transforms",
     "untangle",
 ]
@@ -2238,14 +2239,18 @@ def apply_plan(
     schema: Schema | None = None,
     schema_text: str | None = None,
     admit: str | None = None,
+    stand_ins: Sequence[StrPath] | None = None,
 ) -> dict[str, Any]:
-    """Apply a plan of steps (``reduce``, ``extract_shared_model``, ``edit``) in memory and prove the
-    final state against the original, one final verdict per kept output.
+    """Apply a plan of steps (``reduce``, ``extract_shared_model``, ``edit``, ``apply_cube_plan``,
+    ``replace_stand_in``) in memory and prove the final state against the original, one final
+    verdict per kept output.
 
     ``plan`` is a ``kumosql/plan/v1`` document (a ``dict`` or JSON text; see ``kumosql schema
     apply-plan``, ``.plan``). The verdicts of the steps are information only. Nothing is written
     unless ``write`` is true, and then only when every kept output is proved. ``admit`` is as for
-    :func:`reduce` and applies to the reduce steps and the final proof.
+    :func:`reduce` and applies to the reduce steps and the final proof; ``replace_stand_in`` steps
+    apply only with ``"data"``. ``stand_ins`` are ``kumosql/stand-in/v1`` contract files or folders
+    every ``replace_stand_in`` step reads.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2267,6 +2272,66 @@ def apply_plan(
             bool(write),
             *_schema_args(schema, schema_text),
             admit,
+            None if stand_ins is None else list(stand_ins),
+        )
+    )
+
+
+def plan_refactor(
+    project: StrPath,
+    keep: Sequence[str],
+    *,
+    keep_file: StrPath | None = None,
+    usage: Sequence[StrPath] | None = None,
+    keep_assertions: bool | str = False,
+    repo: StrPath | None = None,
+    compiled: StrPath | None = None,
+    timeout_seconds: float | None = None,
+    max_seconds: float | None = None,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    admit: str | None = None,
+    stand_ins: Sequence[StrPath] | None = None,
+    cube_request: StrPath | None = None,
+    existing_schemas: Sequence[str] | None = None,
+    existing_names: Sequence[str] | None = None,
+    existing_tags: Sequence[str] | None = None,
+    conventions: StrPath | None = None,
+    schedules: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Plan an architectural refactoring as a ``kumosql/plan/v1`` plan (dry run; never writes).
+
+    Four stages are tried in order on the project in memory: stand-in replacement under the
+    ``stand_ins`` contracts (only with ``admit`` including ``"data"``), shared cubes over the
+    aggregate models (or ``cube_request``), shared models for repeated ``WITH`` tables, and a sweep of
+    every model no kept output or ``usage`` table needs. A stage is kept only when the state it leaves
+    still proves every kept output and usage reader against the original. ``.plan`` can be passed to
+    :func:`apply_plan` (with the same ``usage``) and gives the same final state and verdicts.
+    """
+    if isinstance(keep, str):
+        raise TypeError("keep must be a sequence of strings")
+    if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
+        raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
+    return _document(
+        _native.plan_refactor(
+            project,
+            list(keep),
+            keep_file,
+            None if usage is None else list(usage),
+            keep_assertions == "strict",
+            repo,
+            compiled,
+            timeout_seconds,
+            max_seconds,
+            *_schema_args(schema, schema_text),
+            admit,
+            None if stand_ins is None else list(stand_ins),
+            cube_request,
+            None if existing_schemas is None else list(existing_schemas),
+            None if existing_names is None else list(existing_names),
+            None if existing_tags is None else list(existing_tags),
+            conventions,
+            None if schedules is None else dict(schedules),
         )
     )
 
