@@ -153,6 +153,7 @@ means adding a command or writing down why not.
 | `kumosql_analysis::audit_columns` | | Library-only: proposes load-timestamp columns from comparison results a caller produced; no local input format is defined. |
 | `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
 | `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
+| `kumosql_analysis::cube_existing` | `cube-plan` | |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
 | `kumosql_analysis::cube_semantic` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |

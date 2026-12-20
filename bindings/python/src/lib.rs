@@ -556,6 +556,7 @@ fn cube_plan(
             contracts,
             policy,
             cost,
+            existing: Default::default(),
         },
         None,
     )
@@ -597,6 +598,7 @@ fn cube_plan_json(
             contracts,
             policy,
             cost,
+            existing: Default::default(),
         },
         None,
     )

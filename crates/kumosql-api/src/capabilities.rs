@@ -304,6 +304,7 @@ fn entry(command: Command) -> Option<Entry> {
                 "dry-run-bytes",
                 "malloy-dir",
                 "output-spec",
+                "dataform-project",
             ],
         ),
         Command::SemanticParity => e(

@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 17] = [
+pub const KEYS: [&str; 18] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -47,6 +47,7 @@ pub const KEYS: [&str; 17] = [
     "cost_rates",
     "cache",
     "generated_header_lines",
+    "existing_cubes",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -86,6 +87,22 @@ impl MetricsConfig {
     fn is_default(&self) -> bool {
         *self == MetricsConfig::default()
     }
+}
+
+/// Which models are existing cubes (`cube-plan`): any model whose schema or name matches a glob
+/// (`*` and `?`, case-insensitive) or that carries a tag.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExistingCubesConfig {
+    /// Schema (dataset) globs.
+    #[serde(default)]
+    pub schemas: Vec<String>,
+    /// Model or table name globs.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// Tags.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// The settings of `kumosql.yaml`. Paths are relative to the config file's folder.
@@ -149,6 +166,9 @@ pub struct ProjectConfig {
     /// The default is 40; the most is 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_header_lines: Option<usize>,
+    /// The aggregate models `cube-plan` starts from, selected by schema, name or tag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_cubes: Option<ExistingCubesConfig>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -188,6 +208,28 @@ impl LoadedConfig {
         crate::check_score_weights(&settings.score_weights).map_err(|detail| bad(name, &detail))?;
         if let Some(rates) = &settings.cost_rates {
             rates.validate().map_err(|detail| bad(name, &detail))?;
+        }
+        if let Some(existing) = &settings.existing_cubes {
+            for (key, entries) in [
+                ("schemas", &existing.schemas),
+                ("names", &existing.names),
+                ("tags", &existing.tags),
+            ] {
+                if entries.iter().any(|e| e.trim().is_empty() || e.len() > 256) {
+                    return Err(bad(
+                        name,
+                        &format!(
+                            "existing_cubes.{key} must hold non-empty entries of at most 256 bytes"
+                        ),
+                    ));
+                }
+            }
+            if existing == &ExistingCubesConfig::default() {
+                return Err(bad(
+                    name,
+                    "existing_cubes needs at least one of schemas, names or tags",
+                ));
+            }
         }
         if let Some(marker) = &settings.generated_marker {
             let limit = kumosql_pipeline::generated_files::MAX_MARKER_BYTES;
@@ -441,6 +483,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.cache.is_some() {
         origins.insert("cache", Origin::File);
     }
+    if from_file.existing_cubes.is_some() {
+        origins.insert("existing_cubes", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -566,6 +611,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             cost_rates: Some(Default::default()),
             cache: Some(true),
             generated_header_lines: Some(40),
+            existing_cubes: Some(Default::default()),
             ..ProjectConfig::default()
         };
         let value = serde_json::to_value(full).unwrap();
@@ -643,6 +689,30 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         let none = serde_json::to_value(ProjectConfig::default()).unwrap();
         assert!(none.get("cache").is_none());
         assert!(parse("cache: sometimes\n").is_err());
+    }
+
+    #[test]
+    fn existing_cubes_parse_and_are_checked() {
+        let loaded =
+            parse("existing_cubes: { schemas: [agg_*], names: [fct_*], tags: [shared_cube] }\n")
+                .unwrap();
+        let existing = loaded.settings.existing_cubes.unwrap();
+        assert_eq!(existing.schemas, ["agg_*"]);
+        assert_eq!(existing.names, ["fct_*"]);
+        assert_eq!(existing.tags, ["shared_cube"]);
+        for bad in [
+            "existing_cubes: {}\n",
+            "existing_cubes: { tags: [''] }\n",
+            "existing_cubes: { schema: [x] }\n",
+        ] {
+            let error = parse(bad).unwrap_err();
+            assert!(
+                error.message.contains("existing_cubes") || error.message.contains("unknown key"),
+                "{error}"
+            );
+        }
+        let none = serde_json::to_value(ProjectConfig::default()).unwrap();
+        assert!(none.get("existing_cubes").is_none());
     }
 
     #[test]
