@@ -239,6 +239,10 @@ pub(crate) fn overlay(raw: Pipeline, graph: &Value, options: &LoadOptions) -> Pi
         }
     }
     compiled.vars = raw.vars;
+    // what the folder scan found besides the actions: the generated files and the definitions a
+    // later file of the same table replaced
+    compiled.generated_files = raw.generated_files;
+    compiled.replaced_definitions = raw.replaced_definitions;
     compiled.limits = options.limits.unwrap_or(compiled.limits);
     compiled.warehouse_schema = options.warehouse_schema.clone();
     for (table, columns) in raw.source_schema {
