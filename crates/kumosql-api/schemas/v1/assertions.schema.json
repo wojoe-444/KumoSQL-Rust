@@ -55,6 +55,22 @@
           }
         }
       }
+    },
+    "hints": {
+      "description": "Notes on inputs that were read but gave nothing. Present only when there is one.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["code", "message", "files_scanned", "example"],
+        "additionalProperties": false,
+        "properties": {
+          "code": { "description": "A stable code.", "enum": ["no_documented_keys"] },
+          "message": { "type": "string", "minLength": 1 },
+          "files_scanned": { "description": "Files read for the documented keys; none of their names or contents is quoted.", "type": "integer", "minimum": 0 },
+          "example": { "description": "The expected shape of a keys block, as Markdown front matter.", "type": "string", "minLength": 1 }
+        }
+      }
     }
   },
   "$defs": {

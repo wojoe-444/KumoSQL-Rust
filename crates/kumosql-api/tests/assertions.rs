@@ -150,3 +150,36 @@ fn contracts_add_expected_checks() {
     assert_eq!(weaker["relation"], "demo.mart.order_items");
     assert_eq!(weaker["expected_from"]["from"], "contract");
 }
+
+#[test]
+fn scanned_documents_without_keys_blocks_give_one_deterministic_hint() {
+    let doc = document(&request(&["docs_no_keys"], None));
+    assert_eq!(doc["docs"]["files"], 3);
+    assert_eq!(doc["docs"]["files_with_keys"], 0);
+    let hints = doc["hints"].as_array().unwrap();
+    assert_eq!(hints.len(), 1, "{doc}");
+    assert_eq!(hints[0]["code"], "no_documented_keys");
+    assert_eq!(hints[0]["files_scanned"], 3);
+    assert!(hints[0]["example"].as_str().unwrap().contains("keys:"));
+    // fixed text and a count only: no file name or content
+    let text = hints[0].to_string();
+    for private in ["overview", "notes", "empty", "Warehouse", "data-platform"] {
+        assert!(!text.contains(private), "{text}");
+    }
+    assert_eq!(document(&request(&["docs_no_keys"], None)), doc);
+}
+
+#[test]
+fn a_documented_keys_block_in_any_file_silences_the_hint() {
+    let doc = document(&request(&["docs"], None));
+    assert!(doc.get("hints").is_none(), "{doc}");
+    let doc = document(&request(&["docs", "docs_no_keys"], None));
+    assert_eq!(doc["docs"]["files_with_keys"], 1);
+    assert!(doc.get("hints").is_none(), "{doc}");
+}
+
+#[test]
+fn no_hint_without_documents_to_scan() {
+    let doc = document(&request(&[], None));
+    assert!(doc.get("hints").is_none(), "{doc}");
+}
