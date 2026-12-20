@@ -252,7 +252,12 @@ pub struct GraphResult {
     pub edges: Vec<GraphEdge>,
     /// Node ids in topological order (a cycle's members together, by name).
     pub order: Vec<String>,
-    /// Strongly connected components with more than one node, or a node reading itself.
+    /// True-cycle strongly connected components (more than one node, or a node reading itself).
+    /// Components whose static cycles are all classified as benign in
+    /// [`crate::cycles::CycleReport::benign`] are excluded unless observations add a separate cycle
+    /// edge inside that component. A multi-cycle component appears once here while
+    /// [`crate::cycles::CycleReport::cycles`] lists its elementary cycles (each carrying the same
+    /// `component`).
     pub cycles: Vec<Vec<String>>,
     pub upstream: BTreeMap<String, BTreeSet<String>>,
     pub downstream: BTreeMap<String, BTreeSet<String>>,
@@ -728,11 +733,51 @@ pub fn build_query_graph(
         })
         .collect();
     let mut finished = finish(nodes.into_values().collect(), edges);
-    // Reconcile true 1-node self-loops (e.g. `${self()}` or `${ref("self")}` on a non-incremental
-    // model) so `graph.cycles` agrees with `pipeline.cycle_report().cycles`, while leaving benign
-    // incremental `${self()}` references out of `graph.cycles`.
+    // Reconcile `graph.cycles` with `pipeline.cycle_report()`:
+    // 1. Exclude SCCs whose static cycles are all classified as benign (e.g.
+    //    `operations_dependency`, `assertion_ref`, `incremental_self_reference`), unless observed
+    //    edges add a separate relationship inside the same component.
+    // 2. Include true 1-node self-loops (e.g. `${self()}` or plain SQL self-reads on a
+    //    non-incremental model) that `pipeline.cycle_report().cycles` reports.
     let report = pipeline.cycle_report();
-    let mut added_cycle = false;
+    let normalize_comp = |comp: &[String]| -> Vec<String> {
+        let mut out: Vec<String> = comp.iter().map(|s| s.to_lowercase()).collect();
+        out.sort();
+        out
+    };
+    let true_components: BTreeSet<Vec<String>> = report
+        .cycles
+        .iter()
+        .map(|c| normalize_comp(&c.component))
+        .collect();
+    let benign_components: BTreeSet<Vec<String>> = report
+        .benign
+        .iter()
+        .map(|c| normalize_comp(&c.component))
+        .collect();
+    let obs_only_edges: Vec<(&str, &str)> = finished
+        .edges
+        .iter()
+        .filter(|e| e.observed && !e.declared && !e.parsed)
+        .map(|e| (e.upstream.as_str(), e.downstream.as_str()))
+        .collect();
+    let mut changed_cycles = false;
+    finished.cycles.retain(|scc| {
+        let is_purely_benign = benign_components.contains(scc) && !true_components.contains(scc);
+        if !is_purely_benign {
+            return true;
+        }
+        let has_observed_edge = obs_only_edges.iter().any(|(u, d)| {
+            scc.binary_search_by(|k| k.as_str().cmp(u)).is_ok()
+                && scc.binary_search_by(|k| k.as_str().cmp(d)).is_ok()
+        });
+        if has_observed_edge {
+            true
+        } else {
+            changed_cycles = true;
+            false
+        }
+    });
     for cycle in &report.cycles {
         if cycle.models.len() == 1 {
             let member = cycle.models[0].to_lowercase();
@@ -741,16 +786,21 @@ pub fn build_query_graph(
                 .iter()
                 .any(|c| c.len() == 1 && c[0].eq_ignore_ascii_case(&member))
             {
-                if let Some(node) = finished.nodes.iter_mut().find(|n| n.id == member) {
-                    node.cyclic = true;
-                }
                 finished.cycles.push(vec![member]);
-                added_cycle = true;
+                changed_cycles = true;
             }
         }
     }
-    if added_cycle {
+    if changed_cycles {
         finished.cycles.sort();
+        let cyclic_nodes: BTreeSet<&str> = finished
+            .cycles
+            .iter()
+            .flat_map(|c| c.iter().map(String::as_str))
+            .collect();
+        for node in &mut finished.nodes {
+            node.cyclic = cyclic_nodes.contains(node.id.as_str());
+        }
     }
     GraphResult {
         nodes: finished.nodes,

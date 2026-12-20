@@ -400,3 +400,116 @@ fn table_self_call_is_consistent_between_graph_and_cycle_details_with_line() {
             .cyclic
     );
 }
+
+#[test]
+fn benign_operations_and_assertion_cycles_are_excluded_from_graph_cycles() {
+    let ops = project(&[
+        (
+            "definitions/daily.sqlx",
+            "config {type: \"table\"}\nSELECT id FROM ${ref(\"raw_events\")}\npost_operations {\n  INSERT INTO ${ref(\"audit\")} SELECT id FROM ${ref(\"raw_events\")}\n}\n",
+        ),
+        (
+            "definitions/audit.sqlx",
+            "config {type: \"table\"}\nSELECT id FROM ${ref(\"daily\")}\n",
+        ),
+    ]);
+    let ops_report = ops.cycle_report();
+    assert!(ops_report.cycles.is_empty());
+    assert_eq!(ops_report.benign.len(), 1);
+    assert_eq!(ops_report.benign[0].class, CycleClass::OperationsDependency);
+    let ops_graph = kumosql_pipeline::graph::build_query_graph(
+        &ops,
+        &[],
+        &kumosql_pipeline::graph::GraphOptions::default(),
+    );
+    assert!(
+        ops_graph.cycles.is_empty(),
+        "benign operations_dependency SCC should not appear in graph.cycles: {:?}",
+        ops_graph.cycles
+    );
+    assert!(ops_graph.nodes.iter().all(|n| !n.cyclic));
+
+    let assertion = project(&[
+        (
+            "definitions/orders.sqlx",
+            "config {\n  type: \"table\",\n  dependencies: [\"check_orders\"]\n}\nSELECT id FROM ${ref(\"raw_events\")}\n",
+        ),
+        (
+            "definitions/check_orders.sqlx",
+            "config {type: \"assertion\"}\nSELECT id FROM ${ref(\"orders\")} WHERE id IS NULL\n",
+        ),
+    ]);
+    let assertion_graph = kumosql_pipeline::graph::build_query_graph(
+        &assertion,
+        &[],
+        &kumosql_pipeline::graph::GraphOptions::default(),
+    );
+    assert!(
+        assertion_graph.cycles.is_empty(),
+        "benign assertion_ref SCC should not appear in graph.cycles: {:?}",
+        assertion_graph.cycles
+    );
+    assert!(assertion_graph.nodes.iter().all(|n| !n.cyclic));
+}
+
+#[test]
+fn plain_sql_self_read_populates_line_and_skips_comments() {
+    let p = project(&[(
+        "definitions/orders.sqlx",
+        "config {\n  type: \"table\"\n}\n-- previous snapshot p.d.orders\nSELECT id\nFROM `p.d.orders`\n",
+    )]);
+    let report = p.cycle_report();
+    let cycle = only(&report.cycles);
+    assert_eq!(cycle.class, CycleClass::TrueCycle);
+    assert_eq!(cycle.models, ["p.d.orders"]);
+    let origin = &cycle.edges[0].origins[0];
+    assert_eq!(origin.kind, OriginKind::SqlRead);
+    assert_eq!(origin.file.as_deref(), Some("definitions/orders.sqlx"));
+    assert_eq!(origin.line, Some(6));
+
+    let inc = project(&[(
+        "definitions/events.sqlx",
+        "config {type: \"incremental\"}\n-- comment p.d.events\nSELECT id FROM p.d.events\n",
+    )]);
+    let inc_report = inc.cycle_report();
+    assert!(inc_report.cycles.is_empty());
+    let inc_cycle = only(&inc_report.benign);
+    assert_eq!(inc_cycle.class, CycleClass::IncrementalSelfReference);
+    assert_eq!(inc_cycle.edges[0].origins[0].line, Some(3));
+}
+
+#[test]
+fn multi_cycle_component_appears_once_in_graph_cycles_and_links_elementary_cycles() {
+    let p = project(&[
+        (
+            "definitions/a.sqlx",
+            "config {type: \"table\"}\nSELECT id FROM ${ref(\"b\")}\n",
+        ),
+        (
+            "definitions/b.sqlx",
+            "config {type: \"table\"}\nSELECT id FROM ${ref(\"a\")} UNION ALL SELECT id FROM ${ref(\"c\")}\n",
+        ),
+        (
+            "definitions/c.sqlx",
+            "config {type: \"table\"}\nSELECT id FROM ${ref(\"a\")}\n",
+        ),
+    ]);
+    let report = p.cycle_report();
+    assert_eq!(report.cycles.len(), 2, "{report:#?}");
+    for c in &report.cycles {
+        assert_eq!(c.component, ["p.d.a", "p.d.b", "p.d.c"]);
+    }
+    let graph = kumosql_pipeline::graph::build_query_graph(
+        &p,
+        &[],
+        &kumosql_pipeline::graph::GraphOptions::default(),
+    );
+    assert_eq!(
+        graph.cycles,
+        vec![vec![
+            "p.d.a".to_string(),
+            "p.d.b".to_string(),
+            "p.d.c".to_string()
+        ]]
+    );
+}

@@ -239,7 +239,8 @@ fn header(report: &MetricConsistencyReport, gate: Option<&GateReport>) -> String
     if let Some(skipped) = s.proofs_skipped.filter(|&n| n > 0) {
         let attempted = s.proofs_attempted.unwrap_or(0);
         out.push_str(&format!(
-            "Proof budget reached: {attempted} pair(s) proved, {skipped} pair(s) skipped (raise `--max-proofs` or pass `0` for unlimited).\n\n"
+            "Proof budget reached: {attempted} pair(s) attempted ({} proven equivalent), {skipped} pair(s) skipped (raise `--max-proofs` or pass `0` for unlimited).\n\n",
+            s.proven_equivalent_pairs
         ));
     }
     out

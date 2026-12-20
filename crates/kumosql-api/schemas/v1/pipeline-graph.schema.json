@@ -147,7 +147,11 @@
     "layers": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
     "roots": {"type": "array", "items": {"type": "string"}},
     "leaves": {"type": "array", "items": {"type": "string"}},
-    "cycles": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+    "cycles": {
+      "description": "True-cycle strongly connected components (sorted node ids). Components whose static cycles are all classified as benign in cycle_details.benign are excluded (unless observations add a separate cycle edge). A multi-cycle component appears once here while cycle_details.cycles lists its elementary cycles with matching component arrays.",
+      "type": "array",
+      "items": {"type": "array", "items": {"type": "string"}}
+    },
     "cycle_details": {
       "description": "Each dependency cycle with its edges in order, where each edge comes from, and a class. True cycles are in cycles; benign patterns are in benign. Absent when the project has none.",
       "type": "object",

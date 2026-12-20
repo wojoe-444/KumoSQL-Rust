@@ -2598,7 +2598,7 @@ pub(crate) fn warehouse_lineage_with_schema(
             inputs = inputs.with_job_history(loaded);
         } else {
             require_file(path, "job history file")?;
-            inputs = inputs.read_job_history(path).map_err(|err| {
+            let loaded = job_sql::read_job_history(path).map_err(|err| {
                 let name = display_name(path);
                 let detail = err.to_string();
                 let prefix = format!("job history {name} ");
@@ -2616,6 +2616,22 @@ pub(crate) fn warehouse_lineage_with_schema(
                     format!("the job history file {name} could not be read: {reason}"),
                 )
             })?;
+            // Permissive JSON wrappers (e.g. `{"jobs": [{"job_id": "j1", "tables": [...]}]}`)
+            // parse with zero SQL scripts and zero destination-bearing unread rows.
+            if loaded.scripts.is_empty()
+                && loaded.unread.is_empty()
+                && loaded.summary.get("no_query_text").is_some_and(|n| *n > 0)
+            {
+                let name = display_name(path);
+                let count = loaded.summary["no_query_text"];
+                return Err(CliError::new(
+                    ErrorKind::BadInput,
+                    format!(
+                        "the job history file {name} contained {count} row(s) with no recognizable SQL query text field (`query`) or destination table"
+                    ),
+                ));
+            }
+            inputs = inputs.with_job_history(loaded);
         }
     }
     if let Some(project_dir) = project {
