@@ -53,6 +53,13 @@ pub struct SearchState {
     pub rejected: usize,
     pub rejected_moves: Vec<Value>,
     pub added_tables: Vec<AddedTable>,
+    /// The assumptions each accepted move's proof rested on, by move, so a resumed run ranks the
+    /// moves of the earlier run as one run would.
+    #[serde(default)]
+    pub assumed: BTreeMap<String, Vec<String>>,
+    /// The moves refused for their axes so far.
+    #[serde(default)]
+    pub refused: Vec<RefusedMove>,
 }
 
 impl SearchState {
@@ -101,6 +108,15 @@ pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String
     let excluded = super::exclusions::Exclusions::new(&options.exclude_moves).ids();
     if !excluded.is_empty() {
         description["exclude_moves"] = json!(excluded);
+    }
+    // only when the axes rule moves out, so a state saved without it stays valid
+    if let Some(ranking) = options.ranking.as_deref().filter(|r| r.refuses()) {
+        description["ranking"] = json!({
+            "weights": ranking.weights,
+            "max_worsening": ranking.max_worsening,
+            "allow_worsening": ranking.allow_worsening,
+            "cost": ranking.cost.is_some(),
+        });
     }
     let mut hasher = Sha256::new();
     hasher.update(description.to_string().as_bytes());

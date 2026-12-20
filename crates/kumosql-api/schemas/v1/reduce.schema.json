@@ -155,6 +155,50 @@
       }
     },
     "pinned": { "description": "The actions pinned with --pin, as project keys. Each stays exactly as written, with everything it reads.", "$ref": "#/$defs/strings" },
+    "move_ranking": {
+      "description": "The ranking block (#576): every move of the answer measured on separate axes, flagged, and ranked by benefit against risk, the moves refused for their axes, and the project totals. Present when the rewrite search ran. Additive: it does not change which moves are proved.",
+      "type": "object",
+      "required": ["formula", "weights", "weighted_objective", "max_axis_worsening", "allow_worsening", "moves", "refused", "totals"],
+      "additionalProperties": false,
+      "properties": {
+        "formula": { "description": "The score of a move: benefit / (1 + risk), with benefit and risk defined.", "type": "string" },
+        "weights": { "description": "The weight of each objective axis (1 unless score_weights sets it).", "type": "object", "additionalProperties": { "type": "number" } },
+        "weighted_objective": { "description": "True when score_weights were given: the search took a move only when the weighted change of the axes was below 0.", "type": "boolean" },
+        "max_axis_worsening": { "description": "The most a move may worsen an axis while improving another (weighted units); null when no move was refused for it.", "type": ["number", "null"] },
+        "allow_worsening": { "type": "boolean" },
+        "moves": {
+          "description": "The moves of the answer, best score first (ties by id).",
+          "type": "array",
+          "items": { "$ref": "#/$defs/ranked_move" }
+        },
+        "refused": {
+          "description": "Moves the search left out because of the axes, with the reason. The result was proved without them, as for --exclude-move.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "move", "reason", "axes", "flags"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string", "pattern": "^m-[0-9a-f]{10}$" },
+              "move": { "type": "string" },
+              "reason": { "type": "string" },
+              "axes": { "$ref": "#/$defs/axis_changes" },
+              "flags": { "$ref": "#/$defs/move_flags" }
+            }
+          }
+        },
+        "totals": {
+          "description": "The whole rewrite search: the tables it handled before and after, on every axis.",
+          "type": "object",
+          "required": ["axes", "flags"],
+          "additionalProperties": false,
+          "properties": {
+            "axes": { "$ref": "#/$defs/axis_changes" },
+            "flags": { "$ref": "#/$defs/move_flags" }
+          }
+        }
+      }
+    },
     "proof_cache": {
       "type": "object",
       "required": ["lookups", "hits", "misses", "stored", "hit_rate"],
@@ -169,6 +213,61 @@
     }
   },
   "$defs": {
+    "axis_change": {
+      "type": "object",
+      "required": ["before", "after", "delta"],
+      "additionalProperties": false,
+      "properties": {
+        "before": { "type": "number" },
+        "after": { "type": "number" },
+        "delta": { "type": "number" }
+      }
+    },
+    "axis_changes": {
+      "description": "Per axis: complexity (the structural score), duplication and depth (the totals of those axes of untangle), duplicate_groups and duplicate_sites (groups of exact or near-duplicate SELECTs and the places they sit in), max_depth (the longest chain of actions) and, with --stats, scan_bytes (estimated bytes read).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "complexity": { "$ref": "#/$defs/axis_change" },
+        "duplication": { "$ref": "#/$defs/axis_change" },
+        "depth": { "$ref": "#/$defs/axis_change" },
+        "duplicate_groups": { "$ref": "#/$defs/axis_change" },
+        "duplicate_sites": { "$ref": "#/$defs/axis_change" },
+        "max_depth": { "$ref": "#/$defs/axis_change" },
+        "scan_bytes": { "$ref": "#/$defs/axis_change" }
+      }
+    },
+    "move_flags": {
+      "description": "creates_duplicate_group: more duplicate SELECT groups afterwards; adds_duplicate_sites: more places in duplicate groups; deepens_graph: a longer chain of actions; increases_scan_cost: more estimated bytes scanned.",
+      "type": "array",
+      "items": { "enum": ["creates_duplicate_group", "adds_duplicate_sites", "deepens_graph", "increases_scan_cost"] }
+    },
+    "ranked_move": {
+      "type": "object",
+      "required": ["id", "move", "rank", "score", "score_inputs", "axes", "flags"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^m-[0-9a-f]{10}$" },
+        "move": { "type": "string" },
+        "rank": { "type": "integer", "minimum": 1 },
+        "score": { "type": "number" },
+        "score_inputs": {
+          "type": "object",
+          "required": ["benefit", "risk", "downstream_readers", "usage_appearances", "assumption_categories", "assumptions"],
+          "additionalProperties": false,
+          "properties": {
+            "benefit": { "description": "Minus the weighted change of complexity, duplication and depth.", "type": "number" },
+            "risk": { "description": "downstream_readers + usage_appearances + assumption_categories.", "type": "integer", "minimum": 0 },
+            "downstream_readers": { "description": "Actions that read, directly or through other actions, a table the move changes or removes.", "type": "integer", "minimum": 0 },
+            "usage_appearances": { "description": "Tables the move touches that a usage export names.", "type": "integer", "minimum": 0 },
+            "assumption_categories": { "description": "Distinct assumptions the move's proof rested on.", "type": "integer", "minimum": 0 },
+            "assumptions": { "type": "array", "items": { "type": "string" } }
+          }
+        },
+        "axes": { "$ref": "#/$defs/axis_changes" },
+        "flags": { "$ref": "#/$defs/move_flags" }
+      }
+    },
     "generated_reason": {
       "description": "Why a generated file is not a live, configured action, or what is odd about its spec.",
       "enum": ["no_config_block", "disabled_action", "name_collision", "spec_outside_project", "spec_not_named", "unreadable_file", "outside_definitions", "in_nested_project", "defines_no_action"]

@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 17] = [
+pub const KEYS: [&str; 18] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -47,6 +47,7 @@ pub const KEYS: [&str; 17] = [
     "cost_rates",
     "cache",
     "generated_header_lines",
+    "max_axis_worsening",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -149,6 +150,12 @@ pub struct ProjectConfig {
     /// The default is 40; the most is 1000.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_header_lines: Option<usize>,
+    /// `reduce`: refuse a move that improves one of `complexity`, `duplication` and `depth` while
+    /// worsening another by more than this (in weighted units, see `score_weights`).
+    /// `--max-axis-worsening` wins and `--allow-worsening` turns the refusal off. Absent: no move
+    /// is refused for its axes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_axis_worsening: Option<f64>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -188,6 +195,14 @@ impl LoadedConfig {
         crate::check_score_weights(&settings.score_weights).map_err(|detail| bad(name, &detail))?;
         if let Some(rates) = &settings.cost_rates {
             rates.validate().map_err(|detail| bad(name, &detail))?;
+        }
+        if let Some(limit) = settings.max_axis_worsening {
+            if !limit.is_finite() || limit < 0.0 {
+                return Err(bad(
+                    name,
+                    "max_axis_worsening must be a finite number, not below 0",
+                ));
+            }
         }
         if let Some(marker) = &settings.generated_marker {
             let limit = kumosql_pipeline::generated_files::MAX_MARKER_BYTES;
@@ -441,6 +456,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.cache.is_some() {
         origins.insert("cache", Origin::File);
     }
+    if from_file.max_axis_worsening.is_some() {
+        origins.insert("max_axis_worsening", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -566,6 +584,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             cost_rates: Some(Default::default()),
             cache: Some(true),
             generated_header_lines: Some(40),
+            max_axis_worsening: Some(1.0),
             ..ProjectConfig::default()
         };
         let value = serde_json::to_value(full).unwrap();
@@ -588,6 +607,18 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             parse("# nothing\n").unwrap().settings,
             ProjectConfig::default()
         );
+    }
+
+    #[test]
+    fn max_axis_worsening_parses_and_is_checked() {
+        let loaded = parse("max_axis_worsening: 1.5\n").unwrap();
+        assert_eq!(loaded.settings.max_axis_worsening, Some(1.5));
+        let resolved = resolve(Some(&loaded), &ConfigOverrides::default());
+        assert_eq!(resolved.origins["max_axis_worsening"], Origin::File);
+        let none = serde_json::to_value(&parse("").unwrap().settings).unwrap();
+        assert!(none.get("max_axis_worsening").is_none());
+        assert!(parse("max_axis_worsening: -1\n").is_err());
+        assert!(parse("max_axis_worsening: .nan\n").is_err());
     }
 
     #[test]
