@@ -46,9 +46,40 @@
     "stopped": { "type": "string" },
     "seconds": { "type": "number" },
     "complexity_unscored_tables": { "type": "integer", "minimum": 0 },
-    "evidence": { "type": "string" }
+    "evidence": { "type": "string" },
+    "work_budget": { "description": "With --work-budget: the limit the search ran under, in units of prover work.", "type": "integer", "minimum": 0 },
+    "work_units": { "description": "With --work-budget: the units of prover work the search used.", "type": "integer", "minimum": 0 },
+    "proof_cache": { "$ref": "#/$defs/proof_cache" }
   },
   "$defs": {
+    "output_record": {
+      "description": "What produced a proof of one output, without any SQL. before_fingerprint and after_fingerprint are the SHA-256 of the output's SQL as the project had it and as the candidate has it: if either text changes, the record no longer applies. kumosql replay cannot replay it, because the proof also read the models upstream of the output; a fresh run re-proves it.",
+      "type": "object",
+      "required": ["schema", "kumosql_version", "kumosql_commit", "method", "assumptions", "before_fingerprint", "after_fingerprint"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "kumosql/output-proof-record/v1" },
+        "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+        "kumosql_commit": { "type": ["string", "null"] },
+        "method": { "description": "direct, composed, or consolidation.", "type": "string" },
+        "assumptions": { "type": "array", "items": { "type": "string" } },
+        "before_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "after_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "proof_cache": {
+      "description": "With --proof-cache: what the cache did during this run.",
+      "type": "object",
+      "required": ["lookups", "hits", "misses", "stored", "hit_rate"],
+      "additionalProperties": false,
+      "properties": {
+        "lookups": { "type": "integer", "minimum": 0 },
+        "hits": { "type": "integer", "minimum": 0 },
+        "misses": { "type": "integer", "minimum": 0 },
+        "stored": { "type": "integer", "minimum": 0 },
+        "hit_rate": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
     "strings": { "type": "array", "items": { "type": "string" } },
     "admission_reason": {
       "type": "object",
@@ -78,6 +109,7 @@
         "reason": { "type": "string" },
         "assumptions": { "$ref": "#/$defs/strings" },
         "admission": { "$ref": "#/$defs/admission" },
+        "record": { "description": "With a proved output: what produced the proof (see output_record). Opt-in files are not written; this is part of the report.", "$ref": "#/$defs/output_record" },
         "proof": { "description": "How a proved table was proved: direct (one proof against its original, inlining what it reads) or composed (local proofs of edited models over equal inputs, joined by congruence; see chain).", "enum": ["direct", "composed"] },
         "chain": {
           "description": "With proof composed: the local proofs the proof rests on, upstream first. Empty for a direct proof.",

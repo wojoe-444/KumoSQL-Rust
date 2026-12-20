@@ -1702,3 +1702,29 @@ def test_assertions_hint_when_documents_hold_no_keys_blocks() -> None:
     with_keys = kumosql.assertions(project, documented_keys=[FIXTURES / "assertions" / "docs"])
     assert "hints" not in with_keys
     assert "hints" not in kumosql.assertions(project)
+
+
+def test_prove_writes_a_record_only_when_asked_and_minimize_takes_a_budget_and_cache(
+    tmp_path: Path,
+) -> None:
+    left = "SELECT a, b FROM t GROUP BY a, b"
+    right = "SELECT a, MAX(b) AS b FROM t GROUP BY a"
+    plain = kumosql.prove(left, right)
+    assert plain["record"]["schema"] == "kumosql/proof-record/v1"
+    record = tmp_path / "proof.json"
+    kumosql.prove(left, right, record=record)
+    assert json.loads(record.read_text(encoding="utf-8"))["inputs"]["left_sql"] == left
+    assert kumosql.replay(record)["verdict"] in ("still_holds", "invalidated")
+
+    tables = {
+        "paid": "SELECT order_id, amount FROM raw_orders WHERE status = 'paid'",
+        "big": "SELECT order_id, amount FROM paid WHERE amount > 10 AND TRUE",
+        "unused": "SELECT order_id FROM raw_orders",
+    }
+    cache = tmp_path / "proofs"
+    cold = kumosql.minimize(tables, ["big"], work_budget=1_000_000, proof_cache=cache)
+    warm = kumosql.minimize(tables, ["big"], work_budget=1_000_000, proof_cache=cache)
+    assert cold["work_budget"] == 1_000_000
+    assert warm["proof_cache"]["hits"] > 0
+    assert warm["tables"] == cold["tables"]
+    assert "proof_cache" not in kumosql.minimize(tables, ["big"])

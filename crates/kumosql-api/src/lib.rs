@@ -1820,6 +1820,10 @@ pub enum Request {
         max_seconds: Option<FloatArg>,
         max_steps: Option<usize>,
         timeout_seconds: Option<FloatArg>,
+        /// A deterministic limit on the search, in units of prover work.
+        work_budget: Option<u64>,
+        /// A folder to remember proofs in across runs. Nothing is cached without one.
+        proof_cache: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -2870,6 +2874,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             max_seconds,
             max_steps,
             timeout_seconds,
+            work_budget,
+            proof_cache,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -2881,6 +2887,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *max_seconds,
                 *max_steps,
                 *timeout_seconds,
+                &parity_analysis::MinimizeLimits {
+                    work_budget: *work_budget,
+                    proof_cache: proof_cache.clone(),
+                },
                 schema,
             ),
             pretty,

@@ -194,6 +194,7 @@ def prove(
     admit: str | None = None,
     data: str | None = None,
     as_of: str | None = None,
+    record: _Path | None = None,
 ) -> tuple[int, str]: ...
 def semantic_parity(
     legacy_sql: str,
@@ -477,6 +478,8 @@ def minimize(
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    work_budget: int | None = None,
+    proof_cache: _Path | None = None,
 ) -> tuple[int, str]: ...
 def reduce(
     project_dir: _Path,
@@ -501,6 +504,10 @@ def reduce(
     strict_assertions: bool = False,
     exclude_moves: list[str] | None = None,
     pin: list[str] | None = None,
+    work_budget: int | None = None,
+    max_attempts: int | None = None,
+    resume: _Path | None = None,
+    proof_cache: _Path | None = None,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(

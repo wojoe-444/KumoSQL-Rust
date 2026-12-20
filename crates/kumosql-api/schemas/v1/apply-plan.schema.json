@@ -141,6 +141,21 @@
     }
   },
   "$defs": {
+    "output_record": {
+      "description": "What produced a proof of one output, without any SQL. before_fingerprint and after_fingerprint are the SHA-256 of the output's SQL as the project had it and as the candidate has it: if either text changes, the record no longer applies. kumosql replay cannot replay it, because the proof also read the models upstream of the output; a fresh run re-proves it.",
+      "type": "object",
+      "required": ["schema", "kumosql_version", "kumosql_commit", "method", "assumptions", "before_fingerprint", "after_fingerprint"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "kumosql/output-proof-record/v1" },
+        "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+        "kumosql_commit": { "type": ["string", "null"] },
+        "method": { "description": "direct, composed, or consolidation.", "type": "string" },
+        "assumptions": { "type": "array", "items": { "type": "string" } },
+        "before_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "after_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
     "projectLocation": {"description":"Where a project folder was found under the folder the command was given, and the folders skipped on the way.","type":"object","required":["folder","ignored"],"additionalProperties":false,"properties":{"folder":{"description":"The project folder relative to the given folder, forward slashes; '.' is the given folder itself.","type":"string","minLength":1},"ignored":{"type":"object","required":["count","folders"],"additionalProperties":false,"properties":{"count":{"type":"integer","minimum":0},"folders":{"description":"Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.","type":"array","items":{"type":"object","required":["path","reason"],"additionalProperties":false,"properties":{"path":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1}}}}}}}},
     "strings": {
       "type": "array",
@@ -219,6 +234,7 @@
         "assumptions": {
           "$ref": "#/$defs/strings"
         },
+        "record": { "$ref": "#/$defs/output_record" },
         "proof": {
           "description": "How a proved output was proved: direct (one proof against the base) or composed (local proofs of each edited model joined by congruence, see chain).",
           "enum": [

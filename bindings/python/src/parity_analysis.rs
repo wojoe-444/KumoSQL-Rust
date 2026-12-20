@@ -440,7 +440,7 @@ fn shared_models(
 }
 
 #[pyfunction]
-#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, work_budget=None, proof_cache=None))]
 #[allow(clippy::too_many_arguments)]
 fn minimize(
     py: Python<'_>,
@@ -454,6 +454,8 @@ fn minimize(
     timeout_seconds: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    work_budget: Option<u64>,
+    proof_cache: Option<PathBuf>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -474,6 +476,8 @@ fn minimize(
             max_seconds,
             max_steps,
             timeout_seconds,
+            work_budget,
+            proof_cache,
             schema,
         },
         schema_text,
@@ -481,7 +485,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -507,6 +511,10 @@ fn reduce(
     strict_assertions: bool,
     exclude_moves: Option<Vec<String>>,
     pin: Option<Vec<String>>,
+    work_budget: Option<u64>,
+    max_attempts: Option<u64>,
+    resume: Option<PathBuf>,
+    proof_cache: Option<PathBuf>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -529,10 +537,10 @@ fn reduce(
             new_table_type,
             max_seconds,
             timeout_seconds,
-            work_budget: None,
-            max_attempts: None,
-            resume: None,
-            proof_cache: None,
+            work_budget,
+            max_attempts,
+            resume,
+            proof_cache,
             include_generated,
             keep_args: kumosql_api::ReduceKeepArgs {
                 usage: usage.unwrap_or_default(),

@@ -71,3 +71,36 @@ fn a_cut_run_is_identical_every_time() {
         assert_eq!(run(budget), run(budget), "budget {budget}");
     }
 }
+
+#[test]
+fn counterexample_trials_are_counted_and_a_cut_search_refutes_nothing() {
+    let (left, right) = (
+        "SELECT id FROM orders WHERE amount > 5",
+        "SELECT id FROM orders WHERE amount > 6",
+    );
+    let before = work::used();
+    let refuted = work::prove_equivalent(left, right, &ProveOptions::default());
+    let needed = work::used() - before;
+    assert_eq!(
+        refuted.status,
+        EquivalenceStatus::NotEquivalent,
+        "{refuted:?}"
+    );
+    assert!(needed > 0);
+    // the same budget gives the same answer every time, whatever it cuts
+    for budget in [0, 1, needed / 2, needed.saturating_sub(1), needed] {
+        let run = || {
+            work::with_budget(budget, || {
+                let r = work::prove_equivalent(left, right, &ProveOptions::default());
+                (r.status, r.timed_out, r.reason)
+            })
+        };
+        let (first, second) = (run(), run());
+        assert_eq!(first, second, "budget {budget}");
+        // a cut is unknown, never a proof
+        assert_ne!(first.0, EquivalenceStatus::Proven, "budget {budget}");
+    }
+    // nothing but trials ran out: a search with no budget is unchanged
+    let again = work::prove_equivalent(left, right, &ProveOptions::default());
+    assert_eq!(again.status, EquivalenceStatus::NotEquivalent);
+}

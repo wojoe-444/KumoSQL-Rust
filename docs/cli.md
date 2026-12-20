@@ -103,7 +103,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor |
 | `kumosql consolidate <project-dir> --table TABLE --target TARGET` | A dry-run proposal folding tables into a target (writes no files) |
 | `kumosql shared-models <project-dir>` | Dry-run repeated-CTE detection and shared-model proposals (writes no files) |
-| `kumosql minimize <tables-json> --protect NAMES` | Dry-run minimization over a JSON map of `{name: sql}` (writes no files) |
+| `kumosql minimize <tables-json> --protect NAMES [--work-budget UNITS] [--proof-cache DIR]` | Dry-run minimization over a JSON map of `{name: sql}` (writes no files, apart from the opt-in proof cache folder) |
 | `kumosql reduce <project-dir> --keep NAMES` | A dry-run project reduction proposal (writes no files) |
 | `kumosql verify --base BASE --head HEAD --keep NAMES` | Re-prove every kept output of an edited state (a folder or a git revision) against its base, one verdict per output. See [stacking transformations](stacked-transformations.md) |
 | `kumosql apply-plan <project> --plan FILE` | Apply a plan (reduce, extract a shared model, edit) in memory and prove the final state against the original; writes only with `--write`. See [stacking transformations](stacked-transformations.md) |
@@ -171,7 +171,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` keeps a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, and `apply-plan --write` writes a proven final state into the project folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` and `minimize --proof-cache DIR` keep a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, and `apply-plan --write` writes a proven final state into the project folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -346,7 +346,7 @@ The same inputs always produce the same output, byte for byte, on every run and 
 - Object keys follow a fixed order, and lists are sorted as each report specifies (actions by schema, name, and file; Malloy sources by name, then file; transform tables by key). Results do not depend on the order in which files were created.
 - Lines end in `\n` on every OS.
 
-`reduce --work-budget UNITS` stops the rewrite search after a fixed amount of prover work instead of a time, so equal inputs and an equal budget give equal output except `seconds` ([work budgets](proof-records.md#deterministic-work-budgets)). Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
+`reduce --work-budget UNITS` (and `minimize --work-budget UNITS`) stops the rewrite search after a fixed amount of prover work instead of a time, so equal inputs and an equal budget give equal output except `seconds` ([work budgets](proof-records.md#deterministic-work-budgets)). Time limits can affect long analyses. Each `serve --equivalence` proof attempt has a 20-second limit. Column lineage uses the pipeline limits of 60 seconds per model and 600 seconds overall by default. The environment variables `KUMOSQL_LINEAGE_MODEL_SECONDS` and `KUMOSQL_LINEAGE_SECONDS` override those limits. Check `gaps` for `lineage_skipped`.
 
 ## Commands
 

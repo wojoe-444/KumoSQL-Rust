@@ -599,6 +599,7 @@ def prove(
     admit: str | None = None,
     data: str | None = None,
     as_of: str | None = None,
+    record: StrPath | None = None,
 ) -> dict[str, Any]:
     """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
@@ -612,6 +613,10 @@ def prove(
     per execution assumption); nothing is run. ``as_of`` (a timestamp, ``auto`` or ``@as_of``)
     pins the table reads of those queries ``FOR SYSTEM_TIME AS OF`` one snapshot, as in
     ``semantic_parity``.
+
+    ``record`` is a file path: when given, a replayable proof record (see :func:`replay`) is
+    written there with both queries and the declarations the proof ran under. It holds SQL, and
+    nothing is written without it. The result's ``record`` field is always present.
     """
     return _document(
         _native.prove(
@@ -623,6 +628,7 @@ def prove(
             admit,
             data,
             as_of,
+            record,
         )
     )
 
@@ -1561,8 +1567,16 @@ def minimize(
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    work_budget: int | None = None,
+    proof_cache: StrPath | None = None,
 ) -> dict[str, Any]:
-    """Dry-run table minimization over a ``{name: sql}`` file or mapping (never writes files)."""
+    """Dry-run table minimization over a ``{name: sql}`` file or mapping (never writes files).
+
+    ``work_budget`` limits the search in units of prover work, so equal inputs and an equal
+    budget give equal output. ``proof_cache`` is a folder to remember proofs in across runs (the
+    only file operation, created if missing); the result then reports ``proof_cache`` with its
+    hit rate. Nothing is cached without it.
+    """
     if isinstance(protect, str):
         raise TypeError("protect must be a sequence of strings")
     t_path: StrPath | None = None
@@ -1582,6 +1596,8 @@ def minimize(
             max_steps,
             timeout_seconds,
             *_schema_args(schema, schema_text),
+            work_budget,
+            proof_cache,
         )
     )
 
@@ -1609,6 +1625,10 @@ def reduce(
     preview: bool = False,
     exclude_moves: Sequence[str] | None = None,
     pin: Sequence[str] | None = None,
+    work_budget: int | None = None,
+    max_attempts: int | None = None,
+    resume: StrPath | None = None,
+    proof_cache: StrPath | None = None,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
@@ -1629,6 +1649,12 @@ def reduce(
 
     ``exclude_moves`` leaves moves out of the rewrite search (ids from the ``move_details`` of an
     earlier result, or the text of a move); ``pin`` keeps actions exactly as written.
+
+    ``work_budget`` limits the rewrite search in units of prover work, so equal inputs and an
+    equal budget give equal output; ``max_attempts`` limits it in prover checks and, with
+    ``resume`` (a state file that is read and written), makes an interrupted search resume
+    exactly. ``proof_cache`` is a folder to remember proofs in across runs (created if missing;
+    the result's ``proof_cache`` has the hit rate). Nothing is cached or written without them.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -1667,6 +1693,10 @@ def reduce(
             keep_assertions == "strict",
             None if exclude_moves is None else list(exclude_moves),
             None if pin is None else list(pin),
+            work_budget,
+            max_attempts,
+            resume,
+            proof_cache,
         )
     )
 

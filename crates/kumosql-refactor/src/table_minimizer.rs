@@ -113,6 +113,9 @@ pub struct ProtectedProof {
     /// How a `proved` table was proved: directly, or by composing local proofs of the models
     /// upstream of it (see [`Provenance`]). Empty for the other statuses.
     pub provenance: Provenance,
+    /// For a `proved` table: what produced the proof and the fingerprints of the two texts it
+    /// relates (see [`kumosql_prover::output_record`]). `None` for the other statuses.
+    pub record: Option<Value>,
 }
 
 impl ProtectedProof {
@@ -132,7 +135,13 @@ impl ProtectedProof {
             reason,
             assumptions,
             provenance: Provenance::default(),
+            record: None,
         }
+    }
+
+    fn with_record(mut self, record: Value) -> Self {
+        self.record = Some(record);
+        self
     }
 
     fn with_provenance(mut self, provenance: Provenance) -> Self {
@@ -156,6 +165,9 @@ impl ProtectedProof {
         if !self.provenance.method.is_empty() {
             out["proof"] = json!(self.provenance.method);
             out["chain"] = json!(self.provenance.chain);
+        }
+        if let Some(record) = &self.record {
+            out["record"] = record.clone();
         }
         out
     }
@@ -2293,6 +2305,13 @@ fn answer_proofs(
         if !ok {
             return None;
         }
+        let provenance = setup
+            .provenance
+            .borrow()
+            .get(key)
+            .cloned()
+            .unwrap_or_default();
+        let record = proof_record(setup, state, key, &provenance, &assumptions);
         proofs.insert(
             user.clone(),
             ProtectedProof::new(
@@ -2301,18 +2320,29 @@ fn answer_proofs(
                 "proved equal to the original by the prover",
                 assumptions,
             )
-            .with_provenance(
-                setup
-                    .provenance
-                    .borrow()
-                    .get(key)
-                    .cloned()
-                    .unwrap_or_default(),
-            )
+            .with_provenance(provenance)
+            .with_record(record)
             .with_admission(admission),
         );
     }
     Some(proofs)
+}
+
+/// The record of the proof of `key`: what produced it and the fingerprints of the table's SQL
+/// before and after.
+fn proof_record(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    key: &str,
+    provenance: &Provenance,
+    assumptions: &[String],
+) -> Value {
+    kumosql_prover::output_record(
+        &provenance.method,
+        assumptions,
+        setup.original.get(key).map_or("", String::as_str),
+        state.get(key).map_or("", String::as_str),
+    )
 }
 
 /// The lowest-complexity set of tables found that keeps every protected table, with its proofs.
@@ -2846,15 +2876,16 @@ pub fn verify_tables(
         let (ok, assumptions, why, admission) =
             check(&setup, &state, Some(std::slice::from_ref(&key)));
         let proof = if ok {
+            let provenance = setup
+                .provenance
+                .borrow()
+                .get(&key)
+                .cloned()
+                .unwrap_or_default();
+            let record = proof_record(&setup, &state, &key, &provenance, &assumptions);
             ProtectedProof::new(&user, "proved", "proved equal to the original", assumptions)
-                .with_provenance(
-                    setup
-                        .provenance
-                        .borrow()
-                        .get(&key)
-                        .cloned()
-                        .unwrap_or_default(),
-                )
+                .with_provenance(provenance)
+                .with_record(record)
                 .with_admission(admission)
         } else {
             ProtectedProof::new(&user, "unknown", setup.label(&why), Vec::new())
