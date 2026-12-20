@@ -556,7 +556,7 @@ const TEMPLATE: &str = r####"pub fn simplify_query(q: &Query, schema: &ProverSch
         ctes: Vec::new(),
     };
     let mut out = q.clone();
-    ctx.query(&mut out, "query");
+    let _ = ctx.query(&mut out, "query");
     Simplification {
         sqlx: None,
         query: out,
@@ -773,33 +773,46 @@ impl Env {
 }
 
 impl Ctx<'_> {
-    fn query(&mut self, q: &mut Query, label: &str) {
+    fn query(&mut self, q: &mut Query, label: &str) -> Columns {
         let before = self.ctes.len();
         if let Some(with) = &mut q.with {
             for cte in &mut with.ctes {
                 let name = cte.name.value.to_lowercase();
-                self.query(&mut cte.query, &format!("WITH {}", cte.name.value));
-                self.ctes.push(name);
+                let columns = self.query(&mut cte.query, &format!("WITH {}", cte.name.value));
+                self.ctes.push((name, columns));
             }
         }
         let order = q.order_by.clone();
-        self.set_expr(&mut q.body, &order, label);
+        let columns = self.set_expr(&mut q.body, &order, label);
         self.ctes.truncate(before);
+        if q.pipes.is_empty() {
+            columns
+        } else {
+            Err(WildcardError::unsupported(
+                label,
+                "pipe operators change the output columns",
+            ))
+        }
     }
 
-    fn set_expr(&mut self, body: &mut SetExpr, order: &[OrderByExpr], label: &str) {
+    fn set_expr(&mut self, body: &mut SetExpr, order: &[OrderByExpr], label: &str) -> Columns {
         match body {
             SetExpr::Select(s) => self.select(s, order, label),
             SetExpr::Query(q) => self.query(q, label),
             SetExpr::SetOperation { left, right, .. } => {
-                self.set_expr(left, &[], label);
-                self.set_expr(right, &[], label);
+                // The columns of a set operation are its left side's.
+                let columns = self.set_expr(left, &[], label);
+                let _ = self.set_expr(right, &[], label);
+                columns
             }
-            SetExpr::From(_) => {}
+            SetExpr::From(_) => Err(WildcardError::unsupported(
+                label,
+                "a FROM query has no known output columns",
+            )),
         }
     }
 
-    fn factor(&mut self, f: &mut TableFactor) {
+    fn factor(&mut self, f: &mut TableFactor) -> Columns {
         match f {
             TableFactor::Derived {
                 subquery, alias, ..
@@ -808,15 +821,16 @@ impl Ctx<'_> {
                     Some(a) => format!("subquery {}", a.value),
                     None => "subquery".to_string(),
                 };
-                self.query(subquery, &label);
+                self.query(subquery, &label)
             }
             TableFactor::NestedJoin { table, .. } => {
-                self.factor(&mut table.relation);
+                let _ = self.factor(&mut table.relation);
                 for j in &mut table.joins {
-                    self.factor(&mut j.relation);
+                    let _ = self.factor(&mut j.relation);
                 }
+                Err(not_a_wildcard_source())
             }
-            _ => {}
+            _ => Err(not_a_wildcard_source()),
         }
     }
 
@@ -824,6 +838,7 @@ impl Ctx<'_> {
         self.declined.push(Declined {
             location: location.to_string(),
             reason: reason.into(),
+            code: None,
         });
     }
 
@@ -840,7 +855,8 @@ impl Ctx<'_> {
                     .map(|a| a.value.to_lowercase())
                     .unwrap_or_else(|| name.base_name().to_lowercase());
                 let parts = name.parts();
-                let shadowed = parts.len() == 1 && self.ctes.contains(&parts[0].to_lowercase());
+                let shadowed = parts.len() == 1
+                    && self.ctes.iter().any(|(n, _)| *n == parts[0].to_lowercase());
                 // A snapshot need not meet the declarations about the current table.
                 let table = if shadowed || system_time.is_some() {
                     None
@@ -933,15 +949,76 @@ impl Ctx<'_> {
         }
     }
 
-    fn select(&mut self, s: &mut Select, order: &[OrderByExpr], label: &str) {
+    fn select(&mut self, s: &mut Select, order: &[OrderByExpr], label: &str) -> Columns {
+        let mut derived: Vec<Columns> = Vec::new();
         for t in &mut s.from {
-            self.factor(&mut t.relation);
+            derived.push(self.factor(&mut t.relation));
             for j in &mut t.joins {
-                self.factor(&mut j.relation);
+                derived.push(self.factor(&mut j.relation));
             }
         }
+        // Expand the wildcards first, so the analysis sees explicit columns. A select that no
+        // rewrite then changes gets its own projection back.
+        let original = self.opts.expand_wildcards.then(|| s.projection.clone());
+        let tables = RefCell::new(Vec::new());
+        let mut expanded = false;
+        let mut unexpanded: Option<WildcardError> = None;
+        if original.is_some() {
+            match expand_select_wildcards(s, &|i, f| self.source_columns(i, f, &derived, &tables)) {
+                Ok(done) => expanded = done,
+                Err(e) => unexpanded = Some(e),
+            }
+        }
+        let tables = crate::util::dedup(tables.into_inner());
+        let columns = match (&original, &unexpanded) {
+            (None, _) => Err(WildcardError::unsupported(
+                label,
+                "wildcard expansion is off",
+            )),
+            (Some(_), Some(e)) => Err(e.clone()),
+            (Some(_), None) => select_output_columns(s, label).map(|names| Known {
+                names,
+                tables: tables.clone(),
+            }),
+        };
+        let before = self.applied.len();
+        self.select_passes(s, order, label, unexpanded.as_ref());
+        if let Some(original) = original {
+            if expanded {
+                if self.applied.len() == before {
+                    s.projection = original;
+                } else {
+                    for table in tables {
+                        self.assumptions.push(format!(
+                            "SELECT * over table {table} stands for the columns the schema declares for it, in that order: the schema lists every column of {table}"
+                        ));
+                    }
+                }
+            }
+        }
+        columns
+    }
+
+    fn select_passes(
+        &mut self,
+        s: &mut Select,
+        order: &[OrderByExpr],
+        label: &str,
+        unexpanded: Option<&WildcardError>,
+    ) {
         let env = self.env(s);
         if env.fds.is_empty() {
+            return;
+        }
+        if let Some(error) = unexpanded {
+            self.declined.push(Declined {
+                location: label.to_string(),
+                reason: format!(
+                    "the projection contains a wildcard that is not expanded: {}",
+                    error.text
+                ),
+                code: Some(error.reason.code),
+            });
             return;
         }
         if let Some(why) = Self::binding_blocker(s, order) {
