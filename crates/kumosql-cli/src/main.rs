@@ -1910,7 +1910,7 @@ fn cli_main() -> ExitCode {
                     .unwrap_or_default(),
                 malloy_ignore: config
                     .as_ref()
-                    .map(|c| c.settings.malloy_ignore.clone())
+                    .map(|c| c.settings.effective_malloy_ignore())
                     .unwrap_or_default(),
                 generated_marker: config
                     .as_ref()

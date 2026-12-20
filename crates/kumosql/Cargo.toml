@@ -47,7 +47,7 @@ bq = ["dep:kumosql-bq", "kumosql-bq/rs256"]
 types = ["sql", "dep:kumosql-types", "kumosql-prover?/types"]
 pipeline = ["facts", "prover", "sql", "types", "dep:kumosql-pipeline"]
 rewrite = ["eval", "pipeline", "prover", "sql", "dep:kumosql-rewrite"]
-analysis = ["duckdb", "eval", "facts", "pipeline", "prover", "sql", "dep:kumosql-analysis"]
+analysis = ["contracts", "duckdb", "eval", "facts", "pipeline", "prover", "sql", "dep:kumosql-analysis"]
 refactor = ["analysis", "contracts", "pipeline", "prover", "rewrite", "sql", "dep:kumosql-refactor"]
 assets = ["pipeline", "refactor", "sql", "dep:kumosql-assets"]
 

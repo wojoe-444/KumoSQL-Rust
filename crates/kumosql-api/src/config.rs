@@ -29,10 +29,11 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 22] = [
+pub const KEYS: [&str; 23] = [
     "project_dir",
     "ignore",
     "malloy_ignore",
+    "semantic",
     "compiled",
     "schema",
     "usage",
@@ -109,6 +110,27 @@ pub struct ExistingCubesConfig {
     pub tags: Vec<String>,
 }
 
+/// Semantic layer paths and ignore globs (`semantic:` in `kumosql.yaml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticConfig {
+    /// Directory containing Malloy semantic models (`.malloy`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<String>,
+    /// Output-spec files or directories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_specs: Vec<String>,
+    /// FD and stand-in contract files or directories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contracts: Vec<String>,
+    /// Semantic catalog file or directory (`kumosql/catalog/v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<String>,
+    /// Malloy ignore globs merged with top-level `malloy_ignore`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ignore: Vec<String>,
+}
+
 /// The settings of `kumosql.yaml`. Paths are relative to the config file's folder.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -125,6 +147,9 @@ pub struct ProjectConfig {
     /// relative to the models folder (`comparison/**`, `scratch/*.malloy`, `draft`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub malloy_ignore: Vec<String>,
+    /// Semantic layer paths (Malloy models, output specs, contracts, catalog) and ignore globs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<SemanticConfig>,
     /// A local `dataform compile --json` graph.
     #[serde(default)]
     pub compiled: Option<String>,
@@ -197,6 +222,27 @@ pub struct ProjectConfig {
 
 // Weights are checked finite on load, so equality is reflexive.
 impl Eq for ProjectConfig {}
+
+impl ProjectConfig {
+    /// Combined Malloy ignore globs from top-level `malloy_ignore` and `semantic.ignore`,
+    /// preserving order and removing exact duplicates.
+    pub fn effective_malloy_ignore(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for g in &self.malloy_ignore {
+            if !out.contains(g) {
+                out.push(g.clone());
+            }
+        }
+        if let Some(semantic) = &self.semantic {
+            for g in &semantic.ignore {
+                if !out.contains(g) {
+                    out.push(g.clone());
+                }
+            }
+        }
+        out
+    }
+}
 
 /// The `config` member of an output document: which file was used.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -306,6 +352,38 @@ impl LoadedConfig {
             .map_err(|detail| bad(name, &format!("ignore: {detail}")))?;
         kumosql_pipeline::malloy::compile_ignore_globs(&settings.malloy_ignore)
             .map_err(|detail| bad(name, &format!("malloy_ignore: {detail}")))?;
+        if let Some(semantic) = &settings.semantic {
+            for (field, path) in [("models", &semantic.models), ("catalog", &semantic.catalog)] {
+                if let Some(p) = path {
+                    if p.trim().is_empty() || p.len() > 1024 {
+                        return Err(bad(
+                            name,
+                            &format!(
+                                "semantic.{field} must be a non-empty path of at most 1024 bytes"
+                            ),
+                        ));
+                    }
+                }
+            }
+            for (field, entries) in [
+                ("output_specs", &semantic.output_specs),
+                ("contracts", &semantic.contracts),
+            ] {
+                if entries
+                    .iter()
+                    .any(|e| e.trim().is_empty() || e.len() > 1024)
+                {
+                    return Err(bad(
+                        name,
+                        &format!(
+                            "semantic.{field} must hold non-empty paths of at most 1024 bytes"
+                        ),
+                    ));
+                }
+            }
+            kumosql_pipeline::malloy::compile_ignore_globs(&semantic.ignore)
+                .map_err(|detail| bad(name, &format!("semantic.ignore: {detail}")))?;
+        }
         let metrics = &settings.metrics;
         for (key, value) in [
             ("candidate_threshold", metrics.candidate_threshold),
@@ -499,6 +577,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if !from_file.malloy_ignore.is_empty() {
         origins.insert("malloy_ignore", Origin::File);
     }
+    if from_file.semantic.is_some() {
+        origins.insert("semantic", Origin::File);
+    }
     origins.insert(
         "generated_marker",
         file_or_default(from_file.generated_marker.is_some()),
@@ -676,6 +757,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
     fn the_key_list_matches_the_struct() {
         let full = ProjectConfig {
             malloy_ignore: vec!["comparison/**".into()],
+            semantic: Some(Default::default()),
             cost_rates: Some(Default::default()),
             cache: Some(true),
             generated_header_lines: Some(40),
@@ -966,5 +1048,48 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         assert!(empty.get("malloy_ignore").is_none());
         let err = parse("malloy_ignore: [\"[bad\"]\n").unwrap_err();
         assert!(err.message.contains("malloy_ignore"), "{err}");
+    }
+
+    #[test]
+    fn semantic_config_parses_validates_and_merges_ignore_globs() {
+        let loaded = parse(
+            r#"
+malloy_ignore: ["comparison/**"]
+semantic:
+  models: semantic/models
+  output_specs: [semantic/specs]
+  contracts: [semantic/contracts]
+  catalog: semantic/catalog
+  ignore: ["comparison/**", "scratch/*.malloy"]
+"#,
+        )
+        .unwrap();
+        let sem = loaded.settings.semantic.as_ref().unwrap();
+        assert_eq!(sem.models.as_deref(), Some("semantic/models"));
+        assert_eq!(sem.output_specs, vec!["semantic/specs"]);
+        assert_eq!(sem.contracts, vec!["semantic/contracts"]);
+        assert_eq!(sem.catalog.as_deref(), Some("semantic/catalog"));
+        assert_eq!(
+            loaded.settings.effective_malloy_ignore(),
+            vec!["comparison/**", "scratch/*.malloy"]
+        );
+        let resolved = resolve(Some(&loaded), &ConfigOverrides::default());
+        assert_eq!(resolved.origins["semantic"], Origin::File);
+
+        let empty = serde_json::to_value(ProjectConfig::default()).unwrap();
+        assert!(empty.get("semantic").is_none());
+
+        assert!(parse("semantic:\n  ignore: [\"[bad\"]\n")
+            .unwrap_err()
+            .message
+            .contains("semantic.ignore"));
+        assert!(parse("semantic:\n  models: \"\"\n")
+            .unwrap_err()
+            .message
+            .contains("semantic.models"));
+        assert!(parse("semantic:\n  unknown_key: true\n")
+            .unwrap_err()
+            .message
+            .contains("unknown key"));
     }
 }

@@ -470,6 +470,9 @@ fn local_tools() -> impl Iterator<Item = Tool> {
                     | "deployed_status"
                     | "check_malloy"
                     | "metric_consistency"
+                    | "check_fd_contracts"
+                    | "check_stand_ins"
+                    | "semantic_coverage"
             )
     })
 }
@@ -591,6 +594,16 @@ fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
             | "cannot read the SQLX blocks"
             | "cannot read SQLX interpolation"
             | "could not finish fixing the query"
+            | "contract text is not valid JSON"
+            | "catalog_text is not a valid kumosql/catalog/v1 document"
+            | "coverage profile must be a valid JSON object"
+            | "coverage profile metrics must contain only finite numbers"
+            | "at most 100 contracts may be checked in one call"
+            | "text exceeds 262144 bytes"
+            | "facts exceeds 262144 bytes"
+            | "malloy_text exceeds 262144 bytes"
+            | "catalog_text exceeds 262144 bytes"
+            | "profile_text exceeds 262144 bytes"
     ) {
         return msg.to_string();
     }

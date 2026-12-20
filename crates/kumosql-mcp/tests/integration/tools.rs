@@ -58,6 +58,9 @@ fn tools_are_listed_in_order() {
             "rules_list",
             "reconcile_summary",
             "metric_consistency",
+            "check_fd_contracts",
+            "check_stand_ins",
+            "semantic_coverage",
         ]
     );
     let open: Vec<&str> = kumosql_mcp::tools::all()

@@ -23,6 +23,7 @@ generated_header_lines: 60
 cache: true
 existing_cubes: { schemas: ["agg_*"], names: ["fct_*"], tags: [shared_cube] }
 schedules: { DAILY: "06:00", NIGHTLY: "30 2 * * *" }
+semantic: { models: semantic/models, output_specs: [semantic/specs], contracts: [semantic/contracts], catalog: semantic/catalog, ignore: ["comparison/**"] }
 ```
 
 Every key is optional. An empty file is valid.
@@ -52,6 +53,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `project_dir` | path | the `PROJECT_DIR` argument of every command whose last required argument it is (`actions`, `transforms`, `facts`, `untangle`, and the parity and refactor commands that take one project folder). Commands with another required argument after it, or where the folder is an alternative to another input, still need it on the command line. |
 | `ignore` | list of globs | the project scan of every command that loads a Dataform project: folders left out on top of `node_modules` and hidden folders (see [Repository roots](cli.md#repository-roots-and-project-discovery)). Globs are relative to the project folder the command is given. |
 | `malloy_ignore` | list of globs | `malloy`, `malloy resolve` and `check-malloy`: `.malloy` paths excluded during directory discovery (for example `["comparison/**", "scratch/*.malloy"]`). Globs with `/` match relative POSIX paths (and directory prefixes); globs without `/` match any path segment. Omitted from `kumosql config` when empty. |
+| `semantic` | `{models: path, output_specs: [paths], contracts: [paths], catalog: path, ignore: [globs]}` | Optional semantic layer paths: Malloy models directory, output-spec paths/directories, FD and stand-in contract files/directories, semantic catalog file/directory (`kumosql/catalog/v1`), and Malloy ignore globs merged with top-level `malloy_ignore`. `kumosql config` prints the key only when the file sets it. |
 | `schema` | path | `--schema` of `actions`, `transforms`, `untangle`, `facts`, `serve` and `rewrite` |
 | `usage` | list of paths | `--usage` of `untangle` (the exports are read as one table), `reduce` (every table an export names stays), `change-report` and `impact` (the consumers a change reaches are listed); every export is read in the [consumer usage format](external-consumers.md) |
 | `compiled` | path | `--compiled` of `actions`, `transforms`, `untangle`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental` and `change-report` (its head project), when the flag is absent: the flag wins. Also `lineage`, when it gets neither a query nor `--compiled-graph` (pass `-` to read a query from stdin) |

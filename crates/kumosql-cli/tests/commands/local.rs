@@ -135,6 +135,18 @@ fn discovery_and_invocation_share_the_local_tool_set() {
             "metric_consistency",
             json!({"table":"summary", "column":"revenue"}),
         ),
+        (
+            "check_fd_contracts",
+            json!({"text":"schema: kumosql/fd-contract/v1\nid: order_region\ntable: shop.orders\nkind: entity\ndeterminant: [order_id]\ndependents: [region]\n"}),
+        ),
+        (
+            "check_stand_ins",
+            json!({"text":"schema: kumosql/stand-in/v1\nid: orders_stand_in\nstand_in: shop.orders_v1\ncanonical: shop.orders_v2\nmode: equivalent\nkey_coverage: exact\nkeys: [order_id]\ncolumn_map:\n  - stand_in: amount\n    canonical: total_amount\n"}),
+        ),
+        (
+            "semantic_coverage",
+            json!({"malloy_text":"source: orders is shop.orders extend { measure: revenue is amount.sum() }"}),
+        ),
     ];
     assert_eq!(tools.len(), calls.len());
     for (name, args) in calls {

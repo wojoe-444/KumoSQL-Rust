@@ -9,6 +9,7 @@ mod merge_key_proofs;
 mod metric_consistency;
 mod parsecheck_sqlx;
 mod protocol;
+mod semantic_contracts;
 mod site_data;
 mod sync;
 mod tools;

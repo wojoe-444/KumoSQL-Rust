@@ -520,6 +520,10 @@ The baseline is a complete list of the divergences of its run, so the gate does 
 
 `kumosql change-report` adds `metric_consistency.findings`: a **new member** of a cluster (or a new cluster), and a member whose definition now **diverges** from another member of its cluster. Each finding names the cluster and the new kinds of difference (against which member, with severity and explanation); differences the base project already had are not reported. A change that touches no metric has an empty list.
 
+### Malloy semantic measures
+
+Library callers can lower parsed Malloy measures (`MalloySources` or `MalloyModel`) into canonical `MetricDefinition`s via `kumosql_analysis::metrics::lower_malloy_measures_for_pipeline` (and `metric_consistency_with_malloy`). Supported forms include method-style and SQL-style `sum`, `count`, `count_distinct`, `avg`, `min`, and `max`, ratio measures (`a / b`, `SAFE_DIVIDE(a, b)`, trailing/leading scale factors such as `* 100`), sibling measure references, measure-level `{ where: ... }` predicates, and source-level `where:` filters normalized against the pipeline's resolved table names. Unrecognized expressions remain visible with an `unresolved` reason.
+
 ### Limits
 
 - Divergences are differences between written definitions under the logic diff's rules; see [limits](#limits-2). The report does not know which side is right, and a cluster only groups metrics that look alike.

@@ -1066,6 +1066,7 @@ dependencies = [
  "hex",
  "indexmap",
  "kumosql-bq",
+ "kumosql-contracts",
  "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
