@@ -1739,14 +1739,32 @@ fn sanitize_clap_error(e: &clap::Error, first_arg: Option<&std::ffi::OsString>) 
             }
             "invalid value".to_string()
         }
-        ClapErrorKind::ValueValidation => "invalid value for argument".to_string(),
+        ClapErrorKind::ValueValidation => match defined_args(e) {
+            Some(args) => format!("invalid value for {args}"),
+            None => "invalid value for argument".to_string(),
+        },
         ClapErrorKind::WrongNumberOfValues
         | ClapErrorKind::TooManyValues
         | ClapErrorKind::TooFewValues => "wrong number of values for argument".to_string(),
         ClapErrorKind::NoEquals => "expected '=' for argument value".to_string(),
         ClapErrorKind::ArgumentConflict => "conflicting arguments".to_string(),
-        ClapErrorKind::MissingRequiredArgument => "missing required argument".to_string(),
+        ClapErrorKind::MissingRequiredArgument => match defined_args(e) {
+            Some(args) => format!("missing required argument: {args}"),
+            None => "missing required argument".to_string(),
+        },
         _ => "invalid arguments".to_string(),
+    }
+}
+
+/// The argument an error is about, as the command defines it (`--project <PROJECT>`,
+/// `<PROJECT_DIR>`). For a missing argument and a rejected value clap fills this from the
+/// definition, never from what was typed, so it cannot echo user input. Other error kinds are not
+/// read: for an unknown argument it would be the typed token.
+fn defined_args(e: &clap::Error) -> Option<String> {
+    match e.get(ContextKind::InvalidArg)? {
+        ContextValue::String(arg) => Some(arg.clone()),
+        ContextValue::Strings(args) if !args.is_empty() => Some(args.join(", ")),
+        _ => None,
     }
 }
 

@@ -1081,7 +1081,11 @@ fn every_top_level_subcommand_maps_to_command_enum() {
         "expected full subcommand list from --help, got: {seen:?}"
     );
     for name in seen {
-        if matches!(name.as_str(), "schema" | "lsp" | "mcp" | "malloy") {
+        // command groups: their subcommands are the commands (baseline-write, cache-clear)
+        if matches!(
+            name.as_str(),
+            "schema" | "lsp" | "mcp" | "malloy" | "metrics" | "baseline" | "cache"
+        ) {
             continue;
         }
         assert!(

@@ -245,7 +245,9 @@ fn the_kind_filter_limits_new_findings() {
     assert_eq!(run("new-findings").2, 3);
     let (_, err, code) = run("new-findings:nope");
     assert_eq!(code, 2, "an unknown kind is an input error");
-    assert!(err.contains("unknown finding kind 'nope'"), "{err}");
+    // argument errors name the argument but never echo the typed value
+    assert!(err.contains("--fail-on"), "{err}");
+    assert!(!err.contains("nope"), "{err}");
 }
 
 #[test]
