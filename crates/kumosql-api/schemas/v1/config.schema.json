@@ -89,7 +89,8 @@
             "tags": { "type": "array", "items": { "type": "string", "minLength": 1 } }
           }
         },
-        "max_axis_worsening": { "description": "reduce: the most a move may worsen one score axis while improving another, in weighted units; absent when the file does not set it.", "type": "number", "minimum": 0 }
+        "max_axis_worsening": { "description": "reduce: the most a move may worsen one score axis while improving another, in weighted units; absent when the file does not set it.", "type": "number", "minimum": 0 },
+        "max_sql_bytes": { "description": "The most bytes of SQL one table may reach in the rewrite search of minimize and reduce; absent when the file does not set it (the built-in default applies).", "type": "integer", "minimum": 1, "maximum": 67108864 }
       }
     },
     "origins": {
@@ -117,7 +118,8 @@
         "generated_header_lines": { "$ref": "#/$defs/origin" },
         "existing_cubes": { "$ref": "#/$defs/origin" },
         "schedules": { "$ref": "#/$defs/origin" },
-        "max_axis_worsening": { "$ref": "#/$defs/origin" }
+        "max_axis_worsening": { "$ref": "#/$defs/origin" },
+        "max_sql_bytes": { "$ref": "#/$defs/origin" }
       }
     }
   },

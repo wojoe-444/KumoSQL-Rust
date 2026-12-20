@@ -52,6 +52,10 @@ pub struct SearchState {
     pub tried: usize,
     pub rejected: usize,
     pub rejected_moves: Vec<Value>,
+    /// Rejected moves by reason code (see [`Rejections`]). A state saved before reasons were
+    /// counted has none; its rejections are counted as `unclassified` when it is resumed.
+    #[serde(default)]
+    pub rejection_counts: BTreeMap<String, usize>,
     pub added_tables: Vec<AddedTable>,
     /// The assumptions each accepted move's proof rested on, by move, so a resumed run ranks the
     /// moves of the earlier run as one run would.
@@ -117,6 +121,10 @@ pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String
             "allow_worsening": ranking.allow_worsening,
             "cost": ranking.cost.is_some(),
         });
+    }
+    // the cap shapes which moves are admitted; a state of the default cap keeps its digest
+    if setup.max_sql_bytes != MAX_SQL_CHARS {
+        description["max_sql_bytes"] = json!(setup.max_sql_bytes);
     }
     let mut hasher = Sha256::new();
     hasher.update(description.to_string().as_bytes());

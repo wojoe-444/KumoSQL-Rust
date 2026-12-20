@@ -97,6 +97,7 @@ fn reduce(dir: &Dir, keep: &str) -> Value {
             timeout_seconds: None,
             work_budget: None,
             max_attempts: None,
+            max_sql_bytes: None,
             resume: None,
             proof_cache: None,
             include_generated: false,

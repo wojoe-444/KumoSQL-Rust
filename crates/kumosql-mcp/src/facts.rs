@@ -214,17 +214,9 @@ fn text(expr: &Expr) -> String {
 }
 
 fn column_parts(expr: &Expr) -> Option<Vec<String>> {
-    match expr.unnested() {
-        Expr::Identifier(i) => Some(vec![i.value.to_lowercase()]),
-        Expr::CompoundIdentifier(parts) => {
-            Some(parts.iter().map(|p| p.value.to_lowercase()).collect())
-        }
-        _ => None,
-    }
-}
-
-fn is_non_null_literal(expr: &Expr) -> bool {
-    matches!(expr.unnested(), Expr::Literal(l) if !matches!(l, Literal::Null))
+    expr.unnested()
+        .column_parts()
+        .map(|parts| parts.into_iter().map(str::to_lowercase).collect())
 }
 
 fn function_name(expr: &Expr) -> Option<(String, &kumosql_sql::ast::Function)> {
@@ -282,55 +274,20 @@ fn has_aggregate(expr: &Expr) -> bool {
 }
 
 fn has_window(expr: &Expr) -> bool {
-    let mut found = false;
-    walk(expr, &mut |e| {
-        if let Expr::Function(f) = e {
-            if f.over.is_some() {
-                found = true;
-            }
-        }
-    });
-    found
+    kumosql_sql::expr_any(
+        expr,
+        false,
+        |e| matches!(e, Expr::Function(f) if f.over.is_some()),
+    )
 }
 
 /// Every node of an expression outside its subqueries (an aggregate inside a scalar subquery is
-/// the subquery's, not this expression's). A node that also occurs inside a subquery is skipped,
-/// which can only hide a fact, never invent one.
+/// the subquery's, not this expression's).
 pub fn walk(expr: &Expr, f: &mut dyn FnMut(&Expr)) {
-    struct Collect(Vec<Expr>);
-    impl kumosql_sql::ast::Visitor for Collect {
-        fn visit_expr(&mut self, expr: &Expr) {
-            self.0.push(expr.clone());
-        }
-    }
-    let mut all = Collect(Vec::new());
-    kumosql_sql::ast::walk_expr(expr, &mut all);
-    let mut inner: Vec<Expr> = Vec::new();
-    for e in &all.0 {
-        if let Expr::Subquery(q) | Expr::Exists(q) | Expr::ArraySubquery(q) = e {
-            q.walk_exprs(|x| inner.push(x.clone()));
-        }
-    }
-    for e in &all.0 {
-        if !inner.contains(e) {
-            f(e);
-        }
-    }
-}
-
-fn conjuncts(expr: &Expr) -> Vec<&Expr> {
-    match expr.unnested() {
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => {
-            let mut out = conjuncts(left);
-            out.extend(conjuncts(right));
-            out
-        }
-        other => vec![other],
-    }
+    let _ = kumosql_sql::walk_expr_cf(expr, false, &mut |e| {
+        f(e);
+        std::ops::ControlFlow::<()>::Continue(())
+    });
 }
 
 fn is_comparison(op: BinaryOperator) -> bool {
@@ -423,14 +380,14 @@ pub fn query_facts(query: &Query) -> Facts {
     let single_source = select.from.len() == 1 && joins.is_empty();
     let mut rejected: Vec<Vec<String>> = Vec::new();
     if let Some(where_clause) = &select.where_clause {
-        for c in conjuncts(where_clause) {
+        for c in where_clause.split_conjuncts() {
             null_rejected(c, &mut rejected);
         }
     }
     if !outer {
         for join in &joins {
             if let (JoinKind::Inner, JoinConstraint::On(on)) = (join.kind, &join.constraint) {
-                for c in conjuncts(on) {
+                for c in on.split_conjuncts() {
                     if let Expr::BinaryOp {
                         left,
                         op: BinaryOperator::Eq,
@@ -466,9 +423,9 @@ pub fn query_facts(query: &Query) -> Facts {
             Some((n, f)) if n == "COALESCE" || n == "IFNULL" => f
                 .args
                 .last()
-                .is_some_and(|a| matches!(a, FunctionArg::Expr(e) if is_non_null_literal(e))),
+                .is_some_and(|a| matches!(a, FunctionArg::Expr(e) if e.is_non_null_literal())),
             _ => {
-                is_non_null_literal(expr)
+                expr.is_non_null_literal()
                     || column_parts(expr).is_some_and(|parts| {
                         rejected
                             .iter()
@@ -580,7 +537,7 @@ fn row_number_key(qualify: &Expr, names: &[(String, &Expr)]) -> Option<Vec<Strin
     else {
         return None;
     };
-    let (call, one) = if is_non_null_literal(right) {
+    let (call, one) = if right.is_non_null_literal() {
         (left, right)
     } else {
         (right, left)

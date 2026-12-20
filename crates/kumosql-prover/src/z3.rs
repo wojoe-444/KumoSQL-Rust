@@ -171,6 +171,9 @@ fn run_bounded(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<Option<(bool, String, String)>, String> {
+    if timeout.is_zero() || crate::deadline::expired() {
+        return Ok(None);
+    }
     let start = Instant::now();
     command
         .stdin(Stdio::null())
@@ -187,7 +190,7 @@ fn run_bounded(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() >= timeout => {
+            Ok(None) if start.elapsed() >= timeout || crate::deadline::expired() => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Ok(None);
@@ -200,17 +203,29 @@ fn run_bounded(
             }
         }
     };
-    let text = |pipe: Receiver<Result<Vec<u8>, String>>| match pipe
-        .recv_timeout(timeout.saturating_sub(start.elapsed()))
-    {
-        Ok(bytes) => bytes.map(|bytes| Some(String::from_utf8_lossy(&bytes).into_owned())),
-        Err(RecvTimeoutError::Timeout) => Ok(None),
-        Err(RecvTimeoutError::Disconnected) => Err("Z3 output capture stopped".to_string()),
+    let text = |pipe: Receiver<Result<Vec<u8>, String>>| loop {
+        if crate::deadline::expired() {
+            return Ok(None);
+        }
+        let remaining = timeout.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            return Ok(None);
+        }
+        let slice = remaining.min(Duration::from_millis(20));
+        match pipe.recv_timeout(slice) {
+            Ok(bytes) => {
+                return bytes.map(|bytes| Some(String::from_utf8_lossy(&bytes).into_owned()))
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("Z3 output capture stopped".to_string())
+            }
+        }
     };
     let (Some(stdout), Some(stderr)) = (text(out)?, text(err)?) else {
         return Ok(None);
     };
-    if start.elapsed() >= timeout {
+    if start.elapsed() >= timeout || crate::deadline::expired() {
         return Ok(None);
     }
     Ok(Some((status.success(), stdout, stderr)))
@@ -248,6 +263,9 @@ impl Z3Runner for Z3Process {
     fn run(&self, exe: &Path, script: &str, timeout: Duration) -> Result<Z3Output, String> {
         if script.len() > MAX_SCRIPT {
             return Err("the SMT-LIB script is too large".to_string());
+        }
+        if timeout.is_zero() || crate::deadline::expired() {
+            return Ok(Z3Output::TimedOut);
         }
         let dir = tempfile::Builder::new()
             .prefix("kumosql-z3-")
@@ -1682,5 +1700,42 @@ pub fn prove_equivalent_z3(
             }
             result
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_bounded_respects_outer_deadline() {
+        // Already expired deadline must return Ok(None) without spawning.
+        {
+            let mut missing = Command::new("definitely-not-a-real-z3-binary");
+            let _scope = crate::deadline::scope(Some(Duration::ZERO));
+            assert_eq!(run_bounded(&mut missing, Duration::from_secs(30)), Ok(None));
+        }
+
+        // Running child must be killed promptly when an earlier outer deadline expires.
+        let mut sleep_cmd = if cfg!(windows) {
+            let mut cmd = Command::new("powershell");
+            cmd.args(["-NoProfile", "-Command", "Start-Sleep -Seconds 10"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("10");
+            cmd
+        };
+        let started = Instant::now();
+        let outcome = {
+            let _scope = crate::deadline::scope(Some(Duration::from_millis(100)));
+            run_bounded(&mut sleep_cmd, Duration::from_secs(30))
+        };
+        assert_eq!(outcome, Ok(None));
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "run_bounded waited {:?}",
+            started.elapsed()
+        );
     }
 }

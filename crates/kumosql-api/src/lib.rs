@@ -437,6 +437,47 @@ impl Command {
         Command::ALL.into_iter().find(|c| c.name() == name)
     }
 
+    /// Whether the CLI accepts potentially sensitive inline text (SQL, SQLX, Malloy, or
+    /// inline JSON payloads) for this command.
+    pub const fn takes_sensitive_inline_input(self) -> bool {
+        matches!(
+            self,
+            Command::Malloy
+                | Command::MalloyResolve
+                | Command::Serve
+                | Command::Fix
+                | Command::Format
+                | Command::Rewrite
+                | Command::Prove
+                | Command::Check
+                | Command::Lineage
+                | Command::QueryContainment
+                | Command::SemanticParity
+                | Command::SqlComplexity
+                | Command::SqlValidate
+                | Command::SqlScript
+                | Command::TranslateDuckdb
+                | Command::Eval
+                | Command::SimplifyFd
+                | Command::Ties
+                | Command::Coverage
+                | Command::TableProfile
+                | Command::Overlap
+                | Command::Rollups
+                | Command::ModelReuse
+                | Command::ReconcileSql
+                | Command::FingerprintSql
+                | Command::KeyCheckSql
+                | Command::JoinOrder
+                | Command::Incremental
+                | Command::MetricDefinition
+                | Command::MetricDiff
+                | Command::MetricProof
+                | Command::MetricConsistency
+                | Command::MetricAcknowledge
+        )
+    }
+
     /// The document's `schema` value: `kumosql/<name>/v1`.
     pub fn schema_id(self) -> &'static str {
         match self {
@@ -1883,6 +1924,8 @@ pub enum Request {
         max_seconds: Option<FloatArg>,
         max_steps: Option<usize>,
         timeout_seconds: Option<FloatArg>,
+        /// The most bytes of SQL one table may reach (`--max-sql-bytes`); `None` is the default.
+        max_sql_bytes: Option<usize>,
         schema: Option<PathBuf>,
     },
     Reduce {
@@ -1903,6 +1946,9 @@ pub enum Request {
         /// A deterministic limit on the rewrite search in prover checks, over the whole search
         /// including a run it resumes.
         max_attempts: Option<u64>,
+        /// The most bytes of SQL one table may reach in the rewrite search and the final proof
+        /// (`--max-sql-bytes`); `None` is the default.
+        max_sql_bytes: Option<usize>,
         /// A state file to continue the search from (when it exists) and to write the state the
         /// search ends in to. The only file the command writes besides a proof cache.
         resume: Option<PathBuf>,
@@ -2966,6 +3012,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             max_seconds,
             max_steps,
             timeout_seconds,
+            max_sql_bytes,
             ..
         } => Output::document(
             parity_analysis::minimize_with_schema(
@@ -2977,6 +3024,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *max_seconds,
                 *max_steps,
                 *timeout_seconds,
+                *max_sql_bytes,
                 schema,
             ),
             pretty,
@@ -2994,6 +3042,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             timeout_seconds,
             work_budget,
             max_attempts,
+            max_sql_bytes,
             resume,
             proof_cache,
             include_generated,
@@ -3014,6 +3063,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 &parity_analysis::ReduceLimits {
                     work_budget: *work_budget,
                     max_attempts: *max_attempts,
+                    max_sql_bytes: *max_sql_bytes,
                     resume: resume.clone(),
                     proof_cache: proof_cache.clone(),
                     include_generated: *include_generated,

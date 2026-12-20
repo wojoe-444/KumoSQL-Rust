@@ -450,6 +450,11 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
+        /// The most bytes of SQL one table may reach in the search (1 to 67108864; default
+        /// 200000, also the `max_sql_bytes` config key). A move that makes a table longer is
+        /// rejected as `sql_too_large`; a larger value tries moves that first grow a query.
+        #[arg(long, value_name = "BYTES")]
+        max_sql_bytes: Option<usize>,
         #[command(flatten)]
         common: Common,
     },
@@ -522,6 +527,12 @@ pub enum ParityAnalysis {
         /// run stopped at n checks and resumed with --max-attempts m equals one run with m.
         #[arg(long, value_name = "CHECKS")]
         max_attempts: Option<u64>,
+        /// The most bytes of SQL one table may reach in the rewrite search and the final proof
+        /// (1 to 67108864; default 200000, also the `max_sql_bytes` config key). A move that
+        /// makes a table longer is rejected as `sql_too_large`; a larger value tries moves that
+        /// first grow a query. The value in effect is reported as `max_sql_bytes`.
+        #[arg(long, value_name = "BYTES")]
+        max_sql_bytes: Option<usize>,
         /// Continue the search from this state file when it exists, and write the state it ends
         /// in to it (a local file with the SQL the search reached; written only with this flag).
         #[arg(long, value_name = "STATE_FILE")]
@@ -1269,6 +1280,7 @@ impl ParityAnalysis {
                 max_seconds,
                 max_steps,
                 timeout_seconds,
+                max_sql_bytes,
                 common,
             } => {
                 let (tables, tables_json) = if tables.as_os_str() == "-" {
@@ -1286,6 +1298,7 @@ impl ParityAnalysis {
                         max_seconds: parse_float(max_seconds)?,
                         max_steps,
                         timeout_seconds: parse_float(timeout_seconds)?,
+                        max_sql_bytes,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1304,6 +1317,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 work_budget,
                 max_attempts,
+                max_sql_bytes,
                 resume,
                 proof_cache,
                 include_generated,
@@ -1334,6 +1348,7 @@ impl ParityAnalysis {
                     timeout_seconds: parse_float(timeout_seconds)?,
                     work_budget,
                     max_attempts,
+                    max_sql_bytes,
                     resume,
                     proof_cache,
                     include_generated,
@@ -1572,21 +1587,4 @@ impl ParityAnalysis {
             }
         })
     }
-}
-
-pub fn is_sql_command(name: Option<&str>) -> bool {
-    matches!(
-        name,
-        Some(
-            "table-profile"
-                | "overlap"
-                | "rollups"
-                | "model-reuse"
-                | "reconcile-sql"
-                | "fingerprint-sql"
-                | "key-check-sql"
-                | "join-order"
-                | "incremental"
-        )
-    )
 }

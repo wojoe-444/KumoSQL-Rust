@@ -120,6 +120,7 @@ pub fn is_non_null_literal(e: &Expr) -> bool {
 
 pub fn is_constant(e: &Expr) -> bool {
     match e.unnested() {
+        Expr::Literal(Literal::Interval(i)) => is_constant(&i.value),
         Expr::Literal(_) | Expr::Parameter(_) => true,
         Expr::UnaryOp { expr, .. } => is_constant(expr),
         _ => false,
@@ -138,16 +139,7 @@ pub fn quote_ident(name: &str) -> String {
 
 /// A table path quoted part by part.
 pub fn quote_path(path: &str) -> String {
-    let name = TableName::parse(path);
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(p) = &name.project {
-        parts.push(p.clone());
-    }
-    if let Some(d) = &name.dataset {
-        parts.push(d.clone());
-    }
-    parts.push(name.name.clone());
-    format!("`{}`", parts.join("."))
+    kumosql_sql::quote_backtick_ident_escaped(&TableName::parse(path).dotted())
 }
 
 /// Whether an expression holds an aggregate call outside any subquery (window calls excluded).
@@ -349,6 +341,8 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
 pub fn cannot_fail(e: &Expr) -> bool {
     match e.unnested() {
         Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Parameter(_) => true,
+        // INTERVAL can wrap an arbitrary expression (e.g. 1/0) or fail text/range parsing.
+        Expr::Literal(Literal::Interval(_)) => false,
         Expr::Literal(_) => true,
         Expr::IsNull { expr, .. } | Expr::IsBool { expr, .. } => cannot_fail(expr),
         Expr::UnaryOp {
@@ -376,6 +370,9 @@ pub fn cannot_fail(e: &Expr) -> bool {
             let name = f.upper_name();
             matches!(name.as_str(), "COALESCE" | "IFNULL" | "COUNT" | "COUNTIF")
                 && f.over.is_none()
+                && f.having.is_none()
+                && f.order_by.is_empty()
+                && f.limit.is_none()
                 && f.args.iter().all(|a| match a {
                     FunctionArg::Expr(x) => cannot_fail(x),
                     FunctionArg::Wildcard => true,
@@ -417,8 +414,7 @@ pub fn dedup<T: PartialEq + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T>
 
 /// sha256 hex of a text (fingerprints of canonical forms).
 pub fn fingerprint(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(text.as_bytes()))
+    kumosql_core::sha256_hex(text)
 }
 
 #[cfg(test)]
@@ -452,5 +448,24 @@ mod tests {
     fn safe_expressions() {
         assert!(cannot_fail(&parse_expr("a = 1 AND b IS NULL").unwrap()));
         assert!(!cannot_fail(&parse_expr("a / b").unwrap()));
+        assert!(!cannot_fail(&parse_expr("INTERVAL (1 / 0) DAY").unwrap()));
+        assert!(!cannot_fail(&parse_expr("INTERVAL a DAY").unwrap()));
+        assert!(!cannot_fail(
+            &parse_expr("COUNT(a HAVING MAX (1 / 0))").unwrap()
+        ));
+        assert!(!cannot_fail(
+            &parse_expr("COUNT(a ORDER BY (1 / 0))").unwrap()
+        ));
+        assert!(cannot_fail(&parse_expr("COUNT(a)").unwrap()));
+    }
+
+    #[test]
+    fn constant_intervals_and_quoted_paths() {
+        assert!(!is_constant(&parse_expr("INTERVAL a DAY").unwrap()));
+        assert!(is_constant(&parse_expr("INTERVAL 1 DAY").unwrap()));
+        assert_eq!(quote_path("p.d.t"), "`p.d.t`");
+        assert_eq!(quote_path("p.d.t\\y"), "`p.d.t\\\\y`");
+        assert_eq!(quote_path("`p.d.t\nname`"), "`p.d.t\\nname`");
+        assert_eq!(quote_path("`p.d.t\rname`"), "`p.d.t\\rname`");
     }
 }

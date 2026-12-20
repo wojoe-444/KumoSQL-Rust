@@ -165,6 +165,16 @@ def _schema_args(
     return schema, schema_text
 
 
+def _max_sql_bytes(value: int | None) -> int | None:
+    """The SQL size cap as the native layer takes it: a number outside 1..67108864 is refused by
+    the library with a ``bad_arguments`` error, so a negative or oversized int only needs to fit."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("max_sql_bytes must be an int or None")
+    return min(max(value, 0), 2**64 - 1)
+
+
 def _cost_args(
     stats: Sequence[StrPath] | None,
     dry_run_bytes: StrPath | None,
@@ -1645,8 +1655,14 @@ def minimize(
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    max_sql_bytes: int | None = None,
 ) -> dict[str, Any]:
-    """Dry-run table minimization over a ``{name: sql}`` file or mapping (never writes files)."""
+    """Dry-run table minimization over a ``{name: sql}`` file or mapping (never writes files).
+
+    ``max_sql_bytes`` (1 to 67108864; default 200000) caps the SQL of one table: a move that makes a
+    table longer is rejected as ``sql_too_large``. The result reports the cap in effect as
+    ``max_sql_bytes`` and every rejected move by reason as ``rejections``.
+    """
     if isinstance(protect, str):
         raise TypeError("protect must be a sequence of strings")
     t_path: StrPath | None = None
@@ -1666,6 +1682,7 @@ def minimize(
             max_steps,
             timeout_seconds,
             *_schema_args(schema, schema_text),
+            _max_sql_bytes(max_sql_bytes),
         )
     )
 
@@ -1693,8 +1710,14 @@ def reduce(
     preview: bool = False,
     exclude_moves: Sequence[str] | None = None,
     pin: Sequence[str] | None = None,
+    max_sql_bytes: int | None = None,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
+
+    ``max_sql_bytes`` (1 to 67108864; default 200000) caps the SQL of one table in the rewrite
+    search and the final proof: a move that makes a table longer is rejected as ``sql_too_large``.
+    The result reports the cap in effect as ``max_sql_bytes`` and every rejected move by reason as
+    ``rejections`` (``rejected_moves`` keeps a few examples with their text).
 
     ``compiled`` is a ``dataform compile --json`` file; patches still edit the original ``.sqlx``.
     A file whose header marks it as generated is left as written unless ``include_generated``
@@ -1751,6 +1774,7 @@ def reduce(
             keep_assertions == "strict",
             None if exclude_moves is None else list(exclude_moves),
             None if pin is None else list(pin),
+            _max_sql_bytes(max_sql_bytes),
         )
     )
 

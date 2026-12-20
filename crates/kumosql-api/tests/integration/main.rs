@@ -21,6 +21,7 @@ mod schema_snapshots;
 mod semantic_parity_identical;
 mod semantic_parity_wildcards;
 mod simplify_fd_wildcards;
+mod size_cap_and_rejections;
 mod targeted_lineage;
 mod untangle_cycles;
 mod untangle_generated_files;

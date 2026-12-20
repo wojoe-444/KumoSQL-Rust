@@ -50,6 +50,7 @@ pub const KEYS: [&str; 20] = [
     "existing_cubes",
     "schedules",
     "max_axis_worsening",
+    "max_sql_bytes",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -180,6 +181,13 @@ pub struct ProjectConfig {
     /// is refused for its axes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_axis_worsening: Option<f64>,
+
+    /// The most bytes of SQL one table may reach in the rewrite search of `minimize` and `reduce`
+    /// (`--max-sql-bytes`): a whole number from 1 to
+    /// [`kumosql_refactor::table_minimizer::MAX_SQL_BYTES_CEILING`]. Absent: the built-in default
+    /// of [`kumosql_refactor::table_minimizer::MAX_SQL_CHARS`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sql_bytes: Option<usize>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -277,6 +285,17 @@ impl LoadedConfig {
                     &format!("generated_header_lines must be between 1 and {limit}"),
                 ));
             }
+        }
+        if kumosql_refactor::table_minimizer::effective_max_sql_bytes(settings.max_sql_bytes)
+            .is_err()
+        {
+            return Err(bad(
+                name,
+                &format!(
+                    "max_sql_bytes must be a whole number from 1 to {}",
+                    kumosql_refactor::table_minimizer::MAX_SQL_BYTES_CEILING
+                ),
+            ));
         }
         kumosql_pipeline::project_discovery::validate_ignore_globs(&settings.ignore)
             .map_err(|detail| bad(name, &format!("ignore: {detail}")))?;
@@ -521,6 +540,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.max_axis_worsening.is_some() {
         origins.insert("max_axis_worsening", Origin::File);
     }
+    if from_file.max_sql_bytes.is_some() {
+        origins.insert("max_sql_bytes", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -649,6 +671,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             existing_cubes: Some(Default::default()),
             schedules: Some(Default::default()),
             max_axis_worsening: Some(1.0),
+            max_sql_bytes: Some(1),
             ..ProjectConfig::default()
         };
         let value = serde_json::to_value(full).unwrap();
@@ -683,6 +706,27 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         assert!(none.get("max_axis_worsening").is_none());
         assert!(parse("max_axis_worsening: -1\n").is_err());
         assert!(parse("max_axis_worsening: .nan\n").is_err());
+    }
+
+    #[test]
+    fn max_sql_bytes_parses_and_is_checked() {
+        assert_eq!(parse("").unwrap().settings.max_sql_bytes, None);
+        let loaded = parse("max_sql_bytes: 500000\n").unwrap();
+        assert_eq!(loaded.settings.max_sql_bytes, Some(500_000));
+        let origins = resolve(Some(&loaded), &ConfigOverrides::default()).origins;
+        assert_eq!(origins["max_sql_bytes"], Origin::File);
+        for bad_value in ["0", "-5", "64000000000", "1.5", "'big'"] {
+            let error = parse(&format!("max_sql_bytes: {bad_value}\n")).unwrap_err();
+            assert!(
+                error
+                    .message
+                    .starts_with("the config file kumosql.yaml is not valid"),
+                "{bad_value}: {error}"
+            );
+        }
+        let ceiling = kumosql_refactor::table_minimizer::MAX_SQL_BYTES_CEILING;
+        assert!(parse(&format!("max_sql_bytes: {ceiling}\n")).is_ok());
+        assert!(parse(&format!("max_sql_bytes: {}\n", ceiling + 1)).is_err());
     }
 
     #[test]

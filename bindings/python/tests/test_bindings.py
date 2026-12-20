@@ -807,6 +807,44 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "minimize-max-sql-bytes",
+        lambda: kumosql.minimize(
+            PARITY_TABLES, ["sales_daily"], max_sql_bytes=10, schema=PARITY_SCHEMA
+        ),
+        [
+            "minimize",
+            PARITY_TABLES,
+            "--protect",
+            "sales_daily",
+            "--max-sql-bytes",
+            "10",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
+        "reduce-max-sql-bytes",
+        lambda: kumosql.reduce(
+            PARITY_PROJECT,
+            ["sales_daily"],
+            max_seconds=15.0,
+            max_sql_bytes=20,
+            schema=PARITY_SCHEMA,
+        ),
+        [
+            "reduce",
+            PARITY_PROJECT,
+            "--keep",
+            "sales_daily",
+            "--max-seconds",
+            "15",
+            "--max-sql-bytes",
+            "20",
+            "--schema",
+            PARITY_SCHEMA,
+        ],
+    ),
+    (
         "advisor",
         lambda: kumosql.advisor(
             PARITY_PROJECT, jobs=PARITY_JOBS, sizes=PARITY_SIZES, schema=PARITY_SCHEMA
@@ -1775,3 +1813,41 @@ def test_assertions_hint_when_documents_hold_no_keys_blocks() -> None:
     with_keys = kumosql.assertions(project, documented_keys=[FIXTURES / "assertions" / "docs"])
     assert "hints" not in with_keys
     assert "hints" not in kumosql.assertions(project)
+
+
+def test_sql_size_cap_is_reported_and_every_rejection_is_counted() -> None:
+    default = kumosql.minimize(PARITY_TABLES, ["sales_daily"], schema=PARITY_SCHEMA)
+    assert default["max_sql_bytes"] == 200000
+    assert default["rejections"]["total"] == default["rejected"]
+    tight = kumosql.minimize(
+        PARITY_TABLES, ["sales_daily"], max_sql_bytes=10, schema=PARITY_SCHEMA
+    )
+    assert tight["max_sql_bytes"] == 10
+    assert tight["moves"] == []
+    assert tight["rejections"] == {
+        "total": tight["rejected"],
+        "by_reason": [{"code": "sql_too_large", "count": tight["rejected"]}],
+    }
+    reduced = kumosql.reduce(
+        PARITY_PROJECT, ["sales_daily"], max_sql_bytes=20, schema=PARITY_SCHEMA
+    )
+    assert reduced["max_sql_bytes"] == 20
+    assert reduced["rejections"]["total"] == reduced["rejected"]
+
+
+@pytest.mark.parametrize("bad", [0, -1, 67108865, 2**70])
+def test_sql_size_cap_out_of_range_is_a_typed_input_error(bad: int) -> None:
+    for call in (
+        lambda: kumosql.minimize(
+            PARITY_TABLES, ["sales_daily"], max_sql_bytes=bad, schema=PARITY_SCHEMA
+        ),
+        lambda: kumosql.reduce(
+            PARITY_PROJECT, ["sales_daily"], max_sql_bytes=bad, schema=PARITY_SCHEMA
+        ),
+    ):
+        with pytest.raises(kumosql.KumoSQLError) as caught:
+            call()
+        assert caught.value.kind == "bad_arguments"
+        assert "--max-sql-bytes" in caught.value.message
+    with pytest.raises(TypeError):
+        kumosql.minimize(PARITY_TABLES, ["sales_daily"], max_sql_bytes="10")  # type: ignore[arg-type]

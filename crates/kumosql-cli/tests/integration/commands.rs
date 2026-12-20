@@ -1000,6 +1000,101 @@ fn bad_arguments_exit_2_with_an_error_document() {
 }
 
 #[test]
+fn clap_errors_never_echo_sensitive_tokens() {
+    let secret = "SELECT secret_ssn_42 FROM private_tbl";
+    let secret_flag = format!("--{secret}");
+    let secret_eq = format!("--bogus={secret}");
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["to-sqlx", "a.sql", secret],
+        vec!["to-sqlx", &secret_flag],
+        vec!["to-sqlx", &secret_eq],
+        vec!["to-sqlx", "--prettys", secret],
+        vec!["serve", secret],
+        vec!["serve", "--target-sql", secret],
+        vec!["serve", "--target", secret, "--bogus"],
+        vec!["serve", "--target", "t", &secret_flag],
+        vec!["containment", "--values", secret],
+        vec!["containment", "p.json", "a.x", "b.y", secret],
+        vec!["containment", "p.json", "a.x", "b.y", &secret_flag],
+        vec!["containment", "--values", "p.json", secret],
+        vec![secret],
+        vec![&secret_flag],
+        vec!["malloy", secret, "--bogus"],
+        vec!["malloy", "resolve", secret],
+        vec!["malloy", "resolve", "--bogus", secret],
+        vec!["mcp", secret],
+        vec!["mcp", "call", secret],
+        vec!["mcp", "call", ".", "tool", &secret_flag],
+        vec!["mcp", "tools", &secret_eq],
+        vec!["assets", secret, "file.twb"],
+        vec!["duplicates", ".", "--min-nodes", secret],
+        vec!["schema", secret],
+        vec!["actions", ".", "--schem", secret],
+        vec!["actions", ".", "--schem=foo", secret],
+        vec!["actions", ".", "--offline", secret],
+        vec!["transforms", ".", "--tabls", secret],
+        vec!["actions", ".", "--offline=true", secret],
+    ];
+    for args in cases {
+        let run = kumosql(&args);
+        input_error(&run, "bad_arguments");
+        assert!(
+            !run.stdout.contains("secret_ssn_42"),
+            "stdout leaked secret for {args:?}: {}",
+            run.stdout
+        );
+        assert!(
+            !run.stderr.contains("secret_ssn_42"),
+            "stderr leaked secret for {args:?}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn every_top_level_subcommand_maps_to_command_enum() {
+    let help = kumosql(&["--help"]);
+    assert_eq!(help.code, 0, "stderr: {}", help.stderr);
+    let mut in_commands = false;
+    let mut seen = Vec::new();
+    for line in help.stdout.lines() {
+        if line == "Commands:" {
+            in_commands = true;
+            continue;
+        }
+        if !in_commands {
+            continue;
+        }
+        if line.is_empty() {
+            break;
+        }
+        if let Some(rest) = line.strip_prefix("  ") {
+            if !rest.starts_with(' ') {
+                if let Some(name) = rest.split_whitespace().next() {
+                    seen.push(name.to_string());
+                }
+            }
+        }
+    }
+    assert!(
+        seen.len() >= 40,
+        "expected full subcommand list from --help, got: {seen:?}"
+    );
+    for name in seen {
+        if matches!(name.as_str(), "schema" | "lsp" | "mcp" | "malloy") {
+            continue;
+        }
+        assert!(
+            kumosql_cli::Command::from_name(&name).is_some(),
+            "top-level subcommand `{name}` is missing from Command::from_name"
+        );
+    }
+    for cmd in kumosql_cli::Command::ALL {
+        assert_eq!(kumosql_cli::Command::from_name(cmd.name()), Some(cmd));
+    }
+}
+
+#[test]
 fn help_and_version_exit_0() {
     let run = kumosql(&["--version"]);
     assert_eq!(run.code, 0);

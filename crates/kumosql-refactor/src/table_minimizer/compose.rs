@@ -140,7 +140,7 @@ pub(super) fn compose(
         }
         if setup.touching.contains(&key)
             || setup.ambiguous.contains(&key)
-            || sql.len() > MAX_SQL_CHARS
+            || sql.len() > setup.max_sql_bytes
             || volatile(sql)
             || volatile(original)
         {
