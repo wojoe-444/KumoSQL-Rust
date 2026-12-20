@@ -279,6 +279,7 @@ pub fn apply_plan(
         None,
         options.compiled_graph.as_ref(),
         options.generated_marker.as_deref(),
+        options.generated_header_lines,
     )?;
     let mut state = original.files.clone();
     let mut steps = Vec::new();

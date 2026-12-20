@@ -190,6 +190,7 @@ pub fn verify_states(
         None,
         options.compiled_graph.as_ref(),
         options.generated_marker.as_deref(),
+        options.generated_header_lines,
     )?;
     verify_loaded(&project, head, keep, options)
 }
