@@ -108,6 +108,10 @@ pub struct Pipeline {
     /// traces every model.
     #[serde(skip)]
     pub(crate) trace_scope: Option<crate::targeted::TraceScope>,
+    /// The cache of script readings and column traces the analysis uses, when the loader was
+    /// given one ([`crate::loader::LoadOptions::cache`]). Never changes a result.
+    #[serde(skip)]
+    pub(crate) cache: Option<Arc<crate::analysis_cache::AnalysisCache>>,
     #[serde(skip)]
     pub(crate) analysis: OnceLock<Arc<Analysis>>,
     #[serde(skip)]
@@ -142,6 +146,7 @@ impl Clone for Pipeline {
             generated_files: self.generated_files.clone(),
             replaced_definitions: self.replaced_definitions.clone(),
             trace_scope: self.trace_scope.clone(),
+            cache: self.cache.clone(),
             analysis: self.analysis.clone(),
             resolver: self.resolver.clone(),
         }

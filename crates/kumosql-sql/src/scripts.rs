@@ -1366,7 +1366,7 @@ pub struct ScriptWrite {
 /// The SQL text an `EXECUTE IMMEDIATE` runs, read without running anything: a literal or a value
 /// built only from literals and script variables that hold one on every path (see
 /// [`ScriptAnalysis::dynamic_sql`]). Holds SQL text; keep it out of logs and diagnostics.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DynamicSql {
     /// Index of the `execute_immediate` statement in [`ScriptAnalysis::statements`].
     pub statement: usize,
@@ -1402,7 +1402,7 @@ pub struct TableFunction {
     pub body: Query,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Output {
     statement: usize,
     node: Statement,
@@ -1414,7 +1414,7 @@ struct Output {
 }
 
 /// The result of [`analyse_script`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScriptAnalysis {
     pub text: String,
     pub statements: Vec<AnalysedStatement>,
