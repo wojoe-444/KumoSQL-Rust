@@ -92,6 +92,7 @@ fn change_report(base: &Path, head: &Path, cost: CostOptions) -> Value {
             schema: None,
             usage: Vec::new(),
             cost,
+            gates: Default::default(),
         },
         false,
     ))
@@ -236,6 +237,7 @@ fn a_bad_stats_file_is_an_input_error_naming_the_file_only() {
                 stats: vec![bad],
                 ..CostOptions::default()
             },
+            gates: Default::default(),
         },
         false,
     );

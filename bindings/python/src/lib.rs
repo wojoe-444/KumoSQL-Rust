@@ -233,6 +233,7 @@ fn untangle(
         suppressions,
         today,
         cost,
+        gates: Default::default(),
     };
     run(
         py,

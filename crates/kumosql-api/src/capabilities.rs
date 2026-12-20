@@ -577,6 +577,18 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_pipeline::job_reads",
             &["dataform-project", "table-schema", "job-lineage-table"],
         ),
+        Command::BaselineWrite => e(
+            "baseline write",
+            "baseline_write",
+            "kumosql_analysis::baseline",
+            &["dataform-project", "compiled-graph-json", "table-schema"],
+        ),
+        Command::BaselineUpdate => e(
+            "baseline update",
+            "baseline_update",
+            "kumosql_analysis::baseline",
+            &["dataform-project", "compiled-graph-json", "table-schema"],
+        ),
         Command::Verify => e(
             "verify",
             "verify",

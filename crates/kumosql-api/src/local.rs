@@ -13,6 +13,7 @@ use serde_json::Value;
 use super::git_input;
 use super::SnapshotSource;
 use super::{load_project, load_schema, require_file, CliError, Command, Envelope, ErrorKind};
+use kumosql_analysis::baseline::{GateResult, Offender};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -131,6 +132,22 @@ pub struct ChangeReport {
     /// so they are not lost. Absent without usage or when every reader's table is known.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unmatched_external_consumers: Vec<Value>,
+    /// The CI gates asked for (`--fail-on behavior_change`), each with its verdict. Absent
+    /// without gates. A tripped gate sets the exit status 3; the report is printed in full.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<GateResult>,
+}
+
+/// The gates of `change-report`: protected outputs must not change behavior.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChangeGates {
+    /// `--fail-on behavior_change`: a protected output whose model is classified
+    /// `behavior_change` trips the gate.
+    pub fail_on_behavior_change: bool,
+    /// Schema name globs of protected outputs (config `protected.schemas`).
+    pub protect_schemas: Vec<String>,
+    /// Table or model name globs of protected outputs (config `protected.names`).
+    pub protect_names: Vec<String>,
 }
 
 /// Where the two sides of a comparison were read from.
@@ -221,6 +238,7 @@ pub fn change_report(
         load_schema(schema)?.as_ref(),
         &[],
         &crate::CostOptions::default(),
+        &ChangeGates::default(),
     )
 }
 
@@ -234,7 +252,17 @@ pub(crate) fn change_report_with_schema(
     schema: Option<&SchemaFile>,
     usage: &[PathBuf],
     cost: &crate::CostOptions,
+    gates: &ChangeGates,
 ) -> Result<Envelope<ChangeReport>, CliError> {
+    if gates.fail_on_behavior_change
+        && gates.protect_schemas.is_empty()
+        && gates.protect_names.is_empty()
+    {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--fail-on behavior_change needs protected outputs: set protected.schemas or protected.names in kumosql.yaml, or give --protect-schema or --protect-name",
+        ));
+    }
     let usage = crate::load_usage_opt(usage)?;
     let cost_context = cost.context()?;
     let anchors = git_input::Anchors::new(repo, &[base, head]);
@@ -262,7 +290,7 @@ pub(crate) fn change_report_with_schema(
         head: head.input_resolution(),
     };
     // Use diagnostic codes from both pipelines instead of the free-form messages.
-    let changes = serde_json::from_value(report["changes"].take())
+    let changes: Vec<ModelChange> = serde_json::from_value(report["changes"].take())
         .map_err(|_| CliError::internal("the change report has an unexpected shape"))?;
     let unmatched_external_consumers = report["unmatched_external_consumers"]
         .take()
@@ -284,6 +312,11 @@ pub(crate) fn change_report_with_schema(
         &head,
         &kumosql_analysis::metrics::MetricCandidateOptions::default(),
     );
+    let gate_results = if gates.fail_on_behavior_change {
+        vec![behavior_change_gate(&base, &head, &changes, gates)]
+    } else {
+        Vec::new()
+    };
     Ok(Envelope::new(
         Command::ChangeReport,
         ChangeReport {
@@ -293,8 +326,86 @@ pub(crate) fn change_report_with_schema(
             snapshots,
             metric_consistency,
             unmatched_external_consumers,
+            gates: gate_results,
         },
     ))
+}
+
+/// The model name a change is listed under: `schema.name`, else the model key.
+fn change_name(model: &kumosql_pipeline::Model) -> String {
+    let target = &model.target;
+    let short = [&target.schema, &target.name]
+        .iter()
+        .filter(|p| !p.is_empty())
+        .map(|p| p.as_str())
+        .collect::<Vec<_>>()
+        .join(".");
+    if short.is_empty() {
+        model.key()
+    } else {
+        short
+    }
+}
+
+/// `--fail-on behavior_change`: the protected outputs whose model is classified `behavior_change`.
+fn behavior_change_gate(
+    base: &kumosql_pipeline::Pipeline,
+    head: &kumosql_pipeline::Pipeline,
+    changes: &[ModelChange],
+    gates: &ChangeGates,
+) -> GateResult {
+    // Head wins: a model that is in both snapshots is protected by its head name.
+    let mut by_name = std::collections::BTreeMap::new();
+    for (key, model) in base.models.iter().chain(head.models.iter()) {
+        by_name.insert(change_name(model), (key, model));
+    }
+    let mut offenders = Vec::new();
+    for change in changes {
+        if change.class.as_deref() != Some("behavior_change") {
+            continue;
+        }
+        let Some((key, model)) = by_name.get(&change.model) else {
+            continue;
+        };
+        let why = kumosql_refactor::project_reduction::keep_set::protected_evidence(
+            key,
+            &model.target.schema,
+            &model.target.name,
+            &gates.protect_schemas,
+            &gates.protect_names,
+        );
+        if why.is_empty() {
+            continue;
+        }
+        offenders.push(Offender {
+            subject: format!("model:{}", change.model),
+            baseline: None,
+            current: None,
+            delta: None,
+            detail: Some(format!("class behavior_change; {}", why.join("; "))),
+        });
+    }
+    offenders.sort_by(|a, b| a.subject.cmp(&b.subject));
+    let names: Vec<String> = offenders
+        .iter()
+        .map(|o| o.subject.trim_start_matches("model:").to_string())
+        .collect();
+    GateResult {
+        gate: "behavior_change".to_string(),
+        passed: offenders.is_empty(),
+        measured: offenders.len() as f64,
+        threshold: 0.0,
+        message: if offenders.is_empty() {
+            "no protected output changed behavior".to_string()
+        } else {
+            format!(
+                "{} protected output(s) changed behavior: {}",
+                offenders.len(),
+                names.join(", ")
+            )
+        },
+        offenders,
+    }
 }
 
 /// A tool's arguments can come from a caller-owned JSON string or an explicit file.

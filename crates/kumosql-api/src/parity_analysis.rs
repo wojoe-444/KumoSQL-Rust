@@ -3452,7 +3452,7 @@ pub(crate) fn consistency_output(
     pretty: bool,
 ) -> crate::Output {
     let out = &document.report;
-    let mut output = match format {
+    let output = match format {
         ConsistencyFormat::Json => crate::Output {
             stdout: crate::render(document, pretty),
             stderr: None,
@@ -3479,14 +3479,19 @@ pub(crate) fn consistency_output(
             exit_code: crate::EXIT_OK,
         },
     };
-    if let Some(gate) = out.gate.as_ref().filter(|g| g.enforced && g.tripped) {
-        output.exit_code = crate::EXIT_GATE;
-        output.stderr = Some(format!(
-            "kumosql: gate {FAIL_ON_NEW_DIVERGENCE} failed: {} new metric divergence(s) not in the baseline",
-            gate.new_divergences.len()
-        ));
+    match out.gate.as_ref().filter(|g| g.enforced && g.tripped) {
+        Some(gate) => crate::gates::trip(
+            output,
+            &[(
+                FAIL_ON_NEW_DIVERGENCE.to_string(),
+                format!(
+                    "{} new metric divergence(s) not in the baseline",
+                    gate.new_divergences.len()
+                ),
+            )],
+        ),
+        None => output,
     }
-    output
 }
 
 // ================================================================== metric acknowledge
