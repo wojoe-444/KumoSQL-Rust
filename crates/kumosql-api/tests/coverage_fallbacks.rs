@@ -195,7 +195,7 @@ fn view_candidates_widen_shapes_and_type_every_skip() {
           "a_cte": "WITH paid AS (SELECT o.id FROM orders AS o JOIN customers AS c ON o.customer_id = c.id) SELECT id FROM paid",
           "b_window": "SELECT o.id, ROW_NUMBER() OVER (PARTITION BY c.region ORDER BY o.id) AS n FROM orders AS o JOIN customers AS c ON o.customer_id = c.id",
           "c_limit": "SELECT o.id FROM orders AS o JOIN customers AS c ON o.customer_id = c.id LIMIT 10",
-          "d_left": "SELECT o.id FROM orders AS o LEFT JOIN customers AS c ON o.customer_id = c.id",
+          "d_right": "SELECT o.id FROM orders AS o RIGHT JOIN customers AS c ON o.customer_id = c.id",
           "e_recursive": "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r) SELECT n FROM r"
         }"#,
     );
@@ -221,7 +221,7 @@ fn view_candidates_widen_shapes_and_type_every_skip() {
     assert_eq!(
         doc["skip_reasons"],
         serde_json::json!([
-            {"query": "d_left", "code": "outer_join"},
+            {"query": "d_right", "code": "outer_join"},
             {"query": "e_recursive", "code": "recursive_cte"},
         ])
     );

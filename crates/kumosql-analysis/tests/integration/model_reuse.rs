@@ -296,7 +296,7 @@ fn unsupported_queries_get_a_typed_skip_reason_without_sql() {
     let queries = workload(&[
         ("ok", &format!("SELECT o.id {JOIN_ON}")),
         ("union", "SELECT id FROM orders UNION ALL SELECT customer FROM customers"),
-        ("left", "SELECT o.id FROM orders o LEFT JOIN customers c ON o.customer = c.customer"),
+        ("right", "SELECT o.id FROM orders o RIGHT JOIN customers c ON o.customer = c.customer"),
         ("recursive", "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) SELECT n FROM r"),
         ("broken", "SELEC secret_column FROM"),
         ("sub", "SELECT o.id FROM orders o JOIN customers c ON o.customer = c.customer WHERE o.amount > (SELECT MAX(amount) FROM orders)"),
@@ -313,7 +313,7 @@ fn unsupported_queries_get_a_typed_skip_reason_without_sql() {
         skipped,
         BTreeMap::from([
             ("union", "set_operation"),
-            ("left", "outer_join"),
+            ("right", "outer_join"),
             ("recursive", "recursive_cte"),
             ("broken", "not_a_single_query"),
             ("sub", "subquery"),
