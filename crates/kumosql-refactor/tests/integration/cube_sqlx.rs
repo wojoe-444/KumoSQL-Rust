@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use kumosql_analysis::cube_plan::{plan_cubes, CubePlanRequest, CubeSqlx};
 use kumosql_pipeline::conventions::Conventions;
-use kumosql_pipeline::{load_from_files, Pipeline, SourceSchema};
+use kumosql_pipeline::{load_from_files, SourceSchema};
 use kumosql_refactor::cube_sqlx::{emit_sqlx, EmitInput};
 use kumosql_refactor::sqlx_project::Documentation;
 use serde_json::{json, Value};
@@ -83,7 +83,6 @@ fn request(outputs: Vec<Value>, pinned: Vec<Value>, store_key: bool) -> CubePlan
 struct Emitted {
     sqlx: CubeSqlx,
     doc: Value,
-    pipeline: Pipeline,
 }
 
 fn emit_with(
@@ -107,7 +106,7 @@ fn emit_with(
     Emitted {
         sqlx,
         doc,
-        pipeline,
+        // the pipeline is only needed while emitting
     }
 }
 
