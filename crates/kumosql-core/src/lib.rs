@@ -8,6 +8,7 @@ pub mod fs_paths;
 pub mod glob;
 pub mod hash;
 pub mod identity;
+pub mod names;
 pub mod paths;
 pub mod redact;
 pub mod state;

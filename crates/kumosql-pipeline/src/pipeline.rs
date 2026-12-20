@@ -744,8 +744,12 @@ impl Pipeline {
                     .insert(target_key.clone(), Target::from_key(&target_key));
             }
             let entry = self.source_schema.entry(target_key).or_default();
+            // BigQuery column names ignore case: a column already listed keeps its spelling
+            // and a second spelling of it is not added.
             for (col, ty) in cols {
-                entry.entry(col).or_insert(ty);
+                if kumosql_core::names::find(entry.keys().map(String::as_str), &col).is_none() {
+                    entry.insert(col, ty);
+                }
             }
         }
     }

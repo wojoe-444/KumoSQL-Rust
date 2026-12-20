@@ -1650,17 +1650,28 @@ fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Valu
         }
     }
     for (key, columns) in &pipeline.source_schema {
-        if !pipeline.models.contains_key(key) && !columns.is_empty() {
-            out.entry(key.clone())
-                .or_insert_with(|| json!({"columns": columns}));
+        if !pipeline.models.contains_key(key)
+            && !columns.is_empty()
+            && same_table(&out, key).is_none()
+        {
+            out.insert(key.clone(), json!({"columns": columns}));
         }
     }
+    // a caller's spec replaces the loaded one for the same table, however the two spell it
     for (key, spec) in extra {
+        if let Some(existing) = same_table(&out, key) {
+            out.remove(&existing);
+        }
         out.insert(key.clone(), spec.clone());
     }
     out.into_iter()
         .filter(|(k, _)| !pipeline.models.contains_key(k))
         .collect()
+}
+
+/// The key of `specs` that names the same table as `key` once case is ignored.
+fn same_table(specs: &Map<String, Value>, key: &str) -> Option<String> {
+    kumosql_core::names::find(specs.keys().map(String::as_str), key).map(str::to_string)
 }
 
 fn columns_of(project: &Project, key: &str) -> Option<Vec<String>> {

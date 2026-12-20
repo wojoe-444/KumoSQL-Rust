@@ -1,0 +1,3 @@
+### Fixed
+
+- **Reduce and minimize no longer trip over schema casing.** BigQuery names ignore case, so a schema that spells a column (`UserId`) or a table (`P.Raw.Events`) differently from the SQL now matches it instead of adding a second, differently cased column or being treated as a table-name clash that blocked the rewrite. A source that lists one column in two spellings keeps a single entry in its first spelling, and a schema merged with `CREATE TABLE` columns no longer adds a column the DDL already has. SQL that itself defines two output columns differing only in case is still not folded.

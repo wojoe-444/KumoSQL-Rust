@@ -118,6 +118,29 @@ fn key_of(parts: &[String]) -> String {
     parts.join(".")
 }
 
+/// How the SQL spells a source the caller named `parts`: the one spelling the queries read it by
+/// when that differs from `parts` only in case. `parts` stays when the SQL spells it the same
+/// way, spells it several ways (a real clash) or does not read it, and when the spelling is a
+/// table of the input.
+fn spelled_by_sql(
+    parts: &[String],
+    tables: &BTreeMap<Vec<String>, String>,
+    reads: &[Vec<String>],
+) -> Vec<String> {
+    let same = |other: &Vec<String>| {
+        other.len() == parts.len()
+            && other
+                .iter()
+                .zip(parts)
+                .all(|(a, b)| kumosql_core::names::same(a, b))
+    };
+    let spellings: BTreeSet<&Vec<String>> = reads.iter().filter(|r| same(r)).collect();
+    match spellings.iter().next() {
+        Some(only) if spellings.len() == 1 && !tables.contains_key(*only) => (*only).clone(),
+        _ => parts.to_vec(),
+    }
+}
+
 // ---------------------------------------------------------------------------------- result
 
 /// How one protected table is known to be unchanged.
@@ -341,7 +364,7 @@ fn source_facts(
     spec: &Value,
 ) -> Result<(Vec<(String, String)>, Vec<String>, Vec<String>), MinimizationError> {
     let typed = |columns: &Value| -> Vec<(String, String)> {
-        match columns {
+        let listed: Vec<(String, String)> = match columns {
             Value::Object(map) => map
                 .iter()
                 .map(|(c, t)| (c.clone(), t.as_str().unwrap_or("").to_string()))
@@ -351,7 +374,13 @@ fn source_facts(
                 .map(|c| (crate::util::py_str(c), String::new()))
                 .collect(),
             _ => Vec::new(),
-        }
+        };
+        // one entry per column, in the spelling the source gives it first
+        let mut seen = BTreeSet::new();
+        listed
+            .into_iter()
+            .filter(|(c, _)| seen.insert(kumosql_core::names::fold(c)))
+            .collect()
     };
     let names = |v: Option<&Value>| -> Vec<String> {
         v.and_then(Value::as_array)
@@ -420,8 +449,10 @@ impl Setup {
         if known.contains(name) {
             return Some(name.to_string());
         }
-        let lower = name.to_lowercase();
-        let matches: Vec<&String> = known.iter().filter(|k| k.to_lowercase() == lower).collect();
+        let matches: Vec<&String> = known
+            .iter()
+            .filter(|k| kumosql_core::names::same(k, name))
+            .collect();
         (matches.len() == 1).then(|| matches[0].clone())
     }
 
@@ -588,13 +619,6 @@ fn prepare(
     haystack.extend(options.sources.keys().map(String::as_str));
     haystack.extend(extra_texts.iter().copied());
     let catalogs = fresh_catalogs(haystack);
-    let mut mapping: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
-    let mut back: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for parts in names.keys().chain(source_specs.keys()) {
-        let internal = internal_name(parts, &catalogs);
-        back.insert(key_of(&internal), parts.clone());
-        mapping.insert(parts.clone(), internal);
-    }
     let mut fixed_specs: BTreeMap<Vec<String>, Option<Vec<String>>> = BTreeMap::new();
     for (name, columns) in options
         .fixed
@@ -611,6 +635,7 @@ fn prepare(
         fixed_specs.entry(parts).or_insert(columns);
     }
     let mut parsed: BTreeMap<Vec<String>, Option<Query>> = BTreeMap::new();
+    let mut reads: Vec<Vec<String>> = Vec::new();
     for (parts, sql) in &texts {
         let tree = if fixed_specs.contains_key(parts) {
             None
@@ -627,14 +652,33 @@ fn prepare(
                 .into_iter()
                 .flatten()
                 .collect();
-                if !mapping.contains_key(&ref_parts) && ref_parts.len() <= 3 {
-                    let internal = internal_name(&ref_parts, &catalogs);
-                    back.insert(key_of(&internal), ref_parts.clone());
-                    mapping.insert(ref_parts, internal);
+                if ref_parts.len() <= 3 {
+                    reads.push(ref_parts);
                 }
             }
         }
         parsed.insert(parts.clone(), tree);
+    }
+    // A source the caller spells differently from the SQL (`P.Raw.Events` for `p.raw.events`) is
+    // the same table, not a second one that differs only by case. The SQL's spelling is the one
+    // the rewrites keep; two spellings in the SQL itself stay a real clash.
+    let source_specs: BTreeMap<Vec<String>, Value> = source_specs
+        .into_iter()
+        .map(|(parts, spec)| (spelled_by_sql(&parts, &names, &reads), spec))
+        .collect();
+    let mut mapping: BTreeMap<Vec<String>, Vec<String>> = BTreeMap::new();
+    let mut back: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for parts in names.keys().chain(source_specs.keys()) {
+        let internal = internal_name(parts, &catalogs);
+        back.insert(key_of(&internal), parts.clone());
+        mapping.insert(parts.clone(), internal);
+    }
+    for ref_parts in reads {
+        mapping.entry(ref_parts.clone()).or_insert_with(|| {
+            let internal = internal_name(&ref_parts, &catalogs);
+            back.insert(key_of(&internal), ref_parts);
+            internal
+        });
     }
     let mut protected_keys: Vec<String> = Vec::new();
     for name in protected {
@@ -674,7 +718,10 @@ fn prepare(
         if !typed.is_empty() {
             source_columns.insert(
                 key.clone(),
-                typed.iter().map(|(c, _)| c.to_lowercase()).collect(),
+                typed
+                    .iter()
+                    .map(|(c, _)| kumosql_core::names::fold(c))
+                    .collect(),
             );
         }
         let mut nn = not_null.clone();
@@ -695,7 +742,10 @@ fn prepare(
         if let Some(columns) = columns {
             source_columns.insert(
                 key_of(&mapping[parts]),
-                columns.iter().map(|c| c.to_lowercase()).collect(),
+                columns
+                    .iter()
+                    .map(|c| kumosql_core::names::fold(c))
+                    .collect(),
             );
         }
     }
@@ -1010,15 +1060,12 @@ fn state_columns(setup: &Setup, state: &BTreeMap<String, String>) -> BTreeMap<St
 fn schema_for(setup: &Setup, columns: &BTreeMap<String, Vec<String>>) -> ProverSchema {
     let mut schema = ProverSchema::new();
     for (key, cols, not_null, keys, types) in &setup.facts {
-        let mut table = TableSchema::new(cols.iter().map(|c| c.to_lowercase()))
-            .with_types(
-                types
-                    .iter()
-                    .map(|(c, t)| (c.to_lowercase(), t.to_uppercase())),
-            )
-            .with_not_null(not_null.iter().map(|c| c.to_lowercase()));
+        let fold = |c: &String| kumosql_core::names::fold(c);
+        let mut table = TableSchema::new(cols.iter().map(fold))
+            .with_types(types.iter().map(|(c, t)| (fold(c), t.to_uppercase())))
+            .with_not_null(not_null.iter().map(fold));
         for k in keys {
-            table = table.with_unique_key(k.iter().map(|c| c.to_lowercase()));
+            table = table.with_unique_key(k.iter().map(fold));
         }
         schema.add_table(key, table);
     }
