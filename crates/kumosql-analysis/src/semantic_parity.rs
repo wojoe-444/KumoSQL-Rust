@@ -25,6 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_prover::admission::ProofOutcome;
+use kumosql_prover::wildcard::{declared_table_columns, expand_select_wildcards, WildcardError};
 use kumosql_prover::{
     assess_assumptions, classify_text, prove_by_congruence, prove_equivalent, Assumption,
     AssumptionCategory, AssumptionPolicy, CongruenceOptions, EquivalenceStatus, ErrorPreservation,
@@ -350,12 +351,6 @@ impl Unmodeled {
             detail.clone(),
             VerdictReason::statement_mismatch(scope, detail),
         )
-    }
-
-    /// A table or column that the supplied schema lacks (`missing_schema`).
-    fn missing_schema(scope: &str, detail: impl Into<String>) -> Self {
-        let detail = detail.into();
-        Unmodeled::new(detail.clone(), VerdictReason::missing_schema(scope, detail))
     }
 
     /// SQL that does not parse (`parse_error`); `message` is the parser's own.
@@ -1688,10 +1683,20 @@ fn outer_select_mut(query: &mut Query) -> Option<&mut Select> {
     }
 }
 
+impl From<WildcardError> for Unmodeled {
+    fn from(error: WildcardError) -> Self {
+        Unmodeled {
+            text: error.text,
+            reason: error.reason,
+        }
+    }
+}
+
 /// Replace every wildcard of the outer SELECT (`*`, `t.*`, each with `EXCEPT` and `REPLACE`) by
 /// the explicit columns it stands for, in the schema's column order. Returns whether anything was
 /// expanded. Nothing is guessed: a wildcard whose source columns are not declared, or whose
 /// `EXCEPT`/`REPLACE` names a column the source lacks, is an [`Unmodeled`] with its own reason.
+/// The expansion is [`kumosql_prover::wildcard`]'s; here only declared tables are sources.
 fn expand_outer_wildcards(
     query: &mut Query,
     schema: Option<&ProverSchema>,
@@ -1699,257 +1704,15 @@ fn expand_outer_wildcards(
     let Some(select) = outer_select_mut(query) else {
         return Ok(false);
     };
-    if !select
-        .projection
-        .iter()
-        .any(|item| !matches!(item, SelectItem::Expr { .. }))
-    {
-        return Ok(false);
-    }
-    let mut expanded = Vec::with_capacity(select.projection.len());
-    for item in &select.projection {
-        match item {
-            SelectItem::Expr { .. } => expanded.push(item.clone()),
-            SelectItem::Wildcard(options) => {
-                expanded.extend(expand_wildcard(select, None, options, schema)?);
-            }
-            SelectItem::QualifiedWildcard { qualifier, options } => {
-                expanded.extend(expand_wildcard(select, Some(qualifier), options, schema)?);
-            }
-        }
-    }
-    select.projection = expanded;
-    Ok(true)
-}
-
-/// The columns a wildcard ranges over: the source table's name for messages, its declared
-/// columns in schema order, and the qualifier the columns are written with (none for `*`).
-struct WildcardSource {
-    table: String,
-    columns: Vec<String>,
-    qualifier: Vec<Ident>,
-}
-
-fn schema_table<'a>(
-    schema: &'a ProverSchema,
-    name: &ObjectName,
-) -> Option<&'a kumosql_prover::TableSchema> {
-    let dotted = name.dotted();
-    let base = name.base_name();
-    schema
-        .tables
-        .get(&dotted)
-        .or_else(|| schema.tables.get(&dotted.to_lowercase()))
-        .or_else(|| schema.tables.get(&base))
-        .or_else(|| schema.tables.get(&base.to_lowercase()))
-}
-
-fn wildcard_source(
-    select: &Select,
-    qualifier: Option<&Expr>,
-    schema: Option<&ProverSchema>,
-) -> Result<WildcardSource, Unmodeled> {
-    let factors: Vec<&TableFactor> = select
-        .from
-        .iter()
-        .flat_map(|item| {
-            std::iter::once(&item.relation).chain(item.joins.iter().map(|j| &j.relation))
-        })
-        .collect();
-    let (factor, qualifier_idents) = match qualifier {
-        None => match factors.as_slice() {
-            [] => {
-                return Err(Unmodeled::invalid(
-                    "wildcard",
-                    "SELECT * has no FROM source to expand",
-                ))
-            }
-            [only] => (*only, Vec::new()),
-            _ => {
-                return Err(Unmodeled::unsupported(
-                    "wildcard over several sources",
-                    "SELECT * ranges over several FROM sources; write t.* for each source, or list the columns",
-                ))
-            }
-        },
-        Some(q) => {
-            let idents: Vec<Ident> = match q {
-                Expr::Identifier(i) => vec![i.clone()],
-                Expr::CompoundIdentifier(parts) => parts.clone(),
-                _ => {
-                    return Err(Unmodeled::unsupported(
-                        "qualified wildcard",
-                        "a wildcard over an expression or a STRUCT value is not expanded; list the fields",
-                    ))
-                }
-            };
-            let wanted: Vec<String> = idents.iter().map(|i| i.value.to_lowercase()).collect();
-            let found = factors.iter().copied().find(|factor| match factor {
-                TableFactor::Table { name, alias, .. } => match alias {
-                    Some(a) => wanted.len() == 1 && a.value.to_lowercase() == wanted[0],
-                    None => {
-                        let parts: Vec<String> =
-                            name.parts().iter().map(|p| p.to_lowercase()).collect();
-                        parts == wanted || (wanted.len() == 1 && parts.last() == wanted.first())
-                    }
-                },
-                other => {
-                    wanted.len() == 1
-                        && other
-                            .alias()
-                            .is_some_and(|a| a.value.to_lowercase() == wanted[0])
-                }
-            });
-            match found {
-                Some(factor) => (factor, idents),
-                None if idents.len() == 1 => {
-                    return Err(Unmodeled::invalid(
-                        "qualified wildcard",
-                        format!(
-                            "the wildcard qualifier '{}' names no source in FROM",
-                            idents[0].value
-                        ),
-                    ))
-                }
-                None => {
-                    return Err(Unmodeled::unsupported(
-                        "qualified wildcard",
-                        "a wildcard over a STRUCT field path is not expanded; list the fields",
-                    ))
-                }
-            }
-        }
-    };
-    let TableFactor::Table { name, .. } = factor else {
-        return Err(Unmodeled::unsupported(
+    Ok(expand_select_wildcards(select, &|_, factor| {
+        match factor {
+        TableFactor::Table { name, .. } => declared_table_columns(schema, name),
+        _ => Err(WildcardError::unsupported(
             "wildcard over a derived source",
             "a wildcard over a subquery or other non-table source is not expanded; list the columns",
-        ));
-    };
-    let table = name.dotted();
-    let scope = format!("wildcard over table {table}");
-    let Some(schema) = schema else {
-        return Err(Unmodeled::missing_schema(
-            &scope,
-            format!("cannot expand a wildcard over table '{table}' without schema metadata; supply a schema that declares its columns"),
-        ));
-    };
-    let columns = match schema_table(schema, name) {
-        Some(declared) if !declared.columns.is_empty() => declared.columns.clone(),
-        Some(_) => {
-            return Err(Unmodeled::missing_schema(
-                &scope,
-                format!("the schema declares no columns for table '{table}'"),
-            ))
-        }
-        None => {
-            return Err(Unmodeled::missing_schema(
-                &scope,
-                format!("the schema does not declare table '{table}'"),
-            ))
-        }
-    };
-    Ok(WildcardSource {
-        table,
-        columns,
-        qualifier: qualifier_idents,
-    })
-}
-
-/// One wildcard as explicit select items: the source's columns in schema order, minus the
-/// `EXCEPT` columns, with each `REPLACE` expression under its column's name.
-fn expand_wildcard(
-    select: &Select,
-    qualifier: Option<&Expr>,
-    options: &WildcardOptions,
-    schema: Option<&ProverSchema>,
-) -> Result<Vec<SelectItem>, Unmodeled> {
-    let source = wildcard_source(select, qualifier, schema)?;
-    let scope = format!("wildcard over table {}", source.table);
-    let declared = |name: &str| -> Option<String> {
-        source
-            .columns
-            .iter()
-            .find(|c| c.eq_ignore_ascii_case(name))
-            .map(|c| c.to_lowercase())
-    };
-
-    let mut excluded: BTreeSet<String> = BTreeSet::new();
-    for ident in &options.except {
-        match declared(&ident.value) {
-            Some(col) => {
-                excluded.insert(col);
-            }
-            None => {
-                return Err(Unmodeled::missing_schema(
-                    &scope,
-                    format!(
-                    "EXCEPT names column '{}', which the schema does not declare for table '{}'",
-                    ident.value, source.table
-                ),
-                ))
-            }
-        }
+        )),
     }
-    let mut replaced: BTreeMap<String, &Expr> = BTreeMap::new();
-    for entry in &options.replace {
-        let Some(alias) = &entry.alias else {
-            return Err(Unmodeled::invalid(
-                &scope,
-                "a REPLACE entry has no AS column name",
-            ));
-        };
-        let Some(col) = declared(&alias.value) else {
-            return Err(Unmodeled::missing_schema(
-                &scope,
-                format!(
-                    "REPLACE names column '{}', which the schema does not declare for table '{}'",
-                    alias.value, source.table
-                ),
-            ));
-        };
-        if excluded.contains(&col) {
-            return Err(Unmodeled::invalid(
-                &scope,
-                format!("column '{col}' is both excluded by EXCEPT and replaced by REPLACE"),
-            ));
-        }
-        if replaced.insert(col.clone(), &entry.expr).is_some() {
-            return Err(Unmodeled::invalid(
-                &scope,
-                format!("REPLACE names column '{col}' more than once"),
-            ));
-        }
-    }
-
-    let items: Vec<SelectItem> = source
-        .columns
-        .iter()
-        .filter(|c| !excluded.contains(&c.to_lowercase()))
-        .map(|c| match replaced.get(&c.to_lowercase()) {
-            Some(expr) => SelectItem::Expr {
-                expr: (*expr).clone(),
-                alias: Some(Ident::new(c.clone())),
-            },
-            None => {
-                let mut parts = source.qualifier.clone();
-                parts.push(Ident::new(c.clone()));
-                let expr = if parts.len() == 1 {
-                    Expr::Identifier(parts.remove(0))
-                } else {
-                    Expr::CompoundIdentifier(parts)
-                };
-                SelectItem::Expr { expr, alias: None }
-            }
-        })
-        .collect();
-    if items.is_empty() {
-        return Err(Unmodeled::invalid(
-            &scope,
-            format!("EXCEPT excludes every column of table '{}'", source.table),
-        ));
-    }
-    Ok(items)
+    })?)
 }
 
 /// `single_parsed` is the already parsed and expanded query of a [`ParityTarget::Single`], when

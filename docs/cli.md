@@ -76,7 +76,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql sql-script [SQL]` | GoogleSQL script statements split and classified, without echoing the SQL text |
 | `kumosql translate-duckdb [SQL]` | GoogleSQL or static SQLX translated to DuckDB SQL offline (DuckDB is never run) |
 | `kumosql ties [SQL]` | Tie-dependent operations in a query |
-| `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys |
+| `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys; wildcards expand from the schema first, see [wildcards in simplify-fd](functional-dependencies.md#wildcards-in-simplify-fd) |
 | `kumosql semantic-parity <legacy-sql> [replacement-sql]` | Whether a replacement query or star specification keeps the information of a legacy query, optionally masked to the columns consumers read |
 | `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |

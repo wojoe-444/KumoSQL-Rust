@@ -41,7 +41,8 @@
         "additionalProperties": false,
         "properties": {
           "location": {"type": "string"},
-          "reason": {"type": "string"}
+          "reason": {"type": "string"},
+          "code": {"enum": ["missing_schema", "unsupported_syntax", "invalid_request"]}
         }
       }
     },
