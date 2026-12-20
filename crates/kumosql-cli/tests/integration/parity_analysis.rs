@@ -1159,3 +1159,233 @@ fn minimize_takes_a_compiled_graph_and_counts_where_the_columns_came_from() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn wide_tables_reconcile_and_fingerprint_and_samples_are_tie_free() {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_wide_tables_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("definitions")).unwrap();
+
+    // Build schemas for 60-column and 100-column wide tables (including FLOAT64 columns).
+    let make_fields = |width: usize, prefix: &str| {
+        let mut fields = vec![serde_json::json!({"name": "id", "type": "INT64"})];
+        for i in 0..width {
+            fields.push(serde_json::json!({
+                "name": format!("{prefix}_{i}"),
+                "type": if i % 2 == 0 { "FLOAT64" } else { "STRING" }
+            }));
+        }
+        fields
+    };
+    let schema = serde_json::json!({
+        "proj.before_ds.wide_60": {"fields": make_fields(60, "col")},
+        "proj.after_ds.wide_60": {"fields": make_fields(60, "col")},
+        "proj.before_ds.wide_100": {"fields": make_fields(100, "col")},
+        "proj.after_ds.wide_100": {"fields": make_fields(100, "col")},
+        "proj.raw.orders": {"fields": [
+            {"name": "id", "type": "INT64"},
+            {"name": "customer_id", "type": "INT64"},
+            {"name": "status", "type": "STRING"},
+            {"name": "amount", "type": "FLOAT64"}
+        ]},
+        "proj.raw.customers": {"fields": [
+            {"name": "id", "type": "INT64"},
+            {"name": "name", "type": "STRING"}
+        ]}
+    });
+    std::fs::write(
+        dir.join("workflow_settings.yaml"),
+        "defaultProject: proj\ndefaultDataset: mart\n",
+    )
+    .unwrap();
+    let schema_path = dir.join("schema.json");
+    std::fs::write(&schema_path, schema.to_string()).unwrap();
+    let s = schema_path.to_str().unwrap();
+
+    // 1. Wide 60- and 100-column tables in reconcile-sql (with float tolerance, --as-of, samples).
+    for (left, right) in [
+        ("proj.before_ds.wide_60", "proj.after_ds.wide_60"),
+        ("proj.before_ds.wide_100", "proj.after_ds.wide_100"),
+    ] {
+        let (out, err, code) = cli(&[
+            "reconcile-sql",
+            "--left",
+            left,
+            "--right",
+            right,
+            "--key",
+            "id",
+            "--float-tolerance",
+            "1e-9",
+            "--as-of",
+            "@as_of",
+            "--include-samples",
+            "--schema",
+            s,
+        ]);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        let doc = assert_valid(Command::ReconcileSql, &out);
+        let sql = doc["sql"].as_str().unwrap();
+        kumosql_cli::validate_generated_readonly_query(sql).unwrap();
+
+        // Single-pair fingerprint-sql for the same wide tables.
+        let (fp_out, fp_err, fp_code) = cli(&[
+            "fingerprint-sql",
+            "--before",
+            left,
+            "--after",
+            right,
+            "--schema",
+            s,
+        ]);
+        assert_eq!(fp_code, Some(0), "{fp_err}\n{fp_out}");
+        let fp_doc = assert_valid(Command::FingerprintSql, &fp_out);
+        let tbl = &fp_doc["tables"][0];
+        kumosql_cli::validate_generated_readonly_query(tbl["before_sql"].as_str().unwrap())
+            .unwrap();
+        kumosql_cli::validate_generated_readonly_query(tbl["after_sql"].as_str().unwrap()).unwrap();
+        kumosql_cli::validate_generated_readonly_query(tbl["compare_sql"].as_str().unwrap())
+            .unwrap();
+    }
+
+    // 2. Project-mode fingerprint-sql with a 100-column table AND an oversized table (>500k chars)
+    // skips only the oversized table with a schema-valid diagnostic instead of aborting the project.
+    let mut wide_cols_100 = vec!["id".to_string()];
+    wide_cols_100.extend((0..100).map(|i| format!("col_{i}")));
+    std::fs::write(
+        dir.join("definitions/wide_100.sqlx"),
+        format!(
+            "config {{ type: \"table\", database: \"proj\", schema: \"mart\", name: \"wide_100\" }}\nSELECT {}",
+            wide_cols_100
+                .iter()
+                .map(|c| format!("1 AS {c}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    )
+    .unwrap();
+    let huge_cols: Vec<String> = (0..1_200)
+        .map(|i| {
+            format!("1 AS a_very_long_descriptive_column_name_for_wide_table_limit_test_{i:04}")
+        })
+        .collect();
+    std::fs::write(
+        dir.join("definitions/huge_table.sqlx"),
+        format!(
+            "config {{ type: \"table\", database: \"proj\", schema: \"mart\", name: \"huge_table\" }}\nSELECT {}",
+            huge_cols.join(", ")
+        ),
+    )
+    .unwrap();
+    let (p_out, p_err, p_code) = cli(&[
+        "fingerprint-sql",
+        "--project",
+        dir.to_str().unwrap(),
+        "--before-dataset",
+        "before_ds",
+        "--after-dataset",
+        "after_ds",
+    ]);
+    assert_eq!(p_code, Some(0), "{p_err}\n{p_out}");
+    let p_doc = assert_valid(Command::FingerprintSql, &p_out);
+    assert_eq!(p_doc["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(p_doc["tables"][0]["model"], "proj.mart.wide_100");
+    assert!(p_doc["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["model"] == "proj.mart.huge_table" && d["code"] == "query_too_long"));
+
+    // 3. Descriptive sanitized errors from reconcile-sql (including identical left/right).
+    let (same_out, same_err, same_code) = cli(&[
+        "reconcile-sql",
+        "--left",
+        "proj.raw.orders",
+        "--right",
+        "proj.raw.orders",
+        "--key",
+        "id",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(same_code, Some(2), "{same_err}\n{same_out}");
+    assert!(
+        same_out.contains("different tables") || same_err.contains("different tables"),
+        "expected distinct identical-tables error: {same_out}\n{same_err}"
+    );
+    let (miss_out, miss_err, miss_code) = cli(&[
+        "reconcile-sql",
+        "--left",
+        "proj.raw.orders",
+        "--right",
+        "proj.raw.customers",
+        "--key",
+        "private_missing_key_marker_xyz",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(miss_code, Some(2), "{miss_err}\n{miss_out}");
+    assert!(
+        miss_out.contains("does not contain the requested key column")
+            || miss_err.contains("does not contain the requested key column"),
+        "expected sanitized key error: {miss_out}\n{miss_err}"
+    );
+    assert!(!miss_out.contains("private_missing_key_marker_xyz"));
+    assert!(!miss_err.contains("private_missing_key_marker_xyz"));
+
+    // 4. Pipe reconcile-sql --include-samples and key-check-sql --split --include-samples into
+    // `kumosql check` and verify 0 tie findings.
+    let (rec_out, rec_err, rec_code) = cli(&[
+        "reconcile-sql",
+        "--left",
+        "proj.raw.orders",
+        "--right",
+        "SELECT id, customer_id, status, amount FROM proj.raw.orders",
+        "--key",
+        "id",
+        "--include-samples",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(rec_code, Some(0), "{rec_err}\n{rec_out}");
+    let rec_doc = assert_valid(Command::ReconcileSql, &rec_out);
+    let rec_sql = rec_doc["sql"].as_str().unwrap();
+    let (chk_out, chk_err, chk_code) = cli(&["check", rec_sql]);
+    assert_eq!(chk_code, Some(0), "{chk_err}\n{chk_out}");
+    let chk_doc = assert_valid(Command::Check, &chk_out);
+    assert_eq!(
+        chk_doc["ties"]["findings"].as_array().unwrap().len(),
+        0,
+        "reconcile-sql --include-samples produced tie findings: {chk_doc}"
+    );
+
+    let (kc_out, kc_err, kc_code) = cli(&[
+        "key-check-sql",
+        "proj.raw.orders",
+        "--key",
+        "customer_id",
+        "--join",
+        "proj.raw.customers",
+        "--on",
+        "customer_id=id",
+        "--split",
+        "left:status",
+        "--include-samples",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(kc_code, Some(0), "{kc_err}\n{kc_out}");
+    let kc_doc = assert_valid(Command::KeyCheckSql, &kc_out);
+    for field in ["sql", "join_sql"] {
+        let (cout, cerr, ccode) = cli(&["check", kc_doc[field].as_str().unwrap()]);
+        assert_eq!(ccode, Some(0), "{cerr}\n{cout}");
+        let cdoc = assert_valid(Command::Check, &cout);
+        assert_eq!(
+            cdoc["ties"]["findings"].as_array().unwrap().len(),
+            0,
+            "key-check-sql {field} produced tie findings: {cdoc}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

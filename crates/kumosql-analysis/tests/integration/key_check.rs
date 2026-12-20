@@ -708,3 +708,44 @@ fn a_bigquery_column_lookup_that_fails_is_an_error_not_a_guess() {
     let error = plan_key_check("proj.ds.nope", &keys("id"), &mut executor, &plain()).unwrap_err();
     assert!(matches!(error, ReconcileError::Invalid(_)), "{error:?}");
 }
+
+#[test]
+fn key_check_and_split_join_sql_have_no_tie_findings() {
+    let mut ex = LocalExecutor::new();
+    add(
+        &mut ex,
+        "orders",
+        &["order_id", "line_no", "customer_id", "status"],
+        &orders_rows(),
+    );
+    add(
+        &mut ex,
+        "customers",
+        &["id", "name"],
+        &[vec![json!(10), json!("a")], vec![json!(11), json!("b")]],
+    );
+    let options = KeyCheckOptions {
+        include_samples: true,
+        ..joined("customers", "customer_id=id")
+    };
+    let plan = plan_key_check("orders", &keys("customer_id"), &mut ex, &options).unwrap();
+    let ties = kumosql_prover::check_tie_determinism(&plan.sql, &Default::default());
+    assert!(ties.deterministic(), "key-check SQL had ties: {ties:?}");
+
+    let split = ("left".to_string(), "status".to_string());
+    let join_sql = kumosql_analysis::join_sql::build_sql(
+        "`proj.ds.orders` AS kumo_src",
+        "`proj.ds.customers` AS kumo_src",
+        &plan.on,
+        &plan.dialect,
+        Some(&split),
+        plan.top,
+    )
+    .unwrap();
+    kumosql_sql::validate_readonly_query(&join_sql).unwrap();
+    let join_ties = kumosql_prover::check_tie_determinism(&join_sql, &Default::default());
+    assert!(
+        join_ties.deterministic(),
+        "split join SQL had ties: {join_ties:?}\n{join_sql}"
+    );
+}

@@ -15,6 +15,13 @@ use crate::parser::parse_statements_strict;
 /// The longest query (in characters) the read-only check accepts.
 pub const MAX_READONLY_QUERY_CHARS: usize = 20_000;
 
+/// The longest self-generated read-only query (in characters) KumoSQL accepts.
+///
+/// Untrusted user SQL keeps [`MAX_READONLY_QUERY_CHARS`]. KumoSQL's own generated comparison
+/// and reconciliation SQL scales with table width, so it uses this larger bound while still
+/// running full single-statement read-only AST validation.
+pub const MAX_GENERATED_READONLY_QUERY_CHARS: usize = 500_000;
+
 const READONLY_MESSAGE: &str = "the query must be exactly one read-only SELECT statement";
 const TABLE_PATH_MESSAGE: &str = "table must be an unquoted project.dataset.table identifier";
 
@@ -57,6 +64,13 @@ fn is_query_shaped(query: &Query) -> bool {
 /// after the statement, are fine.
 pub fn validate_readonly_query(sql: &str) -> Result<()> {
     validate_readonly_query_with_max(sql, MAX_READONLY_QUERY_CHARS)
+}
+
+/// [`validate_readonly_query`] for KumoSQL's own self-generated queries, using
+/// [`MAX_GENERATED_READONLY_QUERY_CHARS`] while keeping full single-statement read-only AST
+/// validation.
+pub fn validate_generated_readonly_query(sql: &str) -> Result<()> {
+    validate_readonly_query_with_max(sql, MAX_GENERATED_READONLY_QUERY_CHARS)
 }
 
 /// [`validate_readonly_query`] with another bound on the text: `max_chars` characters. Features
@@ -160,6 +174,20 @@ mod tests {
         ] {
             refused(sql);
         }
+    }
+
+    #[test]
+    fn generated_readonly_allows_wide_queries_but_still_refuses_writes_and_overlong() {
+        let wide = format!("SELECT {}1", " ".repeat(MAX_READONLY_QUERY_CHARS + 500));
+        refused(&wide);
+        validate_generated_readonly_query(&wide).unwrap();
+        let too_wide = format!(
+            "SELECT '{}'",
+            "x".repeat(MAX_GENERATED_READONLY_QUERY_CHARS)
+        );
+        assert!(validate_generated_readonly_query(&too_wide).is_err());
+        assert!(validate_generated_readonly_query("DROP TABLE t").is_err());
+        assert!(validate_generated_readonly_query("SELECT 1; SELECT 2").is_err());
     }
 
     #[test]

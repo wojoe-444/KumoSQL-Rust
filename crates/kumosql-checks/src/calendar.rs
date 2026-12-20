@@ -231,9 +231,9 @@ impl CalendarRule {
 
 /// A calendar rule over a table and period column.
 ///
-/// Serialized, `entity` and `calendar` are always present; `from` and `to` (coverage) and
-/// `max_lag` (freshness) are written only for the rule that uses them, and a rule given a
-/// field it does not use is refused. Unknown fields are rejected.
+/// Serialized, `entity` and `calendar` are always present; omitted `entity` deserializes as empty.
+/// `from` and `to` (coverage) and `max_lag` (freshness) are written only for the rule that uses
+/// them, and a rule given a field it does not use is refused. Unknown fields are rejected.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeriodCalendar {
@@ -243,8 +243,9 @@ pub struct PeriodCalendar {
     pub table: String,
     /// The period column.
     pub period: String,
-    /// The entity key columns (compared with `=`; `NULL` entities group together). Empty for one
-    /// series per table. Must be empty for coverage and freshness.
+    /// The entity key columns (compared with `=`; `NULL` entities group together). Empty or
+    /// omitted for one series per table. Must be empty (or omitted) for coverage and freshness.
+    #[serde(default)]
     pub entity: Vec<String>,
     /// The calendar.
     pub calendar: CalendarSource,
