@@ -194,7 +194,13 @@ fn native(op: Operation) -> Value {
                 schema: None,
             }
         }
-        Operation::Rewrite { sql } => Request::Rewrite { sql, rules: vec![] },
+        Operation::Rewrite { sql } => Request::Rewrite {
+            sql,
+            rules: vec![],
+            schema: None,
+            facts: None,
+            contracts: None,
+        },
         _ => return error("unsupported"),
     };
     let out = run_with_schema_text(&req, false, schema.as_deref());
