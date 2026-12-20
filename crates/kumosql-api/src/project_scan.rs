@@ -52,6 +52,8 @@ pub struct ProjectLocation {
 pub struct RunOptions {
     /// Extra ignore globs (`ignore:` of `kumosql.yaml`), relative to the given project folder.
     pub ignore: Vec<String>,
+    /// Malloy file ignore globs (`malloy_ignore:` of `kumosql.yaml`), relative to the models folder.
+    pub malloy_ignore: Vec<String>,
     /// The comment that marks a generated file (`generated_marker` of `kumosql.yaml`); `None` is
     /// the default marker (see [`kumosql_pipeline::generated_files`]).
     pub generated_marker: Option<String>,
@@ -67,6 +69,7 @@ pub struct RunOptions {
 
 struct Scan {
     ignore: Vec<String>,
+    malloy_ignore: Vec<String>,
     generated_marker: Option<String>,
     generated_header_lines: Option<usize>,
     cache: Option<std::sync::Arc<AnalysisCache>>,
@@ -81,6 +84,7 @@ pub(crate) fn begin(options: &RunOptions) {
     SCAN.with(|s| {
         *s.borrow_mut() = Some(Scan {
             ignore: options.ignore.clone(),
+            malloy_ignore: options.malloy_ignore.clone(),
             generated_marker: options.generated_marker.clone(),
             generated_header_lines: options.generated_header_lines,
             cache: options.cache.clone(),
@@ -121,6 +125,15 @@ pub(crate) fn configured_ignore() -> Vec<String> {
         s.borrow()
             .as_ref()
             .map(|s| s.ignore.clone())
+            .unwrap_or_default()
+    })
+}
+
+pub(crate) fn configured_malloy_ignore() -> Vec<String> {
+    SCAN.with(|s| {
+        s.borrow()
+            .as_ref()
+            .map(|s| s.malloy_ignore.clone())
             .unwrap_or_default()
     })
 }

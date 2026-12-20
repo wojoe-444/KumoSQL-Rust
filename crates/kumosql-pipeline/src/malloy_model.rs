@@ -52,7 +52,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::malloy::{import_order, read_malloy, read_run_joins, MalloySource, RESHAPED};
+use crate::malloy::{
+    compile_ignore_globs, import_order, path_matches_ignore, read_malloy, read_run_joins,
+    MalloySource, RESHAPED,
+};
 use crate::schema_file::{walk, SchemaFile};
 
 /// Bytes per file read at most.
@@ -174,7 +177,23 @@ pub struct MalloyJoinRecord {
 /// Every source of every `.malloy` file under `models_dir` (recursive, at most [`MAX_FILES`]
 /// files of at most [`MAX_FILE`] bytes; symbolic links are not followed).
 pub fn read_malloy_dir(models_dir: &Path) -> MalloyModel {
+    read_malloy_dir_ignoring(models_dir, &[])
+}
+
+/// [`read_malloy_dir`], skipping files whose relative path matches any glob in `ignore`.
+pub fn read_malloy_dir_ignoring(models_dir: &Path, ignore: &[String]) -> MalloyModel {
     let mut unknown = Vec::new();
+    let ignore_patterns = match compile_ignore_globs(ignore) {
+        Ok(patterns) => patterns,
+        Err(reason) => {
+            unknown.push(MalloyUnknown {
+                file: String::new(),
+                what: "ignore".into(),
+                reason,
+            });
+            return finish(Vec::new(), Vec::new(), unknown, Vec::new());
+        }
+    };
     if !models_dir.is_dir() {
         unknown.push(MalloyUnknown {
             file: String::new(),
@@ -192,7 +211,10 @@ pub fn read_malloy_dir(models_dir: &Path) -> MalloyModel {
                         .extension()
                         .is_some_and(|x| x.eq_ignore_ascii_case("malloy"))
                 {
-                    paths.push(e.path().to_path_buf());
+                    let rel = relative(models_dir, e.path());
+                    if !path_matches_ignore(&rel, &ignore_patterns) {
+                        paths.push(e.path().to_path_buf());
+                    }
                 }
             }
             Err(e) => unknown.push(MalloyUnknown {
@@ -388,6 +410,7 @@ fn read_with(files: Vec<(String, String)>, mut unknown: Vec<MalloyUnknown>) -> M
     let mut visible: BTreeMap<String, BTreeMap<String, (String, MalloySource)>> = BTreeMap::new();
     let mut read: BTreeMap<String, Vec<MalloySource>> = BTreeMap::new();
     let mut scopes: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut exported_sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for name in &order {
         let state = &states[name];
         let mut imported: BTreeMap<String, (String, MalloySource)> = BTreeMap::new();
@@ -428,6 +451,18 @@ fn read_with(files: Vec<(String, String)>, mut unknown: Vec<MalloyUnknown>) -> M
         let mut mine = imported;
         for source in &result.sources {
             mine.insert(source.name.clone(), (name.clone(), source.clone()));
+        }
+        for exported in &result.exports {
+            if let Some((def_file, _)) = mine.get(exported).or_else(|| {
+                mine.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(exported))
+                    .map(|(_, v)| v)
+            }) {
+                exported_sources
+                    .entry(exported.to_lowercase())
+                    .or_default()
+                    .insert(def_file.clone());
+            }
         }
         visible.insert(name.clone(), mine);
         scopes.insert(name.clone(), scope);
@@ -470,20 +505,37 @@ fn read_with(files: Vec<(String, String)>, mut unknown: Vec<MalloyUnknown>) -> M
             .push(s.file.clone());
     }
     for s in &sources {
-        let files = &by_name[&s.name.to_lowercase()];
+        let key = s.name.to_lowercase();
+        let files = &by_name[&key];
         if files.len() > 1 {
             let others: Vec<&str> = files
                 .iter()
                 .filter(|f| **f != s.file)
                 .map(String::as_str)
                 .collect();
-            unknown.push(MalloyUnknown {
-                file: s.file.clone(),
-                what: s.name.clone(),
-                reason: format!(
+            let reason = match exported_sources.get(&key) {
+                Some(exported) if exported.len() == 1 => {
+                    let canonical = exported.iter().next().expect("one");
+                    if &s.file == canonical {
+                        format!(
+                            "a source of the same name is also defined in {} (not exported); both are listed",
+                            others.join(", ")
+                        )
+                    } else {
+                        format!(
+                            "a source of the same name is exported from {canonical}; both are listed"
+                        )
+                    }
+                }
+                _ => format!(
                     "a source of the same name is also defined in {}; both are listed",
                     others.join(", ")
                 ),
+            };
+            unknown.push(MalloyUnknown {
+                file: s.file.clone(),
+                what: s.name.clone(),
+                reason,
             });
         }
     }

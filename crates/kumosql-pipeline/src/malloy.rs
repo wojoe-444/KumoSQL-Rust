@@ -38,7 +38,7 @@ pub const MAX_CHAIN: usize = 100;
 /// fields the source still has is not known.
 pub const RESHAPED: &str = "rename:, accept:, except: or include changes which fields the source has and is not applied: its columns and inherited fields are not confirmed";
 
-pub(crate) const STATEMENTS: &[&str] = &["source", "query", "run", "import", "explore"];
+pub(crate) const STATEMENTS: &[&str] = &["source", "query", "run", "import", "explore", "export"];
 pub(crate) const BLOCK_KEYWORDS: &[&str] = &[
     "primary_key",
     "dimension",
@@ -163,6 +163,10 @@ pub struct MalloySource {
     pub table: Option<String>,
     pub extends: Option<String>,
     pub primary_key: Option<String>,
+    /// Physical columns backing `primary_key`; when `primary_key` references a synthetic
+    /// `concat(...)` dimension on the source, this holds the unpacked column names in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub primary_key_columns: Vec<String>,
     /// Names its expressions use that it does not define (sorted, case-insensitively).
     pub columns: Vec<String>,
     pub joins: Vec<MalloyJoin>,
@@ -206,6 +210,9 @@ pub struct MalloySources {
     /// `(what, reason)`.
     pub unknown: Vec<(String, String)>,
     pub imports: Vec<String>,
+    /// Source names listed in top-level `export { ... }` declarations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exports: Vec<String>,
 }
 
 /// A token produced by [`lex_malloy`].
@@ -612,7 +619,9 @@ fn find_statement_starts<T>(
             };
             depths[i] == 0
                 && STATEMENTS.contains(&word)
-                && (word == "import" || tokens.get(i + 1).is_some_and(|n| is_punct(n, ":")))
+                && (word == "import"
+                    || (word == "export" && tokens.get(i + 1).is_some_and(|n| is_punct(n, "{")))
+                    || tokens.get(i + 1).is_some_and(|n| is_punct(n, ":")))
                 && !(i > 0 && is_punct(&tokens[i - 1], "."))
         })
         .collect()
@@ -634,7 +643,11 @@ pub fn parse_malloy_statements(
         .enumerate()
         .map(|(n, &s)| {
             let end = starts.get(n + 1).copied().unwrap_or(tokens.len());
-            let skip = if tokens[s].text == "import" { 1 } else { 2 };
+            let skip = if matches!(tokens[s].text.as_str(), "import" | "export") {
+                1
+            } else {
+                2
+            };
             (
                 tokens[s].text.clone(),
                 tokens[s].line,
@@ -875,6 +888,12 @@ pub fn read_malloy(text: &str, known: &BTreeMap<String, MalloySource>) -> Malloy
                     .filter(|t| t.kind == "string")
                     .map(|t| t.text.clone()),
             );
+        } else if keyword == "export" {
+            for exported in parse_export_names(&statement[1.min(statement.len())..]) {
+                if !result.exports.contains(&exported) {
+                    result.exports.push(exported);
+                }
+            }
         } else if keyword == "source" || keyword == "explore" {
             read_source(
                 &statement[2.min(statement.len())..],
@@ -1527,11 +1546,13 @@ fn resolve(
     }
     let mut columns: Vec<String> = columns.into_iter().collect();
     columns.sort_by_key(|c| c.to_lowercase());
+    let primary_key_columns = resolve_primary_key_columns(primary.as_deref(), &fields);
     let source = MalloySource {
         name: name.to_string(),
         table,
         extends: entry.extends.clone(),
         primary_key: primary,
+        primary_key_columns,
         columns,
         joins: out_joins,
         unknown: reasons,
@@ -1543,6 +1564,295 @@ fn resolve(
     };
     done.insert(name.to_string(), source.clone());
     source
+}
+
+/// Extract exported source names from the tokens following a top-level `export` keyword
+/// (e.g. `export { orders, customers }`).
+pub(crate) fn parse_export_names(tokens: &[Token]) -> Vec<String> {
+    if !tokens.first().is_some_and(|t| t.is("{")) {
+        return Vec::new();
+    }
+    let inner = block_inner(tokens);
+    let mut out = Vec::new();
+    let mut item: Vec<&Token> = Vec::new();
+    let flush = |item: &mut Vec<&Token>, out: &mut Vec<String>| {
+        if item.is_empty() {
+            return;
+        }
+        let chosen = if item.len() == 1 && item[0].kind == "word" {
+            Some(item[0].text.clone())
+        } else if item.len() == 3
+            && item[0].kind == "word"
+            && item[1].text.eq_ignore_ascii_case("as")
+            && item[2].kind == "word"
+        {
+            Some(item[2].text.clone())
+        } else {
+            None
+        };
+        if let Some(name) = chosen {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        item.clear();
+    };
+    for t in inner {
+        if t.is(",") || t.is(";") {
+            flush(&mut item, &mut out);
+        } else if t.is("}") {
+            break;
+        } else {
+            item.push(t);
+        }
+    }
+    flush(&mut item, &mut out);
+    out
+}
+
+/// Top-level `export { ... }` names declared in `text`.
+pub fn read_exports(text: &str) -> Vec<String> {
+    let mut ignored = Vec::new();
+    let toks = tokens(text, &mut ignored);
+    let Some(depth) = depths(&toks) else {
+        return Vec::new();
+    };
+    let starts = statement_starts(&toks, &depth);
+    let mut out = Vec::new();
+    for (n, &start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(toks.len());
+        let statement = &toks[start..end];
+        if statement[0].text == "export" {
+            for name in parse_export_names(&statement[1.min(statement.len())..]) {
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// If `expr` is a `concat(...)` expression combining physical columns with optional
+/// `cast`/`safe_cast`/`coalesce`/`ifnull` wrappers, `::type` casts, and string literal
+/// separators, return the underlying column names in order (deduplicated case-insensitively).
+pub fn unpack_concat_key(expr: &str) -> Option<Vec<String>> {
+    let toks = lex_malloy(expr).ok()?;
+    let mut cols = Vec::new();
+    if collect_concat_columns(&toks, true, &mut cols) && !cols.is_empty() {
+        let mut seen = BTreeSet::new();
+        cols.retain(|c| seen.insert(c.to_ascii_lowercase()));
+        Some(cols)
+    } else {
+        None
+    }
+}
+
+fn resolve_primary_key_columns(primary_key: Option<&str>, fields: &[MalloyField]) -> Vec<String> {
+    let Some(pk) = primary_key else {
+        return Vec::new();
+    };
+    if let Some(dim) = fields
+        .iter()
+        .rev()
+        .find(|f| f.kind == "dimension" && f.name.eq_ignore_ascii_case(pk))
+    {
+        if let Some(unpacked) = unpack_concat_key(&dim.expression) {
+            return unpacked;
+        }
+    }
+    vec![pk.to_string()]
+}
+
+fn strip_outer_parens(mut tokens: &[MalloyToken]) -> &[MalloyToken] {
+    while tokens.len() >= 2
+        && tokens[0].is("(")
+        && find_closing(tokens, 0) == Some(tokens.len() - 1)
+    {
+        tokens = &tokens[1..tokens.len() - 1];
+    }
+    tokens
+}
+
+fn split_top_level_commas(tokens: &[MalloyToken]) -> Vec<&[MalloyToken]> {
+    let Some(depths) = brace_depths(tokens) else {
+        return Vec::new();
+    };
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for (i, t) in tokens.iter().enumerate() {
+        if depths[i] == 0 && t.is(",") {
+            parts.push(&tokens[start..i]);
+            start = i + 1;
+        }
+    }
+    if start < tokens.len() {
+        parts.push(&tokens[start..]);
+    } else if !parts.is_empty() {
+        parts.push(&[]);
+    }
+    parts
+}
+
+fn is_literal_token(tokens: &[MalloyToken], allow_num: bool) -> bool {
+    let tokens = strip_outer_parens(tokens);
+    match tokens {
+        [t] => {
+            t.kind == MalloyTokenKind::Str
+                || (allow_num && t.kind == MalloyTokenKind::Num)
+                || t.word_is("null")
+        }
+        _ => false,
+    }
+}
+
+fn collect_concat_columns(
+    tokens: &[MalloyToken],
+    require_concat: bool,
+    out: &mut Vec<String>,
+) -> bool {
+    let tokens = strip_outer_parens(tokens);
+    if tokens.is_empty() {
+        return false;
+    }
+    if tokens.len() >= 3
+        && tokens[0].kind == MalloyTokenKind::Word
+        && tokens[1].is("(")
+        && find_closing(tokens, 1) == Some(tokens.len() - 1)
+    {
+        let fn_name = tokens[0].text.to_ascii_lowercase();
+        let inner = &tokens[2..tokens.len() - 1];
+        let args = split_top_level_commas(inner);
+        if fn_name == "concat" {
+            if args.is_empty() {
+                return false;
+            }
+            for arg in args {
+                if arg.is_empty() {
+                    return false;
+                }
+                if is_literal_token(arg, false) {
+                    continue;
+                }
+                if !collect_concat_columns(arg, false, out) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if !require_concat && (fn_name == "coalesce" || fn_name == "ifnull") {
+            if args.is_empty() || !collect_concat_columns(args[0], false, out) {
+                return false;
+            }
+            return args[1..].iter().all(|a| is_literal_token(a, true));
+        }
+        if !require_concat && (fn_name == "cast" || fn_name == "safe_cast") {
+            if args.len() != 1 {
+                return false;
+            }
+            let arg = args[0];
+            let Some(depths) = brace_depths(arg) else {
+                return false;
+            };
+            let Some(as_pos) = arg
+                .iter()
+                .enumerate()
+                .position(|(i, t)| depths[i] == 0 && t.word_is("as"))
+            else {
+                return false;
+            };
+            let ty = &arg[as_pos + 1..];
+            if ty.len() != 1 || !ty[0].word() {
+                return false;
+            }
+            return collect_concat_columns(&arg[..as_pos], false, out);
+        }
+        return false;
+    }
+    if require_concat {
+        return false;
+    }
+    // Malloy cast syntax: `order_id::string`
+    if let Some(depths) = brace_depths(tokens) {
+        if let Some(pos) = tokens
+            .iter()
+            .enumerate()
+            .rposition(|(i, t)| depths[i] == 0 && t.is("::"))
+        {
+            let ty = &tokens[pos + 1..];
+            if pos > 0 && ty.len() == 1 && ty[0].word() {
+                return collect_concat_columns(&tokens[..pos], false, out);
+            }
+            return false;
+        }
+    }
+    if tokens.len() == 1
+        && tokens[0].word()
+        && !WORDS.contains(&tokens[0].text.to_ascii_lowercase().as_str())
+    {
+        out.push(tokens[0].text.clone());
+        return true;
+    }
+    false
+}
+
+const MALLOY_IGNORE_MATCH: glob::MatchOptions = glob::MatchOptions {
+    case_sensitive: true,
+    require_literal_separator: true,
+    require_literal_leading_dot: false,
+};
+
+/// Compile `malloy_ignore` glob patterns using the workspace ignore-glob syntax.
+pub fn compile_ignore_globs(globs: &[String]) -> Result<Vec<(String, glob::Pattern)>, String> {
+    let mut patterns = Vec::with_capacity(globs.len());
+    for raw in globs {
+        let trimmed = raw
+            .trim()
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .trim_end_matches('/')
+            .to_string();
+        if trimmed.is_empty() {
+            return Err("an ignore glob is empty".into());
+        }
+        let pattern = glob::Pattern::new(&trimmed)
+            .map_err(|_| format!("the ignore glob `{raw}` is not a valid glob"))?;
+        patterns.push((trimmed, pattern));
+    }
+    Ok(patterns)
+}
+
+/// Whether a relative POSIX Malloy path matches any compiled `malloy_ignore` glob.
+///
+/// Globs containing `/` match against the full relative path (and directory prefixes);
+/// globs without `/` match any path segment (folder or file name at any depth).
+pub fn path_matches_ignore(relative: &str, patterns: &[(String, glob::Pattern)]) -> bool {
+    if patterns.is_empty() {
+        return false;
+    }
+    let normalized = relative.replace('\\', "/");
+    let normalized = normalized.trim_start_matches("./").trim_matches('/');
+    patterns.iter().any(|(raw, pattern)| {
+        if raw.contains('/') {
+            if pattern.matches_with(normalized, MALLOY_IGNORE_MATCH) {
+                return true;
+            }
+            if !raw.ends_with("/**") {
+                let mut prefix = normalized;
+                while let Some((dir, _)) = prefix.rsplit_once('/') {
+                    if pattern.matches_with(dir, MALLOY_IGNORE_MATCH) {
+                        return true;
+                    }
+                    prefix = dir;
+                }
+            }
+            false
+        } else {
+            normalized
+                .split('/')
+                .any(|seg| pattern.matches_with(seg, MALLOY_IGNORE_MATCH))
+        }
+    })
 }
 
 /// One stated key.
@@ -1574,9 +1884,16 @@ pub fn keys_in(text: &str, file: &str) -> Vec<MalloyKey> {
 
 /// The keys of every `.malloy` file under `folder`.
 pub fn read_folder(folder: &Path) -> Vec<MalloyKey> {
+    read_folder_ignoring(folder, &[])
+}
+
+/// [`read_folder`], skipping paths matching any glob in `ignore`.
+pub fn read_folder_ignoring(folder: &Path, ignore: &[String]) -> Vec<MalloyKey> {
+    let patterns = compile_ignore_globs(ignore).unwrap_or_default();
     let mut found = Vec::new();
     for (relative, text) in crate::column_docs::markdown_files(folder, ".malloy")
         .into_iter()
+        .filter(|(rel, _)| !path_matches_ignore(rel, &patterns))
         .take(MAX_FILES)
     {
         if text.len() as u64 > MAX_FILE {
@@ -1715,5 +2032,95 @@ source: q2 is q extend { where: one > 0 }
             .sources
             .iter()
             .all(|s| s.table.as_deref() == Some("ds.a")));
+    }
+
+    #[test]
+    fn unpacks_synthetic_concat_primary_keys() {
+        assert_eq!(
+            unpack_concat_key("concat(order_id, '|', line_num)"),
+            Some(vec!["order_id".into(), "line_num".into()])
+        );
+        assert_eq!(
+            unpack_concat_key(
+                "concat(coalesce(cast(order_id as string), ''), '-', coalesce(cast(line_num as string), ''))"
+            ),
+            Some(vec!["order_id".into(), "line_num".into()])
+        );
+        assert_eq!(
+            unpack_concat_key(
+                "CONCAT(ifnull(order_id::string, ''), ':', coalesce(safe_cast(line_num as string), '0'))"
+            ),
+            Some(vec!["order_id".into(), "line_num".into()])
+        );
+        assert_eq!(
+            unpack_concat_key("concat(order_id, concat('|', line_num))"),
+            Some(vec!["order_id".into(), "line_num".into()])
+        );
+        assert_eq!(
+            unpack_concat_key("concat(order_id, '|', order_id)"),
+            Some(vec!["order_id".into()])
+        );
+        assert_eq!(unpack_concat_key("order_id"), None);
+        assert_eq!(unpack_concat_key("concat('a', 'b')"), None);
+        assert_eq!(
+            unpack_concat_key("concat(order_id + 1, '|', line_num)"),
+            None
+        );
+
+        let text = r#"
+source: items is bigquery.table('shop.items') extend {
+  dimension: pk is concat(coalesce(cast(order_id as string), ''), '|', coalesce(cast(line_num as string), ''))
+  primary_key: pk
+}
+source: child_items is items extend {}
+source: orders is bigquery.table('shop.orders') extend {
+  primary_key: order_id
+}
+"#;
+        let read = read_malloy(text, &BTreeMap::new());
+        let items = read.sources.iter().find(|s| s.name == "items").unwrap();
+        assert_eq!(items.primary_key.as_deref(), Some("pk"));
+        assert_eq!(items.primary_key_columns, vec!["order_id", "line_num"]);
+        let child = read
+            .sources
+            .iter()
+            .find(|s| s.name == "child_items")
+            .unwrap();
+        assert_eq!(child.primary_key_columns, vec!["order_id", "line_num"]);
+        let orders = read.sources.iter().find(|s| s.name == "orders").unwrap();
+        assert_eq!(orders.primary_key_columns, vec!["order_id"]);
+    }
+
+    #[test]
+    fn parses_export_blocks_and_ignore_globs() {
+        let text = r#"
+import "orders.malloy"
+import "customers.malloy"
+
+export {
+  orders,
+  customers, // trailing comment
+}
+export { orders }
+"#;
+        let read = read_malloy(text, &BTreeMap::new());
+        assert!(read.unknown.is_empty(), "{:?}", read.unknown);
+        assert_eq!(read.exports, vec!["orders", "customers"]);
+        assert_eq!(read_exports(text), vec!["orders", "customers"]);
+
+        let globs = compile_ignore_globs(&[
+            "comparison/**".into(),
+            "scratch/*.malloy".into(),
+            "archive".into(),
+        ])
+        .unwrap();
+        assert!(path_matches_ignore("comparison/orders.malloy", &globs));
+        assert!(path_matches_ignore("comparison/sub/items.malloy", &globs));
+        assert!(path_matches_ignore("scratch/draft.malloy", &globs));
+        assert!(!path_matches_ignore("scratch/sub/draft.malloy", &globs));
+        assert!(path_matches_ignore("models/archive/old.malloy", &globs));
+        assert!(!path_matches_ignore("orders.malloy", &globs));
+        assert!(compile_ignore_globs(&["   ".into()]).is_err());
+        assert!(compile_ignore_globs(&["[unclosed".into()]).is_err());
     }
 }

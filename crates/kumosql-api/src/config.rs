@@ -29,9 +29,10 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 21] = [
+pub const KEYS: [&str; 22] = [
     "project_dir",
     "ignore",
+    "malloy_ignore",
     "compiled",
     "schema",
     "usage",
@@ -120,6 +121,10 @@ pub struct ProjectConfig {
     /// and `**/c` match paths.
     #[serde(default)]
     pub ignore: Vec<String>,
+    /// Malloy model file paths left out during directory discovery and `check-malloy`, as globs
+    /// relative to the models folder (`comparison/**`, `scratch/*.malloy`, `draft`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub malloy_ignore: Vec<String>,
     /// A local `dataform compile --json` graph.
     #[serde(default)]
     pub compiled: Option<String>,
@@ -299,6 +304,8 @@ impl LoadedConfig {
         }
         kumosql_pipeline::project_discovery::validate_ignore_globs(&settings.ignore)
             .map_err(|detail| bad(name, &format!("ignore: {detail}")))?;
+        kumosql_pipeline::malloy::compile_ignore_globs(&settings.malloy_ignore)
+            .map_err(|detail| bad(name, &format!("malloy_ignore: {detail}")))?;
         let metrics = &settings.metrics;
         for (key, value) in [
             ("candidate_threshold", metrics.candidate_threshold),
@@ -489,6 +496,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     }
     let file_or_default = |set: bool| if set { Origin::File } else { Origin::Default };
     origins.insert("ignore", file_or_default(!from_file.ignore.is_empty()));
+    if !from_file.malloy_ignore.is_empty() {
+        origins.insert("malloy_ignore", Origin::File);
+    }
     origins.insert(
         "generated_marker",
         file_or_default(from_file.generated_marker.is_some()),
@@ -665,6 +675,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
     #[test]
     fn the_key_list_matches_the_struct() {
         let full = ProjectConfig {
+            malloy_ignore: vec!["comparison/**".into()],
             cost_rates: Some(Default::default()),
             cache: Some(true),
             generated_header_lines: Some(40),
@@ -940,5 +951,20 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             let settings_at = text.find("\"settings\"").unwrap();
             assert!(schema_at < version_at && version_at < config_at && config_at < settings_at);
         }
+    }
+
+    #[test]
+    fn malloy_ignore_parses_validates_and_omits_when_empty() {
+        let loaded = parse("malloy_ignore: [\"comparison/**\", \"scratch/*.malloy\"]\n").unwrap();
+        assert_eq!(
+            loaded.settings.malloy_ignore,
+            vec!["comparison/**", "scratch/*.malloy"]
+        );
+        let resolved = resolve(Some(&loaded), &ConfigOverrides::default());
+        assert_eq!(resolved.origins["malloy_ignore"], Origin::File);
+        let empty = serde_json::to_value(ProjectConfig::default()).unwrap();
+        assert!(empty.get("malloy_ignore").is_none());
+        let err = parse("malloy_ignore: [\"[bad\"]\n").unwrap_err();
+        assert!(err.message.contains("malloy_ignore"), "{err}");
     }
 }

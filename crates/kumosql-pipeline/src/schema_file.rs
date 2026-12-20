@@ -909,6 +909,9 @@ fn parse_table_array(items: &[Value], source: &str) -> Result<SchemaFile> {
             ))
         })?;
         let (key, fields) = parse_table_entry(map, source)?;
+        if is_sql_snapshot_key(&key) || is_sql_select_entry(map) {
+            continue;
+        }
         if let Some(kind) = table_column_source(map, source)? {
             column_sources.insert(key.clone(), kind);
         }
@@ -984,6 +987,14 @@ fn nested(map: &serde_json::Map<String, Value>, source: &str) -> Result<SchemaFi
     let mut tables = BTreeMap::new();
     let mut column_sources = BTreeMap::new();
     for (table, value) in map {
+        if is_sql_snapshot_key(table) {
+            continue;
+        }
+        if let Value::Object(o) = value {
+            if is_sql_select_entry(o) {
+                continue;
+            }
+        }
         let list = match value {
             Value::Array(a) => a.as_slice(),
             Value::Object(o) => extract_table_field_list(o).expect("checked"),
@@ -1002,6 +1013,173 @@ fn nested(map: &serde_json::Map<String, Value>, source: &str) -> Result<SchemaFi
         tables,
         column_sources,
     })
+}
+
+/// Whether a schema snapshot key is a Malloy `sql:<hash>` query entry.
+pub(crate) fn is_sql_snapshot_key(key: &str) -> bool {
+    normalize(key).starts_with("sql:")
+}
+
+/// Whether a schema snapshot entry is a Malloy `sql_select` object.
+pub(crate) fn is_sql_select_entry(obj: &serde_json::Map<String, Value>) -> bool {
+    obj.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case("sql_select"))
+}
+
+/// Map a JSON field definition (including Malloy schema snapshot metadata such as `numberType`,
+/// `rawType`, `elementTypeDef`, and nested `fields`) to a BigQuery type string.
+///
+/// Returns `None` when the object has neither `type` nor `data_type`.
+pub(crate) fn resolve_field_type(
+    obj: &serde_json::Map<String, Value>,
+    depth: usize,
+) -> Option<String> {
+    let raw = obj
+        .get("type")
+        .or_else(|| obj.get("data_type"))
+        .and_then(Value::as_str)?;
+    Some(map_field_type(raw, obj, depth, false))
+}
+
+fn map_field_type(
+    raw: &str,
+    obj: &serde_json::Map<String, Value>,
+    depth: usize,
+    in_element: bool,
+) -> String {
+    if depth > 15 {
+        return raw.to_string();
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "number" => map_number_type(obj, raw),
+        "sql native" | "sql_native" => map_sql_native_type(obj, raw),
+        "array" => map_array_type(obj, raw, depth),
+        "record" | "struct" | "record_element" if in_element => format_struct_type(obj, depth),
+        "string" if in_element => "STRING".to_string(),
+        "boolean" | "bool" if in_element => "BOOL".to_string(),
+        "date" if in_element => "DATE".to_string(),
+        "timestamp" if in_element => "TIMESTAMP".to_string(),
+        "datetime" if in_element => "DATETIME".to_string(),
+        "time" if in_element => "TIME".to_string(),
+        "bytes" if in_element => "BYTES".to_string(),
+        "json" if in_element => "JSON".to_string(),
+        "geography" if in_element => "GEOGRAPHY".to_string(),
+        "numeric" | "decimal" if in_element => "NUMERIC".to_string(),
+        "bignumeric" if in_element => "BIGNUMERIC".to_string(),
+        "integer" | "int64" | "bigint" if in_element => "INT64".to_string(),
+        "float" | "float64" | "double" if in_element => "FLOAT64".to_string(),
+        _ => raw.to_string(),
+    }
+}
+
+fn map_number_type(obj: &serde_json::Map<String, Value>, fallback: &str) -> String {
+    match obj
+        .get("numberType")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("bigint" | "integer" | "int64") => "INT64".to_string(),
+        Some("float" | "float64" | "double") => "FLOAT64".to_string(),
+        Some("decimal" | "numeric") => "NUMERIC".to_string(),
+        Some("bignumeric") => "BIGNUMERIC".to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+fn map_sql_native_type(obj: &serde_json::Map<String, Value>, fallback: &str) -> String {
+    let Some(raw_type) = obj.get("rawType").and_then(Value::as_str) else {
+        return fallback.to_string();
+    };
+    let base = raw_type
+        .split('(')
+        .next()
+        .unwrap_or(raw_type)
+        .trim()
+        .to_ascii_lowercase();
+    match base.as_str() {
+        "datetime" => "DATETIME".to_string(),
+        "time" => "TIME".to_string(),
+        "date" => "DATE".to_string(),
+        "timestamp" => "TIMESTAMP".to_string(),
+        "bignumeric" => "BIGNUMERIC".to_string(),
+        "numeric" | "decimal" => "NUMERIC".to_string(),
+        "json" => "JSON".to_string(),
+        "bytes" => "BYTES".to_string(),
+        "geography" => "GEOGRAPHY".to_string(),
+        "int64" | "integer" | "bigint" => "INT64".to_string(),
+        "float64" | "float" | "double" => "FLOAT64".to_string(),
+        "bool" | "boolean" => "BOOL".to_string(),
+        "string" => "STRING".to_string(),
+        "interval" => "INTERVAL".to_string(),
+        _ => fallback.to_string(),
+    }
+}
+
+fn map_array_type(obj: &serde_json::Map<String, Value>, raw: &str, depth: usize) -> String {
+    if let Some(elem) = obj.get("elementTypeDef").and_then(Value::as_object) {
+        let elem_raw = elem
+            .get("type")
+            .or_else(|| elem.get("data_type"))
+            .and_then(Value::as_str);
+        if let Some(elem_raw) = elem_raw {
+            let lowered = elem_raw.trim().to_ascii_lowercase();
+            let elem_type = if matches!(lowered.as_str(), "record" | "struct" | "record_element") {
+                let fields_owner = if matches!(elem.get("fields"), Some(Value::Array(_))) {
+                    elem
+                } else {
+                    obj
+                };
+                format_struct_type(fields_owner, depth + 1)
+            } else {
+                map_field_type(elem_raw, elem, depth + 1, true)
+            };
+            return format!("ARRAY<{elem_type}>");
+        }
+        if matches!(elem.get("fields"), Some(Value::Array(_))) {
+            return format!("ARRAY<{}>", format_struct_type(elem, depth + 1));
+        }
+    }
+    if matches!(obj.get("fields"), Some(Value::Array(_))) {
+        return format!("ARRAY<{}>", format_struct_type(obj, depth + 1));
+    }
+    raw.to_string()
+}
+
+fn format_struct_type(owner: &serde_json::Map<String, Value>, depth: usize) -> String {
+    if depth > 15 {
+        return "STRUCT".to_string();
+    }
+    let Some(Value::Array(children)) = owner.get("fields") else {
+        return "STRUCT".to_string();
+    };
+    let mut parts = Vec::with_capacity(children.len());
+    for child in children {
+        let Some(child_obj) = child.as_object() else {
+            continue;
+        };
+        let Some(name) = non_empty_str(child_obj, "name")
+            .or_else(|| non_empty_str(child_obj, "column_name"))
+            .or_else(|| non_empty_str(child_obj, "column"))
+        else {
+            continue;
+        };
+        let child_type = child_obj
+            .get("type")
+            .or_else(|| child_obj.get("data_type"))
+            .and_then(Value::as_str)
+            .map(|raw| map_field_type(raw, child_obj, depth + 1, true));
+        match child_type {
+            Some(t) if !t.is_empty() => parts.push(format!("{name} {t}")),
+            _ => parts.push(name.to_string()),
+        }
+    }
+    if parts.is_empty() {
+        "STRUCT".to_string()
+    } else {
+        format!("STRUCT<{}>", parts.join(", "))
+    }
 }
 
 /// The optional `column_source` of a table object (`declared`, `snapshot` or
@@ -1045,15 +1223,20 @@ fn field_list(list: &[Value], source: &str, table: &str, depth: usize) -> Result
                             "{source}: a field of table {table} has no \"name\", \"column_name\", or \"column\""
                         ))
                     })?;
-                let field_type = o
-                    .get("type")
-                    .or_else(|| o.get("data_type"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                let field_type = resolve_field_type(o, depth);
                 let mode = o.get("mode").and_then(Value::as_str).map(str::to_string);
                 let fields = match o.get("fields") {
                     Some(Value::Array(children)) => field_list(children, source, table, depth + 1)?,
-                    _ => Vec::new(),
+                    _ => match o
+                        .get("elementTypeDef")
+                        .and_then(Value::as_object)
+                        .and_then(|elem| elem.get("fields"))
+                    {
+                        Some(Value::Array(children)) => {
+                            field_list(children, source, table, depth + 1)?
+                        }
+                        _ => Vec::new(),
+                    },
                 };
                 Ok(SchemaField {
                     name: name.to_string(),
@@ -1509,5 +1692,117 @@ tables:
         ] {
             assert!(SchemaFile::parse(text, source).is_err(), "{source}: {text}");
         }
+    }
+
+    #[test]
+    fn malloy_schema_snapshot_types_and_sql_isolation() {
+        let text = r#"{
+            "shop.orders": {
+                "type": "table",
+                "fields": [
+                    {"name": "order_id", "type": "number", "numberType": "bigint"},
+                    {"name": "line_num", "type": "number", "numberType": "integer"},
+                    {"name": "ratio", "type": "number", "numberType": "float"},
+                    {"name": "amount", "type": "number", "numberType": "decimal"},
+                    {"name": "tax", "type": "number", "numberType": "numeric"},
+                    {"name": "raw_num", "type": "number"},
+                    {"name": "created_dt", "type": "sql native", "rawType": "DateTime"},
+                    {"name": "cutoff_time", "type": "sql native", "rawType": "time"},
+                    {"name": "order_date", "type": "sql native", "rawType": "DATE"},
+                    {"name": "event_ts", "type": "sql native", "rawType": "timestamp"},
+                    {"name": "big_val", "type": "sql native", "rawType": "bignumeric"},
+                    {"name": "exact_val", "type": "sql native", "rawType": "numeric(38, 9)"},
+                    {"name": "payload", "type": "sql native", "rawType": "json"},
+                    {"name": "digest", "type": "sql native", "rawType": "BYTES"},
+                    {"name": "location", "type": "sql native", "rawType": "geography"},
+                    {"name": "tags", "type": "array", "elementTypeDef": {"type": "string"}},
+                    {"name": "scores", "type": "array", "elementTypeDef": {"type": "number", "numberType": "bigint"}},
+                    {"name": "weights", "type": "array", "elementTypeDef": {"type": "sql native", "rawType": "numeric(10, 2)"}},
+                    {"name": "items", "type": "array", "elementTypeDef": {
+                        "type": "record_element",
+                        "fields": [
+                            {"name": "sku", "type": "string"},
+                            {"name": "qty", "type": "number", "numberType": "bigint"}
+                        ]
+                    }},
+                    {"name": "customer", "type": "record", "fields": [
+                        {"name": "id", "type": "number", "numberType": "bigint"},
+                        {"name": "address", "type": "struct", "fields": [
+                            {"name": "city", "type": "STRING"}
+                        ]}
+                    ]}
+                ]
+            },
+            "sql:deadbeef01234567": {
+                "type": "sql_select",
+                "fields": [{"name": "x", "type": "string"}]
+            },
+            "shop.query_cache": {
+                "type": "sql_select",
+                "fields": [{"name": "y", "type": "string"}]
+            }
+        }"#;
+        let schema = SchemaFile::parse(text, "schema_snapshot.json").unwrap();
+        assert_eq!(schema.tables.len(), 1);
+        assert_eq!(schema.resolve("shop.orders"), Some("shop.orders"));
+        assert_eq!(schema.resolve("sql:deadbeef01234567"), None);
+        assert_eq!(schema.resolve("shop.query_cache"), None);
+
+        let by_name = |name: &str| {
+            schema
+                .fields("shop.orders")
+                .unwrap()
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap()
+        };
+        assert_eq!(by_name("order_id").field_type.as_deref(), Some("INT64"));
+        assert_eq!(by_name("line_num").field_type.as_deref(), Some("INT64"));
+        assert_eq!(by_name("ratio").field_type.as_deref(), Some("FLOAT64"));
+        assert_eq!(by_name("amount").field_type.as_deref(), Some("NUMERIC"));
+        assert_eq!(by_name("tax").field_type.as_deref(), Some("NUMERIC"));
+        assert_eq!(by_name("raw_num").field_type.as_deref(), Some("number"));
+        assert_eq!(
+            by_name("created_dt").field_type.as_deref(),
+            Some("DATETIME")
+        );
+        assert_eq!(by_name("cutoff_time").field_type.as_deref(), Some("TIME"));
+        assert_eq!(by_name("order_date").field_type.as_deref(), Some("DATE"));
+        assert_eq!(by_name("event_ts").field_type.as_deref(), Some("TIMESTAMP"));
+        assert_eq!(by_name("big_val").field_type.as_deref(), Some("BIGNUMERIC"));
+        assert_eq!(by_name("exact_val").field_type.as_deref(), Some("NUMERIC"));
+        assert_eq!(by_name("payload").field_type.as_deref(), Some("JSON"));
+        assert_eq!(by_name("digest").field_type.as_deref(), Some("BYTES"));
+        assert_eq!(by_name("location").field_type.as_deref(), Some("GEOGRAPHY"));
+        assert_eq!(by_name("tags").field_type.as_deref(), Some("ARRAY<STRING>"));
+        assert_eq!(
+            by_name("scores").field_type.as_deref(),
+            Some("ARRAY<INT64>")
+        );
+        assert_eq!(
+            by_name("weights").field_type.as_deref(),
+            Some("ARRAY<NUMERIC>")
+        );
+        assert_eq!(
+            by_name("items").field_type.as_deref(),
+            Some("ARRAY<STRUCT<sku STRING, qty INT64>>")
+        );
+        assert!(by_name("items").is_repeated());
+
+        let sku = schema
+            .field_path("shop.orders", &["items", "sku"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(sku.name, "sku");
+        let city = schema
+            .field_path("shop.orders", &["customer", "address", "city"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(city.field_type.as_deref(), Some("STRING"));
+        let cid = schema
+            .field_path("shop.orders", &["customer", "id"])
+            .unwrap()
+            .unwrap();
+        assert_eq!(cid.field_type.as_deref(), Some("INT64"));
     }
 }
