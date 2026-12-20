@@ -23,6 +23,17 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "proof_outcome": {
+      "description": "unconditional, scoped (holds where both sides succeed, accepted with --admit universal), conditional (rests on a declared fact or an assertion assumed to pass, listed in fact_dependencies and assumptions) or unresolved.",
+      "enum": ["unconditional", "scoped", "conditional", "unresolved"]
+    },
+    "fact_dependencies": {
+      "description": "Each declared key and NOT NULL column the proofs may rest on, who supplies it, and the kept outputs whose proofs rest on it. Left out when none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/fact_dependency" }
+    },
+    "fact_admission": { "$ref": "#/$defs/fact_admission" },
+    "notes": { "$ref": "#/$defs/strings" },
     "schema": { "const": "kumosql/verify/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "project": { "$ref": "#/$defs/projectLocation" },
@@ -52,6 +63,83 @@
     "evidence": { "type": "string" }
   },
   "$defs": {
+    "fact_admission": {
+      "description": "What the run let proofs rest on. By default the enabled, retained assertions of the project are assumed to pass (assume_assertions): a declared key or NOT NULL column one of them states is admitted, the proof is conditional, and each fact relied on is listed. Nothing admitted this way is reported as verified.",
+      "type": "object",
+      "required": ["assume_assertions", "authorized_facts", "accept_error_scope", "assumed", "withheld", "check_sql"],
+      "additionalProperties": false,
+      "properties": {
+        "assume_assertions": { "type": "boolean" },
+        "authorized_facts": { "description": "Whether declared facts were admitted: assumed on an enabled assertion, or authorized with --data authorize.", "type": "boolean" },
+        "accept_error_scope": { "type": "boolean" },
+        "assumed": { "description": "The facts admitted because an enabled assertion states them (`table: fact`).", "type": "array", "items": { "type": "string" } },
+        "withheld": {
+          "description": "Facts no proof may rest on, and why: failed_observation, no_running_assertion, declaration_only, assertion_not_in_head, weaker_check or not_assertion_backed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["fact", "reason"],
+            "additionalProperties": false,
+            "properties": { "fact": { "type": "string" }, "reason": { "type": "string" } }
+          }
+        },
+        "check_sql": { "description": "Whether read-only check SQL is given for the declared facts (--data require_check_sql).", "type": "boolean" },
+        "checks": {
+          "description": "consolidate and model-reuse: the read-only check of each declared fact, when check_sql is set.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["fact", "check_sql"],
+            "additionalProperties": false,
+            "properties": { "fact": { "type": "string" }, "check_sql": { "$ref": "#/$defs/fact_check_sql" } }
+          }
+        },
+        "fact_dependencies": { "description": "model-reuse: the assumed facts the proof relied on.", "type": "array", "items": { "$ref": "#/$defs/assumed_dependency" } }
+      }
+    },
+    "fact_check_sql": {
+      "type": "object",
+      "required": ["sql", "expect"],
+      "additionalProperties": false,
+      "properties": { "sql": { "type": "string" }, "expect": { "enum": ["no_rows", "zero_violations"] } }
+    },
+    "assumed_dependency": {
+      "type": "object",
+      "required": ["fact", "premise", "assertions", "admitted_as"],
+      "additionalProperties": false,
+      "properties": {
+        "fact": { "type": "string" },
+        "premise": { "type": "string" },
+        "assertions": { "type": "array", "items": { "type": "string" } },
+        "admitted_as": { "const": "assumed_passing_assertion" }
+      }
+    },
+    "fact_dependency": {
+      "type": "object",
+      "required": ["table", "fact", "supplied_by", "used_by_proofs", "stripped"],
+      "additionalProperties": false,
+      "properties": {
+        "table": { "type": "string" },
+        "fact": { "type": "string" },
+        "supplied_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "enum": ["assertion", "declaration"] },
+              "model": { "type": "string" }
+            }
+          }
+        },
+        "used_by_proofs": { "$ref": "#/$defs/strings" },
+        "stripped": { "type": "boolean" },
+        "withheld": { "description": "Why a stripped fact was withheld.", "enum": ["no_running_assertion", "failed_observation", "declaration_only", "assertion_not_in_head", "weaker_check"] },
+        "admitted_as": { "description": "How a fact a proof may rest on was admitted.", "enum": ["assumed_passing_assertion", "authorized_declaration"] },
+        "check_sql": { "$ref": "#/$defs/fact_check_sql" }
+      }
+    },
     "output_record": {
       "description": "What produced a proof of one output, without any SQL. before_fingerprint and after_fingerprint are the SHA-256 of the output's SQL as the project had it and as the candidate has it: if either text changes, the record no longer applies. kumosql replay cannot replay it, because the proof also read the models upstream of the output; a fresh run re-proves it.",
       "type": "object",

@@ -47,6 +47,7 @@ pub mod scope_queries;
 pub mod scopes;
 pub mod tags;
 
+pub mod assumed_facts;
 pub mod consolidate;
 pub mod cube_sqlx;
 pub mod duplicate_drift;

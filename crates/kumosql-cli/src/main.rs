@@ -99,6 +99,47 @@ pub(crate) struct CompiledArg {
     pub(crate) compiled: Option<PathBuf>,
 }
 
+/// What a project refactor (`reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse`) lets
+/// its proofs rest on. By default the enabled, retained assertions are assumed to pass.
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct RefactorAdmissionArgs {
+    /// Declared facts: refuse (assume nothing), authorize (every declared fact) or
+    /// require_check_sql (assume nothing and give the read-only check of each fact a proof would
+    /// need). Default: assume the enabled assertions pass and admit the facts they state.
+    #[arg(long, value_name = "RULE")]
+    pub(crate) data: Option<String>,
+    /// A local contract manifest (kumosql/contracts/v1) or saved `kumosql facts` report: a fact
+    /// it records a failed check of is never used. For model-reuse its enabled assertion
+    /// contracts are also the assertions assumed to pass.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) contracts: Option<PathBuf>,
+    /// Assume nothing: accept only unconditional proofs (also `refactor_admission: strict` in
+    /// kumosql.yaml).
+    #[arg(
+        long = "strict-admission",
+        visible_alias = "no-assume-assertions",
+        conflicts_with = "assume_assertions"
+    )]
+    pub(crate) strict_admission: bool,
+    /// Assume the enabled, retained assertions pass (the default; overrides
+    /// `refactor_admission: strict` in kumosql.yaml).
+    #[arg(long = "assume-assertions")]
+    pub(crate) assume_assertions: bool,
+}
+
+impl RefactorAdmissionArgs {
+    /// The policy; `admit` is the `--admit` of consolidate and model-reuse (reduce, verify and
+    /// apply-plan pass theirs through their keep arguments).
+    pub(crate) fn admission(self, admit: Option<String>) -> kumosql_cli::RefactorAdmission {
+        kumosql_cli::RefactorAdmission {
+            assume_assertions: self.assume_assertions || !self.strict_admission,
+            admit,
+            data: self.data,
+            contracts: self.contracts,
+        }
+    }
+}
+
 /// Flags for commands that accept a table schema.
 #[derive(Args, Debug, Clone, Default)]
 struct Common {
@@ -337,6 +378,11 @@ enum Cmd {
         /// The same option as reconcile-sql: run the checks at the snapshot you reconcile at.
         #[arg(long, value_name = "TIMESTAMP|auto|@as_of")]
         as_of: Option<String>,
+        /// Assume the enabled assertion contracts of --contracts pass: a proof may rest on a fact
+        /// such a contract states, as a conditional premise (rule data.assume_assertion), never
+        /// as verified. Declared-only, disabled and failed contracts are not assumed.
+        #[arg(long, requires = "contracts")]
+        assume_assertions: bool,
     },
     /// Re-check a proof record written by `prove --record`, offline.
     Replay {
@@ -1383,6 +1429,7 @@ fn request(
             record,
             as_of,
             admission,
+            assume_assertions,
         } => {
             let admission = admission.policy()?;
             let (left, right) = inputs(pair.left, pair.right)?;
@@ -1396,6 +1443,7 @@ fn request(
                     record,
                     admission,
                     as_of,
+                    assume_assertions,
                 },
                 pair.output.pretty,
             )

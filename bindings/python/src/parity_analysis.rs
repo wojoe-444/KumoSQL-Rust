@@ -27,6 +27,21 @@ fn edit_admission(admit: Option<&str>) -> Result<kumosql_api::CategorySet, (i32,
     kumosql_api::project_edit_admission(admit).map_err(err_doc)
 }
 
+/// What a refactor may rest its proofs on: by default, enabled assertions assumed to pass.
+fn refactor_admission(
+    assume_assertions: bool,
+    admit: Option<String>,
+    data: Option<String>,
+    contracts: Option<PathBuf>,
+) -> kumosql_api::RefactorAdmission {
+    kumosql_api::RefactorAdmission {
+        assume_assertions,
+        admit,
+        data,
+        contracts,
+    }
+}
+
 #[pyfunction]
 #[pyo3(signature = (project_dir=None, sql=None, assume_grain=vec![], role_declared=vec![], schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
@@ -149,7 +164,7 @@ fn rollups(
 }
 
 #[pyfunction]
-#[pyo3(signature = (query, model, model_name="mv0".to_string(), identity=false, unique_keys=BTreeMap::new(), not_null=BTreeMap::new(), schema=None, schema_text=None))]
+#[pyo3(signature = (query, model, model_name="mv0".to_string(), identity=false, unique_keys=BTreeMap::new(), not_null=BTreeMap::new(), schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true))]
 #[allow(clippy::too_many_arguments)]
 fn model_reuse(
     py: Python<'_>,
@@ -161,6 +176,10 @@ fn model_reuse(
     not_null: BTreeMap<String, Vec<String>>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    admit: Option<String>,
+    data: Option<String>,
+    contracts: Option<PathBuf>,
+    assume_assertions: bool,
 ) -> (i32, String) {
     run(
         py,
@@ -171,6 +190,7 @@ fn model_reuse(
             identity,
             unique_keys,
             not_null,
+            admission: refactor_admission(assume_assertions, admit, data, contracts),
             schema,
         },
         schema_text,
@@ -408,7 +428,7 @@ fn ci_check(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false, compiled=None))]
+#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false, compiled=None, admit=None, data=None, contracts=None, assume_assertions=true))]
 #[allow(clippy::too_many_arguments)]
 fn consolidate(
     py: Python<'_>,
@@ -421,6 +441,10 @@ fn consolidate(
     schema_text: Option<String>,
     include_generated: bool,
     compiled: Option<PathBuf>,
+    admit: Option<String>,
+    data: Option<String>,
+    contracts: Option<PathBuf>,
+    assume_assertions: bool,
 ) -> (i32, String) {
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
@@ -436,6 +460,7 @@ fn consolidate(
             stable_selection,
             include_generated,
             timeout_seconds,
+            admission: refactor_admission(assume_assertions, admit, data, contracts),
             schema,
         },
         schema_text,
@@ -533,7 +558,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None, admit=None, migrate_assertions=false))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None, admit=None, migrate_assertions=false, data=None, contracts=None, assume_assertions=true))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -566,6 +591,9 @@ fn reduce(
     max_sql_bytes: Option<usize>,
     admit: Option<String>,
     migrate_assertions: bool,
+    data: Option<String>,
+    contracts: Option<PathBuf>,
+    assume_assertions: bool,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -612,6 +640,7 @@ fn reduce(
                 admit,
                 ..Default::default()
             },
+            admission: refactor_admission(assume_assertions, None, data, contracts),
             schema,
         },
         schema_text,
@@ -926,7 +955,7 @@ fn duplicate_drift(
 }
 
 #[pyfunction]
-#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None))]
+#[pyo3(signature = (base, head, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, schema=None, schema_text=None, admit=None, data=None, contracts=None, assume_assertions=true))]
 #[allow(clippy::too_many_arguments)]
 fn verify(
     py: Python<'_>,
@@ -942,6 +971,9 @@ fn verify(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     admit: Option<String>,
+    data: Option<String>,
+    contracts: Option<PathBuf>,
+    assume_assertions: bool,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -967,6 +999,7 @@ fn verify(
                     admit,
                     ..Default::default()
                 },
+                admission: refactor_admission(assume_assertions, None, data, contracts),
                 timeout_seconds,
                 stand_ins: Vec::new(),
             },
@@ -977,7 +1010,7 @@ fn verify(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None, stand_ins=None))]
+#[pyo3(signature = (project, plan, keep=None, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, write=false, schema=None, schema_text=None, admit=None, stand_ins=None, data=None, contracts=None, assume_assertions=true))]
 #[allow(clippy::too_many_arguments)]
 fn apply_plan(
     py: Python<'_>,
@@ -996,6 +1029,9 @@ fn apply_plan(
     schema_text: Option<String>,
     admit: Option<String>,
     stand_ins: Option<Vec<PathBuf>>,
+    data: Option<String>,
+    contracts: Option<PathBuf>,
+    assume_assertions: bool,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1025,6 +1061,7 @@ fn apply_plan(
                     admit,
                     ..Default::default()
                 },
+                admission: refactor_admission(assume_assertions, None, data, contracts),
                 timeout_seconds,
                 stand_ins: stand_ins.unwrap_or_default(),
             },
@@ -1091,6 +1128,10 @@ fn plan_refactor(
                     },
                     timeout_seconds,
                     stand_ins: stand_ins.unwrap_or_default(),
+                    // plan-refactor keeps only stages proved without assumed assertions
+                    admission: kumosql_api::RefactorAdmission::without_assumed_assertions(
+                        admit.data,
+                    ),
                 },
                 cube_request,
                 existing_schemas: existing_schemas.unwrap_or_default(),

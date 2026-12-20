@@ -77,6 +77,7 @@ fn reuse(query: &str, model: &str, schema: PathBuf, keys: bool) -> Value {
             identity: false,
             unique_keys,
             not_null: BTreeMap::new(),
+            admission: Default::default(),
             schema: Some(schema),
         },
         false,

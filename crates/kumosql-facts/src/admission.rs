@@ -12,6 +12,7 @@
 //! | [`PolicyKind::Analysis`] (default) | as strict, or a matching, non-vacuous pass qualifies except for its age | the stale claim |
 //! | [`PolicyKind::Strict`] | the warehouse enforces it, or a passing check of exactly this fact is fresh and non-vacuous | none |
 //! | [`PolicyKind::Contractual`] | as strict, or it is declared/asserted by a live (not disabled, expired or hypothetical) source | the unverified claim |
+//! | [`PolicyKind::ActiveAssertions`] | as strict, or it is stated by a live (not disabled, expired or hypothetical) pipeline assertion ([`Origin::Asserted`]); a declaration alone does not qualify | the unverified claim |
 //! | [`PolicyKind::Snapshot`] | a passing check of exactly this fact ran on the context snapshot (enforcement alone does not speak for a past snapshot) | none, but valid for that snapshot only |
 //! | [`PolicyKind::Exploratory`] | any claim not disabled or refuted, including hypotheses, expired and unobserved claims | every one of them |
 //!
@@ -78,6 +79,11 @@ pub enum PolicyKind {
     Strict,
     /// Also live declarations and assertions, as outstanding assumptions.
     Contractual,
+    /// Also live pipeline assertions ([`Origin::Asserted`]) assumed to pass, as outstanding
+    /// [`AssumptionKind::Unverified`] assumptions. A declaration alone is not admitted, a
+    /// disabled assertion is ignored and a failed check excludes the fact, as under every
+    /// policy. Nothing admitted this way is ever verified.
+    ActiveAssertions,
     /// Only facts verified on the context snapshot.
     Snapshot,
     /// Anything not disabled or refuted, never authorizing.
@@ -85,11 +91,17 @@ pub enum PolicyKind {
 }
 
 impl PolicyKind {
+    /// The policy's name in snake case, as reports print it.
+    pub fn as_str(self) -> &'static str {
+        self.name()
+    }
+
     fn name(self) -> &'static str {
         match self {
             PolicyKind::Analysis => "analysis",
             PolicyKind::Strict => "strict",
             PolicyKind::Contractual => "contractual",
+            PolicyKind::ActiveAssertions => "active_assertions",
             PolicyKind::Snapshot => "snapshot",
             PolicyKind::Exploratory => "exploratory",
         }
@@ -127,6 +139,10 @@ impl SelectionPolicy {
     /// [`PolicyKind::Contractual`] with no age limit.
     pub fn contractual() -> Self {
         Self::of(PolicyKind::Contractual)
+    }
+    /// [`PolicyKind::ActiveAssertions`] with no age limit.
+    pub fn active_assertions() -> Self {
+        Self::of(PolicyKind::ActiveAssertions)
     }
     /// [`PolicyKind::Snapshot`].
     pub fn snapshot() -> Self {
@@ -915,11 +931,18 @@ fn evaluate_record(
     } else if matches!(
         policy.kind,
         PolicyKind::Contractual | PolicyKind::Exploratory
-    ) {
+    ) || (policy.kind == PolicyKind::ActiveAssertions
+        && trusted
+        && r.origin == Origin::Asserted)
+    {
+        // Under active assertions the source is a live pipeline assertion assumed to pass: a
+        // claim, never a verification.
         let mut kinds = BTreeSet::from([AssumptionKind::Unverified]);
         kinds.extend(untrusted_kinds);
         kinds.extend(problems);
-        let detail = if trusted {
+        let detail = if policy.kind == PolicyKind::ActiveAssertions {
+            "admitted on an enabled assertion assumed to pass, without applicable verification"
+        } else if trusted {
             "admitted on a live claim without applicable verification"
         } else {
             "admitted for exploration only; the source is not trusted"

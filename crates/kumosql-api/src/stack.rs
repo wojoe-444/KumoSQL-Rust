@@ -59,6 +59,9 @@ pub struct StackArgs {
     /// `kumosql/stand-in/v1` contract files or folders every `replace_stand_in` step reads
     /// (`--stand-ins`, the `stand_ins` key of `kumosql.yaml`). `verify` ignores them.
     pub stand_ins: Vec<PathBuf>,
+    /// What the proofs may rest on: by default, the enabled assertions the head still runs,
+    /// assumed to pass (see [`crate::RefactorAdmission`]).
+    pub admission: crate::RefactorAdmission,
 }
 
 /// The state of a project: its files, and where they came from.
@@ -128,7 +131,13 @@ fn options(
         }
         None => 300.0,
     };
+    let admission = args.admission.resolve_with(Some(args.keep_args.admit))?;
     Ok(ReduceOptions {
+        admission: admission.policy,
+        admit_execution: admission.execution,
+        assume_assertions: admission.assume,
+        withheld_facts: admission.withheld,
+        fact_check_sql: admission.check_sql,
         assertions: if args.keep_args.strict_assertions {
             AssertionMode::Strict
         } else {
@@ -146,8 +155,6 @@ fn options(
         migrate_assertions: args.keep_args.migrate_assertions,
         keep_policy: args.keep_args.policy()?,
         ranking: args.keep_args.ranking()?,
-        admission: crate::edit_policy(args.keep_args.admit).0,
-        admit_execution: crate::edit_policy(args.keep_args.admit).1,
         ..ReduceOptions::default()
     })
 }
@@ -189,11 +196,22 @@ pub struct VerifyOutput {
     pub verdict: String,
     pub outputs: Vec<Value>,
     pub assumptions: Vec<String>,
+    /// `unconditional`, `scoped`, `conditional` (a proof rests on a declared fact or an assertion
+    /// assumed to pass, listed in `fact_dependencies` and `assumptions`) or `unresolved`.
+    pub proof_outcome: String,
+    /// The declared keys and NOT NULL columns the proofs may rest on, the assertion that states
+    /// each, and the kept outputs whose proofs use it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fact_dependencies: Vec<Value>,
+    /// What the run let proofs rest on (as for `reduce`).
+    pub fact_admission: Value,
     pub diagnostics: Vec<String>,
     pub actions: Value,
     pub files: Vec<Value>,
     pub changed_files: Vec<String>,
     pub diff: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
     pub evidence: String,
@@ -237,11 +255,15 @@ pub(crate) fn verify_with_schema(
             verdict: verification.verdict().to_string(),
             outputs: verification.outputs.iter().map(|o| o.to_json()).collect(),
             assumptions: verification.assumptions(),
+            proof_outcome: verification.proof_outcome().to_string(),
+            fact_dependencies: verification.fact_dependencies.clone(),
+            fact_admission: verification.fact_admission.clone(),
             diagnostics: verification.diagnostics.clone(),
             actions: json!({"base": verification.actions_base, "head": verification.actions_head}),
             files: files_json(&verification),
             changed_files: verification.files.iter().map(|f| f.path.clone()).collect(),
             diff: verification.patch(),
+            notes: verification.notes.clone(),
             timed_out: verification.timed_out,
             evidence: EVIDENCE.to_string(),
         },
@@ -263,6 +285,15 @@ pub struct ApplyPlanOutput {
     pub steps: Vec<Value>,
     pub outputs: Vec<Value>,
     pub assumptions: Vec<String>,
+    /// `unconditional`, `scoped`, `conditional` (a proof rests on a declared fact or an assertion
+    /// assumed to pass, listed in `fact_dependencies` and `assumptions`) or `unresolved`.
+    pub proof_outcome: String,
+    /// The declared keys and NOT NULL columns the proofs may rest on, the assertion that states
+    /// each, and the kept outputs whose proofs use it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fact_dependencies: Vec<Value>,
+    /// What the run let proofs rest on (as for `reduce`).
+    pub fact_admission: Value,
     pub diagnostics: Vec<String>,
     pub actions: Value,
     pub files: Vec<Value>,
@@ -346,7 +377,7 @@ pub(crate) fn apply_plan_with_schema(
     let run: PlanRun = run_plan(state.files, &document, &args.keep, &options, &inputs)
         .map_err(|e| input_error(e, "apply the plan"))?;
     let verification = &run.verification;
-    let mut notes = Vec::new();
+    let mut notes = verification.notes.clone();
     let mut applied = false;
     if write {
         let folder = state.folder.as_deref().unwrap_or(project);
@@ -366,6 +397,9 @@ pub(crate) fn apply_plan_with_schema(
             steps: run.steps.iter().map(|s| s.to_json()).collect(),
             outputs: verification.outputs.iter().map(|o| o.to_json()).collect(),
             assumptions: verification.assumptions(),
+            proof_outcome: verification.proof_outcome().to_string(),
+            fact_dependencies: verification.fact_dependencies.clone(),
+            fact_admission: verification.fact_admission.clone(),
             diagnostics: verification.diagnostics.clone(),
             actions: json!({"before": verification.actions_base, "after": verification.actions_head}),
             files: files_json(verification),

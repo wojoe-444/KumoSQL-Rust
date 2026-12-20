@@ -462,6 +462,7 @@ mod tests {
                 proof_cache: None,
                 include_generated,
                 keep_args: Default::default(),
+                admission: Default::default(),
                 schema: None,
             };
             let out = run_with_options(&request, false, None, &RunOptions::default());

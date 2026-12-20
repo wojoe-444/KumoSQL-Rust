@@ -70,6 +70,10 @@ pub enum AdmitPolicy {
     #[default]
     Analysis,
     Contractual,
+    /// Also enabled pipeline assertions, assumed to pass: admitted as conditional premises, never
+    /// as verified. A declaration alone, a disabled assertion and a failed check are excluded.
+    #[cfg_attr(feature = "cli", value(name = "active_assertions"))]
+    ActiveAssertions,
     Exploratory,
 }
 
@@ -79,6 +83,7 @@ impl AdmitPolicy {
             AdmitPolicy::Strict => "strict",
             AdmitPolicy::Analysis => "analysis",
             AdmitPolicy::Contractual => "contractual",
+            AdmitPolicy::ActiveAssertions => "active_assertions",
             AdmitPolicy::Exploratory => "exploratory",
         }
     }
@@ -88,10 +93,11 @@ impl AdmitPolicy {
             "strict" => Ok(AdmitPolicy::Strict),
             "analysis" => Ok(AdmitPolicy::Analysis),
             "contractual" => Ok(AdmitPolicy::Contractual),
+            "active_assertions" => Ok(AdmitPolicy::ActiveAssertions),
             "exploratory" => Ok(AdmitPolicy::Exploratory),
             _ => Err(CliError::new(
                 ErrorKind::BadArguments,
-                "expected policy to be strict, analysis, contractual, or exploratory",
+                "expected policy to be strict, analysis, contractual, active_assertions, or exploratory",
             )),
         }
     }
@@ -104,6 +110,7 @@ impl AdmitPolicy {
             AdmitPolicy::Strict => SelectionPolicy::strict(),
             AdmitPolicy::Analysis => SelectionPolicy::analysis(),
             AdmitPolicy::Contractual => SelectionPolicy::contractual(),
+            AdmitPolicy::ActiveAssertions => SelectionPolicy::active_assertions(),
             AdmitPolicy::Exploratory => SelectionPolicy::exploratory(),
         };
         if let Some(seconds) = max_age_seconds {
@@ -1488,6 +1495,10 @@ pub struct ConvertedFactOutput {
     pub support: &'static str,
     pub authorized: bool,
     pub labels: Vec<String>,
+    /// With `--data require_check_sql`: the read-only check of a unique key or NOT NULL fact that
+    /// is not authorized (`{sql, expect}`), to run before relying on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_sql: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1525,13 +1536,40 @@ pub fn contracts_admit(
     max_age_seconds: Option<i64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
+    contracts_admit_with(contracts, policy, now, max_age_seconds, schema, None)
+}
+
+/// [`contracts_admit`] with a data rule: `require_check_sql` gives the read-only check of every
+/// converted unique key and NOT NULL fact that is not authorized.
+pub fn contracts_admit_with(
+    contracts: &Path,
+    policy: AdmitPolicy,
+    now: Option<i64>,
+    max_age_seconds: Option<i64>,
+    schema: Option<&Path>,
+    data: Option<&str>,
+) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
     load_schema(schema)?;
+    let check_sql = contracts_admit_data(data)?;
     contracts_admit_loaded(
         &crate::proofs::load_contracts(contracts)?,
         policy,
         now,
         max_age_seconds,
+        check_sql,
     )
+}
+
+/// `--data` of `contracts-admit`: only `require_check_sql` changes the output.
+pub(crate) fn contracts_admit_data(data: Option<&str>) -> Result<bool, CliError> {
+    match data.map(str::trim) {
+        None | Some("refuse") => Ok(false),
+        Some("require_check_sql") => Ok(true),
+        Some(_) => Err(CliError::new(
+            ErrorKind::BadArguments,
+            "contracts-admit takes --data refuse or require_check_sql",
+        )),
+    }
 }
 
 pub(crate) fn contracts_admit_loaded(
@@ -1539,7 +1577,9 @@ pub(crate) fn contracts_admit_loaded(
     policy: AdmitPolicy,
     now: Option<i64>,
     max_age_seconds: Option<i64>,
+    check_sql: bool,
 ) -> Result<Envelope<ContractsAdmitOutput>, CliError> {
+    use kumosql_contracts::ProverFact;
     let sel_policy = policy.to_selection_policy(max_age_seconds)?;
     let bridge = ProverBridge::from_contracts(set, sel_policy, &admission_ctx(now));
     let converted = bridge
@@ -1550,6 +1590,23 @@ pub(crate) fn contracts_admit_loaded(
             support: support_label(f.support),
             authorized: f.authorized,
             labels: f.labels.clone(),
+            check_sql: if check_sql && !f.authorized {
+                match &f.target {
+                    ProverFact::UniqueKey { table, columns } => {
+                        kumosql_refactor::assumed_facts::fact_check_sql(table, true, columns)
+                    }
+                    ProverFact::NotNull { table, column } => {
+                        kumosql_refactor::assumed_facts::fact_check_sql(
+                            table,
+                            false,
+                            std::slice::from_ref(column),
+                        )
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            },
         })
         .collect();
     let carried = bridge
@@ -2729,6 +2786,8 @@ pub enum ParityCoreRequest {
         policy: AdmitPolicy,
         now: Option<i64>,
         max_age_seconds: Option<i64>,
+        /// `require_check_sql`: give the check SQL of each converted fact not authorized.
+        data: Option<String>,
         schema: Option<PathBuf>,
     },
     SimplifyFd {
@@ -2860,10 +2919,14 @@ impl ParityCoreRequest {
                 policy,
                 now,
                 max_age_seconds,
+                data,
                 ..
             } => Output::document(
-                crate::proofs::load_contracts(contracts)
-                    .and_then(|set| contracts_admit_loaded(&set, *policy, *now, *max_age_seconds)),
+                contracts_admit_data(data.as_deref()).and_then(|check_sql| {
+                    crate::proofs::load_contracts(contracts).and_then(|set| {
+                        contracts_admit_loaded(&set, *policy, *now, *max_age_seconds, check_sql)
+                    })
+                }),
                 pretty,
             ),
             ParityCoreRequest::SimplifyFd {

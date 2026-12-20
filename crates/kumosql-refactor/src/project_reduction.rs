@@ -123,6 +123,37 @@ impl FileChange {
     }
 }
 
+/// One assumption line per fact a kept output's proof rested on by assuming the enabled,
+/// retained assertions that state it pass (`admitted_as: assumed_passing_assertion`).
+pub fn assumed_assertions(fact_dependencies: &[Value]) -> Vec<String> {
+    let mut out = Vec::new();
+    for f in fact_dependencies {
+        let used = f["used_by_proofs"]
+            .as_array()
+            .is_some_and(|users| !users.is_empty());
+        if !used || f["admitted_as"] != json!("assumed_passing_assertion") {
+            continue;
+        }
+        let models: Vec<&str> = f["supplied_by"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s["model"].as_str())
+            .collect();
+        out.push(format!(
+            "assumed to pass: the enabled assertion{} {} that state{} {} of {} (not checked by KumoSQL)",
+            if models.len() == 1 { "" } else { "s" },
+            models.join(", "),
+            if models.len() == 1 { "s" } else { "" },
+            f["fact"].as_str().unwrap_or_default(),
+            f["table"].as_str().unwrap_or_default(),
+        ));
+    }
+    out
+}
+
+pub use crate::assumed_facts::WithheldFact;
+
 /// The reduction: a patch and its proofs.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ProjectReduction {
@@ -152,6 +183,10 @@ pub struct ProjectReduction {
     /// Each declared key and NOT NULL column the reduction may prove with, who supplies it (an
     /// assertion or the declaration) and which kept outputs' proofs may rest on it.
     pub fact_dependencies: Vec<Value>,
+    /// What the proofs were allowed to rest on beyond an unconditional proof (see
+    /// [`ReduceOptions::assume_assertions`]): `{assume_assertions, authorized_facts,
+    /// accept_error_scope, assumed, withheld, check_sql}`.
+    pub fact_admission: Value,
     pub moves: Vec<String>,
     pub rejected_moves: Vec<Value>,
     pub tried: usize,
@@ -347,8 +382,37 @@ impl ProjectReduction {
                 .flat_map(|c| c["assumptions"].as_array().cloned().unwrap_or_default())
                 .filter_map(|a| a.as_str().map(str::to_string)),
         );
+        let mut assumptions = assumptions;
+        // every assertion a proof rested on by assuming it passes is an assumption of the patch
+        let relied = assumed_assertions(&self.fact_dependencies);
+        for line in &relied {
+            if !assumptions.contains(line) {
+                assumptions.push(line.clone());
+            }
+        }
+        let proof_outcome = if !self.verified {
+            "unresolved"
+        } else if !relied.is_empty()
+            || self.fact_dependencies.iter().any(|f| {
+                f["stripped"] != json!(true)
+                    && f["used_by_proofs"]
+                        .as_array()
+                        .is_some_and(|users| !users.is_empty())
+            })
+        {
+            "conditional"
+        } else if self.fact_admission["accept_error_scope"] == json!(true)
+            && assumptions
+                .iter()
+                .any(|a| a == kumosql_prover::canonical::ERRORS_ASSUMPTION)
+        {
+            "scoped"
+        } else {
+            "unconditional"
+        };
         let mut out = json!({
             "keep": self.keep, "verified": self.verified, "verdict": self.verdict(), "checks": checks,
+            "proof_outcome": proof_outcome,
             "assumptions": assumptions,
             "diagnostics": if self.verified { Vec::new() } else { self.notes.clone() },
             "score": {"before": self.score_before, "after": self.score_after},
@@ -383,6 +447,9 @@ impl ProjectReduction {
         }
         if !self.fact_dependencies.is_empty() {
             out["fact_dependencies"] = json!(self.fact_dependencies);
+        }
+        if !self.fact_admission.is_null() {
+            out["fact_admission"] = self.fact_admission.clone();
         }
         if !self.generated.is_empty() {
             out["generated"] = json!(self.generated);
@@ -1771,6 +1838,21 @@ pub struct ReduceOptions {
     /// rewritten, and kept outputs proved under
     /// [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] list it. Off by default.
     pub admit_execution: bool,
+    /// Assume that the enabled assertions the reduction keeps pass. When some declared fact is
+    /// stated by such an assertion, every declared fact that is not (a declaration alone, an
+    /// assertion that is switched off or whose `disabled` is computed, one the reduction drops,
+    /// one of [`ReduceOptions::withheld_facts`]) is left out of the search and the proofs may rest
+    /// on the rest: `admission.authorized_facts` is set for the run. A proof that does is
+    /// conditional, and the report names every assertion it assumed (`fact_dependencies`,
+    /// `assumptions`). With `admission.authorized_facts` already set (the caller authorizes every
+    /// declaration) this changes nothing. Off by default.
+    pub assume_assertions: bool,
+    /// Declared facts no proof may rest on under any policy (a contract records a failed check of
+    /// each): they are left out of the search.
+    pub withheld_facts: Vec<WithheldFact>,
+    /// Attach to every assertion-backed fact of `fact_dependencies` the read-only query that
+    /// finds a violation of it (`check_sql`). Nothing is run.
+    pub fact_check_sql: bool,
     /// The output of `dataform compile --json` for the project. Its dependencies and
     /// declarations complete what the raw files name; the patch still edits the original `.sqlx`
     /// text, and `ProjectReduction::resolution` counts the actions it covered.
@@ -1824,6 +1906,9 @@ impl Default for ReduceOptions {
             progress: None,
             admission: Default::default(),
             admit_execution: false,
+            assume_assertions: false,
+            withheld_facts: Vec::new(),
+            fact_check_sql: false,
             compiled_graph: None,
             include_generated: false,
             generated_marker: None,
@@ -1846,8 +1931,10 @@ struct Plan {
     retained_assertions: Vec<Value>,
     assertion_mode: AssertionMode,
     facts: Vec<assertions::DeclaredFact>,
-    /// Declared facts left out of the search because no running assertion that states them stays.
-    stripped_facts: Vec<String>,
+    /// Declared facts left out of the search, with the reason (`table: fact`).
+    stripped_facts: BTreeMap<String, assertions::Withheld>,
+    /// What the proofs may rest on: the authorization and the facts assumed by an assertion.
+    fact_admission: assertions::FactAdmission,
     tables: Vec<(String, String)>,
     fixed: BTreeMap<String, Option<Vec<String>>>,
     checked: Vec<String>,
@@ -2168,6 +2255,17 @@ fn plan(
     keep: &[String],
     options: &ReduceOptions,
 ) -> Result<Plan, ReductionError> {
+    plan_in(project, keep, options, None)
+}
+
+/// [`plan`] for proving another state of the project: `head_assertions` are the assertions
+/// enabled in that state, and a fact is assumed only when one of them states it.
+fn plan_in(
+    project: &Project,
+    keep: &[String],
+    options: &ReduceOptions,
+    head_assertions: Option<&BTreeSet<String>>,
+) -> Result<Plan, ReductionError> {
     let models = &project.pipeline.models;
     let max_sql_bytes =
         effective_max_sql_bytes(options.max_sql_bytes).map_err(|e| ReductionError(e.0))?;
@@ -2271,7 +2369,70 @@ fn plan(
     let facts = assertions::declared_facts(&project.pipeline, &sources);
     let retained_keys: BTreeSet<String> =
         needed.iter().filter(|k| is_assertion(k)).cloned().collect();
-    let stripped = assertions::strip_unbacked(&mut sources, &facts, &retained_keys);
+    let mut stripped: BTreeMap<String, assertions::Withheld> =
+        assertions::strip_unbacked(&mut sources, &facts, &retained_keys)
+            .into_iter()
+            .map(|f| (f, assertions::Withheld::NoRunningAssertion))
+            .collect();
+    // a fact a contract records as violated is never a premise, whatever the policy
+    for f in assertions::strip_where(&mut sources, &facts, |f| {
+        let (key, columns) = f.columns();
+        !stripped.contains_key(&f.key())
+            && options
+                .withheld_facts
+                .iter()
+                .any(|w| w.matches(&f.table, key, &columns))
+    }) {
+        stripped.insert(f, assertions::Withheld::FailedObservation);
+    }
+    let mut admission = options.admission;
+    let mut fact_admission = assertions::FactAdmission {
+        requested: options.assume_assertions,
+        check_sql: options.fact_check_sql,
+        ..Default::default()
+    };
+    if options.assume_assertions && !admission.authorized_facts {
+        // an assertion backs a fact when it stays, runs, and (for another state) runs there too
+        let backs = |f: &assertions::DeclaredFact, a: &String| {
+            retained_keys.contains(a)
+                && !f.weaker.contains(a)
+                && head_assertions.is_none_or(|head| head.contains(a))
+        };
+        let assumed: BTreeSet<String> = facts
+            .iter()
+            .filter(|f| {
+                !stripped.contains_key(&f.key()) && f.assertions.iter().any(|a| backs(f, a))
+            })
+            .map(assertions::DeclaredFact::key)
+            .collect();
+        if !assumed.is_empty() {
+            for f in &facts {
+                let key = f.key();
+                if stripped.contains_key(&key) || assumed.contains(&key) {
+                    continue;
+                }
+                let why = if f.declaration_only() {
+                    assertions::Withheld::DeclarationOnly
+                } else if f
+                    .assertions
+                    .iter()
+                    .any(|a| retained_keys.contains(a) && !f.weaker.contains(a))
+                {
+                    assertions::Withheld::AssertionNotInHead
+                } else {
+                    assertions::Withheld::WeakerCheck
+                };
+                for removed in
+                    assertions::strip_where(&mut sources, std::slice::from_ref(f), |_| true)
+                {
+                    stripped.insert(removed, why);
+                }
+            }
+            admission.authorized_facts = true;
+            fact_admission.assumed = assumed;
+        }
+    }
+    fact_admission.authorized = admission.authorized_facts;
     let fact_tables: BTreeSet<String> = sources
         .iter()
         .filter(|(_, spec)| spec.get("key").is_some() || spec.get("not_null").is_some())
@@ -2546,13 +2707,14 @@ fn plan(
         assertion_mode: options.assertions,
         facts,
         stripped_facts: stripped,
+        fact_admission,
         tables,
         fixed,
         checked,
         keep_columns,
         sources,
         column_sources,
-        admission: options.admission,
+        admission,
         admit_execution: options.admit_execution,
         cache: options.proof_cache.clone(),
         max_sql_bytes,
@@ -2566,6 +2728,43 @@ fn plan(
         deferred_retained,
         migrate_assertions,
         settlement: migration::Settlement::default(),
+    })
+}
+
+/// Every declared fact of `plan`, who supplies it and which of the proofs in `proof_notes`
+/// (output -> its assumptions) may rest on it.
+fn fact_dependencies(
+    project: &Project,
+    plan: &Plan,
+    proof_notes: &BTreeMap<String, Vec<String>>,
+) -> Vec<Value> {
+    let table_reads = project.pipeline.table_reads();
+    assertions::used_by(
+        &plan.facts,
+        proof_notes,
+        &plan.stripped_facts,
+        &plan.fact_admission,
+        &|key| {
+            assertions::closure(key, &|k| {
+                let mut reads = table_reads.get(k).cloned().unwrap_or_default();
+                reads.extend(project.reads.get(k).cloned().unwrap_or_default());
+                reads
+            })
+        },
+    )
+}
+
+/// The `fact_admission` member of a report: what the run let proofs rest on.
+fn fact_admission_json(plan: &Plan) -> Value {
+    json!({
+        "assume_assertions": plan.fact_admission.requested,
+        "authorized_facts": plan.admission.authorized_facts,
+        "accept_error_scope": plan.admission.accept_error_scope,
+        "assumed": plan.fact_admission.assumed,
+        "withheld": plan.stripped_facts.iter()
+            .map(|(fact, why)| json!({"fact": fact, "reason": why.code()}))
+            .collect::<Vec<_>>(),
+        "check_sql": plan.fact_admission.check_sql,
     })
 }
 
@@ -3138,24 +3337,17 @@ fn build_with_state(
             (k.clone(), notes)
         })
         .collect();
-    let table_reads = project.pipeline.table_reads();
-    result.fact_dependencies = assertions::used_by(
-        &plan.facts,
-        &proof_notes,
-        &plan.stripped_facts,
-        plan.admission.authorized_facts,
-        &|key| {
-            assertions::closure(key, &|k| {
-                let mut reads = table_reads.get(k).cloned().unwrap_or_default();
-                reads.extend(project.reads.get(k).cloned().unwrap_or_default());
-                reads
-            })
-        },
-    );
-    for fact in &plan.stripped_facts {
-        result.notes.push(format!(
-            "declared fact {fact} was not used: no running assertion that states it stays"
-        ));
+    result.fact_dependencies = fact_dependencies(project, plan, &proof_notes);
+    for (fact, why) in &plan.stripped_facts {
+        result.notes.push(why.note(fact));
+    }
+    result.fact_admission = fact_admission_json(plan);
+    if plan.fact_admission.check_sql && !plan.fact_admission.authorized {
+        result.notes.push(
+            "declared facts were not authorized: run the check_sql of each fact_dependencies entry, \
+             then re-run with data assumptions authorized"
+                .to_string(),
+        );
     }
     removed.sort_by(|a, b| a["model"].as_str().cmp(&b["model"].as_str()));
     result.changed.sort();

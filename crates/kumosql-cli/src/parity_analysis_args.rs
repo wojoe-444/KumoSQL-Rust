@@ -210,6 +210,14 @@ pub enum ParityAnalysis {
         /// JSON object mapping table names to lists of NOT NULL column names.
         #[arg(long)]
         not_null: Option<String>,
+        /// Assumption categories to admit, comma-separated: universal (accept a proof that holds
+        /// wherever both sides succeed) and data (authorize every declared key and NOT NULL
+        /// column). Enabled assertions are assumed to pass whatever this says, unless
+        /// --strict-admission.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
+        #[command(flatten)]
+        admission: crate::RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -438,6 +446,14 @@ pub enum ParityAnalysis {
         timeout_seconds: Option<f64>,
         #[command(flatten)]
         compiled: CompiledArg,
+        /// Assumption categories to admit, comma-separated: universal (accept a proof that holds
+        /// wherever both sides succeed) and data (authorize every declared key and NOT NULL
+        /// column). Enabled assertions are assumed to pass whatever this says, unless
+        /// --strict-admission.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
+        #[command(flatten)]
+        admission: crate::RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -665,6 +681,8 @@ pub enum ParityAnalysis {
         admit: Option<String>,
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
+        #[command(flatten)]
+        admission: crate::RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -901,6 +919,8 @@ pub enum ParityAnalysis {
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
         #[command(flatten)]
+        admission: crate::RefactorAdmissionArgs,
+        #[command(flatten)]
         common: Common,
     },
     /// Apply the steps of a plan (reduce, extract a shared model, edit) to a project in memory, then
@@ -960,6 +980,8 @@ pub enum ParityAnalysis {
         /// (repeatable; default: `stand_ins` of kumosql.yaml). Applied only with --admit data.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
+        #[command(flatten)]
+        admission: crate::RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -1211,6 +1233,8 @@ impl ParityAnalysis {
                 identity,
                 unique_keys,
                 not_null,
+                admit,
+                admission,
                 common,
             } => {
                 let (query_inline, model_inline) = match (query, model, &query_file, &model_file) {
@@ -1274,6 +1298,7 @@ impl ParityAnalysis {
                         identity,
                         unique_keys: parse_unique_keys_map(unique_keys, "--unique-keys")?,
                         not_null: parse_string_list_map(not_null, "--not-null")?,
+                        admission: admission.admission(admit),
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1506,6 +1531,8 @@ impl ParityAnalysis {
                 include_generated,
                 timeout_seconds,
                 compiled,
+                admit,
+                admission,
                 common,
             } => (
                 Request::Consolidate {
@@ -1516,6 +1543,7 @@ impl ParityAnalysis {
                     stable_selection,
                     include_generated,
                     timeout_seconds: parse_float(timeout_seconds)?,
+                    admission: admission.admission(admit),
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1618,6 +1646,7 @@ impl ParityAnalysis {
                 allow_worsening,
                 admit,
                 cost,
+                admission,
                 common,
             } => (
                 Request::Reduce {
@@ -1654,6 +1683,7 @@ impl ParityAnalysis {
                         cost: cost.options(),
                         admit: kumosql_api::project_edit_admission(admit.as_deref())?,
                     },
+                    admission: admission.admission(None),
                     schema: common.schema,
                 },
                 common.pretty,
@@ -1817,6 +1847,7 @@ impl ParityAnalysis {
                 base_compiled,
                 timeout_seconds,
                 admit,
+                admission,
                 common,
             } => (
                 Request::Verify {
@@ -1835,6 +1866,7 @@ impl ParityAnalysis {
                         },
                         timeout_seconds: parse_float(timeout_seconds)?,
                         stand_ins: Vec::new(),
+                        admission: admission.admission(None),
                     },
                     schema: common.schema,
                 },
@@ -1854,6 +1886,7 @@ impl ParityAnalysis {
                 write,
                 admit,
                 stand_ins,
+                admission,
                 common,
             } => {
                 let plan = if plan.as_os_str() == "-" {
@@ -1879,6 +1912,7 @@ impl ParityAnalysis {
                             },
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
+                            admission: admission.admission(None),
                         },
                         max_seconds: parse_float(max_seconds)?,
                         write,
@@ -1924,6 +1958,10 @@ impl ParityAnalysis {
                             },
                             timeout_seconds: parse_float(timeout_seconds)?,
                             stand_ins,
+                            // plan-refactor keeps only stages proved without assumed assertions
+                            admission: kumosql_cli::RefactorAdmission::without_assumed_assertions(
+                                kumosql_api::project_edit_admission(admit.as_deref())?.data,
+                            ),
                         },
                         cube_request,
                         existing_schemas: existing_schema,

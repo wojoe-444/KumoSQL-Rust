@@ -619,6 +619,7 @@ def prove(
     data: str | None = None,
     as_of: str | None = None,
     record: StrPath | None = None,
+    assume_assertions: bool = False,
 ) -> dict[str, Any]:
     """Prove query equivalence under optional assumptions from a JSON or YAML manifest or facts report.
 
@@ -648,6 +649,7 @@ def prove(
             data,
             as_of,
             record,
+            assume_assertions=bool(assume_assertions),
         )
     )
 
@@ -1106,11 +1108,15 @@ def contracts_admit(
     max_age_seconds: int | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    data: str | None = None,
+    assume_assertions: bool = False,
 ) -> dict[str, Any]:
     """Admit a JSON/YAML contract manifest or saved facts report (``kumosql contracts-admit``)."""
     return _document(
         _native.contracts_admit(
-            contracts, policy, now, max_age_seconds, *_schema_args(schema, schema_text)
+            contracts, policy, now, max_age_seconds, *_schema_args(schema, schema_text),
+            data=data,
+            assume_assertions=bool(assume_assertions),
         )
     )
 
@@ -1400,6 +1406,10 @@ def model_reuse(
     not_null: dict[str, list[str]] | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
+    data: str | None = None,
+    contracts: StrPath | None = None,
+    assume_assertions: bool = True,
 ) -> dict[str, Any]:
     """Attempt an unconditionally proven rewrite of ``query`` over an existing ``model``."""
     return _document(
@@ -1411,6 +1421,10 @@ def model_reuse(
             unique_keys or {},
             not_null or {},
             *_schema_args(schema, schema_text),
+            admit=admit,
+            data=data,
+            contracts=contracts,
+            assume_assertions=bool(assume_assertions),
         )
     )
 
@@ -1628,6 +1642,10 @@ def consolidate(
     schema_text: str | None = None,
     include_generated: bool = False,
     compiled: StrPath | None = None,
+    admit: str | None = None,
+    data: str | None = None,
+    contracts: StrPath | None = None,
+    assume_assertions: bool = True,
 ) -> dict[str, Any]:
     """Dry-run consolidation proposal folding ``tables`` into ``target`` (never writes files)."""
     if isinstance(tables, str):
@@ -1642,6 +1660,10 @@ def consolidate(
             *_schema_args(schema, schema_text),
             bool(include_generated),
             compiled,
+            admit=admit,
+            data=data,
+            contracts=contracts,
+            assume_assertions=bool(assume_assertions),
         )
     )
 
@@ -1785,6 +1807,9 @@ def reduce(
     max_sql_bytes: int | None = None,
     admit: str | None = None,
     migrate_assertions: bool = False,
+    data: str | None = None,
+    contracts: StrPath | None = None,
+    assume_assertions: bool = True,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
@@ -1877,6 +1902,9 @@ def reduce(
             _max_sql_bytes(max_sql_bytes),
             admit,
             bool(migrate_assertions),
+            data=data,
+            contracts=contracts,
+            assume_assertions=bool(assume_assertions),
         )
     )
 
@@ -2199,6 +2227,9 @@ def verify(
     schema: Schema | None = None,
     schema_text: str | None = None,
     admit: str | None = None,
+    data: str | None = None,
+    contracts: StrPath | None = None,
+    assume_assertions: bool = True,
 ) -> dict[str, Any]:
     """Re-prove every kept output of ``head`` against ``base``, one verdict per output.
 
@@ -2225,6 +2256,9 @@ def verify(
             timeout_seconds,
             *_schema_args(schema, schema_text),
             admit,
+            data=data,
+            contracts=contracts,
+            assume_assertions=bool(assume_assertions),
         )
     )
 
@@ -2246,6 +2280,9 @@ def apply_plan(
     schema_text: str | None = None,
     admit: str | None = None,
     stand_ins: Sequence[StrPath] | None = None,
+    data: str | None = None,
+    contracts: StrPath | None = None,
+    assume_assertions: bool = True,
 ) -> dict[str, Any]:
     """Apply a plan of steps (``reduce``, ``extract_shared_model``, ``edit``, ``apply_cube_plan``,
     ``replace_stand_in``) in memory and prove the final state against the original, one final
@@ -2279,6 +2316,9 @@ def apply_plan(
             *_schema_args(schema, schema_text),
             admit,
             None if stand_ins is None else list(stand_ins),
+            data=data,
+            contracts=contracts,
+            assume_assertions=bool(assume_assertions),
         )
     )
 

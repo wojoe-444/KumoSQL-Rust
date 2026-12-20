@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 25] = [
     "project_dir",
     "ignore",
     "malloy_ignore",
@@ -54,6 +54,7 @@ pub const KEYS: [&str; 24] = [
     "max_axis_worsening",
     "max_sql_bytes",
     "stand_ins",
+    "refactor_admission",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -223,6 +224,14 @@ pub struct ProjectConfig {
     /// `plan-refactor`). Read locally; a flag replaces the whole list.
     #[serde(default)]
     pub stand_ins: Vec<String>,
+
+    /// What `reduce`, `verify`, `apply-plan`, `consolidate` and `model-reuse` let their proofs
+    /// rest on: `active_assertions` (the default: a declared key or NOT NULL column that an
+    /// enabled, retained assertion states is admitted on the assumption that the assertion
+    /// passes, and the proof is reported as conditional) or `strict` (only unconditional
+    /// proofs). `--strict-admission` and `--assume-assertions` win.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refactor_admission: Option<String>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -341,6 +350,12 @@ impl LoadedConfig {
                     &format!("generated_header_lines must be between 1 and {limit}"),
                 ));
             }
+        }
+        if crate::RefactorAdmission::from_config(settings.refactor_admission.as_deref()).is_err() {
+            return Err(bad(
+                name,
+                "refactor_admission must be 'active_assertions' or 'strict'",
+            ));
         }
         if kumosql_refactor::table_minimizer::effective_max_sql_bytes(settings.max_sql_bytes)
             .is_err()
@@ -643,6 +658,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.max_sql_bytes.is_some() {
         origins.insert("max_sql_bytes", Origin::File);
     }
+    if from_file.refactor_admission.is_some() {
+        origins.insert("refactor_admission", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -774,6 +792,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             schedules: Some(Default::default()),
             max_axis_worsening: Some(1.0),
             max_sql_bytes: Some(1),
+            refactor_admission: Some("strict".into()),
             ..ProjectConfig::default()
         };
         let value = serde_json::to_value(full).unwrap();

@@ -99,6 +99,55 @@ fn contractual_admits_a_live_declaration_as_an_assumption() {
 }
 
 #[test]
+fn active_assertions_assume_a_live_assertion_passes_and_nothing_more() {
+    let ctx = AdmissionContext::new();
+    let policy = SelectionPolicy::active_assertions();
+    // an enabled assertion: admitted, conditional on the unverified claim, never authorized
+    let (g, e, id) = one(vec![Evidence::asserted("definitions/orders_unique.sqlx")]);
+    let r = run(&g, &e, policy, &ctx);
+    let d = r.decision(&id).unwrap();
+    assert_eq!(d.status, Status::Admitted);
+    assert!(
+        !r.authorizes(&id),
+        "an assumed assertion is not a verification"
+    );
+    assert_eq!(
+        d.conditions[0].assumptions[0].kinds,
+        vec![AssumptionKind::Unverified]
+    );
+    assert_eq!(codes(&r, &id), vec![ReasonCode::AdmittedContract]);
+
+    // a declaration alone is not an assertion: excluded as under strict
+    let (g, e, id) = one(vec![Evidence::declared("manifest")]);
+    let r = run(&g, &e, policy, &ctx);
+    assert_eq!(r.decision(&id).unwrap().status, Status::Excluded);
+    assert_eq!(codes(&r, &id), vec![ReasonCode::NotVerified]);
+
+    // a disabled assertion checks nothing
+    let (g, e, id) = one(vec![Evidence::asserted("off").disabled()]);
+    let r = run(&g, &e, policy, &ctx);
+    assert_eq!(r.decision(&id).unwrap().status, Status::Excluded);
+    assert!(codes(&r, &id).contains(&ReasonCode::Disabled));
+
+    // a failed check of the fact excludes it, whatever else holds
+    let f = nn("a");
+    let (g, e, id) = one(vec![
+        Evidence::asserted("assertion").observed(Observation::failed(f.id(), t(100)))
+    ]);
+    let r = run(&g, &e, policy, &ctx);
+    assert_eq!(r.decision(&id).unwrap().status, Status::Excluded);
+    assert!(codes(&r, &id).contains(&ReasonCode::FailedCheck));
+
+    // a fresh, non-vacuous pass is a verification as under strict
+    let (g, e, id) = one(vec![Evidence::asserted("assertion").observed(
+        Observation::passed(f.id(), t(100)).with_population(Population::NonEmpty),
+    )]);
+    let r = run(&g, &e, policy, &ctx);
+    assert!(r.authorizes(&id));
+    assert_eq!(codes(&r, &id), vec![ReasonCode::AdmittedVerified]);
+}
+
+#[test]
 fn derived_facts_inherit_every_outstanding_assumption() {
     let mut g = FactGraph::new();
     let mut e = EvidenceTable::new();

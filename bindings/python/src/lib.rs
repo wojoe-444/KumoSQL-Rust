@@ -614,7 +614,7 @@ fn business_checks_json(py: Python<'_>, json: String) -> (i32, String) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None, admit=None, data=None, as_of=None, record=None))]
+#[pyo3(signature = (left, right, same_tie_breaking, contracts=None, schema=None, schema_text=None, admit=None, data=None, as_of=None, record=None, assume_assertions=false))]
 #[allow(clippy::too_many_arguments)]
 fn prove(
     py: Python<'_>,
@@ -628,6 +628,7 @@ fn prove(
     data: Option<String>,
     as_of: Option<String>,
     record: Option<PathBuf>,
+    assume_assertions: bool,
 ) -> (i32, String) {
     let admission = match kumosql_api::admission_policy(admit.as_deref(), data.as_deref()) {
         Ok(policy) => policy,
@@ -644,6 +645,7 @@ fn prove(
             record,
             admission,
             as_of,
+            assume_assertions,
         },
         schema_text,
     )

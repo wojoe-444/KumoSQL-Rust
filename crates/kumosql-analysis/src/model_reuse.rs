@@ -199,6 +199,11 @@ pub struct ModelReuse {
     /// admission and is not [`ModelReuse::rewritten`].
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub admission: Option<Admission>,
+    /// What the caller let the proof rest on beyond an unconditional proof, when it narrowed
+    /// the facts to those an enabled assertion states (see
+    /// `kumosql_refactor::assumed_facts`). Set by the caller, never by [`rewrite_over_model`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fact_admission: Option<serde_json::Value>,
 }
 
 impl ModelReuse {
@@ -216,6 +221,7 @@ impl ModelReuse {
             query_sql: None,
             outcome: None,
             admission: None,
+            fact_admission: None,
         }
     }
 
@@ -2451,6 +2457,7 @@ fn rewrite_with(
                         query_sql: Some(plain_query_sql.clone()),
                         outcome: Some(outcome),
                         admission: Some(admission),
+                        fact_admission: None,
                     });
                 }
                 continue;
@@ -2469,6 +2476,7 @@ fn rewrite_with(
                 query_sql: Some(plain_query_sql),
                 outcome: Some(outcome),
                 admission: Some(admission),
+                fact_admission: None,
             };
         }
     }

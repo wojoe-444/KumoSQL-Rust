@@ -70,6 +70,15 @@ const SCHEMA_COMMANDS: [&str; 8] = [
     "cube-plan",
 ];
 
+/// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
+const REFACTOR_COMMANDS: [&str; 5] = [
+    "reduce",
+    "verify",
+    "apply-plan",
+    "consolidate",
+    "model-reuse",
+];
+
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
 const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql"];
 
@@ -204,6 +213,14 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                     }
                 }
             }
+        }
+        if top
+            && REFACTOR_COMMANDS.contains(&name.as_str())
+            && id == "strict_admission"
+            && settings.refactor_admission.as_deref() == Some("strict")
+        {
+            // `--assume-assertions` still wins: it conflicts only with an explicit flag
+            return arg.default_value("true");
         }
         if top && matches!(name.as_str(), "cube-plan" | "plan-refactor") && id == "schedule" {
             if let Some(schedules) = &settings.schedules {
