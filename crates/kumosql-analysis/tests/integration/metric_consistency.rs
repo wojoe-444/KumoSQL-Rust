@@ -495,7 +495,9 @@ fn proof_budget_caps_attempts_in_rank_order_and_reports_skipped() {
     assert_eq!(bounded.summary.proofs_skipped, Some(1));
     let md = render_consistency_markdown(&bounded, None, &MarkdownOptions::default());
     assert!(
-        md.contains("Proof budget reached: 2 pair(s) proved, 1 pair(s) skipped"),
+        md.contains(
+            "Proof budget reached: 2 pair(s) attempted (0 proven equivalent), 1 pair(s) skipped"
+        ),
         "{md}"
     );
 

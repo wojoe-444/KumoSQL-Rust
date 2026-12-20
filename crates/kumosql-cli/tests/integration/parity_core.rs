@@ -960,6 +960,94 @@ fn warehouse_lineage_preserves_sanitized_job_history_error_reason() {
 }
 
 #[test]
+fn warehouse_lineage_rejects_empty_sql_job_wrapper_with_sanitized_diagnostic() {
+    let tmp = make_temp_dir("warehouse-empty-sql-wrapper");
+    let wrapper = tmp.join("jobs.json");
+    std::fs::write(
+        &wrapper,
+        r#"{"jobs": [{"job_id": "j1", "tables": ["proj.ds.secret_table"]}]}"#,
+    )
+    .unwrap();
+    let (out, err, code) = cli(
+        &[
+            "warehouse-lineage",
+            "--jobs",
+            wrapper.to_str().unwrap(),
+            "--root",
+            "proj.raw.*",
+        ],
+        b"",
+    );
+    assert_ne!(code, Some(0), "expected non-zero exit, stdout: {out}");
+    let combined = format!("{out}\n{err}");
+    assert!(
+        combined.contains("jobs.json") && combined.contains("1 row(s)"),
+        "expected sanitized diagnostic naming file and row count, got: {combined}"
+    );
+    assert!(
+        !combined.contains("secret_table"),
+        "must not leak row contents: {combined}"
+    );
+
+    // An explicit empty wrapper `{"jobs": []}` remains valid with `inputs.jobs: 0`.
+    let empty = tmp.join("empty.json");
+    std::fs::write(&empty, r#"{"jobs": []}"#).unwrap();
+    let (out, _, code) = cli(
+        &[
+            "warehouse-lineage",
+            "--jobs",
+            empty.to_str().unwrap(),
+            "--root",
+            "proj.raw.*",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::WarehouseLineage, &out);
+    assert_eq!(doc["inputs"]["jobs"], 0);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn pipeline_graph_excludes_benign_operations_scc_and_matches_schema() {
+    let dir = make_temp_dir("graph-benign-ops");
+    let write = |relative: &str, text: &str| {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: shop\ndefaultDataset: core\ndefaultLocation: US\n",
+    );
+    write(
+        "definitions/raw_events.sqlx",
+        "config {type: \"declaration\"}",
+    );
+    write(
+        "definitions/daily.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"raw_events\")}\npost_operations {\n  INSERT INTO ${ref(\"audit\")} SELECT id FROM ${ref(\"raw_events\")}\n}\n",
+    );
+    write(
+        "definitions/audit.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"daily\")}\n",
+    );
+    let (out, _, code) = cli(&["pipeline-graph", dir.to_str().unwrap()], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::PipelineGraph, &out);
+    assert_eq!(doc["cycles"], json!([]));
+    assert!(doc["cycle_details"]["cycles"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        doc["cycle_details"]["benign"][0]["class"],
+        "operations_dependency"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn sqlx_validate_script_format_duckdb_and_simplify_fd() {
     // 1. sql-validate accepts static SQLX view/table/assertion queries and rejects unsafe ones.
     for valid_sqlx in [

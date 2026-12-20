@@ -244,6 +244,37 @@ fn brace_delta(line: &str) -> i32 {
     opens - closes
 }
 
+fn strip_line_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == b'\\' && q != b'`' {
+                    i += 2;
+                    continue;
+                }
+                if b == q {
+                    quote = None;
+                }
+            }
+            None => {
+                if matches!(b, b'\'' | b'"' | b'`') {
+                    quote = Some(b);
+                } else if (b == b'-' && bytes.get(i + 1) == Some(&b'-'))
+                    || (b == b'/' && bytes.get(i + 1) == Some(&b'/'))
+                {
+                    return &line[..i];
+                }
+            }
+        }
+        i += 1;
+    }
+    line
+}
+
 /// Cut `text` into lines tagged with their section; the bool marks a line inside the config's
 /// `dependencies` list.
 fn scan(text: &str) -> Scan {
@@ -480,6 +511,25 @@ impl<'a> Finder<'a> {
         }
         let scanned = &self.scans[child];
         let word = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&name))).ok();
+        let self_read_regex = if own {
+            let escaped_name = regex::escape(&name);
+            let schema = if model.target.schema.is_empty() {
+                &self.pipeline.default_dataset
+            } else {
+                &model.target.schema
+            };
+            let pattern = if !schema.is_empty() {
+                let escaped_schema = regex::escape(schema);
+                format!(
+                    r#"(?i)(?:\b{escaped_schema}[`"']?\s*\.\s*[`"']?{escaped_name}\b|\b(?:FROM|JOIN|USING|INTO|UPDATE|TABLE)\s+[`"']?{escaped_name}\b)"#
+                )
+            } else {
+                format!(r#"(?i)\b(?:FROM|JOIN|USING|INTO|UPDATE|TABLE)\s+[`"']?{escaped_name}\b"#)
+            };
+            Regex::new(&pattern).ok()
+        } else {
+            None
+        };
         let at = |line: usize| file.as_ref().map(|_| line);
         let mut found: BTreeSet<EdgeOrigin> = BTreeSet::new();
         for (number, section, in_deps, text) in &scanned.lines {
@@ -536,7 +586,24 @@ impl<'a> Finder<'a> {
                 }
                 Section::Config => {}
                 _ => {
-                    if !own && word.as_ref().is_some_and(|w| w.is_match(text)) {
+                    let code = strip_line_comment(text);
+                    if own {
+                        if self_read_regex.as_ref().is_some_and(|r| r.is_match(code)) {
+                            let kind = match section {
+                                Section::Pre => OriginKind::PreOperation,
+                                Section::Post => OriginKind::PostOperation,
+                                _ if model.kind == ModelKind::Incremental => {
+                                    OriginKind::IncrementalSelfReference
+                                }
+                                _ => OriginKind::SqlRead,
+                            };
+                            found.insert(EdgeOrigin {
+                                kind,
+                                file: file.clone(),
+                                line: at(*number),
+                            });
+                        }
+                    } else if word.as_ref().is_some_and(|w| w.is_match(code)) {
                         let kind = match section {
                             Section::Pre => OriginKind::PreOperation,
                             Section::Post => OriginKind::PostOperation,

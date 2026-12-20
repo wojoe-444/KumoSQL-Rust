@@ -5,7 +5,8 @@
 //! expression. This module evaluates it instead, when every step stays inside a tiny subset:
 //!
 //! * literals (strings, template literals, numbers, booleans, `null`), array and object literals,
-//!   `const` / `let` bindings, property lookups (`a.b`, `a["b"]`, `a[0]`);
+//!   `const` / `let` bindings (including flat object destructuring), `if` / `else if` / `else`
+//!   branches, local `let` updates, property lookups (`a.b`, `a["b"]`, `a[0]`);
 //! * pure functions (`function f(a) { return ... }`, arrow functions) that return an expression
 //!   built from `+`, `-`, `*`, `/`, `%`, comparisons, `&&`, `||`, `!`, `?:`, template literals,
 //!   calls of other such functions and a few pure methods (`toUpperCase`, `toLowerCase`, `trim`,
@@ -18,7 +19,7 @@
 //! Whatever falls outside the subset gives a [`HelperFailure`] naming the file, the function and a
 //! typed [`HelperReasonKind`]; the caller leaves the expression masked and reports it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -148,7 +149,17 @@ fn decode_escape(chars: &mut std::str::Chars<'_>, out: &mut String) -> Res<()> {
         Some('n') => out.push('\n'),
         Some('t') => out.push('\t'),
         Some('r') => out.push('\r'),
+        Some('b') => out.push('\u{0008}'),
+        Some('f') => out.push('\u{000c}'),
+        Some('v') => out.push('\u{000b}'),
         Some('0') => out.push('\0'),
+        // Line continuation: backslash immediately followed by LF, CR, or CRLF yields no characters.
+        Some('\n') => {}
+        Some('\r') => {
+            if chars.as_str().starts_with('\n') {
+                chars.next();
+            }
+        }
         Some('u' | 'x') => return Err(Fail::syntax("unicode or hex escape")),
         Some(other) => out.push(other),
         None => {}
@@ -269,17 +280,40 @@ enum TemplatePart {
     Expr(Expr),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct ObjectPropPat {
+    key: String,
+    binding: String,
+    default: Option<Expr>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Pattern {
+    Ident(String),
+    Object(Vec<ObjectPropPat>),
+}
+
 #[derive(Debug, PartialEq)]
 struct FuncDef {
     name: String,
-    params: Vec<(String, Option<Expr>)>,
+    params: Vec<(Pattern, Option<Expr>)>,
     body: Vec<Stmt>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 enum Stmt {
-    Bind(String, Expr),
+    Bind {
+        pat: Pattern,
+        expr: Expr,
+        is_const: bool,
+    },
+    Assign(String, Expr),
     Return(Expr),
+    If {
+        cond: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Option<Vec<Stmt>>,
+    },
 }
 
 const RESERVED: &[&str] = &[
@@ -534,13 +568,79 @@ impl Parser {
         }
     }
 
-    fn params(&mut self) -> Res<Vec<(String, Option<Expr>)>> {
+    fn pattern(&mut self) -> Res<Pattern> {
+        if self.is_punct("...") {
+            return Err(Fail::syntax("rest pattern"));
+        }
+        if self.is_punct("{") {
+            return self.object_pattern();
+        }
+        if self.is_punct("[") {
+            return Err(Fail::syntax("array destructuring"));
+        }
+        Ok(Pattern::Ident(self.ident()?))
+    }
+
+    fn object_pattern(&mut self) -> Res<Pattern> {
+        self.expect_punct("{")?;
+        let mut props = Vec::new();
+        while !self.eat_punct("}") {
+            if self.done() {
+                return Err(Fail::syntax("unterminated destructuring pattern"));
+            }
+            if self.is_punct("...") {
+                return Err(Fail::syntax("rest pattern"));
+            }
+            if self.is_punct("[") {
+                return Err(Fail::syntax("computed property in destructuring"));
+            }
+            let key = match self.peek().cloned() {
+                Some(Tok::Ident(n)) => n,
+                Some(Tok::Str(s)) => s,
+                Some(Tok::Num(n)) => number_text(n),
+                _ => return Err(Fail::syntax("destructuring property")),
+            };
+            self.at += 1;
+            let binding = if self.eat_punct(":") {
+                if self.is_punct("{") || self.is_punct("[") {
+                    return Err(Fail::syntax("nested destructuring"));
+                }
+                self.ident()?
+            } else {
+                key.clone()
+            };
+            let default = if self.eat_punct("=") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            props.push(ObjectPropPat {
+                key,
+                binding,
+                default,
+            });
+            if !self.is_punct("}") {
+                self.expect_punct(",")?;
+            }
+        }
+        Ok(Pattern::Object(props))
+    }
+
+    fn params(&mut self) -> Res<Vec<(Pattern, Option<Expr>)>> {
         let mut params = Vec::new();
         self.expect_punct("(")?;
         while !self.eat_punct(")") {
-            let name = self.ident().map_err(|_| {
-                Fail::syntax("a parameter that is not a plain name (rest or destructured)")
-            })?;
+            let pat = match self.peek() {
+                Some(Tok::Ident(_))
+                | Some(Tok::Punct("{"))
+                | Some(Tok::Punct("..."))
+                | Some(Tok::Punct("[")) => self.pattern()?,
+                _ => {
+                    return Err(Fail::syntax(
+                        "a parameter that is not a plain name or object destructuring",
+                    ));
+                }
+            };
             if self.is_punct("...") {
                 return Err(Fail::syntax("rest parameter"));
             }
@@ -549,7 +649,7 @@ impl Parser {
             } else {
                 None
             };
-            params.push((name, default));
+            params.push((pat, default));
             if !self.is_punct(")") {
                 self.expect_punct(",")?;
             }
@@ -564,20 +664,72 @@ impl Parser {
             if self.done() {
                 return Err(Fail::syntax("unterminated function body"));
             }
+            if self.eat_punct(";") {
+                continue;
+            }
             body.push(self.statement()?);
         }
         Ok(body)
     }
 
+    fn block_or_stmt(&mut self) -> Res<Vec<Stmt>> {
+        if self.is_punct("{") {
+            self.nested(Parser::block)
+        } else {
+            Ok(vec![self.nested(Parser::statement)?])
+        }
+    }
+
     fn statement(&mut self) -> Res<Stmt> {
         let stmt = if self.is_ident("return") {
             self.at += 1;
-            Stmt::Return(self.expr()?)
+            let expr = if self.is_punct(";") || self.is_punct("}") || self.done() {
+                Expr::Undefined
+            } else {
+                self.expr()?
+            };
+            Stmt::Return(expr)
         } else if self.is_ident("const") || self.is_ident("let") {
+            let is_const = self.is_ident("const");
             self.at += 1;
-            let name = self.ident().map_err(|_| Fail::syntax("destructuring"))?;
+            let pat = self.pattern()?;
+            let expr = if !is_const
+                && matches!(pat, Pattern::Ident(_))
+                && (self.is_punct(";") || self.is_punct("}") || self.done())
+            {
+                Expr::Undefined
+            } else {
+                self.expect_punct("=")?;
+                self.expr()?
+            };
+            Stmt::Bind {
+                pat,
+                expr,
+                is_const,
+            }
+        } else if self.is_ident("if") {
+            self.at += 1;
+            self.expect_punct("(")?;
+            let cond = self.expr()?;
+            self.expect_punct(")")?;
+            let then_body = self.block_or_stmt()?;
+            let else_body = if self.is_ident("else") {
+                self.at += 1;
+                Some(self.block_or_stmt()?)
+            } else {
+                None
+            };
+            return Ok(Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            });
+        } else if matches!(self.peek(), Some(Tok::Ident(_)))
+            && matches!(self.peek_at(1), Some(Tok::Punct("=")))
+        {
+            let name = self.ident()?;
             self.expect_punct("=")?;
-            Stmt::Bind(name, self.expr()?)
+            Stmt::Assign(name, self.expr()?)
         } else {
             let word = match self.peek() {
                 Some(Tok::Ident(n)) => n.clone(),
@@ -600,7 +752,7 @@ impl Parser {
         let params = if self.is_punct("(") {
             self.params()?
         } else {
-            vec![(self.ident()?, None)]
+            vec![(Pattern::Ident(self.ident()?), None)]
         };
         self.expect_punct("=>")?;
         let body = if self.is_punct("{") {
@@ -791,6 +943,14 @@ impl Value {
 #[derive(Clone)]
 enum Binding {
     Expr(Expr),
+    /// An evaluated value from a top-level reassignment (avoids self-referential expressions).
+    Value(Value),
+    /// One property extracted by top-level object destructuring.
+    DestructureProp {
+        source: Expr,
+        key: String,
+        default: Option<Expr>,
+    },
     /// A statement the parser could not read, named when it binds a name.
     Opaque(Fail),
 }
@@ -798,6 +958,8 @@ enum Binding {
 struct Module {
     file: String,
     bindings: HashMap<String, Binding>,
+    /// Names declared with `const` at module top level (cannot be reassigned).
+    consts: HashSet<String>,
     /// Exported members in order: name -> expression (by binding name or literal).
     exports: Vec<(String, Expr)>,
     /// A whole-module `module.exports = <expression>` that is not an object literal.
@@ -939,7 +1101,8 @@ impl Includes {
         });
         let result = outcome.and_then(|expr| {
             let mut run = Run {
-                includes: self,
+                names: &self.names,
+                modules: &self.modules,
                 fuel: FUEL,
                 depth: 0,
             };
@@ -1068,6 +1231,7 @@ fn read_module(file: &str, text: &str) -> Module {
     let mut module = Module {
         file: file.to_string(),
         bindings: HashMap::new(),
+        consts: HashSet::new(),
         exports: Vec::new(),
         export_failure: None,
     };
@@ -1084,25 +1248,25 @@ fn read_module(file: &str, text: &str) -> Module {
         at: 0,
         depth: 0,
     };
+    let mut fuel = FUEL;
     while !parser.done() {
         if parser.eat_punct(";") {
             continue;
         }
         let start = parser.at;
-        match top_level_statement(&mut parser, &mut module) {
+        match top_level_statement(&mut parser, &mut module, &mut fuel, true) {
             Ok(()) => {}
             Err(fail) => {
-                // name the binding the statement would have made, then skip to its end
-                let name = binding_name(&parser.toks, start);
+                // name the binding(s) the statement would have made, then skip to its end
+                let names = binding_names(&parser.toks, start);
                 parser.at = skip_statement(&parser.toks, start);
-                match name {
-                    Some(name) => {
-                        module.bindings.insert(name, Binding::Opaque(fail));
+                if names.is_empty() {
+                    if module.export_failure.is_none() {
+                        module.export_failure = Some(fail);
                     }
-                    None => {
-                        if module.export_failure.is_none() {
-                            module.export_failure = Some(fail);
-                        }
+                } else {
+                    for name in names {
+                        module.bindings.insert(name, Binding::Opaque(fail.clone()));
                     }
                 }
             }
@@ -1111,14 +1275,49 @@ fn read_module(file: &str, text: &str) -> Module {
     module
 }
 
-fn binding_name(toks: &[Tok], start: usize) -> Option<String> {
+fn binding_names(toks: &[Tok], start: usize) -> Vec<String> {
     match (toks.get(start), toks.get(start + 1)) {
         (Some(Tok::Ident(k)), Some(Tok::Ident(n)))
             if matches!(k.as_str(), "const" | "let" | "var" | "function") =>
         {
-            Some(n.clone())
+            vec![n.clone()]
         }
-        _ => None,
+        (Some(Tok::Ident(k)), Some(Tok::Punct("{" | "[")))
+            if matches!(k.as_str(), "const" | "let" | "var") =>
+        {
+            let mut names = Vec::new();
+            let mut depth = 0i32;
+            let mut i = start + 1;
+            let mut in_default = false;
+            while let Some(tok) = toks.get(i) {
+                match tok {
+                    Tok::Punct("{" | "[") => {
+                        depth += 1;
+                        in_default = false;
+                    }
+                    Tok::Punct("}" | "]") => {
+                        depth -= 1;
+                        in_default = false;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    Tok::Punct(",") => in_default = false,
+                    Tok::Punct("=") => in_default = true,
+                    Tok::Ident(n)
+                        if depth >= 1
+                            && !in_default
+                            && !matches!(toks.get(i + 1), Some(Tok::Punct(":"))) =>
+                    {
+                        names.push(n.clone());
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            names
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -1150,24 +1349,203 @@ fn skip_statement(toks: &[Tok], start: usize) -> usize {
     toks.len()
 }
 
-fn top_level_statement(parser: &mut Parser, module: &mut Module) -> Res<()> {
+fn eval_in_module(module: &Module, expr: &Expr, fuel: &mut usize) -> Res<Value> {
+    let names: [String; 0] = [];
+    let mut run = Run {
+        names: &names,
+        modules: std::slice::from_ref(module),
+        fuel: *fuel,
+        depth: 0,
+    };
+    let result = run.eval(expr, &Env::root(), Some(0));
+    *fuel = run.fuel;
+    result
+}
+
+/// Collect identifiers bound or assigned inside a token range of a skipped/opaque `if` branch.
+fn collect_branch_targets(toks: &[Tok], from: usize, to: usize) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut i = from;
+    while i < to {
+        match (toks.get(i), toks.get(i + 1)) {
+            (Some(Tok::Ident(k)), Some(Tok::Ident(n)))
+                if matches!(k.as_str(), "const" | "let" | "var" | "function") =>
+            {
+                names.push(n.clone());
+                i += 2;
+                continue;
+            }
+            (Some(Tok::Ident(n)), Some(Tok::Punct("="))) if n != "module" && n != "exports" => {
+                names.push(n.clone());
+                i += 2;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    names
+}
+
+fn top_level_block_or_stmt(
+    parser: &mut Parser,
+    module: &mut Module,
+    fuel: &mut usize,
+    active: bool,
+) -> Res<()> {
+    if parser.depth >= MAX_PARSE_DEPTH {
+        return Err(Fail::new(
+            HelperReasonKind::LimitExceeded,
+            "expression nested too deeply",
+        ));
+    }
+    parser.depth += 1;
+    let res = if parser.eat_punct("{") {
+        let mut out = Ok(());
+        while !parser.eat_punct("}") {
+            if parser.done() {
+                out = Err(Fail::syntax("unterminated block"));
+                break;
+            }
+            if parser.eat_punct(";") {
+                continue;
+            }
+            if let Err(e) = top_level_statement(parser, module, fuel, active) {
+                out = Err(e);
+                break;
+            }
+        }
+        out
+    } else {
+        top_level_statement(parser, module, fuel, active)
+    };
+    parser.depth -= 1;
+    res
+}
+
+fn skip_top_branch(parser: &mut Parser) -> Res<(usize, usize)> {
+    let from = parser.at;
+    if parser.eat_punct("{") {
+        let mut depth = 1usize;
+        while depth > 0 {
+            match parser.peek() {
+                Some(Tok::Punct("{")) => depth += 1,
+                Some(Tok::Punct("}")) => depth -= 1,
+                None => return Err(Fail::syntax("unterminated block")),
+                _ => {}
+            }
+            parser.at += 1;
+        }
+        return Ok((from, parser.at));
+    }
+    parser.at = skip_statement(&parser.toks, from);
+    Ok((from, parser.at))
+}
+
+fn top_level_statement(
+    parser: &mut Parser,
+    module: &mut Module,
+    fuel: &mut usize,
+    active: bool,
+) -> Res<()> {
     if parser.is_ident("const") || parser.is_ident("let") || parser.is_ident("var") {
+        let is_const = parser.is_ident("const");
         parser.at += 1;
-        let name = parser
-            .ident()
-            .map_err(|_| Fail::syntax("destructuring or a computed binding"))?;
-        parser.expect_punct("=")?;
-        let expr = parser.expr()?;
+        let pat = parser.pattern()?;
+        let expr = if !is_const
+            && matches!(pat, Pattern::Ident(_))
+            && (parser.is_punct(";") || parser.is_punct("}") || parser.done())
+        {
+            Expr::Undefined
+        } else {
+            parser.expect_punct("=")?;
+            parser.expr()?
+        };
         parser.eat_punct(";");
-        module.bindings.insert(name, Binding::Expr(expr));
+        if active {
+            match pat {
+                Pattern::Ident(name) => {
+                    if is_const {
+                        module.consts.insert(name.clone());
+                    } else {
+                        module.consts.remove(&name);
+                    }
+                    module.bindings.insert(name, Binding::Expr(expr));
+                }
+                Pattern::Object(props) => {
+                    for prop in props {
+                        if is_const {
+                            module.consts.insert(prop.binding.clone());
+                        } else {
+                            module.consts.remove(&prop.binding);
+                        }
+                        module.bindings.insert(
+                            prop.binding,
+                            Binding::DestructureProp {
+                                source: expr.clone(),
+                                key: prop.key,
+                                default: prop.default,
+                            },
+                        );
+                    }
+                }
+            }
+        }
         return Ok(());
     }
     if parser.is_ident("function") {
         parser.at += 1;
         let name = parser.ident()?;
         let func = parser.function_rest(name.clone())?;
-        module.bindings.insert(name, Binding::Expr(func));
+        if active {
+            module.consts.remove(&name);
+            module.bindings.insert(name, Binding::Expr(func));
+        }
         return Ok(());
+    }
+    if parser.is_ident("if") {
+        parser.at += 1;
+        parser.expect_punct("(")?;
+        let cond = parser.expr()?;
+        parser.expect_punct(")")?;
+        if !active {
+            top_level_block_or_stmt(parser, module, fuel, false)?;
+            if parser.is_ident("else") {
+                parser.at += 1;
+                top_level_block_or_stmt(parser, module, fuel, false)?;
+            }
+            return Ok(());
+        }
+        match eval_in_module(module, &cond, fuel) {
+            Ok(val) => {
+                let take_then = val.truthy();
+                top_level_block_or_stmt(parser, module, fuel, take_then)?;
+                if parser.is_ident("else") {
+                    parser.at += 1;
+                    top_level_block_or_stmt(parser, module, fuel, !take_then)?;
+                }
+                return Ok(());
+            }
+            Err(fail) => {
+                let (t_from, t_to) = skip_top_branch(parser)?;
+                let mut touched = collect_branch_targets(&parser.toks, t_from, t_to);
+                if parser.is_ident("else") {
+                    parser.at += 1;
+                    let (e_from, e_to) = skip_top_branch(parser)?;
+                    touched.extend(collect_branch_targets(&parser.toks, e_from, e_to));
+                }
+                if touched.is_empty() {
+                    if module.export_failure.is_none() {
+                        module.export_failure = Some(fail);
+                    }
+                } else {
+                    for name in touched {
+                        module.bindings.insert(name, Binding::Opaque(fail.clone()));
+                    }
+                }
+                return Ok(());
+            }
+        }
     }
     if parser.is_ident("module") || parser.is_ident("exports") {
         let whole = parser.is_ident("module");
@@ -1184,8 +1562,10 @@ fn top_level_statement(parser: &mut Parser, module: &mut Module) -> Res<()> {
             parser.expect_punct("=")?;
             let expr = parser.expr()?;
             parser.eat_punct(";");
-            module.exports.retain(|(n, _)| *n != member);
-            module.exports.push((member, expr));
+            if active {
+                module.exports.retain(|(n, _)| *n != member);
+                module.exports.push((member, expr));
+            }
             return Ok(());
         }
         if !whole {
@@ -1194,15 +1574,45 @@ fn top_level_statement(parser: &mut Parser, module: &mut Module) -> Res<()> {
         parser.expect_punct("=")?;
         let expr = parser.expr()?;
         parser.eat_punct(";");
-        match expr {
-            Expr::Object(props) => {
-                for (name, value) in props {
-                    module.exports.retain(|(n, _)| *n != name);
-                    module.exports.push((name, value));
+        if active {
+            match expr {
+                Expr::Object(props) => {
+                    for (name, value) in props {
+                        module.exports.retain(|(n, _)| *n != name);
+                        module.exports.push((name, value));
+                    }
+                }
+                _ => {
+                    module.export_failure = Some(Fail::syntax("module.exports is not an object"));
                 }
             }
-            _ => {
-                module.export_failure = Some(Fail::syntax("module.exports is not an object"));
+        }
+        return Ok(());
+    }
+    if matches!(parser.peek(), Some(Tok::Ident(_)))
+        && matches!(parser.peek_at(1), Some(Tok::Punct("=")))
+    {
+        let name = parser.ident()?;
+        parser.expect_punct("=")?;
+        let expr = parser.expr()?;
+        parser.eat_punct(";");
+        if active {
+            if module.consts.contains(&name) {
+                return Err(Fail::syntax("assignment to const"));
+            }
+            if !module.bindings.contains_key(&name) {
+                return Err(Fail::new(
+                    HelperReasonKind::UnknownIdentifier,
+                    format!("`{name}` is not defined by the module"),
+                ));
+            }
+            match eval_in_module(module, &expr, fuel) {
+                Ok(value) => {
+                    module.bindings.insert(name, Binding::Value(value));
+                }
+                Err(fail) => {
+                    module.bindings.insert(name, Binding::Opaque(fail));
+                }
             }
         }
         return Ok(());
@@ -1218,9 +1628,32 @@ fn top_level_statement(parser: &mut Parser, module: &mut Module) -> Res<()> {
 // ------------------------------------------------------------------------ interpreter
 
 struct Run<'a> {
-    includes: &'a Includes,
+    names: &'a [String],
+    modules: &'a [Module],
     fuel: usize,
     depth: usize,
+}
+
+#[derive(Default)]
+struct Frame {
+    vars: HashMap<String, Value>,
+    consts: HashSet<String>,
+}
+
+enum Flow {
+    Next,
+    Return(Value),
+}
+
+fn build_env(frames: &[Frame], parent: &Arc<Env>) -> Arc<Env> {
+    let mut env = Arc::clone(parent);
+    for frame in frames {
+        env = Arc::new(Env {
+            vars: frame.vars.clone(),
+            parent: Some(env),
+        });
+    }
+    env
 }
 
 fn site(module: Option<&Module>, function: &str) -> Option<(String, String)> {
@@ -1237,7 +1670,7 @@ impl Run<'_> {
     }
 
     fn module(&self, index: usize) -> &Module {
-        &self.includes.modules[index]
+        &self.modules[index]
     }
 
     /// A name in scope: locals, then the module's own bindings, then (at the top) a module name.
@@ -1259,6 +1692,39 @@ impl Run<'_> {
                         })?;
                     Ok(named(value, name))
                 }
+                Some(Binding::Value(value)) => Ok(named(value, name)),
+                Some(Binding::DestructureProp {
+                    source,
+                    key,
+                    default,
+                }) => {
+                    let obj = self
+                        .eval(&source, &Env::root(), Some(index))
+                        .map_err(|mut f| {
+                            f.site.get_or_insert_with(|| {
+                                (self.module(index).file.clone(), name.into())
+                            });
+                            f
+                        })?;
+                    if matches!(obj, Value::Null | Value::Undefined) {
+                        let mut fail = Fail::new(
+                            HelperReasonKind::NonScalarResult,
+                            "cannot destructure null or undefined",
+                        );
+                        fail.site = site(Some(self.module(index)), name);
+                        return Err(fail);
+                    }
+                    let extracted = self.member(obj, &key)?;
+                    let value = if matches!(extracted, Value::Undefined) {
+                        match default {
+                            Some(def) => self.eval(&def, &Env::root(), Some(index))?,
+                            None => Value::Undefined,
+                        }
+                    } else {
+                        extracted
+                    };
+                    Ok(named(value, name))
+                }
                 Some(Binding::Opaque(mut fail)) => {
                     fail.site = site(Some(self.module(index)), name);
                     Err(fail)
@@ -1269,7 +1735,7 @@ impl Run<'_> {
                 )),
             };
         }
-        match self.includes.names.iter().position(|n| n == name) {
+        match self.names.iter().position(|n| n == name) {
             Some(index) => Ok(Value::Module(index)),
             None => Err(Fail::new(
                 HelperReasonKind::UnknownIdentifier,
@@ -1492,6 +1958,147 @@ impl Run<'_> {
         }
     }
 
+    fn bind_pattern(
+        &mut self,
+        pat: &Pattern,
+        value: Value,
+        is_const: bool,
+        frames: &mut [Frame],
+        parent: &Arc<Env>,
+        module: Option<usize>,
+    ) -> Res<()> {
+        let Some(frame) = frames.last_mut() else {
+            return Err(Fail::syntax("missing scope frame"));
+        };
+        match pat {
+            Pattern::Ident(name) => {
+                if is_const {
+                    frame.consts.insert(name.clone());
+                } else {
+                    frame.consts.remove(name);
+                }
+                frame.vars.insert(name.clone(), named(value, name));
+                Ok(())
+            }
+            Pattern::Object(props) => {
+                if matches!(value, Value::Null | Value::Undefined) {
+                    return Err(Fail::new(
+                        HelperReasonKind::NonScalarResult,
+                        "cannot destructure null or undefined",
+                    ));
+                }
+                for prop in props {
+                    let extracted = self.member(value.clone(), &prop.key)?;
+                    let bound = if matches!(extracted, Value::Undefined) {
+                        match &prop.default {
+                            Some(def) => {
+                                let scope = build_env(frames, parent);
+                                self.eval(def, &scope, module)?
+                            }
+                            None => Value::Undefined,
+                        }
+                    } else {
+                        extracted
+                    };
+                    if let Some(frame) = frames.last_mut() {
+                        if is_const {
+                            frame.consts.insert(prop.binding.clone());
+                        } else {
+                            frame.consts.remove(&prop.binding);
+                        }
+                        frame
+                            .vars
+                            .insert(prop.binding.clone(), named(bound, &prop.binding));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn exec_block(
+        &mut self,
+        stmts: &[Stmt],
+        frames: &mut Vec<Frame>,
+        parent: &Arc<Env>,
+        module: Option<usize>,
+    ) -> Res<Flow> {
+        frames.push(Frame::default());
+        let mut flow = Flow::Next;
+        for stmt in stmts {
+            match self.exec_stmt(stmt, frames, parent, module) {
+                Ok(Flow::Next) => {}
+                Ok(ret @ Flow::Return(_)) => {
+                    flow = ret;
+                    break;
+                }
+                Err(fail) => {
+                    frames.pop();
+                    return Err(fail);
+                }
+            }
+        }
+        frames.pop();
+        Ok(flow)
+    }
+
+    fn exec_stmt(
+        &mut self,
+        stmt: &Stmt,
+        frames: &mut Vec<Frame>,
+        parent: &Arc<Env>,
+        module: Option<usize>,
+    ) -> Res<Flow> {
+        self.tick()?;
+        match stmt {
+            Stmt::Bind {
+                pat,
+                expr,
+                is_const,
+            } => {
+                let scope = build_env(frames, parent);
+                let value = self.eval(expr, &scope, module)?;
+                self.bind_pattern(pat, value, *is_const, frames, parent, module)?;
+                Ok(Flow::Next)
+            }
+            Stmt::Assign(name, expr) => {
+                let scope = build_env(frames, parent);
+                let value = self.eval(expr, &scope, module)?;
+                for frame in frames.iter_mut().rev() {
+                    if frame.vars.contains_key(name) {
+                        if frame.consts.contains(name) {
+                            return Err(Fail::syntax("assignment to const"));
+                        }
+                        frame.vars.insert(name.clone(), named(value, name));
+                        return Ok(Flow::Next);
+                    }
+                }
+                Err(Fail::new(
+                    HelperReasonKind::UnknownIdentifier,
+                    format!("`{name}` is not a local variable"),
+                ))
+            }
+            Stmt::Return(expr) => {
+                let scope = build_env(frames, parent);
+                Ok(Flow::Return(self.eval(expr, &scope, module)?))
+            }
+            Stmt::If {
+                cond,
+                then_body,
+                else_body,
+            } => {
+                let scope = build_env(frames, parent);
+                if self.eval(cond, &scope, module)?.truthy() {
+                    self.exec_block(then_body, frames, parent, module)
+                } else if let Some(else_body) = else_body {
+                    self.exec_block(else_body, frames, parent, module)
+                } else {
+                    Ok(Flow::Next)
+                }
+            }
+        }
+    }
+
     fn apply(&mut self, closure: &Closure, args: Vec<Value>) -> Res<Value> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
@@ -1499,73 +2106,58 @@ impl Run<'_> {
             return Err(Fail::new(HelperReasonKind::LimitExceeded, "call depth"));
         }
         let module = (closure.module != usize::MAX).then_some(closure.module);
-        let mut vars: HashMap<String, Value> = HashMap::new();
+        let mut frames = vec![Frame::default()];
         let fn_label = if closure.name.is_empty() {
             "(anonymous function)"
         } else {
             &closure.name
+        };
+        let attach_site = |mut fail: Fail, this: &Run<'_>| {
+            if fail.site.is_none() {
+                fail.site = site(module.map(|m| this.module(m)), fn_label);
+            }
+            fail
         };
         for (i, (param, default)) in closure.def.params.iter().enumerate() {
             let value = match args.get(i) {
                 Some(v) if !matches!(v, Value::Undefined) => v.clone(),
                 _ => match default {
                     Some(expr) => {
-                        let scope = Arc::new(Env {
-                            vars: vars.clone(),
-                            parent: Some(Arc::clone(&closure.env)),
-                        });
+                        let scope = build_env(&frames, &closure.env);
                         match self.eval(expr, &scope, module) {
                             Ok(v) => v,
-                            Err(mut fail) => {
+                            Err(fail) => {
                                 self.depth -= 1;
-                                if fail.site.is_none() {
-                                    fail.site = site(module.map(|m| self.module(m)), fn_label);
-                                }
-                                return Err(fail);
+                                return Err(attach_site(fail, self));
                             }
                         }
                     }
                     None => Value::Undefined,
                 },
             };
-            vars.insert(param.clone(), value);
+            if let Err(fail) =
+                self.bind_pattern(param, value, false, &mut frames, &closure.env, module)
+            {
+                self.depth -= 1;
+                return Err(attach_site(fail, self));
+            }
         }
         let mut result = Ok(Value::Undefined);
         for stmt in &closure.def.body {
-            let scope = Arc::new(Env {
-                vars: vars.clone(),
-                parent: Some(Arc::clone(&closure.env)),
-            });
-            match stmt {
-                Stmt::Bind(name, e) => match self.eval(e, &scope, module) {
-                    Ok(v) => {
-                        vars.insert(name.clone(), v);
-                    }
-                    Err(f) => {
-                        result = Err(f);
-                        break;
-                    }
-                },
-                Stmt::Return(e) => {
-                    result = self.eval(e, &scope, module);
+            match self.exec_stmt(stmt, &mut frames, &closure.env, module) {
+                Ok(Flow::Next) => {}
+                Ok(Flow::Return(v)) => {
+                    result = Ok(v);
+                    break;
+                }
+                Err(f) => {
+                    result = Err(f);
                     break;
                 }
             }
         }
         self.depth -= 1;
-        result.map_err(|mut fail| {
-            if fail.site.is_none() {
-                fail.site = site(
-                    module.map(|m| self.module(m)),
-                    if closure.name.is_empty() {
-                        "(anonymous function)"
-                    } else {
-                        &closure.name
-                    },
-                );
-            }
-            fail
-        })
+        result.map_err(|fail| attach_site(fail, self))
     }
 
     fn object_builtin(&mut self, name: &str, args: Vec<Value>) -> Res<Value> {
@@ -1978,5 +2570,213 @@ mod tests {
             .expect("must diagnose malformed require")
             .expect_err("must be error");
         assert_eq!(broken.kind, HelperReasonKind::UnsupportedSyntax);
+    }
+
+    #[test]
+    fn backslash_escapes_and_line_continuations() {
+        let inc = Includes::from_files([(
+            "includes/strings.js",
+            "const DQ = \"a\\nb\\tc\\rd\\\\e\\\"f\\0g\";\n\
+             const SQ = 'it\\'s\\nok';\n\
+             const CONT = \"hel\\\nlo \\\r\nworld\";\n\
+             function tpl(name) {\n\
+               return `it's ${name}\\n\\t\\`tick\\` \\${lit} // keep`;\n\
+             }\n\
+             function escSingle(v) {\n\
+               return v.replaceAll(\"'\", \"\\\\'\");\n\
+             }\n\
+             module.exports = { DQ, SQ, CONT, tpl, escSingle };\n",
+        )]);
+        let eval = |e: &str| {
+            inc.evaluate(e, &[])
+                .expect("includes expression")
+                .unwrap_or_else(|f| panic!("{e}: {f}"))
+        };
+        assert_eq!(eval("strings.DQ"), "a\nb\tc\rd\\e\"f\0g");
+        assert_eq!(eval("strings.SQ"), "it's\nok");
+        assert_eq!(eval("strings.CONT"), "hello world");
+        assert_eq!(
+            eval(r#"strings.tpl("orders")"#),
+            "it's orders\n\t`tick` ${lit} // keep"
+        );
+        assert_eq!(eval(r#"strings.escSingle("a'b")"#), "a\\'b");
+    }
+
+    #[test]
+    fn if_else_in_functions_and_modules_with_truthiness_and_scoping() {
+        let inc = Includes::from_files([(
+            "includes/cond.js",
+            r#"
+            const ENV = "prod";
+            let DATASET = "dev_ds";
+            if (ENV === "staging") {
+                DATASET = "stg_ds";
+            } else if (ENV === "prod") {
+                DATASET = "prod_ds";
+            } else {
+                DATASET = "other_ds";
+            }
+            let UNINIT;
+            if (UNINIT) {
+                DATASET = "wrong";
+            }
+            if (true) {
+                exports.MODE = "active";
+            } else {
+                exports.MODE = "inactive";
+            }
+            function classify(val) {
+                if (!val) {
+                    return "falsy";
+                }
+                let tag = "truthy";
+                if (val === "vip") {
+                    const tag = "shadowed";
+                    if (tag === "shadowed") {
+                        return "vip_tier";
+                    }
+                } else if (val === "new") {
+                    tag = "new_tier";
+                } else {
+                    tag = "std_tier";
+                }
+                return tag;
+            }
+            function isTruthy(v) {
+                if (v) return "yes";
+                else return "no";
+            }
+            module.exports = { DATASET, classify, isTruthy };
+            "#,
+        )]);
+        let eval = |e: &str| {
+            inc.evaluate(e, &[])
+                .expect("includes expression")
+                .unwrap_or_else(|f| panic!("{e}: {f}"))
+        };
+        assert_eq!(eval("cond.DATASET"), "prod_ds");
+        assert_eq!(eval("cond.MODE"), "active");
+        assert_eq!(eval("cond.classify(false)"), "falsy");
+        assert_eq!(eval("cond.classify(null)"), "falsy");
+        assert_eq!(eval("cond.classify(undefined)"), "falsy");
+        assert_eq!(eval("cond.classify(0)"), "falsy");
+        assert_eq!(eval(r#"cond.classify("")"#), "falsy");
+        assert_eq!(eval(r#"cond.classify("vip")"#), "vip_tier");
+        assert_eq!(eval(r#"cond.classify("new")"#), "new_tier");
+        assert_eq!(eval(r#"cond.classify("other")"#), "std_tier");
+        assert_eq!(eval(r#"cond.isTruthy("x")"#), "yes");
+        assert_eq!(eval("cond.isTruthy(42)"), "yes");
+        assert_eq!(eval("cond.isTruthy({})"), "yes");
+        assert_eq!(eval("cond.isTruthy([])"), "yes");
+        assert_eq!(eval("cond.isTruthy(0)"), "no");
+
+        // Top-level if with unknown identifier marks branch targets as opaque.
+        let opaque = Includes::from_files([(
+            "includes/dyn.js",
+            r#"
+            let target = "default";
+            if (dataform.projectConfig.vars.env === "prod") {
+                target = "prod";
+            }
+            module.exports = { target };
+            "#,
+        )]);
+        let err = opaque
+            .evaluate("dyn.target", &[])
+            .expect("includes expression")
+            .expect_err("unknown global in condition");
+        assert_eq!(err.kind, HelperReasonKind::UnknownIdentifier);
+
+        // Deeply nested if statements hit limit cleanly without overflowing.
+        let n = 300;
+        let deep_if = format!(
+            "function f() {{ {} return \"ok\"; {} }}\nmodule.exports = {{ f }};\n",
+            "if (true) { ".repeat(n),
+            "}".repeat(n)
+        );
+        let deep = Includes::from_files([("includes/deep_if.js", deep_if.as_str())]);
+        let err = deep
+            .evaluate("deep_if.f()", &[])
+            .expect("includes expression")
+            .expect_err("too deeply nested");
+        assert!(matches!(
+            err.kind,
+            HelperReasonKind::LimitExceeded | HelperReasonKind::UnsupportedSyntax
+        ));
+    }
+
+    #[test]
+    fn object_destructuring_bindings_and_parameters() {
+        let inc = Includes::from_files([(
+            "includes/destr.js",
+            r#"
+            const CFG = { dataset: "core", prefix: "dim" };
+            const { dataset, suffix = "v1", prefix: tblPrefix } = CFG;
+            const { missing = dataset } = {};
+            function tableRef({ name, schema = dataset, tag: t = "base" } = {}) {
+                if (!name) return "unnamed";
+                return `${schema}.${tblPrefix}_${name}_${t}_${suffix}`;
+            }
+            const pick = ({ a, b = 10, c: alias = a + b } = {}) => alias;
+            function localDestr(obj) {
+                const { x, y = 2, z: renamed } = obj;
+                return `${x}:${y}:${renamed}`;
+            }
+            module.exports = { dataset, suffix, tblPrefix, missing, tableRef, pick, localDestr };
+            "#,
+        )]);
+        let eval = |e: &str| {
+            inc.evaluate(e, &[])
+                .expect("includes expression")
+                .unwrap_or_else(|f| panic!("{e}: {f}"))
+        };
+        assert_eq!(eval("destr.dataset"), "core");
+        assert_eq!(eval("destr.suffix"), "v1");
+        assert_eq!(eval("destr.tblPrefix"), "dim");
+        assert_eq!(eval("destr.missing"), "core");
+        assert_eq!(
+            eval(r#"destr.tableRef({ name: "orders" })"#),
+            "core.dim_orders_base_v1"
+        );
+        assert_eq!(
+            eval(r#"destr.tableRef({ name: "orders", schema: "mart", tag: "daily" })"#),
+            "mart.dim_orders_daily_v1"
+        );
+        assert_eq!(eval("destr.tableRef()"), "unnamed");
+        assert_eq!(eval("destr.pick({ a: 5 })"), "15");
+        assert_eq!(eval("destr.pick({ a: 5, b: 0 })"), "5");
+        assert_eq!(eval("destr.pick({ a: 5, b: undefined, c: 99 })"), "99");
+        assert_eq!(eval(r#"destr.localDestr({ x: "k", z: "v" })"#), "k:2:v");
+
+        // Destructuring null/undefined fails cleanly.
+        let err = inc
+            .evaluate("destr.localDestr(null)", &[])
+            .expect("includes expression")
+            .expect_err("cannot destructure null");
+        assert_eq!(err.kind, HelperReasonKind::NonScalarResult);
+
+        // Unsupported destructuring shapes still return UnsupportedSyntax.
+        for (bad, expr) in [
+            (
+                "const { a, ...rest } = { a: 1 }; module.exports = { a };",
+                "bad.a",
+            ),
+            (
+                "const { a: { b } } = { a: { b: 1 } }; module.exports = { b };",
+                "bad.b",
+            ),
+            ("const [a, b] = [1, 2]; module.exports = { a };", "bad.a"),
+            (
+                "const { [k]: a } = { x: 1 }; module.exports = { a };",
+                "bad.a",
+            ),
+        ] {
+            let bad_inc = Includes::from_files([("includes/bad.js", bad)]);
+            let err = bad_inc
+                .evaluate(expr, &[])
+                .expect("includes expression")
+                .expect_err("unsupported destructuring");
+            assert_eq!(err.kind, HelperReasonKind::UnsupportedSyntax, "{bad}");
+        }
     }
 }

@@ -206,7 +206,10 @@ impl JsScanner<'_> {
         while i < bytes.len() {
             match bytes[i] {
                 b'\\' if bytes[i..].starts_with(b"\\\r\n") => i += 3,
-                b'\\' => i += 2,
+                b'\\' => {
+                    let next = text[i + 1..].chars().next().map_or(0, char::len_utf8);
+                    i += 1 + next;
+                }
                 b'$' if quote == b'`' && bytes.get(i + 1) == Some(&b'{') => {
                     if depth >= MAX_LITERAL_DEPTH {
                         return None;
@@ -307,7 +310,12 @@ pub fn strip_comments(text: &str) -> String {
     while i < bytes.len() {
         let c = bytes[i];
         if c == b'\'' || c == b'"' || c == b'`' {
-            let end = simple_string_end(text, i).unwrap_or(i + 1);
+            let end = if c == b'`' {
+                skip_js_string(text, i)
+            } else {
+                simple_string_end(text, i)
+            }
+            .unwrap_or(i + 1);
             out.push_str(&text[i..end]);
             i = end;
         } else if text[i..].starts_with("//") {
@@ -337,7 +345,12 @@ fn simple_string_end(text: &str, start: usize) -> Option<usize> {
     while i < bytes.len() {
         let c = bytes[i];
         if c == b'\\' {
-            i += 2;
+            if bytes[i..].starts_with(b"\\\r\n") {
+                i += 3;
+            } else {
+                let next = text[i + 1..].chars().next().map_or(0, char::len_utf8);
+                i += 1 + next;
+            }
             continue;
         }
         if quote == b'`' && c == b'$' {
@@ -1177,6 +1190,10 @@ mod tests {
     fn strips_comments_outside_strings() {
         assert_eq!(strip_comments("a // it's {\nb"), "a  \nb");
         assert_eq!(strip_comments("'//x' /* y */ z"), "'//x'   z");
+        assert_eq!(
+            strip_comments("`it's ${x} // keep` /* drop */"),
+            "`it's ${x} // keep`  "
+        );
     }
 
     #[test]
