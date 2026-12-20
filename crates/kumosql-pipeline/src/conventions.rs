@@ -42,6 +42,14 @@ pub struct Conventions {
     /// Name prefix to the schema a model with that prefix must live in.
     #[serde(default)]
     pub schemas: BTreeMap<String, String>,
+    /// The column (`column` or `table.column`) generated cubes are partitioned on, when their
+    /// grain has it (`cube-plan --emit-sqlx`).
+    #[serde(default)]
+    pub partition_by: Option<String>,
+    /// The columns (`column` or `table.column`) generated cubes are clustered on, in order, when
+    /// their grain has them; at most four are used.
+    #[serde(default)]
+    pub cluster_by: Vec<String>,
 }
 
 /// One broken rule.
@@ -95,6 +103,21 @@ impl Conventions {
         if let Some(pattern) = &self.naming_pattern {
             Regex::new(pattern)
                 .map_err(|_| "naming_pattern is not a valid regular expression".to_string())?;
+        }
+        let bad = |name: &str| {
+            let ok = !name.is_empty()
+                && name.len() <= 256
+                && name.split('.').count() <= 2
+                && name
+                    .split('.')
+                    .all(|p| !p.is_empty() && p.chars().all(|c| c.is_alphanumeric() || c == '_'));
+            !ok
+        };
+        if self.partition_by.as_deref().is_some_and(bad) {
+            return Err("partition_by must be a column name or table.column".to_string());
+        }
+        if self.cluster_by.iter().any(|c| bad(c)) {
+            return Err("cluster_by must hold column names or table.column".to_string());
         }
         Ok(())
     }

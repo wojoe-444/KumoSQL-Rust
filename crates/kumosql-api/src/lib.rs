@@ -82,8 +82,8 @@ pub use cube_plan::{
     cube_plan_outputs_text, cube_plan_outputs_with_options, cube_plan_with_contracts,
     cube_plan_with_options, parse_cube_plan_request, plan_cube_request, plan_cube_request_against,
     plan_cube_request_with_contracts, plan_cube_request_with_cost, read_cube_plan_json,
-    ContractPolicy, ExistingCubeOptions, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA,
-    MAX_CUBE_PLAN_BYTES, OUTPUT_SPEC_SCHEMA,
+    ContractPolicy, ExistingCubeOptions, SqlxEmitOptions, CUBE_PLAN_REQUEST,
+    CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES, OUTPUT_SPEC_SCHEMA,
 };
 mod config;
 pub use config::*;

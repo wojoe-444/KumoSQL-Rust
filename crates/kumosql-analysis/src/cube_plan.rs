@@ -60,10 +60,18 @@ use crate::cost::{
 use crate::cube_existing::{ExistingCube, UnreadCube};
 
 mod delta;
+mod emit;
 
 pub use delta::{
     Additions, Considered, CubeDelta, Extend, ExtendImpact, ExtendProof, NewOutput, ReaderImpact,
     Reuse,
+};
+pub use emit::{
+    choose_storage, clock, late_join_checks, order_builds, parse_schedule, prove_consumer,
+    BuildNode, BuildOrder, BuildReader, BuildStep, ClusterChoice, ConsumerCheck, ConsumerKind,
+    ConsumerProof, ConsumerVerdict, CubeSqlx, CubeStorage, EmittedCube, LateJoin, LateJoinCheck,
+    PartitionChoice, PatchFile, Reason, SourceColumn, SqlxPatch, StorageConfig, HIGH_CARDINALITY,
+    MAX_CLUSTER_COLUMNS,
 };
 
 /// The `request` value of every v1 request.
@@ -455,6 +463,11 @@ pub struct CubePlan {
     /// existing cubes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta: Option<CubeDelta>,
+    /// The plan as SQLX: a patch that adds the cubes and moves the consumers that are proved
+    /// onto them, with a verdict per consumer, the late joins and the build order. Present
+    /// with `--emit-sqlx`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sqlx: Option<CubeSqlx>,
 }
 
 impl CubePlan {
@@ -481,6 +494,7 @@ impl CubePlan {
             semantic: None,
             distinct_options: Vec::new(),
             delta: None,
+            sqlx: None,
         }
     }
 }
@@ -2902,6 +2916,7 @@ impl Planner {
             semantic: None,
             distinct_options: Vec::new(),
             delta,
+            sqlx: None,
         }
     }
 

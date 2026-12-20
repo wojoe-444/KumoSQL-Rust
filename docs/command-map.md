@@ -255,6 +255,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::consumer_usage` | `usage` | |
 | `kumosql_refactor::cost_model` | | Support module: cost model parameters and pricing; no standalone report. |
 | `kumosql_refactor::costs` | `advisor` | |
+| `kumosql_refactor::cube_sqlx` | `cube-plan` | |
 | `kumosql_refactor::data_sources` | | Application state: saved data sources. |
 | `kumosql_refactor::duplicate_drift` | `duplicate-drift` | |
 | `kumosql_refactor::incremental_fit` | `advisor` | |

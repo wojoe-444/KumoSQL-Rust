@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 7] = [
+const SCHEMA_COMMANDS: [&str; 8] = [
     "actions",
     "transforms",
     "untangle",
@@ -67,6 +67,7 @@ const SCHEMA_COMMANDS: [&str; 7] = [
     "assertions",
     "serve",
     "rewrite",
+    "cube-plan",
 ];
 
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.
@@ -168,7 +169,19 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
-        if top && name == "shared-models" && id == "conventions" {
+        if top && name == "cube-plan" && id == "schedule" {
+            if let Some(schedules) = &settings.schedules {
+                if !schedules.is_empty() {
+                    return arg.default_values(
+                        schedules
+                            .iter()
+                            .map(|(tag, when)| leak(format!("{tag}={when}")))
+                            .collect::<Vec<_>>(),
+                    );
+                }
+            }
+        }
+        if top && matches!(name.as_str(), "shared-models" | "cube-plan") && id == "conventions" {
             if let Some(path) = &settings.conventions {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
@@ -198,7 +211,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
             }
         }
         if top
-            && matches!(name.as_str(), "assertions" | "to-sqlx")
+            && matches!(name.as_str(), "assertions" | "to-sqlx" | "cube-plan")
             && id == "documented_keys"
             && !settings.documented_keys.is_empty()
         {

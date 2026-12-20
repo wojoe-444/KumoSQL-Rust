@@ -200,7 +200,7 @@ impl NameContext {
     }
 
     /// Without the bare names several tables of the project share.
-    fn without_ambiguous_names(mut self, pipeline: &Pipeline) -> NameContext {
+    pub fn without_ambiguous_names(mut self, pipeline: &Pipeline) -> NameContext {
         let mut seen: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for key in pipeline.models.keys().chain(pipeline.sources.keys()) {
             let name = key.rsplit('.').next().unwrap_or(key).to_lowercase();
@@ -300,7 +300,7 @@ pub fn read_existing_cubes(
 
 /// Why the stored table of `model` may differ from its query, if it may. A reuse proof reads the
 /// query as the table's content, so such models are never cubes.
-fn not_the_query(model: &Model) -> Option<(&'static str, String)> {
+pub fn not_the_query(model: &Model) -> Option<(&'static str, String)> {
     let some = |ops: &Option<Vec<String>>| ops.as_ref().is_some_and(|o| !o.is_empty());
     if model.kind == ModelKind::Incremental {
         Some(unread(

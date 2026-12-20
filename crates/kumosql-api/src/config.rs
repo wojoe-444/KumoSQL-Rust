@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 19] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -48,6 +48,7 @@ pub const KEYS: [&str; 18] = [
     "cache",
     "generated_header_lines",
     "existing_cubes",
+    "schedules",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -169,6 +170,9 @@ pub struct ProjectConfig {
     /// The aggregate models `cube-plan` starts from, selected by schema, name or tag.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub existing_cubes: Option<ExistingCubesConfig>,
+    /// When tags run, for `cube-plan --emit-sqlx`: tag to `HH:MM` or a daily cron expression.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedules: Option<BTreeMap<String, String>>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -229,6 +233,16 @@ impl LoadedConfig {
                     name,
                     "existing_cubes needs at least one of schemas, names or tags",
                 ));
+            }
+        }
+        if let Some(schedules) = &settings.schedules {
+            for (tag, when) in schedules {
+                if tag.trim().is_empty() || tag.len() > 256 {
+                    return Err(bad(name, "schedules must be named by non-empty tags"));
+                }
+                if let Err(why) = kumosql_analysis::cube_plan::parse_schedule(when) {
+                    return Err(bad(name, &format!("schedules.{tag}: {why}")));
+                }
             }
         }
         if let Some(marker) = &settings.generated_marker {
@@ -486,6 +500,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.existing_cubes.is_some() {
         origins.insert("existing_cubes", Origin::File);
     }
+    if from_file.schedules.is_some() {
+        origins.insert("schedules", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -612,6 +629,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
             cache: Some(true),
             generated_header_lines: Some(40),
             existing_cubes: Some(Default::default()),
+            schedules: Some(Default::default()),
             ..ProjectConfig::default()
         };
         let value = serde_json::to_value(full).unwrap();
@@ -689,6 +707,29 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         let none = serde_json::to_value(ProjectConfig::default()).unwrap();
         assert!(none.get("cache").is_none());
         assert!(parse("cache: sometimes\n").is_err());
+    }
+
+    #[test]
+    fn schedules_are_tag_times_and_off_when_absent() {
+        let loaded = parse("schedules: { DAILY: \"06:00\", NIGHTLY: \"30 2 * * *\" }\n").unwrap();
+        let schedules = loaded.settings.schedules.clone().unwrap();
+        assert_eq!(schedules["NIGHTLY"], "30 2 * * *");
+        assert_eq!(
+            resolve(Some(&loaded), &ConfigOverrides::default()).origins["schedules"],
+            Origin::File
+        );
+        let none = serde_json::to_value(ProjectConfig::default()).unwrap();
+        assert!(none.get("schedules").is_none());
+        for bad in [
+            "schedules: { DAILY: \"every hour\" }\n",
+            "schedules: { DAILY: \"25:00\" }\n",
+            "schedules: { \"\": \"06:00\" }\n",
+            "schedules: [DAILY]\n",
+        ] {
+            assert_eq!(parse(bad).unwrap_err().kind, ErrorKind::BadInput, "{bad}");
+        }
+        // the key is the last of the list
+        assert_eq!(KEYS.last(), Some(&"schedules"));
     }
 
     #[test]

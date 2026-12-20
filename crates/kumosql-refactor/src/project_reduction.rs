@@ -1344,7 +1344,7 @@ fn written_sql(
     Ok(restore_tokens(&text, &project.tokens))
 }
 
-fn with_body(text: &str, sql: &str) -> String {
+pub(crate) fn with_body(text: &str, sql: &str) -> String {
     static LEADING: OnceLock<Regex> = OnceLock::new();
     let leading = re(&LEADING, r"(?s)^(?:\s+|--[^\n]*(?:\n|$)|/\*.*?\*/)*");
     let sections = split_sqlx_sections(text).unwrap_or_default();
