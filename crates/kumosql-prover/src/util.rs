@@ -120,6 +120,7 @@ pub fn is_non_null_literal(e: &Expr) -> bool {
 
 pub fn is_constant(e: &Expr) -> bool {
     match e.unnested() {
+        Expr::Literal(Literal::Interval(i)) => is_constant(&i.value),
         Expr::Literal(_) | Expr::Parameter(_) => true,
         Expr::UnaryOp { expr, .. } => is_constant(expr),
         _ => false,
@@ -138,16 +139,7 @@ pub fn quote_ident(name: &str) -> String {
 
 /// A table path quoted part by part.
 pub fn quote_path(path: &str) -> String {
-    let name = TableName::parse(path);
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(p) = &name.project {
-        parts.push(p.clone());
-    }
-    if let Some(d) = &name.dataset {
-        parts.push(d.clone());
-    }
-    parts.push(name.name.clone());
-    format!("`{}`", parts.join("."))
+    kumosql_sql::quote_backtick_ident_escaped(&TableName::parse(path).dotted())
 }
 
 /// Whether an expression holds an aggregate call outside any subquery (window calls excluded).
@@ -224,124 +216,7 @@ pub fn visit_shallow(e: &Expr, f: &mut dyn FnMut(&Expr)) {
 
 /// The direct sub-expressions of an expression (subquery bodies excluded).
 pub fn children(e: &Expr) -> Vec<&Expr> {
-    let mut out: Vec<&Expr> = Vec::new();
-    match e {
-        Expr::Identifier(_)
-        | Expr::CompoundIdentifier(_)
-        | Expr::Parameter(_)
-        | Expr::Default
-        | Expr::Subquery(_)
-        | Expr::Exists(_)
-        | Expr::ArraySubquery(_) => {}
-        Expr::Literal(Literal::Interval(i)) => out.push(&i.value),
-        Expr::Literal(_) => {}
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => out.push(expr),
-        Expr::NamedArg { value, .. } => out.push(value),
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            out.push(left);
-            out.push(right);
-        }
-        Expr::InList { expr, list, .. } => {
-            out.push(expr);
-            out.extend(list.iter());
-        }
-        Expr::InSubquery { expr, .. } => out.push(expr),
-        Expr::InUnnest { expr, array, .. } => {
-            out.push(expr);
-            out.push(array);
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            out.push(expr);
-            out.push(low);
-            out.push(high);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            out.push(expr);
-            out.push(pattern);
-        }
-        Expr::LikeQuantified { expr, patterns, .. } => {
-            out.push(expr);
-            match patterns {
-                LikePatterns::List(list) => out.extend(list.iter()),
-                LikePatterns::Unnest(x) => out.push(x),
-                LikePatterns::Subquery(_) => {}
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(o) = operand {
-                out.push(o);
-            }
-            for b in branches {
-                out.push(&b.condition);
-                out.push(&b.result);
-            }
-            if let Some(x) = else_result {
-                out.push(x);
-            }
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            out.push(expr);
-            out.extend(format.iter().map(|b| b.as_ref()));
-            out.extend(time_zone.iter().map(|b| b.as_ref()));
-        }
-        Expr::Extract {
-            part,
-            expr,
-            time_zone,
-        } => {
-            out.push(part);
-            out.push(expr);
-            out.extend(time_zone.iter().map(|b| b.as_ref()));
-        }
-        Expr::Struct { fields, .. } => out.extend(fields.iter().map(|f| &f.expr)),
-        Expr::Tuple(items)
-        | Expr::Array {
-            elements: items, ..
-        } => out.extend(items.iter()),
-        Expr::Subscript { expr, index, .. } => {
-            out.push(expr);
-            out.push(index);
-        }
-        Expr::Function(func) => {
-            for a in &func.args {
-                if let FunctionArg::Expr(x) = a {
-                    out.push(x);
-                }
-            }
-            if let Some(h) = &func.having {
-                out.push(&h.expr);
-            }
-            out.extend(func.order_by.iter().map(|o| &o.expr));
-            if let Some(l) = &func.limit {
-                out.push(l);
-            }
-            if let Some(WindowType::Spec(spec)) = &func.over {
-                out.extend(spec.partition_by.iter());
-                out.extend(spec.order_by.iter().map(|o| &o.expr));
-            }
-        }
-        Expr::ScalarWith { bindings, body } => {
-            out.extend(bindings.iter().map(|(_, x)| x));
-            out.push(body);
-        }
-        Expr::Lambda { body, .. } => out.push(body),
-    }
-    out
+    e.children()
 }
 
 /// The text of a short-circuit-free expression that can never raise an error: column references,
@@ -349,6 +224,8 @@ pub fn children(e: &Expr) -> Vec<&Expr> {
 pub fn cannot_fail(e: &Expr) -> bool {
     match e.unnested() {
         Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Parameter(_) => true,
+        // INTERVAL can wrap an arbitrary expression (e.g. 1/0) or fail text/range parsing.
+        Expr::Literal(Literal::Interval(_)) => false,
         Expr::Literal(_) => true,
         Expr::IsNull { expr, .. } | Expr::IsBool { expr, .. } => cannot_fail(expr),
         Expr::UnaryOp {
@@ -376,6 +253,9 @@ pub fn cannot_fail(e: &Expr) -> bool {
             let name = f.upper_name();
             matches!(name.as_str(), "COALESCE" | "IFNULL" | "COUNT" | "COUNTIF")
                 && f.over.is_none()
+                && f.having.is_none()
+                && f.order_by.is_empty()
+                && f.limit.is_none()
                 && f.args.iter().all(|a| match a {
                     FunctionArg::Expr(x) => cannot_fail(x),
                     FunctionArg::Wildcard => true,
@@ -417,8 +297,7 @@ pub fn dedup<T: PartialEq + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T>
 
 /// sha256 hex of a text (fingerprints of canonical forms).
 pub fn fingerprint(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(text.as_bytes()))
+    kumosql_core::sha256_hex(text)
 }
 
 #[cfg(test)]
@@ -452,5 +331,24 @@ mod tests {
     fn safe_expressions() {
         assert!(cannot_fail(&parse_expr("a = 1 AND b IS NULL").unwrap()));
         assert!(!cannot_fail(&parse_expr("a / b").unwrap()));
+        assert!(!cannot_fail(&parse_expr("INTERVAL (1 / 0) DAY").unwrap()));
+        assert!(!cannot_fail(&parse_expr("INTERVAL a DAY").unwrap()));
+        assert!(!cannot_fail(
+            &parse_expr("COUNT(a HAVING MAX (1 / 0))").unwrap()
+        ));
+        assert!(!cannot_fail(
+            &parse_expr("COUNT(a ORDER BY (1 / 0))").unwrap()
+        ));
+        assert!(cannot_fail(&parse_expr("COUNT(a)").unwrap()));
+    }
+
+    #[test]
+    fn constant_intervals_and_quoted_paths() {
+        assert!(!is_constant(&parse_expr("INTERVAL a DAY").unwrap()));
+        assert!(is_constant(&parse_expr("INTERVAL 1 DAY").unwrap()));
+        assert_eq!(quote_path("p.d.t"), "`p.d.t`");
+        assert_eq!(quote_path("p.d.t\\y"), "`p.d.t\\\\y`");
+        assert_eq!(quote_path("`p.d.t\nname`"), "`p.d.t\\nname`");
+        assert_eq!(quote_path("`p.d.t\rname`"), "`p.d.t\\rname`");
     }
 }

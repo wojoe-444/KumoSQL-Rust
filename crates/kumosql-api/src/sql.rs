@@ -96,6 +96,43 @@ pub(crate) fn catalog_from_schema(
     catalog
 }
 
+/// The complete tables and column types of a schema file as prover table schemas.
+/// Preserves unknown types; repeated fields become `ARRAY<T>`.
+pub(crate) fn tables_from_schema(
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+) -> std::collections::BTreeMap<String, kumosql_prover::TableSchema> {
+    let mut tables = std::collections::BTreeMap::new();
+    if let Some(catalog) = schema {
+        for (name, fields) in &catalog.complete().tables {
+            let types = fields.iter().filter_map(|f| {
+                let t = f.field_type.as_ref()?;
+                let t = if f.is_repeated() {
+                    format!("ARRAY<{t}>")
+                } else {
+                    t.clone()
+                };
+                Some((&f.name, t))
+            });
+            tables.insert(
+                name.clone(),
+                kumosql_prover::TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
+            );
+        }
+    }
+    tables
+}
+
+/// The complete tables and column types of a schema file as a prover schema.
+pub(crate) fn prover_schema_from_schema(
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+) -> kumosql_prover::ProverSchema {
+    let mut out = kumosql_prover::ProverSchema::new();
+    for (name, table) in tables_from_schema(schema) {
+        out.add_table(&name, table);
+    }
+    out
+}
+
 /// Fix SQLFluff diagnostics using the ordered fields from a local schema.
 pub fn fix_sql(
     sql: &str,

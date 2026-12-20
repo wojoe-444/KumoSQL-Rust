@@ -83,7 +83,9 @@ use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
 use kumosql_refactor::shared_models::{
     extract_shared_model, read_project_files, repeated_ctes, ExtractOptions, RepeatedCte,
 };
-use kumosql_refactor::table_minimizer::{minimize_tables, MinimizeOptions};
+use kumosql_refactor::table_minimizer::{
+    effective_max_sql_bytes, minimize_tables, MinimizeOptions, Rejections, MAX_SQL_BYTES_CEILING,
+};
 pub use kumosql_sql::validate_readonly_query;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -2090,6 +2092,10 @@ pub struct MinimizeOutput {
     pub tried: usize,
     pub rejected: usize,
     pub rejected_moves: Vec<Value>,
+    /// Every rejected move by reason code (`rejected_moves` keeps a few examples with their text).
+    pub rejections: Rejections,
+    /// The cap on one table's SQL the search ran under, in bytes (`--max-sql-bytes`).
+    pub max_sql_bytes: usize,
     pub stopped: String,
     pub seconds: f64,
     pub complexity_unscored_tables: usize,
@@ -2166,6 +2172,36 @@ pub fn minimize(
     timeout_seconds: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<MinimizeOutput>, CliError> {
+    minimize_within(
+        tables,
+        tables_json,
+        protect,
+        factor,
+        lower_score_only,
+        max_seconds,
+        max_steps,
+        timeout_seconds,
+        None,
+        schema,
+    )
+}
+
+/// [`minimize`] with a cap on the SQL of one table (`max_sql_bytes`, `--max-sql-bytes`; `None` is
+/// the default of [`kumosql_refactor::table_minimizer::MAX_SQL_CHARS`] bytes). The cap in effect is
+/// reported as `max_sql_bytes`.
+#[allow(clippy::too_many_arguments)]
+pub fn minimize_within(
+    tables: Option<&Path>,
+    tables_json: Option<&str>,
+    protect: &[String],
+    factor: bool,
+    lower_score_only: bool,
+    max_seconds: Option<f64>,
+    max_steps: Option<usize>,
+    timeout_seconds: Option<f64>,
+    max_sql_bytes: Option<usize>,
+    schema: Option<&Path>,
+) -> Result<Envelope<MinimizeOutput>, CliError> {
     minimize_with_schema(
         tables,
         tables_json,
@@ -2176,8 +2212,19 @@ pub fn minimize(
         max_steps,
         timeout_seconds.map(FloatArg::from_f64).transpose()?,
         &MinimizeLimits::default(),
+        max_sql_bytes,
         load_schema(schema)?.as_ref(),
     )
+}
+
+/// The cap of `--max-sql-bytes`: a whole number of bytes from 1 to the ceiling.
+fn check_max_sql_bytes(requested: Option<usize>) -> Result<Option<usize>, CliError> {
+    effective_max_sql_bytes(requested).map_err(|_| {
+        bad_args(format!(
+            "--max-sql-bytes must be a whole number from 1 to {MAX_SQL_BYTES_CEILING}"
+        ))
+    })?;
+    Ok(requested)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2191,11 +2238,13 @@ pub(crate) fn minimize_with_schema(
     max_steps: Option<usize>,
     timeout_seconds: Option<FloatArg>,
     limits: &MinimizeLimits,
+    max_sql_bytes: Option<usize>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MinimizeOutput>, CliError> {
     if protect.is_empty() {
         return Err(bad_args("give at least one --protect table"));
     }
+    let max_sql_bytes = check_max_sql_bytes(max_sql_bytes)?;
     let map = match (tables, tables_json) {
         (Some(path), None) => parse_tables_map(&read_utf8_file(path, "tables file")?)?,
         (None, Some(text)) => parse_tables_map(text)?,
@@ -2227,6 +2276,7 @@ pub(crate) fn minimize_with_schema(
         factor,
         lower_score_only,
         timeout,
+        max_sql_bytes,
         admission: AdmissionPolicy::default(),
         ..MinimizeOptions::default()
     };
@@ -2266,6 +2316,8 @@ pub(crate) fn minimize_with_schema(
             tried: result.tried,
             rejected: result.rejected,
             rejected_moves: result.rejected_moves,
+            rejections: result.rejections,
+            max_sql_bytes: result.max_sql_bytes,
             stopped: result.stopped,
             seconds: json["seconds"].as_f64().unwrap_or(result.seconds),
             complexity_unscored_tables: result.unscored,
@@ -2308,6 +2360,13 @@ pub struct ReduceOutput {
     pub rejected_moves: Vec<Value>,
     pub tried: usize,
     pub rejected: usize,
+    /// Every rejected move by reason code, over all moves the search checked (`rejected_moves`
+    /// keeps a few examples with their text): `{total, by_reason: [{code, count}]}`, most frequent
+    /// first, then by code.
+    pub rejections: Rejections,
+    /// The cap on one table's SQL the rewrite search and the final proof ran under, in bytes
+    /// (`--max-sql-bytes`; 200000 unless set).
+    pub max_sql_bytes: usize,
     pub files: Vec<Value>,
     pub changed_files: Vec<String>,
     pub diff: String,
@@ -2381,6 +2440,12 @@ pub struct ReduceLimits {
     /// A limit on the rewrite search in prover checks over the whole search, a resumed run
     /// included (see [`kumosql_refactor::project_reduction::ReduceOptions::max_attempts`]).
     pub max_attempts: Option<u64>,
+    /// The most bytes of SQL one table may reach in the rewrite search and the final proof (see
+    /// [`kumosql_refactor::table_minimizer::MinimizeOptions::max_sql_bytes`]); from 1 to
+    /// [`kumosql_refactor::table_minimizer::MAX_SQL_BYTES_CEILING`]. `None` is the default,
+    /// [`kumosql_refactor::table_minimizer::MAX_SQL_CHARS`]. The value in effect is reported as
+    /// `max_sql_bytes`.
+    pub max_sql_bytes: Option<usize>,
     /// A state file: the search continues from it when it exists and writes its final state to
     /// it (see [`kumosql_refactor::project_reduction::resume`]). It holds the SQL the search
     /// reached. No file is read or written unless this is given.
@@ -2510,6 +2575,7 @@ pub(crate) fn reduce_with_schema(
         max_seconds: max_secs,
         work_budget: limits.work_budget,
         max_attempts: limits.max_attempts,
+        max_sql_bytes: check_max_sql_bytes(limits.max_sql_bytes)?,
         resume: limits.resume.clone(),
         proof_cache: limits
             .proof_cache
@@ -2572,6 +2638,8 @@ pub(crate) fn reduce_with_schema(
                 .unwrap_or_default(),
             tried: reduction.tried,
             rejected: reduction.rejected,
+            rejections: reduction.rejections,
+            max_sql_bytes: reduction.max_sql_bytes,
             files: json["files"].as_array().cloned().unwrap_or_default(),
             changed_files: serde_json::from_value(json["changed_files"].take()).unwrap_or_default(),
             diff: json["diff"].as_str().unwrap_or_default().to_string(),

@@ -25,6 +25,8 @@
     "rejected_moves",
     "tried",
     "rejected",
+    "rejections",
+    "max_sql_bytes",
     "files",
     "changed_files",
     "diff",
@@ -78,6 +80,8 @@
     "rejected_moves": { "type": "array", "items": { "type": "object" } },
     "tried": { "type": "integer", "minimum": 0 },
     "rejected": { "type": "integer", "minimum": 0 },
+    "rejections": { "$ref": "#/$defs/rejections" },
+    "max_sql_bytes": { "description": "The most bytes of SQL one table may reach in the rewrite search (--max-sql-bytes; 200000 unless set): a move that makes a table longer is rejected as sql_too_large.", "type": "integer", "minimum": 1, "maximum": 67108864 },
     "files": { "type": "array", "items": { "$ref": "#/$defs/file_action" } },
     "changed_files": { "$ref": "#/$defs/strings" },
     "diff": { "type": "string" },
@@ -281,6 +285,27 @@
         },
         "axes": { "$ref": "#/$defs/axis_changes" },
         "flags": { "$ref": "#/$defs/move_flags" }
+      }
+    },
+    "rejections": {
+      "description": "Every rejected move of the search by reason, over all moves it checked (rejected_moves keeps only a few examples with their text). total equals rejected and the sum of the counts; by_reason is sorted by count, most frequent first, then by code. A code names the reason without SQL, names or data: sql_too_large (a table passed max_sql_bytes), table_missing, reads_missing_table, ambiguous_names, output_columns_changed, name_captured, could_not_expand, or proof_<admission code> for a proof that was not found or not admitted; unclassified counts rejections of a resumed state saved before reasons were counted.",
+      "type": "object",
+      "required": ["total", "by_reason"],
+      "additionalProperties": false,
+      "properties": {
+        "total": { "type": "integer", "minimum": 0 },
+        "by_reason": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["code", "count"],
+            "additionalProperties": false,
+            "properties": {
+              "code": { "enum": ["sql_too_large", "table_missing", "reads_missing_table", "ambiguous_names", "output_columns_changed", "name_captured", "could_not_expand", "unclassified", "proof_unchanged", "proof_proven", "proof_authorized_premise", "proof_witness", "proof_external_premise", "proof_unmet_condition", "proof_out_of_scope", "proof_unsupported", "proof_timed_out", "proof_inconclusive", "proof_refused"] },
+              "count": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
       }
     },
     "generated_reason": {

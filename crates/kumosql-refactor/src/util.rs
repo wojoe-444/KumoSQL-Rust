@@ -42,94 +42,7 @@ pub fn push_unique<T: PartialEq>(list: &mut Vec<T>, item: T) {
 // ------------------------------------------------------------------ glob
 
 /// `fnmatch.fnmatchcase`: `*`, `?` and `[...]` (with `!` negation) over characters.
-pub fn glob_match(pattern: &str, text: &str) -> bool {
-    let p: Vec<char> = pattern.chars().collect();
-    let t: Vec<char> = text.chars().collect();
-    glob_at(&p, 0, &t, 0)
-}
-
-fn glob_at(p: &[char], mut pi: usize, t: &[char], mut ti: usize) -> bool {
-    // iterative with backtracking on the last star
-    let mut star: Option<(usize, usize)> = None;
-    loop {
-        if pi < p.len() {
-            match p[pi] {
-                '*' => {
-                    star = Some((pi, ti));
-                    pi += 1;
-                    continue;
-                }
-                '?' if ti < t.len() => {
-                    pi += 1;
-                    ti += 1;
-                    continue;
-                }
-                '[' => {
-                    if let Some((matched, next)) = class_match(p, pi, t.get(ti).copied()) {
-                        if matched {
-                            pi = next;
-                            ti += 1;
-                            continue;
-                        }
-                    } else if ti < t.len() && t[ti] == '[' {
-                        // an unclosed bracket is a literal
-                        pi += 1;
-                        ti += 1;
-                        continue;
-                    }
-                }
-                c if ti < t.len() && t[ti] == c => {
-                    pi += 1;
-                    ti += 1;
-                    continue;
-                }
-                _ => {}
-            }
-        } else if ti == t.len() {
-            return true;
-        }
-        match star {
-            Some((spi, sti)) if sti < t.len() => {
-                star = Some((spi, sti + 1));
-                pi = spi + 1;
-                ti = sti + 1;
-            }
-            _ => return false,
-        }
-    }
-}
-
-/// Whether `c` matches the class starting at `p[start] == '['`; `None` when the class is unclosed.
-fn class_match(p: &[char], start: usize, c: Option<char>) -> Option<(bool, usize)> {
-    let mut i = start + 1;
-    let negate = i < p.len() && (p[i] == '!' || p[i] == '^');
-    if negate {
-        i += 1;
-    }
-    let first = i;
-    let mut matched = false;
-    while i < p.len() && (p[i] != ']' || i == first) {
-        if i + 2 < p.len() && p[i + 1] == '-' && p[i + 2] != ']' {
-            if let Some(c) = c {
-                if p[i] <= c && c <= p[i + 2] {
-                    matched = true;
-                }
-            }
-            i += 3;
-        } else {
-            if c == Some(p[i]) {
-                matched = true;
-            }
-            i += 1;
-        }
-    }
-    if i >= p.len() {
-        return None;
-    }
-    let c = c?;
-    let _ = c;
-    Some((matched != negate, i + 1))
-}
+pub use kumosql_core::glob_match;
 
 // ------------------------------------------------------------------ close matches
 
@@ -452,12 +365,12 @@ pub fn opt_num(value: Option<f64>) -> Value {
 
 /// SHA-256 of text, lowercase hex.
 pub fn sha256_hex(text: &str) -> String {
-    kumosql_core::redact::sha256_hex(text)
+    kumosql_core::sha256_hex(text)
 }
 
 /// SHA-1 style short digests are not used: every fingerprint here is a SHA-256 prefix.
 pub fn short_digest(text: &str, len: usize) -> String {
-    sha256_hex(text)[..len].to_string()
+    kumosql_core::sha256_prefix(text.as_bytes(), len)
 }
 
 #[cfg(test)]

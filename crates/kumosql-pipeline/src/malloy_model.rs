@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::malloy::{read_malloy, MalloySource, RESHAPED};
+use crate::malloy::{import_order, read_malloy, MalloySource, RESHAPED};
 use crate::schema_file::{walk, SchemaFile};
 
 /// Bytes per file read at most.
@@ -353,12 +353,13 @@ fn read_with(files: Vec<(String, String)>, mut unknown: Vec<MalloyUnknown>) -> M
         }
     }
     // read each file after the files it imports
-    let mut order: Vec<String> = Vec::new();
-    let mut visiting: BTreeSet<String> = BTreeSet::new();
-    let mut cut: BTreeSet<(String, String)> = BTreeSet::new();
-    for name in states.keys() {
-        visit(name, &states, &mut order, &mut visiting, &mut cut);
-    }
+    let (order, cut) = import_order(states.keys().cloned(), |name| {
+        states[name]
+            .imports
+            .iter()
+            .filter_map(|(_, target)| target.clone())
+            .collect()
+    });
     for (from, to) in &cut {
         unknown.push(MalloyUnknown {
             file: from.clone(),
@@ -487,30 +488,6 @@ fn finish(
         files,
         unknown,
     }
-}
-
-/// Depth-first, imports before importers; an import back into the path is cut.
-fn visit(
-    name: &str,
-    states: &BTreeMap<String, FileState>,
-    order: &mut Vec<String>,
-    visiting: &mut BTreeSet<String>,
-    cut: &mut BTreeSet<(String, String)>,
-) {
-    if order.iter().any(|o| o == name) || visiting.contains(name) {
-        return;
-    }
-    visiting.insert(name.to_string());
-    for (_, target) in &states[name].imports {
-        let Some(target) = target else { continue };
-        if visiting.contains(target) {
-            cut.insert((name.to_string(), target.clone()));
-        } else {
-            visit(target, states, order, visiting, cut);
-        }
-    }
-    visiting.remove(name);
-    order.push(name.to_string());
 }
 
 /// The sources read, and which file each imported name of a file means.

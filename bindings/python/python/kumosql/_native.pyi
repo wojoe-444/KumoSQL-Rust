@@ -490,6 +490,7 @@ def minimize(
     schema_text: str | None = None,
     work_budget: int | None = None,
     proof_cache: _Path | None = None,
+    max_sql_bytes: int | None = None,
 ) -> tuple[int, str]: ...
 def reduce(
     project_dir: _Path,
@@ -518,6 +519,7 @@ def reduce(
     max_attempts: int | None = None,
     resume: _Path | None = None,
     proof_cache: _Path | None = None,
+    max_sql_bytes: int | None = None,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(

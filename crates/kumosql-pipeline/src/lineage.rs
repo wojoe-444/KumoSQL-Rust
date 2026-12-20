@@ -284,44 +284,7 @@ pub fn trace_query_sql(
 
 const MAX_DEPTH: usize = 120;
 
-pub(crate) const AGGREGATES: &[&str] = &[
-    "ANY_VALUE",
-    "APPROX_COUNT_DISTINCT",
-    "APPROX_QUANTILES",
-    "APPROX_TOP_COUNT",
-    "APPROX_TOP_SUM",
-    "ARRAY_AGG",
-    "ARRAY_CONCAT_AGG",
-    "AVG",
-    "BIT_AND",
-    "BIT_OR",
-    "BIT_XOR",
-    "CORR",
-    "COUNT",
-    "COUNTIF",
-    "COVAR_POP",
-    "COVAR_SAMP",
-    "GROUPING",
-    "HLL_COUNT.INIT",
-    "HLL_COUNT.MERGE",
-    "HLL_COUNT.MERGE_PARTIAL",
-    "LOGICAL_AND",
-    "LOGICAL_OR",
-    "MAX",
-    "MAX_BY",
-    "MIN",
-    "MIN_BY",
-    "ST_CENTROID_AGG",
-    "ST_UNION_AGG",
-    "STDDEV",
-    "STDDEV_POP",
-    "STDDEV_SAMP",
-    "STRING_AGG",
-    "SUM",
-    "VAR_POP",
-    "VAR_SAMP",
-    "VARIANCE",
-];
+pub(crate) use kumosql_sql::catalog::BIGQUERY_AGGREGATES as AGGREGATES;
 
 const PSEUDO_COLUMNS: &[&str] = &[
     "_TABLE_SUFFIX",
@@ -333,9 +296,7 @@ const PSEUDO_COLUMNS: &[&str] = &[
 ];
 
 fn is_aggregate(function: &Function) -> bool {
-    let name = function.upper_name();
-    let name = name.strip_prefix("SAFE.").unwrap_or(&name);
-    AGGREGATES.contains(&name)
+    kumosql_sql::catalog::is_aggregate_name(&function.upper_name())
 }
 
 pub(crate) fn is_template_token(name: &str) -> bool {

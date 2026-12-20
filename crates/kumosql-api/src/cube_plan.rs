@@ -27,7 +27,7 @@ use kumosql_analysis::cube_semantic::{
     parse_output_spec, translate_output_spec, MAX_OUTPUT_SPEC_BYTES,
 };
 use kumosql_contracts::{ContractSet, ProverBridge, ProverFact, Support};
-use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind, SelectionPolicy};
+use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind};
 
 use crate::proofs::load_contracts;
 use crate::{display_name, require_dir, require_file, CliError, Command, Envelope, ErrorKind};
@@ -105,54 +105,7 @@ impl ExistingCubeOptions {
     }
 }
 
-/// Admission policy for `kumosql cube-plan --contracts`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
-pub enum ContractPolicy {
-    /// Only enforced or freshly verified facts (self-claimed manifests carry no authorization).
-    Strict,
-    /// As strict, allowing stale passing observations as conditional assumptions.
-    Analysis,
-    /// Default (matches `kumosql prove --contracts`): also admit live declarations as assumptions.
-    #[default]
-    Contractual,
-    /// Inspect only: never apply join shortcuts or rewrite cubes.
-    Exploratory,
-}
-
-impl ContractPolicy {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ContractPolicy::Strict => "strict",
-            ContractPolicy::Analysis => "analysis",
-            ContractPolicy::Contractual => "contractual",
-            ContractPolicy::Exploratory => "exploratory",
-        }
-    }
-
-    pub fn to_selection_policy(self) -> SelectionPolicy {
-        match self {
-            ContractPolicy::Strict => SelectionPolicy::strict(),
-            ContractPolicy::Analysis => SelectionPolicy::analysis(),
-            ContractPolicy::Contractual => SelectionPolicy::contractual(),
-            ContractPolicy::Exploratory => SelectionPolicy::exploratory(),
-        }
-    }
-}
-
-impl std::str::FromStr for ContractPolicy {
-    type Err = ();
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "strict" => Ok(ContractPolicy::Strict),
-            "analysis" => Ok(ContractPolicy::Analysis),
-            "contractual" => Ok(ContractPolicy::Contractual),
-            "exploratory" => Ok(ContractPolicy::Exploratory),
-            _ => Err(()),
-        }
-    }
-}
+pub use crate::input::ContractPolicy;
 
 fn bad_input(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadInput, message)
@@ -543,26 +496,23 @@ fn extract_shortcuts(
 
 /// Read a request from a stream, at most one byte beyond the limit.
 pub fn read_cube_plan_json(reader: impl Read) -> Result<String, CliError> {
-    let mut text = String::new();
-    reader
-        .take(MAX_CUBE_PLAN_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| bad_input("expected a UTF-8 cube plan request"))?;
-    if text.len() > MAX_CUBE_PLAN_BYTES {
-        return Err(bad_input(format!(
-            "the cube plan request exceeds the {MAX_CUBE_PLAN_BYTES}-byte limit"
-        )));
-    }
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        MAX_CUBE_PLAN_BYTES as u64,
+        ErrorKind::BadInput,
+        || "expected a UTF-8 cube plan request".to_string(),
+        || format!("the cube plan request exceeds the {MAX_CUBE_PLAN_BYTES}-byte limit"),
+    )
 }
 
 /// Parse a v1 request. A syntax or shape error reports its line and column only.
 pub fn parse_cube_plan_request(json: &str) -> Result<CubePlanRequest, CliError> {
-    if json.len() > MAX_CUBE_PLAN_BYTES {
-        return Err(bad_input(format!(
-            "the cube plan request exceeds the {MAX_CUBE_PLAN_BYTES}-byte limit"
-        )));
-    }
+    crate::input::check_byte_limit(
+        json.len() as u64,
+        MAX_CUBE_PLAN_BYTES as u64,
+        ErrorKind::BadInput,
+        || format!("the cube plan request exceeds the {MAX_CUBE_PLAN_BYTES}-byte limit"),
+    )?;
     let json = json.strip_prefix('\u{feff}').unwrap_or(json);
     serde_json::from_str(json).map_err(|e| {
         bad_input(format!(

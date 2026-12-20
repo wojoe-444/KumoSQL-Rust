@@ -334,19 +334,6 @@ impl Models {
     }
 }
 
-fn statement_starts(tokens: &[Token], depths: &[i32]) -> Vec<usize> {
-    (0..tokens.len())
-        .filter(|&i| {
-            let t = &tokens[i];
-            depths[i] == 0
-                && t.kind == "word"
-                && reader::STATEMENTS.contains(&t.text.as_str())
-                && (t.text == "import" || tokens.get(i + 1).is_some_and(|n| n.is(":")))
-                && !(i > 0 && tokens[i - 1].is("."))
-        })
-        .collect()
-}
-
 fn scan(models: &mut Models, name: &str, text: &str) -> usize {
     let mut model = ModelFile {
         name: name.to_string(),
@@ -355,7 +342,7 @@ fn scan(models: &mut Models, name: &str, text: &str) -> usize {
     };
     let tokens = reader::tokens(text, &mut Vec::new());
     if let Some(depths) = reader::depths(&tokens) {
-        let starts = statement_starts(&tokens, &depths);
+        let starts = reader::statement_starts(&tokens, &depths);
         for (n, &start) in starts.iter().enumerate() {
             let end = starts.get(n + 1).copied().unwrap_or(tokens.len());
             let statement = &tokens[start..end];
@@ -426,40 +413,21 @@ fn scan_source(file: &str, tokens: &[Token], line: usize) -> Option<Source> {
     if tokens.len() < 3 || !tokens[1].is("is") {
         return Some(source);
     }
-    let depths = reader::depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
-    let brace = (0..tokens.len()).find(|&i| depths[i] == 0 && tokens[i].is("{"));
-    let head: Vec<Token> = tokens[2..brace.unwrap_or(tokens.len())]
-        .iter()
-        .filter(|t| {
-            !(t.kind == "word" && ["extend", "include", "refine"].contains(&t.text.as_str()))
-                && !t.is("+")
-        })
-        .cloned()
-        .collect();
+    let (head, brace) = reader::source_head_and_brace(tokens);
     let (kind, value) = reader::base(&head);
     source.base = (kind.to_string(), value);
     let Some(brace) = brace else {
         return Some(source);
     };
-    let block = &tokens[brace..];
-    let inner: &[Token] = if block.last().is_some_and(|t| t.is("}")) {
-        &block[1..block.len() - 1]
-    } else {
-        &block[1..]
-    };
+    let inner = reader::block_inner(&tokens[brace..]);
     let inner_depths = reader::depths(inner).unwrap_or_else(|| vec![0; inner.len()]);
-    let starts: Vec<usize> = (0..inner.len())
-        .filter(|&i| {
-            inner_depths[i] == 0
-                && inner[i].kind == "word"
-                && reader::BLOCK_KEYWORDS.contains(&inner[i].text.as_str())
-                && inner.get(i + 1).is_some_and(|n| n.is(":"))
-        })
-        .collect();
+    let starts = reader::block_starts(inner, &inner_depths);
     for (n, &s) in starts.iter().enumerate() {
         let end = starts.get(n + 1).copied().unwrap_or(inner.len());
         let keyword = inner[s].text.clone();
-        for (name, rhs) in split(&keyword, &inner[(s + 2).min(end)..end]) {
+        for (name, rhs) in
+            reader::split_with_boundary(&keyword, &inner[(s + 2).min(end)..end], true)
+        {
             let at = rhs.first().map(|t| t.line).unwrap_or(inner[s].line);
             if keyword.starts_with("join_") {
                 source
@@ -475,37 +443,6 @@ fn scan_source(file: &str, tokens: &[Token], line: usize) -> Option<Source> {
         }
     }
     Some(source)
-}
-
-/// The definitions of one statement; a `name is` in the middle of a line is a comparison.
-fn split(keyword: &str, body: &[Token]) -> Vec<(Option<String>, Vec<Token>)> {
-    if keyword.starts_with("join_") {
-        return reader::split(keyword, body);
-    }
-    let depths = reader::depths(body).unwrap_or_else(|| vec![0; body.len()]);
-    let marks: Vec<usize> = (0..body.len())
-        .filter(|&i| {
-            depths[i] == 0
-                && body[i].kind == "word"
-                && body.get(i + 1).is_some_and(|n| n.is("is"))
-                && !(i > 0 && body[i - 1].is("."))
-                && (i == 0 || body[i - 1].is(",") || reader::starts_line(body, i))
-        })
-        .collect();
-    if marks.is_empty() {
-        return vec![(None, body.to_vec())];
-    }
-    marks
-        .iter()
-        .enumerate()
-        .map(|(k, &m)| {
-            let end = marks.get(k + 1).copied().unwrap_or(body.len());
-            (
-                Some(body[m].text.clone()),
-                body[(m + 2).min(end)..end].to_vec(),
-            )
-        })
-        .collect()
 }
 
 fn scan_join(keyword: &str, name: Option<&str>, rhs: &[Token], line: usize) -> Join {

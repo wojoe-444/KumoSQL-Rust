@@ -59,5 +59,5 @@ pub use graph::{
     Derivation, DerivationStep, Explanation, ExplanationStep, FactGraph, GraphError, GRAPH_SCHEMA,
 };
 pub use ident::{Column, DerivationId, FactId, Relation};
-pub use predicate::{add, col, lit, sub, ArithOp, CmpOp, Predicate, Term};
+pub use predicate::{add, col, lit, sub, ArithOp, CmpOp, Predicate, PredicateSqlFormat, Term};
 pub use value::{EvalError, Row, Truth, Value};

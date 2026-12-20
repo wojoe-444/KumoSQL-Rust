@@ -8,12 +8,12 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-use kumosql_facts::{CmpOp, Term};
 use kumosql_facts::{
     Column, ColumnAgreementFact, Fact, FunctionalDependencyFact, InclusionFact,
     InclusionMultiplicity, Matching, NotNullFact, Predicate, Relation, RowPredicateFact, Scope,
     UniqueFact, UnknownHandling, Value,
 };
+use kumosql_facts::{PredicateSqlFormat, Term};
 
 use crate::error::{CheckError, Unsupported};
 use crate::options::{CheckOptions, TableRef};
@@ -251,47 +251,12 @@ impl<'a> Gen<'a> {
     /// A predicate in three-valued logic. Every compound is parenthesized, so precedence never
     /// matters.
     pub(crate) fn predicate(&self, alias: &str, p: &Predicate) -> String {
-        match p {
-            Predicate::True => "TRUE".to_owned(),
-            Predicate::False => "FALSE".to_owned(),
-            Predicate::Compare { cmp, left, right } => {
-                let op = match cmp {
-                    CmpOp::Eq => "=",
-                    CmpOp::Ne => "<>",
-                    CmpOp::Lt => "<",
-                    CmpOp::Le => "<=",
-                    CmpOp::Gt => ">",
-                    CmpOp::Ge => ">=",
-                    CmpOp::NotDistinct => "IS NOT DISTINCT FROM",
-                    CmpOp::Distinct => "IS DISTINCT FROM",
-                    #[allow(unreachable_patterns)]
-                    _ => "=",
-                };
-                format!(
-                    "({} {op} {})",
-                    self.term(alias, left),
-                    self.term(alias, right)
-                )
-            }
-            Predicate::IsNull { term } => format!("({} IS NULL)", self.term(alias, term)),
-            Predicate::In { term, values } => {
-                let list: Vec<String> = values.iter().map(|v| self.literal(v)).collect();
-                format!("({} IN ({}))", self.term(alias, term), list.join(", "))
-            }
-            Predicate::Not { operand } => format!("(NOT {})", self.predicate(alias, operand)),
-            Predicate::And { operands } => self.junction(alias, operands, "AND", "TRUE"),
-            Predicate::Or { operands } => self.junction(alias, operands, "OR", "FALSE"),
-        }
-    }
-
-    fn junction(&self, alias: &str, operands: &[Predicate], word: &str, empty: &str) -> String {
-        match operands {
-            [] => empty.to_owned(),
-            [only] => self.predicate(alias, only),
-            many => {
-                let parts: Vec<String> = many.iter().map(|o| self.predicate(alias, o)).collect();
-                format!("({})", parts.join(&format!(" {word} ")))
-            }
+        match p.render_sql(&GenPredicateFormat {
+            generator: self,
+            alias,
+        }) {
+            Ok(sql) => sql,
+            Err(e) => match e {},
         }
     }
 
@@ -702,6 +667,31 @@ impl<'a> Gen<'a> {
         let (select, names) = self.keyed_select(&s, &keys, &count);
         let group: Vec<String> = keys.iter().map(|c| self.column(&s, c)).collect();
         Ok((Self::assemble(&select, &from, &conds, &group, None), names))
+    }
+}
+
+struct GenPredicateFormat<'g, 'a> {
+    generator: &'g Gen<'a>,
+    alias: &'g str,
+}
+
+impl PredicateSqlFormat for GenPredicateFormat<'_, '_> {
+    type Error = std::convert::Infallible;
+
+    fn column(&self, name: &Column) -> Result<String, Self::Error> {
+        Ok(self.generator.column(self.alias, name))
+    }
+
+    fn value(&self, value: &Value) -> Result<String, Self::Error> {
+        Ok(self.generator.literal(value))
+    }
+
+    fn empty_in(&self, term: &Term) -> Result<String, Self::Error> {
+        Ok(format!("({} IN ())", self.generator.term(self.alias, term)))
+    }
+
+    fn unwrap_single_junction(&self) -> bool {
+        true
     }
 }
 

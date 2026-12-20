@@ -905,3 +905,201 @@ fn model_reuse_reads_ctes_left_joins_and_qualify() {
     ]);
     assert_eq!(out, api.stdout);
 }
+
+fn write_config(label: &str, text: &str) -> (PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_cap_{label}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("kumosql.yaml");
+    std::fs::write(&file, text).unwrap();
+    let path = file.to_str().unwrap().to_string();
+    (dir, path)
+}
+
+#[test]
+fn minimize_and_reduce_take_a_size_cap_and_report_every_rejection_by_reason() {
+    let tables = parity_fixtures().join("tables.json");
+    let t = tables.to_str().unwrap();
+    let project = parity_fixtures().join("project");
+    let p = project.to_str().unwrap();
+    let schema = parity_fixtures().join("schema.json");
+    let s = schema.to_str().unwrap();
+
+    // the default is reported and nothing is rejected on this fixture
+    let (out, err, code) = cli(&["minimize", t, "--protect", "sales_daily", "--schema", s]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let default = assert_valid(Command::Minimize, &out);
+    assert_eq!(default["max_sql_bytes"], 200000);
+    assert_eq!(default["rejections"]["total"], default["rejected"]);
+
+    // a tight cap rejects every move for its size, and the histogram counts them all
+    let (out, err, code) = cli(&[
+        "minimize",
+        t,
+        "--protect",
+        "sales_daily",
+        "--max-sql-bytes",
+        "10",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let tight = assert_valid(Command::Minimize, &out);
+    let rejected = tight["rejected"].as_u64().unwrap();
+    assert!(rejected > 0, "{tight}");
+    assert_eq!(tight["max_sql_bytes"], 10);
+    assert_eq!(tight["moves"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        tight["rejections"],
+        serde_json::json!({"total": rejected, "by_reason": [{"code": "sql_too_large", "count": rejected}]})
+    );
+
+    let (out, err, code) = cli(&[
+        "reduce",
+        p,
+        "--keep",
+        "sales_daily",
+        "--max-sql-bytes",
+        "20",
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let reduced_tight = assert_valid(Command::Reduce, &out);
+    assert_eq!(reduced_tight["max_sql_bytes"], 20);
+    assert_eq!(
+        reduced_tight["rejections"]["total"],
+        reduced_tight["rejected"]
+    );
+    let (out, _, _) = cli(&["reduce", p, "--keep", "sales_daily", "--schema", s]);
+    assert_eq!(assert_valid(Command::Reduce, &out)["max_sql_bytes"], 200000);
+
+    // the schemas pin the new members: a free-text code, a zero count, a missing member or a cap
+    // out of range is not a valid document
+    let minimize_schema = validator(Command::Minimize.json_schema());
+    let mut doc = tight.clone();
+    doc["rejections"]["by_reason"][0]["code"] = "select 1 from private".into();
+    assert!(!minimize_schema.is_valid(&doc));
+    let mut doc = tight.clone();
+    doc["rejections"]["by_reason"][0]["count"] = 0.into();
+    assert!(!minimize_schema.is_valid(&doc));
+    let mut doc = tight.clone();
+    doc.as_object_mut().unwrap().remove("rejections");
+    assert!(!minimize_schema.is_valid(&doc));
+    let mut doc = tight.clone();
+    doc["max_sql_bytes"] = 0.into();
+    assert!(!minimize_schema.is_valid(&doc));
+    let reduce_schema = validator(Command::Reduce.json_schema());
+    let mut doc = reduced_tight.clone();
+    doc["max_sql_bytes"] = 67108865.into();
+    assert!(!reduce_schema.is_valid(&doc));
+    let mut doc = reduced_tight.clone();
+    doc["rejections"]["total"] = "many".into();
+    assert!(!reduce_schema.is_valid(&doc));
+
+    // values outside the range, and values that are not whole numbers, are refused
+    for bad in ["0", "67108865"] {
+        for args in [
+            vec![
+                "minimize",
+                t,
+                "--protect",
+                "sales_daily",
+                "--max-sql-bytes",
+                bad,
+            ],
+            vec!["reduce", p, "--keep", "sales_daily", "--max-sql-bytes", bad],
+        ] {
+            let (out, err, code) = cli(&args);
+            assert_eq!(code, Some(2), "{args:?}: {out}\n{err}");
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(doc["error"]["kind"], "bad_arguments", "{args:?}");
+            assert!(
+                doc["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--max-sql-bytes"),
+                "{doc}"
+            );
+        }
+    }
+    for bad in ["-5", "1.5", "lots"] {
+        let (_, _, code) = cli(&["reduce", p, "--keep", "sales_daily", "--max-sql-bytes", bad]);
+        assert_eq!(code, Some(2), "{bad}");
+    }
+}
+
+#[test]
+fn the_max_sql_bytes_config_key_sets_the_cap_and_a_flag_overrides_it() {
+    let tables = parity_fixtures().join("tables.json");
+    let t = tables.to_str().unwrap();
+    let project = parity_fixtures().join("project");
+    let p = project.to_str().unwrap();
+    let schema = parity_fixtures().join("schema.json");
+    let s = schema.to_str().unwrap();
+    let (dir, config) = write_config("key", "max_sql_bytes: 10\n");
+
+    for (command, doc_command, base) in [
+        (
+            "minimize",
+            Command::Minimize,
+            vec!["minimize", t, "--protect", "sales_daily"],
+        ),
+        (
+            "reduce",
+            Command::Reduce,
+            vec!["reduce", p, "--keep", "sales_daily"],
+        ),
+    ] {
+        let run = |extra: &[&str]| -> Value {
+            let mut args = vec!["--config", config.as_str()];
+            args.extend_from_slice(&base);
+            args.extend_from_slice(&["--schema", s]);
+            args.extend_from_slice(extra);
+            let (out, err, code) = cli(&args);
+            assert_eq!(code, Some(0), "{command}: {err}\n{out}");
+            assert_valid(doc_command, &out)
+        };
+        let from_file = run(&[]);
+        assert_eq!(from_file["max_sql_bytes"], 10, "{command}");
+        assert!(from_file["config"]["path"].as_str().is_some());
+        assert_eq!(
+            from_file["rejections"]["by_reason"][0]["code"],
+            "sql_too_large"
+        );
+        // a flag beats the file
+        let from_flag = run(&["--max-sql-bytes", "300000"]);
+        assert_eq!(from_flag["max_sql_bytes"], 300000, "{command}");
+        // with the file ignored, the default stands
+        let mut args = vec!["--no-config"];
+        args.extend_from_slice(&base);
+        args.extend_from_slice(&["--schema", s]);
+        let (out, _, _) = cli(&args);
+        assert_eq!(assert_valid(doc_command, &out)["max_sql_bytes"], 200000);
+    }
+
+    // the key is printed by `kumosql config` and checked on load
+    let (out, err, code) = cli(&["--config", &config, "config", "--explain"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["settings"]["max_sql_bytes"], 10);
+    assert_eq!(doc["origins"]["max_sql_bytes"], "file");
+    let _ = std::fs::remove_dir_all(&dir);
+    for bad in ["0", "67108865", "'big'"] {
+        let (dir, config) = write_config("bad", &format!("max_sql_bytes: {bad}\n"));
+        let (out, err, code) = cli(&["--config", &config, "config"]);
+        assert_eq!(code, Some(2), "{bad}: {out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["error"]["kind"], "bad_input", "{bad}");
+        if bad != "'big'" {
+            assert!(
+                doc["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("max_sql_bytes"),
+                "{bad}: {out}\n{err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

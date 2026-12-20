@@ -223,6 +223,11 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                     .default_values(globs.iter().map(|g| leak(g.clone())).collect::<Vec<_>>());
             }
         }
+        if top && matches!(name.as_str(), "minimize" | "reduce") && id == "max_sql_bytes" {
+            if let Some(bytes) = settings.max_sql_bytes {
+                return arg.default_value(leak(bytes.to_string()));
+            }
+        }
         if top
             && matches!(name.as_str(), "assertions" | "to-sqlx")
             && id == "documented_keys"

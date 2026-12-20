@@ -14,7 +14,7 @@ use kumosql_assets::bi_workbook::{open_workbook, FieldView, WorkbookView};
 use kumosql_contracts::ProverBridge;
 use kumosql_facts::{AdmissionContext, SelectionPolicy};
 use kumosql_pipeline::SchemaFile;
-use kumosql_prover::{Assumption, AssumptionCategory, AssumptionPolicy, ProverSchema, TableSchema};
+use kumosql_prover::{Assumption, AssumptionCategory, AssumptionPolicy, ProverSchema};
 use serde::Deserialize;
 
 use crate::parity_models::ModelSelection;
@@ -321,24 +321,7 @@ fn build_prover_schema(
     schema: Option<&SchemaFile>,
     contracts: Option<&Path>,
 ) -> Result<(Option<ProverSchema>, Vec<String>), CliError> {
-    let mut tables = ProverSchema::new();
-    if let Some(catalog) = schema {
-        for (name, fields) in &catalog.complete().tables {
-            let types = fields.iter().filter_map(|f| {
-                let t = f.field_type.as_ref()?;
-                let t = if f.is_repeated() {
-                    format!("ARRAY<{t}>")
-                } else {
-                    t.clone()
-                };
-                Some((&f.name, t))
-            });
-            tables.add_table(
-                name,
-                TableSchema::new(fields.iter().map(|f| &f.name)).with_types(types),
-            );
-        }
-    }
+    let mut tables = crate::sql::prover_schema_from_schema(schema);
     let mut contract_notes = Vec::new();
     if let Some(contracts_path) = contracts {
         let set = load_contracts(contracts_path)?;

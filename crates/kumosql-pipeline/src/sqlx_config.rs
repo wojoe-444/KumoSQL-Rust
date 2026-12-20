@@ -690,7 +690,7 @@ pub fn find_config(text: &str) -> Result<Option<ConfigBlock>, ConfigSyntaxError>
     let mut offset = 0usize;
     let mut found: Vec<(usize, &str)> = Vec::new();
     for section in &sections {
-        if section.is_block() && section.text.trim_start().starts_with("config") {
+        if section.kind == kumosql_sql::sqlx::SqlxSectionKind::Config {
             found.push((offset, &section.text));
         }
         offset += section.text.len();

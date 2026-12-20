@@ -440,7 +440,7 @@ fn shared_models(
 }
 
 #[pyfunction]
-#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, work_budget=None, proof_cache=None))]
+#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, work_budget=None, proof_cache=None, max_sql_bytes=None))]
 #[allow(clippy::too_many_arguments)]
 fn minimize(
     py: Python<'_>,
@@ -456,6 +456,7 @@ fn minimize(
     schema_text: Option<String>,
     work_budget: Option<u64>,
     proof_cache: Option<PathBuf>,
+    max_sql_bytes: Option<usize>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -478,6 +479,7 @@ fn minimize(
             timeout_seconds,
             work_budget,
             proof_cache,
+            max_sql_bytes,
             schema,
         },
         schema_text,
@@ -485,7 +487,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -515,6 +517,7 @@ fn reduce(
     max_attempts: Option<u64>,
     resume: Option<PathBuf>,
     proof_cache: Option<PathBuf>,
+    max_sql_bytes: Option<usize>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -539,6 +542,7 @@ fn reduce(
             timeout_seconds,
             work_budget,
             max_attempts,
+            max_sql_bytes,
             resume,
             proof_cache,
             include_generated,

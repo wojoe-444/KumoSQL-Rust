@@ -11,8 +11,11 @@
 //! Refusals name the kind of construct, never its text, so a diagnostic cannot leak a sensitive
 //! literal or expression.
 
-use kumosql_facts::{col, lit, ArithOp, CmpOp, Column, Predicate, Term, Value};
-use kumosql_sql::ast::{BinaryOperator, Expr, Literal, UnaryOperator};
+use kumosql_facts::{Column, Predicate};
+use kumosql_pipeline::fact_propagation::{
+    translate_predicate, PredicateDecline, PredicateTranslateOptions,
+};
+use kumosql_sql::ast::{Expr, Literal};
 
 use super::{Decline, UnminedCode};
 
@@ -103,192 +106,22 @@ pub(crate) fn column_name(e: &Expr, cols: &Columns<'_>) -> Result<Column, Declin
     }
 }
 
-fn int_literal(text: &str, negative: bool) -> Option<i64> {
-    let digits = text.trim();
-    let magnitude: i128 = if let Some(hex) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        i128::from_str_radix(hex, 16).ok()?
-    } else {
-        digits.parse::<i128>().ok()?
-    };
-    let value = if negative { -magnitude } else { magnitude };
-    i64::try_from(value).ok()
-}
-
-/// A literal value, or `None` when the expression is not a supported literal.
-fn literal_value(e: &Expr) -> Result<Option<Value>, Decline> {
-    Ok(match e.unnested() {
-        Expr::Literal(Literal::Null) => Some(Value::Null),
-        Expr::Literal(Literal::Bool(b)) => Some(Value::Bool(*b)),
-        Expr::Literal(Literal::Int(text)) => Some(Value::Int(
-            int_literal(text, false).ok_or_else(|| unsupported("an integer outside INT64"))?,
-        )),
-        Expr::UnaryOp {
-            op: UnaryOperator::Minus,
-            expr,
-        } => match expr.unnested() {
-            Expr::Literal(Literal::Int(text)) => Some(Value::Int(
-                int_literal(text, true).ok_or_else(|| unsupported("an integer outside INT64"))?,
-            )),
-            _ => None,
-        },
-        Expr::Literal(Literal::String(s)) => Some(Value::Str(s.value.clone())),
-        _ => None,
-    })
-}
-
-fn term(e: &Expr, cols: &Columns<'_>) -> Result<Term, Decline> {
-    if let Some(value) = literal_value(e)? {
-        return Ok(lit(value));
-    }
-    if let Expr::BinaryOp {
-        left,
-        op: op @ (BinaryOperator::Plus | BinaryOperator::Minus),
-        right,
-    } = e.unnested()
-    {
-        let op = if *op == BinaryOperator::Plus {
-            ArithOp::Add
-        } else {
-            ArithOp::Sub
-        };
-        return Ok(Term::arith(
-            op,
-            arith_operand(left, cols)?,
-            arith_operand(right, cols)?,
-        ));
-    }
-    Ok(col(column_name(e, cols)?))
-}
-
-/// An operand of `+` or `-`: a column, an `INT64` literal or a nested sum or difference. A
-/// `STRING`, `BOOL` or `NULL` operand is refused, so a fact never rests on arithmetic the
-/// reference semantics does not give a meaning.
-fn arith_operand(e: &Expr, cols: &Columns<'_>) -> Result<Term, Decline> {
-    match term(e, cols)? {
-        Term::Value { value } if !matches!(value, Value::Int(_)) => Err(unsupported(
-            "arithmetic on a literal that is not an integer",
-        )),
-        t => Ok(t),
-    }
-}
-
-fn cmp_of(op: BinaryOperator) -> Option<CmpOp> {
-    Some(match op {
-        BinaryOperator::Eq => CmpOp::Eq,
-        BinaryOperator::NotEq => CmpOp::Ne,
-        BinaryOperator::Lt => CmpOp::Lt,
-        BinaryOperator::LtEq => CmpOp::Le,
-        BinaryOperator::Gt => CmpOp::Gt,
-        BinaryOperator::GtEq => CmpOp::Ge,
-        _ => return None,
-    })
-}
+const PREDICATE_OPTIONS: PredicateTranslateOptions = PredicateTranslateOptions {
+    allow_is_bool: true,
+    allow_bare_bool: true,
+    allow_empty_in: true,
+    allow_hex_int: true,
+    allow_arith: true,
+};
 
 /// The condition `e` as a fact predicate, with the same truth value on every row.
 pub(crate) fn translate(e: &Expr, cols: &Columns<'_>) -> Result<Predicate, Decline> {
-    match e.unnested() {
-        Expr::Literal(Literal::Bool(b)) => Ok(if *b {
-            Predicate::True
-        } else {
-            Predicate::False
-        }),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::And,
-            right,
-        } => Ok(Predicate::all([
-            translate(left, cols)?,
-            translate(right, cols)?,
-        ])),
-        Expr::BinaryOp {
-            left,
-            op: BinaryOperator::Or,
-            right,
-        } => Ok(Predicate::any([
-            translate(left, cols)?,
-            translate(right, cols)?,
-        ])),
-        Expr::BinaryOp { left, op, right } => match cmp_of(*op) {
-            Some(cmp) => Ok(Predicate::compare(
-                cmp,
-                term(left, cols)?,
-                term(right, cols)?,
-            )),
-            None => Err(unsupported("arithmetic or an unsupported operator")),
+    translate_predicate(e, PREDICATE_OPTIONS, &mut |expr| column_name(expr, cols)).map_err(
+        |decline| match decline {
+            PredicateDecline::Column(d) => d,
+            PredicateDecline::Unsupported(what) => unsupported(what),
         },
-        Expr::UnaryOp {
-            op: UnaryOperator::Not,
-            expr,
-        } => Ok(translate(expr, cols)?.negate()),
-        Expr::IsNull { expr, negated } => {
-            let p = Predicate::is_null(term(expr, cols)?);
-            Ok(if *negated { p.negate() } else { p })
-        }
-        Expr::IsDistinctFrom {
-            left,
-            right,
-            negated,
-        } => Ok(Predicate::compare(
-            if *negated {
-                CmpOp::NotDistinct
-            } else {
-                CmpOp::Distinct
-            },
-            term(left, cols)?,
-            term(right, cols)?,
-        )),
-        Expr::InList {
-            expr,
-            list,
-            negated,
-        } => {
-            let mut values = Vec::with_capacity(list.len());
-            for item in list {
-                match literal_value(item)? {
-                    Some(v) => values.push(v),
-                    None => return Err(unsupported("an IN list holding something but literals")),
-                }
-            }
-            let p = Predicate::in_list(term(expr, cols)?, values);
-            Ok(if *negated { p.negate() } else { p })
-        }
-        Expr::Between {
-            expr,
-            negated,
-            low,
-            high,
-        } => {
-            let subject = term(expr, cols)?;
-            let p = Predicate::all([
-                Predicate::ge(subject.clone(), term(low, cols)?),
-                Predicate::le(subject, term(high, cols)?),
-            ]);
-            Ok(if *negated { p.negate() } else { p })
-        }
-        // `x IS TRUE` is a two-valued test: a NULL is not TRUE. `x = TRUE AND x IS NOT NULL` is
-        // FALSE on NULL where `x = TRUE` alone would be UNKNOWN.
-        Expr::IsBool {
-            expr,
-            value: Some(wanted),
-            negated,
-        } => {
-            let subject = term(expr, cols)?;
-            let p = Predicate::all([
-                Predicate::eq(subject.clone(), lit(*wanted)),
-                Predicate::is_not_null(subject),
-            ]);
-            Ok(if *negated { p.negate() } else { p })
-        }
-        Expr::IsBool { value: None, .. } => Err(unsupported("IS UNKNOWN")),
-        // A bare boolean column in a condition: TRUE exactly when the column is TRUE.
-        e @ (Expr::Identifier(_) | Expr::CompoundIdentifier(_)) => {
-            Ok(Predicate::eq(col(column_name(e, cols)?), lit(true)))
-        }
-        other => Err(unsupported(kind(other))),
-    }
+    )
 }
 
 /// The conjunction of `parts`, `TRUE` when there are none.
