@@ -200,6 +200,7 @@ fn operations(sql: &str) -> ddl::Model {
         query: sql.trim().to_owned(),
         config: vec![],
         replace: false,
+        header: String::new(),
     }
 }
 
@@ -213,7 +214,7 @@ fn plan(
     let tokens = tokenize(sql).map_err(|_| "could not tokenize GoogleSQL")?;
     let statements = statements(sql, &tokens);
     if let Some(target) = unit.destination {
-        let [(body, first)] = statements.as_slice() else {
+        let [(body, first, _)] = statements.as_slice() else {
             return Err("job destination requires one query".into());
         };
         if !matches!(first.upper().as_str(), "SELECT" | "WITH")
@@ -227,6 +228,7 @@ fn plan(
             query: body.to_string(),
             config: vec![],
             replace: true,
+            header: String::new(),
         };
         if reads_self(&model) {
             return Err("self-reading destination job requires an explicit write strategy".into());
@@ -238,10 +240,10 @@ fn plan(
         return Ok(());
     }
     let mut planned = Vec::new();
-    for (body, first) in statements {
+    for (body, first, header) in statements {
         match first.upper().as_str() {
             "CREATE" => {
-                let Some(model) = ddl::model(body) else {
+                let Some(mut model) = ddl::model(body) else {
                     warnings.push("Kept the script as operations to preserve unsupported DDL or temporary state.".into());
                     actions.push(operations(sql));
                     return Ok(());
@@ -253,6 +255,7 @@ fn plan(
                     operation.config.push("hasOutput: true".into());
                     planned.push(operation);
                 } else {
+                    model.header = header.to_owned();
                     planned.push(model);
                 }
             }
@@ -277,14 +280,15 @@ fn plan(
     Ok(())
 }
 
-fn statements<'a>(sql: &'a str, tokens: &'a [Token]) -> Vec<(&'a str, &'a Token)> {
+/// Each statement with its first token and the comments that precede it (its header).
+fn statements<'a>(sql: &'a str, tokens: &'a [Token]) -> Vec<(&'a str, &'a Token, &'a str)> {
     let mut result = Vec::new();
     let mut start = 0;
     let mut first = None;
     for token in tokens {
         if token.text == ";" {
             if let Some(head) = first.take() {
-                result.push((sql[start..token.span.start].trim(), head));
+                result.push(statement(sql, start, token.span.start, head));
             }
             start = token.span.end;
         } else if first.is_none() {
@@ -292,9 +296,22 @@ fn statements<'a>(sql: &'a str, tokens: &'a [Token]) -> Vec<(&'a str, &'a Token)
         }
     }
     if let Some(head) = first {
-        result.push((sql[start..].trim(), head));
+        result.push(statement(sql, start, sql.len(), head));
     }
     result
+}
+
+fn statement<'a>(
+    sql: &'a str,
+    start: usize,
+    end: usize,
+    head: &'a Token,
+) -> (&'a str, &'a Token, &'a str) {
+    (
+        sql[start..end].trim(),
+        head,
+        sql[start..head.span.start].trim(),
+    )
 }
 
 /// Words that end a table reference: what follows `FROM t` that is not an alias.
@@ -473,11 +490,27 @@ fn guard(sql: &str) -> Result<(), String> {
     ]
     .iter()
     .any(|marker| sql.contains(marker))
-        || sql.lines().any(|line| line.trim_end().ends_with("---"))
+        || has_separator(sql)
     {
         return Err("input contains reserved SQLX syntax; cannot safely embed it".into());
     }
     Ok(())
+}
+
+/// Whether a line holds only `---`. Strings, block comments and longer runs of dashes
+/// (comment banners such as `-- -----` or `--------`) are ordinary SQL and do not count.
+fn has_separator(sql: &str) -> bool {
+    let Ok(tokens) = kumosql_sql::tokenize_with_trivia(sql) else {
+        return false; // The caller reports the tokenizer error.
+    };
+    tokens.iter().any(|token| {
+        token.is_comment()
+            && token.text.trim_end() == "---"
+            && sql[..token.span.start]
+                .rsplit('\n')
+                .next()
+                .is_some_and(|before| before.trim().is_empty())
+    })
 }
 
 fn fields(target: &[String], labels: [&str; 3]) -> Vec<String> {
@@ -519,10 +552,15 @@ fn render(
             }
         })
         .collect();
+    // Header comments follow the config block, so the file still opens with `config {`.
+    let header = match model.header.as_str() {
+        "" => String::new(),
+        comments => format!("{comments}\n"),
+    };
     SqlxFile {
         path: format!("definitions/{index:03}_{stem}.sqlx"),
         contents: format!(
-            "config {{\n  {}\n}}\n\n{}\n",
+            "config {{\n  {}\n}}\n\n{header}{}\n",
             config.join(",\n  "),
             model.query.trim()
         ),

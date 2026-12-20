@@ -64,6 +64,36 @@ pub struct DocsRead {
     pub problems: Vec<DocProblem>,
 }
 
+/// The code of the hint given when documents were scanned and none held a `keys:` block.
+pub const NO_DOCUMENTED_KEYS: &str = "no_documented_keys";
+
+/// A fixed explanation of an input that was read but yielded nothing. A hint carries a count and
+/// fixed text, never a file name or file contents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Hint {
+    /// A stable code, such as `no_documented_keys`.
+    pub code: String,
+    pub message: String,
+    /// Files read for the documented keys.
+    pub files_scanned: usize,
+    /// The expected shape of a `keys:` block, as the front matter of a Markdown file.
+    pub example: String,
+}
+
+fn no_documented_keys(files_scanned: usize) -> Hint {
+    Hint {
+        code: NO_DOCUMENTED_KEYS.to_string(),
+        message: "The scanned files hold no `keys:` block, so no documented keys were checked. \
+                  Add a block like the example to the YAML front matter of a Markdown file (between \
+                  `---` lines) or to a YAML file: each table maps to a key column, or to a list of \
+                  key columns and composite key column lists."
+            .to_string(),
+        files_scanned,
+        example: "---\nkeys:\n  dataset.orders: [order_id]\n  dataset.order_items: [[order_id, line_no]]\n---"
+            .to_string(),
+    }
+}
+
 /// The body of a `kumosql/assertions/v1` document.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AssertionsOutput {
@@ -75,6 +105,9 @@ pub struct AssertionsOutput {
     /// Expected checks (documented keys, contracts) against declared assertions.
     pub round_trip: RoundTrip,
     pub docs: DocsRead,
+    /// Notes on inputs that were read but gave nothing. Left out when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<Hint>,
 }
 
 /// Audit the assertions of a Dataform project.
@@ -146,6 +179,11 @@ pub(crate) fn assertions_with_schema(
             ))
     });
     let summary = summarize(&entries, &report.documented_keys, &report.round_trip);
+    let hints = if !documented.is_empty() && docs.files_with_keys == 0 {
+        vec![no_documented_keys(docs.files)]
+    } else {
+        Vec::new()
+    };
     Ok(Envelope::new(
         Command::Assertions,
         AssertionsOutput {
@@ -154,6 +192,7 @@ pub(crate) fn assertions_with_schema(
             documented_keys: report.documented_keys,
             round_trip: report.round_trip,
             docs,
+            hints,
         },
     ))
 }
