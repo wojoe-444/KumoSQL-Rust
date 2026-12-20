@@ -1352,6 +1352,7 @@ def test_json_schema_returns_dicts() -> None:
         "usage",
         "repeated-work",
         "replay",
+        "cache-clear",
         "capabilities",
         "error",
     )

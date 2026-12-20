@@ -12,6 +12,7 @@
 use std::cell::RefCell;
 use std::path::Path;
 
+use kumosql_pipeline::analysis_cache::AnalysisCache;
 use kumosql_pipeline::loader::{load_sqlx_project_ignoring, LoadOptions};
 use kumosql_pipeline::project_discovery::{DiscoveryError, IgnoreRules, IgnoredFolder};
 use kumosql_pipeline::{Pipeline, SchemaFile};
@@ -54,11 +55,17 @@ pub struct RunOptions {
     /// The comment that marks a generated file (`generated_marker` of `kumosql.yaml`); `None` is
     /// the default marker (see [`kumosql_pipeline::generated_files`]).
     pub generated_marker: Option<String>,
+    /// The analysis cache of this run ([`kumosql_pipeline::analysis_cache`]); `None` (the default)
+    /// reads and writes no cache. The caller keeps its own handle to read the hit and miss counts
+    /// ([`AnalysisCache::stats`](kumosql_pipeline::analysis_cache::AnalysisCache::stats)) after the
+    /// run.
+    pub cache: Option<std::sync::Arc<AnalysisCache>>,
 }
 
 struct Scan {
     ignore: Vec<String>,
     generated_marker: Option<String>,
+    cache: Option<std::sync::Arc<AnalysisCache>>,
     loaded: Vec<ProjectLocation>,
 }
 
@@ -71,6 +78,7 @@ pub(crate) fn begin(options: &RunOptions) {
         *s.borrow_mut() = Some(Scan {
             ignore: options.ignore.clone(),
             generated_marker: options.generated_marker.clone(),
+            cache: options.cache.clone(),
             loaded: Vec::new(),
         });
     });
@@ -91,6 +99,11 @@ pub(crate) fn finish() -> Vec<ProjectLocation> {
 /// The configured generated-file marker of this run (`None`: the default marker).
 pub(crate) fn configured_generated_marker() -> Option<String> {
     SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.generated_marker.clone()))
+}
+
+/// The analysis cache of this run, if it has one.
+pub(crate) fn configured_cache() -> Option<std::sync::Arc<AnalysisCache>> {
+    SCAN.with(|s| s.borrow().as_ref().and_then(|s| s.cache.clone()))
 }
 
 pub(crate) fn configured_ignore() -> Vec<String> {
@@ -180,6 +193,16 @@ pub(crate) fn load_project_located(
     };
     let mut options = LoadOptions::with_schema(schema.map(SchemaFile::to_source_schema));
     options.generated_marker = configured_generated_marker();
+    options.cache = configured_cache();
+    if let Some(cache) = &options.cache {
+        // the cache holds script text and column names: it never goes into the project it reads
+        if kumosql_pipeline::analysis_cache::is_inside(cache.dir(), project_dir) {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "the cache folder is inside the project folder; give a folder outside it with --cache-dir, or use --no-cache",
+            ));
+        }
+    }
     if let Some(graph) = compiled {
         options.compiled_graph = Some(crate::read_compiled_input(graph)?);
     }

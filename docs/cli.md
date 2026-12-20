@@ -150,7 +150,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` keeps a cache folder and `reduce --resume FILE` writes a search state file. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` keeps a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, and `reduce --resume FILE` writes a search state file. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -159,6 +159,7 @@ kumosql has no online mode. It never connects to a warehouse or any other servic
 | `--schema <FILE>` | A table schema file in the nested shape (`{"proj.ds.t": {"fields": [{"name": "c", "type": "RECORD", "fields": [...]}]}}`) or as `INFORMATION_SCHEMA.COLUMNS` rows (CSV, a JSON array, or JSON lines). A table object may carry `"column_source"` (`declared`, `snapshot`, `inferred_from_usage`); a snapshot is labeled `snapshot`, and an `inferred_from_usage` list is partial, so it never expands a `*` and is not a table's declared columns in a proof. |
 | `--offline` | The default and only mode. Changes nothing. |
 | `--pretty` | Indents the JSON. Without this flag, output is one compact line ending in a newline. |
+| `--cache`, `--cache-dir <DIR>`, `--no-cache` | Global. Keep an on-disk [analysis cache](analysis-cache.md) of script readings and column traces so a second run re-analyses only what changed: off unless asked, in `DIR` (default: the per-user cache folder), never inside the project. `--no-cache` writes nothing and beats the other two and the config key. Hit and miss counts go to stderr; the JSON is identical with or without the cache. |
 
 ## Compiled Dataform input
 
@@ -561,6 +562,10 @@ Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, f
 Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. `--stats`, `--dry-run-bytes` and the rate flags add `stats_applied` (row and distinct counts that came from statistics) and a `cost_estimate` of bytes, slot time and money for the plan against the naive plan; see [cost estimates](cost-estimates.md). Errors name the field by position, never the request's values.
 
 `--outputs SPEC --model DIR` plans the outputs of a `kumosql/output-spec/v1` YAML or JSON file over the Malloy sources in `DIR`, instead of (or, with a request file, together with) a hand-written request. The plan gains a `semantic` section: the share of the spec's measures that were planned, a typed reason for each one that was not, the checked join plan of every nested path, and how families merge. See [semantic inputs](cube-plan.md#semantic-inputs-malloy-models-and-output-specs). `--model` and `--outputs` go together; the request file is then optional.
+
+### `kumosql cache clear [--cache-dir DIR]`
+
+Empties the [analysis cache](analysis-cache.md) folder (`--cache-dir`, else the per-user default) and prints one `kumosql/cache-clear/v1` document (`existed`, `entries_removed`, `bytes_removed`). It removes only what the cache wrote and refuses a non-empty folder that is not a cache. It is the one command that deletes files.
 
 ### `kumosql config [--explain]`
 
