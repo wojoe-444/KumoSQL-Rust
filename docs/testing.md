@@ -65,3 +65,13 @@ cargo test --offline -j 2 -p kumosql --test upstream_intake -- --nocapture
 ```
 
 Validates the review records of other engines' fixes, checks each accepted pair for duplicates and held-out exposure, and replays it with both evaluators and the four-mode scoring. See [the intake guide](upstream-regression-intake.md).
+
+## Lineage execution oracle
+
+Ordinary `cargo test` / `cargo nextest run` runs a fast 64-script smoke slice at `opt-level = 0`. Run the full 10,000-script (48 datasets each) soundness oracle using the dedicated `oracle` profile (which optimizes `kumosql-sql`, `kumosql-eval`, and `kumosql-lineage` at `opt-level = 2` without slowing down normal dev builds):
+
+```sh
+cargo test --locked --profile oracle -p kumosql-lineage --test oracle -- --ignored
+# or with cargo-nextest:
+cargo nextest run --locked --cargo-profile oracle -p kumosql-lineage --test oracle --run-ignored ignored-only
+```

@@ -79,15 +79,21 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "blo
 [profile.dev]
 debug = 0
 
-# The lineage oracle test runs 10,000 generated scripts on 48 datasets each: optimize the crates
-# it spends its time in, also in test builds.
-[profile.dev.package.kumosql-lineage]
+# Optimized test profile for the 10,000-script lineage execution oracle (48 datasets each),
+# kept out of [profile.dev] so ordinary dev/test builds of kumosql-sql/eval/lineage stay fast.
+# Usage:
+#   cargo test --profile oracle -p kumosql-lineage --test oracle -- --ignored
+#   cargo nextest run --cargo-profile oracle -p kumosql-lineage --test oracle --run-ignored ignored-only
+[profile.oracle]
+inherits = "test"
+
+[profile.oracle.package.kumosql-lineage]
 opt-level = 2
 
-[profile.dev.package.kumosql-eval]
+[profile.oracle.package.kumosql-eval]
 opt-level = 2
 
-[profile.dev.package.kumosql-sql]
+[profile.oracle.package.kumosql-sql]
 opt-level = 2
 
 [profile.release]

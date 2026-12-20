@@ -56,6 +56,8 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --locked --workspace --all-features --no-fail-fast
       - run: cargo test --locked --workspace --all-features --doc
+      - name: Run 10k-script lineage execution oracle
+        run: cargo nextest run --locked --cargo-profile oracle -p kumosql-lineage --test oracle --run-ignored ignored-only
       - name: Exercise the language server over stdio
         run: |
           cargo build --locked -p kumosql-cli --features lsp
@@ -112,6 +114,8 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - run: cargo nextest run --locked --workspace --all-features --no-fail-fast
       - run: cargo test --locked --workspace --all-features --doc
+      - name: Run 10k-script lineage execution oracle
+        run: cargo nextest run --locked --cargo-profile oracle -p kumosql-lineage --test oracle --run-ignored ignored-only
 
   windows-gnu:
     name: test (windows-gnu)
