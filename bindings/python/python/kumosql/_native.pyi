@@ -343,6 +343,7 @@ def table_profile(
     role_declared: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def duplicates(
     project_dir: _Path,
@@ -358,6 +359,7 @@ def overlap(
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def rollups(
     project_dir: _Path,
@@ -367,6 +369,7 @@ def rollups(
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def model_reuse(
     query: str,
@@ -387,6 +390,7 @@ def view_candidates(
     budget: int | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def reconcile_sql(
     left: str,
@@ -448,6 +452,7 @@ def incremental(
     change_kinds: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def ci_check(
     base: _Path,
@@ -465,6 +470,7 @@ def consolidate(
     schema: _Path | None = None,
     schema_text: str | None = None,
     include_generated: bool = False,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def shared_models(
     project_dir: _Path,
@@ -475,6 +481,7 @@ def shared_models(
     conventions: _Path | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def minimize(
     protect: list[str],
@@ -528,6 +535,7 @@ def repeated_work(
     min_readers: int = 3,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def advisor(
     project_dir: _Path,
@@ -539,6 +547,7 @@ def advisor(
     limit: int | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def metric_definition(
     project_dir: _Path,
@@ -561,6 +570,7 @@ def metric_candidates(
     assets: list[_Path] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def metric_proof(
     project_dir: _Path,
@@ -614,12 +624,14 @@ def metric_diff(
     assume_grain: list[str] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def duplicate_drift(
     project_dir: _Path,
     timeout_seconds: float | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def job_lineage_compare(
     project_dir: _Path,

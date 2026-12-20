@@ -1676,6 +1676,8 @@ pub enum Request {
     },
     RepeatedWork {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         min_nodes: usize,
         similarity: FloatArg,
         min_readers: usize,
@@ -1782,6 +1784,8 @@ pub enum Request {
     Rendered(Box<RenderedRequest>),
     TableProfile {
         project_dir: Option<PathBuf>,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]); not with `sql`.
+        compiled: Option<PathBuf>,
         sql: Option<String>,
         assume_grain: Vec<String>,
         role_declared: Vec<String>,
@@ -1795,6 +1799,8 @@ pub enum Request {
     },
     Overlap {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         model: Option<String>,
         sql: Option<String>,
         assume_grain: Vec<String>,
@@ -1802,6 +1808,8 @@ pub enum Request {
     },
     Rollups {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         model: Option<String>,
         sql: Option<String>,
         mappings: Vec<String>,
@@ -1819,6 +1827,9 @@ pub enum Request {
     },
     ViewCandidates {
         project_dir: Option<PathBuf>,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]); not with a
+        /// workload.
+        compiled: Option<PathBuf>,
         workload: Option<PathBuf>,
         workload_json: Option<String>,
         min_support: usize,
@@ -1882,6 +1893,9 @@ pub enum Request {
     },
     Incremental {
         project_dir: Option<PathBuf>,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]); not with
+        /// `sqlx`.
+        compiled: Option<PathBuf>,
         sqlx: Option<String>,
         seeds: u64,
         batches: usize,
@@ -1897,6 +1911,8 @@ pub enum Request {
     },
     Consolidate {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         tables: Vec<String>,
         target: String,
         stable_selection: bool,
@@ -1907,6 +1923,9 @@ pub enum Request {
     },
     SharedModels {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]). A patch over a
+        /// compiled model is proved on the graph's SQL, never on the raw template text.
+        compiled: Option<PathBuf>,
         group_id: Option<String>,
         name: Option<String>,
         kind: Option<String>,
@@ -1963,6 +1982,8 @@ pub enum Request {
     },
     Advisor {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         jobs: Option<PathBuf>,
         sizes: Option<PathBuf>,
         refresh_per_day: Option<FloatArg>,
@@ -1982,6 +2003,8 @@ pub enum Request {
     /// `model.column`; `markdown` prints a table instead of the JSON document.
     MetricDiff {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         left: String,
         right: String,
         assume_grain: Vec<String>,
@@ -1991,6 +2014,8 @@ pub enum Request {
     /// `kumosql metric-candidates`: clusters of metrics that are probably the same metric.
     MetricCandidates {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         /// Model globs, tags and project folders that narrow the models compared.
         select: Vec<String>,
         tags: Vec<String>,
@@ -2044,6 +2069,8 @@ pub enum Request {
     /// prover call.
     DuplicateDrift {
         project_dir: PathBuf,
+        /// A compiled Dataform graph for `project_dir` (see [`Request::Actions`]).
+        compiled: Option<PathBuf>,
         timeout_seconds: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
@@ -2706,6 +2733,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,
+            compiled,
             sql,
             assume_grain,
             role_declared,
@@ -2713,6 +2741,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::table_profile_with_schema(
                 project_dir.as_deref(),
+                compiled.as_deref(),
                 sql.as_deref(),
                 assume_grain,
                 role_declared,
@@ -2736,6 +2765,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::Usage { files } => Output::document(usage_input::usage(files), pretty),
         Request::RepeatedWork {
             project_dir,
+            compiled,
             min_nodes,
             similarity,
             min_readers,
@@ -2743,6 +2773,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             repeated_work::repeated_work_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 *min_nodes,
                 *similarity,
                 *min_readers,
@@ -2752,6 +2783,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::Overlap {
             project_dir,
+            compiled,
             model,
             sql,
             assume_grain,
@@ -2759,6 +2791,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::overlap_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 model.as_deref(),
                 sql.as_deref(),
                 assume_grain,
@@ -2768,6 +2801,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::Rollups {
             project_dir,
+            compiled,
             model,
             sql,
             mappings,
@@ -2776,6 +2810,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::rollups_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 model.as_deref(),
                 sql.as_deref(),
                 mappings,
@@ -2806,6 +2841,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::ViewCandidates {
             project_dir,
+            compiled,
             workload,
             workload_json,
             min_support,
@@ -2815,6 +2851,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::view_candidates_with_schema(
                 project_dir.as_deref(),
+                compiled.as_deref(),
                 workload.as_deref(),
                 workload_json.as_deref(),
                 *min_support,
@@ -2936,6 +2973,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::Incremental {
             project_dir,
+            compiled,
             sqlx,
             seeds,
             batches,
@@ -2945,6 +2983,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::incremental_with_schema(
                 project_dir.as_deref(),
+                compiled.as_deref(),
                 sqlx.as_deref(),
                 *seeds,
                 *batches,
@@ -2965,6 +3004,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::Consolidate {
             project_dir,
+            compiled,
             tables,
             target,
             stable_selection,
@@ -2974,6 +3014,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::consolidate_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 tables,
                 target,
                 *stable_selection,
@@ -2985,6 +3026,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::SharedModels {
             project_dir,
+            compiled,
             group_id,
             name,
             kind,
@@ -2994,6 +3036,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::shared_models_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 group_id.as_deref(),
                 name.as_deref(),
                 kind.as_deref(),
@@ -3075,6 +3118,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::Advisor {
             project_dir,
+            compiled,
             jobs,
             sizes,
             refresh_per_day,
@@ -3085,6 +3129,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::advisor_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 jobs.as_deref(),
                 sizes.as_deref(),
                 *refresh_per_day,
@@ -3113,6 +3158,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::MetricDiff {
             project_dir,
+            compiled,
             left,
             right,
             assume_grain,
@@ -3121,6 +3167,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => {
             let result = parity_analysis::metric_diff_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 left,
                 right,
                 assume_grain,
@@ -3137,6 +3184,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         }
         Request::MetricCandidates {
             project_dir,
+            compiled,
             select,
             tags,
             folders,
@@ -3151,6 +3199,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         } => Output::document(
             parity_analysis::metric_candidates_with_schema(
                 project_dir,
+                compiled.as_deref(),
                 &parity_analysis::MetricCandidateParams {
                     select: select.clone(),
                     tags: tags.clone(),
@@ -3221,10 +3270,16 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         ),
         Request::DuplicateDrift {
             project_dir,
+            compiled,
             timeout_seconds,
             ..
         } => Output::document(
-            parity_analysis::duplicate_drift_with_schema(project_dir, *timeout_seconds, schema),
+            parity_analysis::duplicate_drift_with_schema(
+                project_dir,
+                compiled.as_deref(),
+                *timeout_seconds,
+                schema,
+            ),
             pretty,
         ),
         Request::JobLineageCompare {

@@ -71,6 +71,7 @@ fn the_output_validates_and_equals_the_library() {
     let api = kumosql_cli::run(
         &Request::DuplicateDrift {
             project_dir: project.clone(),
+            compiled: None,
             timeout_seconds: None,
             schema: Some(schema.clone()),
         },

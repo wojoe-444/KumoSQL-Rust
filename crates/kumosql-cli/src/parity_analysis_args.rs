@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use clap::{Subcommand, ValueEnum};
 use kumosql_cli::{read_parity_text, CliError, ErrorKind, FloatArg, Request};
 
-use super::{Common, SqlOutput};
+use super::{Common, CompiledArg, SqlOutput};
 
 /// What `metric-diff` prints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -105,6 +105,8 @@ pub enum ParityAnalysis {
         #[arg(long = "role", value_name = "SPEC")]
         role_declared: Vec<String>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Find exact canonical duplicates and near-duplicate clusters across a Dataform project.
@@ -136,6 +138,8 @@ pub enum ParityAnalysis {
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Find finer-grain source tables and derivability for a target model or SQL query.
@@ -155,6 +159,8 @@ pub enum ParityAnalysis {
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -202,6 +208,8 @@ pub enum ParityAnalysis {
         /// Optional greedy view selection budget.
         #[arg(long)]
         budget: Option<usize>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -363,6 +371,8 @@ pub enum ParityAnalysis {
         #[arg(long = "change-kind")]
         change_kinds: Vec<String>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Produce a conservative CI check conclusion comparing two local Dataform snapshots.
@@ -401,6 +411,8 @@ pub enum ParityAnalysis {
         #[arg(long)]
         timeout_seconds: Option<f64>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files).
@@ -424,6 +436,8 @@ pub enum ParityAnalysis {
         /// tags, description and schema rules (default: `conventions` of `kumosql.yaml`).
         #[arg(long, value_name = "FILE")]
         conventions: Option<PathBuf>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -597,6 +611,8 @@ pub enum ParityAnalysis {
         #[arg(long)]
         limit: Option<usize>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Describe what determines the value of an output column: its aggregate and measure, the
@@ -639,6 +655,8 @@ pub enum ParityAnalysis {
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Find output columns that are probably trying to be the same metric, from their names,
@@ -679,6 +697,8 @@ pub enum ParityAnalysis {
         /// folder of them; repeatable). Read from files only; nothing is contacted.
         #[arg(long = "assets", value_name = "PATH")]
         assets: Vec<PathBuf>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -721,6 +741,8 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds (default 30).
         #[arg(long)]
         timeout_seconds: Option<f64>,
+        #[command(flatten)]
+        compiled: CompiledArg,
         #[command(flatten)]
         common: Common,
     },
@@ -905,6 +927,7 @@ impl ParityAnalysis {
                 sql,
                 assume_grain,
                 role_declared,
+                compiled,
                 common,
             } => {
                 let sql = match sql {
@@ -914,6 +937,7 @@ impl ParityAnalysis {
                 (
                     Request::TableProfile {
                         project_dir,
+                        compiled: compiled.compiled,
                         sql,
                         assume_grain,
                         role_declared,
@@ -941,6 +965,7 @@ impl ParityAnalysis {
                 model,
                 sql,
                 assume_grain,
+                compiled,
                 common,
             } => {
                 let sql = match sql {
@@ -950,6 +975,7 @@ impl ParityAnalysis {
                 (
                     Request::Overlap {
                         project_dir,
+                        compiled: compiled.compiled,
                         model,
                         sql,
                         assume_grain,
@@ -964,6 +990,7 @@ impl ParityAnalysis {
                 sql,
                 mappings,
                 assume_grain,
+                compiled,
                 common,
             } => {
                 let sql = match sql {
@@ -973,6 +1000,7 @@ impl ParityAnalysis {
                 (
                     Request::Rollups {
                         project_dir,
+                        compiled: compiled.compiled,
                         model,
                         sql,
                         mappings,
@@ -1023,6 +1051,7 @@ impl ParityAnalysis {
                 min_support,
                 max_tables,
                 budget,
+                compiled,
                 common,
             } => {
                 let (workload, workload_json) = match workload {
@@ -1034,6 +1063,7 @@ impl ParityAnalysis {
                 (
                     Request::ViewCandidates {
                         project_dir,
+                        compiled: compiled.compiled,
                         workload,
                         workload_json,
                         min_support,
@@ -1199,6 +1229,7 @@ impl ParityAnalysis {
                 batches,
                 seed,
                 change_kinds,
+                compiled,
                 common,
             } => {
                 let sqlx = match sqlx {
@@ -1208,6 +1239,7 @@ impl ParityAnalysis {
                 (
                     Request::Incremental {
                         project_dir,
+                        compiled: compiled.compiled,
                         sqlx,
                         seeds,
                         batches,
@@ -1239,10 +1271,12 @@ impl ParityAnalysis {
                 stable_selection,
                 include_generated,
                 timeout_seconds,
+                compiled,
                 common,
             } => (
                 Request::Consolidate {
                     project_dir,
+                    compiled: compiled.compiled,
                     tables,
                     target,
                     stable_selection,
@@ -1259,10 +1293,12 @@ impl ParityAnalysis {
                 kind,
                 min_nodes,
                 conventions,
+                compiled,
                 common,
             } => (
                 Request::SharedModels {
                     project_dir,
+                    compiled: compiled.compiled,
                     group_id,
                     name,
                     kind,
@@ -1379,10 +1415,12 @@ impl ParityAnalysis {
                 days,
                 budget_bytes,
                 limit,
+                compiled,
                 common,
             } => (
                 Request::Advisor {
                     project_dir,
+                    compiled: compiled.compiled,
                     jobs,
                     sizes,
                     refresh_per_day: parse_float(refresh_per_day)?,
@@ -1415,10 +1453,12 @@ impl ParityAnalysis {
                 right,
                 format,
                 assume_grain,
+                compiled,
                 common,
             } => (
                 Request::MetricDiff {
                     project_dir,
+                    compiled: compiled.compiled,
                     left,
                     right,
                     assume_grain,
@@ -1438,10 +1478,12 @@ impl ParityAnalysis {
                 compare_within_model,
                 assume_grain,
                 assets,
+                compiled,
                 common,
             } => (
                 Request::MetricCandidates {
                     project_dir,
+                    compiled: compiled.compiled,
                     select,
                     tags,
                     folders,
@@ -1482,10 +1524,12 @@ impl ParityAnalysis {
             Self::DuplicateDrift {
                 project_dir,
                 timeout_seconds,
+                compiled,
                 common,
             } => (
                 Request::DuplicateDrift {
                     project_dir,
+                    compiled: compiled.compiled,
                     timeout_seconds: parse_float(timeout_seconds)?,
                     schema: common.schema,
                 },

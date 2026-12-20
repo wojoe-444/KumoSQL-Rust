@@ -190,12 +190,14 @@ Most teams already run `dataform compile --json` (or an equivalent compile scrip
 
 | Command | Flag |
 | --- | --- |
-| `actions`, `transforms`, `reduce` | `--compiled FILE` for `PROJECT_DIR` |
+| `actions`, `transforms`, `reduce`, `shared-models`, `overlap`, `rollups`, `consolidate`, `view-candidates`, `repeated-work`, `advisor`, `table-profile`, `duplicate-drift`, `metric-candidates`, `metric-diff`, `incremental` | `--compiled FILE` for `PROJECT_DIR` |
 | `untangle` | `--compiled FILE` for `PROJECT_DIR`, `--compare-compiled FILE` for `--compare` |
 | `change-report` | `--base-compiled FILE` for `BASE`, `--compiled FILE` (or `--head-compiled`) for `HEAD` |
 | `lineage` | `--compiled FILE` alone, as before with `--compiled-graph` |
 
-`cube-plan` and `semantic-parity` take a request file or SQL rather than a project, so they have no project to compile.
+`cube-plan` and `semantic-parity` take a request file or SQL rather than a project, so they have no project to compile. The same holds for `model-reuse`, which compares two SQL texts, and for `table-profile --sql`, `view-candidates --workload` and `incremental --sqlx`, which run on a query, a workload or a single model instead of a project folder: there `--compiled` (and the `compiled` key of `kumosql.yaml`) is ignored and the output has no `resolution` member. `--compiled` and the `compiled` key work the same on every command in the table: the flag wins over the file, and `--no-config` ignores the file.
+
+A model that only the graph lists (for example one a JavaScript loop publishes) is part of the project for every command in the table, so it shows up in `overlap` and `rollups` targets and candidates, `view-candidates` and `repeated-work` findings, `advisor` and `metric-candidates` entries and `incremental` scans, and `metric-diff` and `consolidate` can name it. `shared-models` proves its patches on the graph's SQL (`Pipeline::compiled_keys`): a model whose `.sqlx` text holds `${...}` expressions that the loader cannot resolve is checked on the compiled query, never on the masked template, while the patch itself still edits the `.sqlx` file as written. A copy of a repeated WITH table in an action that has no `.sqlx` file (a JavaScript-generated one) is listed in its group but marks the group as not extractable, since there is no file to patch.
 
 With a graph, its SQL, targets, dependencies and declarations are the source of truth for every action it lists. `PROJECT_DIR` still supplies the project-relative `.sqlx` paths (reports point at them and patches are written to them) and any action the graph does not list, which stays read from raw files. The graph never replaces file text: a patch from a compiled run edits the original `.sqlx`, and `${...}` expressions and `js` blocks stay byte for byte where it does not edit them.
 

@@ -554,6 +554,8 @@ enum Cmd {
         #[arg(long, default_value_t = 3)]
         min_readers: usize,
         #[command(flatten)]
+        compiled: CompiledArg,
+        #[command(flatten)]
         common: Common,
     },
     /// Read usage exports of the readers outside the project (BI workbooks, scheduled jobs,
@@ -1600,10 +1602,12 @@ fn request(
             min_nodes,
             similarity,
             min_readers,
+            compiled,
             common,
         } => (
             Request::RepeatedWork {
                 project_dir,
+                compiled: compiled.compiled,
                 min_nodes,
                 similarity: kumosql_cli::FloatArg::from_f64(similarity)?,
                 min_readers,
