@@ -168,8 +168,9 @@ pub fn build_sql_lines(
             .collect::<Vec<_>>()
             .join(" AND ");
         parts.push(format!(
-            "sp AS (SELECT CAST(x.s AS {}) AS v, COUNT(*) AS t, SUM(CASE WHEN o.n IS NULL THEN 1 ELSE 0 END) AS u \
-FROM {mine} x LEFT JOIN {other} o ON {on} GROUP BY x.s ORDER BY u DESC, v LIMIT {top})",
+            "sp AS (SELECT CAST(s_key AS {}) AS v, t, u FROM \
+(SELECT x.s AS s_key, COUNT(*) AS t, SUM(CASE WHEN o.n IS NULL THEN 1 ELSE 0 END) AS u \
+FROM {mine} x LEFT JOIN {other} o ON {on} GROUP BY x.s ORDER BY u DESC, s_key LIMIT {top}) AS sp_raw)",
             text_type(dialect)
         ));
         last.push_str(&format!(

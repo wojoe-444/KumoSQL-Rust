@@ -902,6 +902,101 @@ fn a_request_with_a_field_the_rule_does_not_use_or_an_unknown_field_is_refused()
 }
 
 #[test]
+fn period_calendar_accepts_omitted_or_empty_entity_for_table_rules() {
+    let coverage_omitted = r#"{
+      "request": "kumosql/business-checks-request/v1",
+      "checks": [{
+        "id": "cov_omitted",
+        "check": "period_calendar",
+        "rule": "coverage",
+        "table": "proj.ds.orders",
+        "period": "order_date",
+        "calendar": {"type": "iso_week"},
+        "from": "2026-01-01",
+        "to": "2026-01-31"
+      }]
+    }"#;
+    let coverage_empty = r#"{
+      "request": "kumosql/business-checks-request/v1",
+      "checks": [{
+        "id": "cov_empty",
+        "check": "period_calendar",
+        "rule": "coverage",
+        "table": "proj.ds.orders",
+        "period": "order_date",
+        "entity": [],
+        "calendar": {"type": "iso_week"},
+        "from": "2026-01-01",
+        "to": "2026-01-31"
+      }]
+    }"#;
+    let freshness_omitted = r#"{
+      "request": "kumosql/business-checks-request/v1",
+      "checks": [{
+        "id": "fresh_omitted",
+        "check": "period_calendar",
+        "rule": "freshness",
+        "table": "proj.ds.orders",
+        "period": "order_date",
+        "calendar": {"type": "iso_week"},
+        "max_lag": 1
+      }]
+    }"#;
+    let freshness_empty = r#"{
+      "request": "kumosql/business-checks-request/v1",
+      "checks": [{
+        "id": "fresh_empty",
+        "check": "period_calendar",
+        "rule": "freshness",
+        "table": "proj.ds.orders",
+        "period": "order_date",
+        "entity": [],
+        "calendar": {"type": "iso_week"},
+        "max_lag": 1
+      }]
+    }"#;
+    for req in [
+        coverage_omitted,
+        coverage_empty,
+        freshness_omitted,
+        freshness_empty,
+    ] {
+        let doc = business_checks_json(req).expect("accepted").report;
+        assert_eq!(doc.checks.len(), 1);
+        validate_readonly_query(&doc.checks[0].sql).unwrap();
+    }
+
+    // Continuity accepts omitted entity (single series), empty entity, and explicit entity columns.
+    for entity_field in ["", r#", "entity": []"#, r#", "entity": ["store_id"]"#] {
+        let req = format!(
+            r#"{{"request": "kumosql/business-checks-request/v1", "checks": [{{
+              "id": "cont", "check": "period_calendar", "rule": "continuity",
+              "table": "proj.ds.orders", "period": "order_date",
+              "calendar": {{"type": "iso_week"}}{entity_field}}}]}}"#
+        );
+        assert!(business_checks_json(&req).is_ok(), "{req}");
+    }
+
+    // Non-empty entity on coverage/freshness and explicit null entity are still refused.
+    for bad in [
+        r#"{"request": "kumosql/business-checks-request/v1", "checks": [{
+          "id": "bad_cov", "check": "period_calendar", "rule": "coverage",
+          "table": "proj.ds.orders", "period": "order_date", "entity": ["store_id"],
+          "calendar": {"type": "iso_week"}, "from": "2026-01-01", "to": "2026-01-31"}]}"#,
+        r#"{"request": "kumosql/business-checks-request/v1", "checks": [{
+          "id": "bad_fresh", "check": "period_calendar", "rule": "freshness",
+          "table": "proj.ds.orders", "period": "order_date", "entity": ["store_id"],
+          "calendar": {"type": "iso_week"}, "max_lag": 1}]}"#,
+        r#"{"request": "kumosql/business-checks-request/v1", "checks": [{
+          "id": "null_entity", "check": "period_calendar", "rule": "freshness",
+          "table": "proj.ds.orders", "period": "order_date", "entity": null,
+          "calendar": {"type": "iso_week"}, "max_lag": 1}]}"#,
+    ] {
+        assert!(business_checks_json(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn ids_that_give_one_assertion_name_are_refused() {
     let request = BusinessChecksRequest {
         checks: vec![

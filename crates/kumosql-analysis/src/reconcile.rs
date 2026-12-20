@@ -19,9 +19,10 @@
 //! [`check_rules`] re-runs the rules on current data in one query and flags a rule that no longer
 //! explains any row, or that explains far more rows than when it was verified.
 //!
-//! Every generated query passes [`kumosql_sql::validate_readonly_query`] (its 20,000-character
-//! limit included) before it runs: a comparison too wide for it is refused with a message that
-//! says how to narrow it, never sent unchecked.
+//! Every generated query passes [`kumosql_sql::validate_generated_readonly_query`] (its
+//! 500,000-character limit included) before it runs: a comparison too wide for it is refused with
+//! a message that says how to narrow it, never sent unchecked. Untrusted user SQL inputs still
+//! keep the stricter [`kumosql_sql::validation::MAX_READONLY_QUERY_CHARS`] limit.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -91,16 +92,18 @@ fn readonly(sql: &str, what: &str) -> Result<(), ReconcileError> {
     readonly_with(sql, what, NARROW)
 }
 
-/// The check every query KumoSQL runs passes, with its length limit stated plainly (and `narrow`,
-/// how to shorten the query) when that is what fails.
+/// The check every generated query KumoSQL runs passes, with its length limit stated plainly (and
+/// `narrow`, how to shorten the query) when that is what fails.
 pub(crate) fn readonly_with(sql: &str, what: &str, narrow: &str) -> Result<(), ReconcileError> {
-    if sql.chars().count() > kumosql_sql::validation::MAX_READONLY_QUERY_CHARS {
+    let chars = sql.chars().count();
+    let max = kumosql_sql::validation::MAX_GENERATED_READONLY_QUERY_CHARS;
+    if chars > max {
         return Err(invalid(format!(
-            "{what} would be {} characters, over the 20,000-character limit for a read-only query. {narrow}",
-            sql.chars().count()
+            "{what} would be {chars} characters, over the {}-character limit for a generated read-only query. {narrow}",
+            crate::join_sql::thousands(max as u64)
         )));
     }
-    kumosql_sql::validate_readonly_query(sql)
+    kumosql_sql::validate_generated_readonly_query(sql)
         .map_err(|e| invalid(format!("{what} is not one read-only query: {e}")))
 }
 
@@ -1510,7 +1513,7 @@ fn build_sql(plan: &Plan, rule_sql: &[String], needed: &Needed) -> String {
         }
     }
     if plan.include_samples {
-        let order = (0..plan.keys.len())
+        let key_order = (0..plan.keys.len())
             .map(|i| format!("kumo_k{i}"))
             .collect::<Vec<_>>()
             .join(", ");
@@ -1520,22 +1523,32 @@ fn build_sql(plan: &Plan, rule_sql: &[String], needed: &Needed) -> String {
             .enumerate()
             .map(|(i, (l, _))| (l.clone(), format!("kumo_k{i}")))
             .collect();
-        let sample = |condition: &str, alias: &str| {
+        // Condition flags follow the keys so IGNORE NULLS keeps the exact key ordering while
+        // giving static tie checks every column referenced by the IF(...) argument.
+        let sample = |condition: &str, tie_breakers: &str, alias: &str| {
+            let order = format!("{key_order}, {tie_breakers}");
             json_rows(condition, &fields, &order, plan.sample_limit, alias)
         };
         let unexplained = "kumo_mis AND kumo_rule = 0";
         totals.push(sample(
             &format!("kumo_hl AND NOT kumo_hr AND {unexplained}"),
+            "kumo_hl, kumo_hr, kumo_mis, kumo_rule",
             "x_only_left",
         ));
         totals.push(sample(
             &format!("kumo_hr AND NOT kumo_hl AND {unexplained}"),
+            "kumo_hl, kumo_hr, kumo_mis, kumo_rule",
             "x_only_right",
         ));
-        totals.push(sample(&format!("kumo_b AND {unexplained}"), "x_value"));
+        totals.push(sample(
+            &format!("kumo_b AND {unexplained}"),
+            "kumo_b, kumo_mis, kumo_rule",
+            "x_value",
+        ));
         for i in 0..plan.compared.len() {
             totals.push(sample(
                 &format!("kumo_b AND kumo_m{i} AND kumo_rule = 0"),
+                &format!("kumo_b, kumo_m{i}, kumo_rule"),
                 &format!("x{i}"),
             ));
         }

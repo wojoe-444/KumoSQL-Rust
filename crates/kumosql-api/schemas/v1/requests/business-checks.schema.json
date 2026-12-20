@@ -135,9 +135,9 @@
       ]
     },
     "period_calendar": {
-      "description": "One rule of a table's period column against a calendar. `from` and `to` belong to coverage only, `max_lag` to freshness only, and `entity` is empty for those two.",
+      "description": "One rule of a table's period column against a calendar. `from` and `to` belong to coverage only, `max_lag` to freshness only, and `entity` may be omitted or empty for those two.",
       "type": "object",
-      "required": ["id", "check", "rule", "table", "period", "entity", "calendar"],
+      "required": ["id", "check", "rule", "table", "period", "calendar"],
       "additionalProperties": false,
       "properties": {
         "id": {"$ref": "#/$defs/id"},

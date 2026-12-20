@@ -431,22 +431,99 @@ fn every_generated_query_is_one_read_only_statement_within_the_limit() {
     let sql =
         build_reconcile_sql("orders_v1", "orders_v2", &["order_id"], &mut ex, &options).unwrap();
     kumosql_sql::validate_readonly_query(&sql).unwrap();
-    let names: Vec<String> = (0..400)
-        .map(|i| format!("a_rather_long_column_name_number_{i:03}"))
+
+    // Wide tables (60 and 100 columns) pass the generated-query bound even when they exceed the
+    // 20,000-character bound kept for untrusted user SQL.
+    for width in [60usize, 100] {
+        let names: Vec<String> = (0..width)
+            .map(|i| {
+                if i == 0 {
+                    "id".to_string()
+                } else {
+                    format!("col_{i:03}_metric_value")
+                }
+            })
+            .collect();
+        let row: Vec<Json> = (0..width).map(|i| json!(i as f64 + 0.5)).collect();
+        let columns: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (la, lb) = (format!("wide_{width}_a"), format!("wide_{width}_b"));
+        add(&mut ex, &la, &columns, std::slice::from_ref(&row));
+        add(&mut ex, &lb, &columns, std::slice::from_ref(&row));
+        let plan = plan_reconcile(
+            &la,
+            &lb,
+            &["id"],
+            &mut ex,
+            &ReconcileOptions {
+                include_samples: true,
+                ..ReconcileOptions::default()
+            },
+        )
+        .unwrap();
+        kumosql_sql::validate_generated_readonly_query(&plan.sql).unwrap();
+        if width == 100 {
+            assert!(
+                plan.sql.chars().count() > kumosql_sql::validation::MAX_READONLY_QUERY_CHARS,
+                "expected 100-column reconcile query to exceed user SQL bound, got {} chars",
+                plan.sql.chars().count()
+            );
+        }
+        let ties = kumosql_prover::check_tie_determinism(&plan.sql, &Default::default());
+        assert!(
+            ties.deterministic(),
+            "wide {width}-column reconcile SQL had tie findings: {ties:?}"
+        );
+    }
+
+    // A generated query exceeding MAX_GENERATED_READONLY_QUERY_CHARS is still refused with a
+    // plain limit message.
+    let huge_cols: Vec<String> = (0..1_200)
+        .map(|i| format!("a_very_long_descriptive_column_name_for_wide_table_limit_test_{i:04}"))
         .collect();
-    let row: Vec<Json> = (0..400).map(|i| json!(i)).collect();
-    let columns: Vec<&str> = names.iter().map(String::as_str).collect();
-    add(&mut ex, "wide_a", &columns, std::slice::from_ref(&row));
-    add(&mut ex, "wide_b", &columns, std::slice::from_ref(&row));
-    let err = plan_reconcile(
-        "wide_a",
-        "wide_b",
-        &["a_rather_long_column_name_number_000"],
+    let huge_row: Vec<Json> = (0..1_200).map(|i| json!(i as f64 + 0.25)).collect();
+    let huge_refs: Vec<&str> = huge_cols.iter().map(String::as_str).collect();
+    add(
         &mut ex,
-        &ReconcileOptions::default(),
+        "huge_a",
+        &huge_refs,
+        std::slice::from_ref(&huge_row),
+    );
+    add(
+        &mut ex,
+        "huge_b",
+        &huge_refs,
+        std::slice::from_ref(&huge_row),
+    );
+    let err = plan_reconcile(
+        "huge_a",
+        "huge_b",
+        &["a_very_long_descriptive_column_name_for_wide_table_limit_test_0000"],
+        &mut ex,
+        &ReconcileOptions {
+            include_samples: true,
+            ..ReconcileOptions::default()
+        },
     )
     .unwrap_err();
-    assert!(err.to_string().contains("20,000"), "{err}");
+    assert!(err.to_string().contains("500,000"), "{err}");
+}
+
+#[test]
+fn reconcile_sample_sql_has_no_tie_findings() {
+    let mut ex = orders();
+    let options = ReconcileOptions {
+        include_samples: true,
+        sample_limit: 5,
+        ..ReconcileOptions::default()
+    };
+    let sql =
+        build_reconcile_sql("orders_v1", "orders_v2", &["order_id"], &mut ex, &options).unwrap();
+    kumosql_sql::validate_generated_readonly_query(&sql).unwrap();
+    let ties = kumosql_prover::check_tie_determinism(&sql, &Default::default());
+    assert!(
+        ties.deterministic(),
+        "reconcile sample SQL had tie findings: {ties:?}"
+    );
 }
 
 #[test]

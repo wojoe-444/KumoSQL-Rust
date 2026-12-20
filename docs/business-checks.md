@@ -214,7 +214,7 @@ Reporting tables keyed by week or fiscal period break quietly when a period is m
 | `continuity` | `entity` | each hole between two consecutive present periods of one entity (`gap`, `violation_count` periods missing); rows with a `NULL` period (`null_period`) or in no calendar period (`outside_calendar`) |
 | `freshness` | `max_lag` (periods) | one row when the latest period trails the period holding today by more than `max_lag` periods (`stale`); `no_periods` for a table without dated rows; `today_outside_calendar` when the calendar does not reach today |
 
-`coverage` and `freshness` are per table and take no `entity`. A rule that is given a field it does not use is refused, so a typo cannot silently weaken a check. `NULL` entity values group together. A row is matched to its period by date, so several rows inside one week are one period for `duplicates` and `continuity`.
+`coverage` and `freshness` are per table and take no `entity` (omit it or pass `[]`). A rule that is given a field it does not use is refused, so a typo cannot silently weaken a check. `NULL` entity values group together. A row is matched to its period by date, so several rows inside one week are one period for `duplicates` and `continuity`.
 
 The calendar (`calendar.type`):
 

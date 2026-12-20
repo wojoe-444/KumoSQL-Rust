@@ -90,7 +90,7 @@ use kumosql_refactor::static_advice::{advise_static, StaticOptions};
 use kumosql_refactor::table_minimizer::{
     effective_max_sql_bytes, minimize_tables, MinimizeOptions, Rejections, MAX_SQL_BYTES_CEILING,
 };
-pub use kumosql_sql::validate_readonly_query;
+pub use kumosql_sql::{validate_generated_readonly_query, validate_readonly_query};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 
@@ -374,11 +374,79 @@ fn classify_input_spec(spec: &str) -> Result<InputSpec<'_>, CliError> {
 }
 
 fn ensure_readonly_output(sql: &str, role: &str) -> Result<(), CliError> {
-    validate_readonly_query(sql).map_err(|_| {
+    let chars = sql.chars().count();
+    let max = kumosql_sql::validation::MAX_GENERATED_READONLY_QUERY_CHARS;
+    if chars > max {
+        return Err(bad_input(format!(
+            "generated {role} would be {chars} characters, over the {max}-character limit for a generated read-only query; narrow the compared columns"
+        )));
+    }
+    kumosql_sql::validation::validate_generated_readonly_query(sql).map_err(|_| {
         bad_input(format!(
             "generated {role} did not pass read-only validation"
         ))
     })
+}
+
+fn sanitize_reconcile_error(err: &kumosql_analysis::reconcile::ReconcileError) -> String {
+    let msg = err.to_string();
+    if msg.contains("-character limit for a generated read-only query")
+        || msg.starts_with("the sample limit must be")
+        || msg.starts_with("--float-tolerance must be")
+        || msg.starts_with("--float-relative must be")
+        || msg.starts_with("give at least one key column")
+        || msg.starts_with("table not found in schema")
+        || msg.starts_with("could not derive output columns for query")
+        || msg.starts_with("could not determine explicit output columns for query")
+        || msg.starts_with("a column name with a backtick")
+        || msg.starts_with("a column named kumo_in clashes")
+        || msg.starts_with("the comparison query is not one read-only query")
+        || msg.starts_with("the column lookup is not one read-only query")
+    {
+        return msg;
+    }
+    if msg.starts_with("the left side has no key column") {
+        return "the left side does not contain the requested key column".to_string();
+    }
+    if msg.starts_with("the right side has no key column") {
+        return "the right side does not contain the requested key column".to_string();
+    }
+    if msg.starts_with("the key column ") && msg.contains("STRUCT, array, JSON or GEOGRAPHY") {
+        return "a key column is a STRUCT, array, JSON or GEOGRAPHY value and cannot be joined or grouped on".to_string();
+    }
+    if msg.starts_with("--tolerance") {
+        if msg.contains("is part of the key") {
+            return "--tolerance cannot target a key column".to_string();
+        }
+        if msg.contains("neither side has this column") {
+            return "--tolerance names a column that neither side has".to_string();
+        }
+        if msg.contains("STRUCT or array") {
+            return "--tolerance cannot target a STRUCT or array column".to_string();
+        }
+        if msg.contains("is not a number on both sides") {
+            return "--tolerance names a column that is not numeric on both sides".to_string();
+        }
+        if msg.contains("gives ") && msg.contains(" twice") {
+            return "--tolerance names the same column twice".to_string();
+        }
+        return "invalid --tolerance specification (use column=ABSOLUTE, column=ABSOLUTE:RELATIVE, or column=exact)".to_string();
+    }
+    if msg.starts_with("--ignore") && msg.contains("it is part of the key") {
+        return "--ignore cannot exclude a key column".to_string();
+    }
+    if msg.starts_with("the key ") && msg.contains("must be column or left_column=right_column") {
+        return "invalid --key specification (use column or left_column=right_column)".to_string();
+    }
+    if msg.starts_with("--left:") || msg.starts_with("--right:") {
+        let side = if msg.starts_with("--left:") {
+            "--left"
+        } else {
+            "--right"
+        };
+        return format!("{side} query input must be a single read-only SELECT or WITH query");
+    }
+    "could not build reconcile SQL for the given sides and schema".to_string()
 }
 
 /// Offline [`ReconcileExecutor`] backed purely by a [`SchemaFile`]. Never executes SQL.
@@ -1202,6 +1270,17 @@ pub(crate) fn reconcile_sql_with_schema(
     }
     let left_spec = classify_input_spec(left)?;
     let right_spec = classify_input_spec(right)?;
+    if let (InputSpec::Table(l), InputSpec::Table(r)) = (left_spec, right_spec) {
+        let l_key = schema
+            .resolve(l.trim().trim_matches('`'))
+            .unwrap_or_else(|| l.trim().trim_matches('`'));
+        let r_key = schema
+            .resolve(r.trim().trim_matches('`'))
+            .unwrap_or_else(|| r.trim().trim_matches('`'));
+        if l_key.eq_ignore_ascii_case(r_key) {
+            return Err(bad_args("--left and --right must name different tables"));
+        }
+    }
     let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
     let options = ReconcileOptions {
         ignore: ignore.to_vec(),
@@ -1220,7 +1299,7 @@ pub(crate) fn reconcile_sql_with_schema(
     };
     let mut executor = SchemaExecutor::new(schema);
     let plan = plan_reconcile_inputs(left_spec, right_spec, &key_refs, &mut executor, &options)
-        .map_err(|_| bad_input("could not build reconcile SQL for the given sides and schema"))?;
+        .map_err(|e| bad_input(sanitize_reconcile_error(&e)))?;
     ensure_readonly_output(&plan.sql, "reconcile query")?;
     Ok(Envelope::new(
         Command::ReconcileSql,
@@ -1354,6 +1433,7 @@ pub(crate) fn fingerprint_sql_with_schema(
             bad_input("before and after locations could not produce a valid comparison plan")
         })?;
         let mut tables = Vec::new();
+        let mut diagnostics = Vec::new();
         for t in plan.tables {
             let cols = t.columns.as_deref();
             let before_sql =
@@ -1368,9 +1448,28 @@ pub(crate) fn fingerprint_sql_with_schema(
                 None,
                 &plan.normalize,
             );
-            ensure_readonly_output(&before_sql, "fingerprint query")?;
-            ensure_readonly_output(&after_sql, "fingerprint query")?;
-            ensure_readonly_output(&compare_sql, "fingerprint compare query")?;
+            let invalid_code = [&before_sql, &after_sql, &compare_sql]
+                .into_iter()
+                .find_map(|sql| {
+                    kumosql_sql::validation::validate_generated_readonly_query(sql)
+                        .err()
+                        .map(|_| {
+                            if sql.chars().count()
+                                > kumosql_sql::validation::MAX_GENERATED_READONLY_QUERY_CHARS
+                            {
+                                "query_too_long"
+                            } else {
+                                "generated_sql_invalid"
+                            }
+                        })
+                });
+            if let Some(code) = invalid_code {
+                diagnostics.push(FingerprintDiagnostic {
+                    model: t.model,
+                    code: code.to_string(),
+                });
+                continue;
+            }
             tables.push(FingerprintTableSql {
                 model: t.model,
                 before_table: t.before_table,
@@ -1385,14 +1484,10 @@ pub(crate) fn fingerprint_sql_with_schema(
                 diff_sql: None,
             });
         }
-        let diagnostics = plan
-            .diagnostics
-            .into_iter()
-            .map(|d| FingerprintDiagnostic {
-                model: d.model,
-                code: d.code,
-            })
-            .collect();
+        diagnostics.extend(plan.diagnostics.into_iter().map(|d| FingerprintDiagnostic {
+            model: d.model,
+            code: d.code,
+        }));
         let unmatched = plan.unmatched.into_iter().map(|u| u.model).collect();
         return Ok(Envelope::new(
             Command::FingerprintSql,
