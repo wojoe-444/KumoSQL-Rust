@@ -440,7 +440,7 @@ fn shared_models(
 }
 
 #[pyfunction]
-#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, max_sql_bytes=None))]
 #[allow(clippy::too_many_arguments)]
 fn minimize(
     py: Python<'_>,
@@ -454,6 +454,7 @@ fn minimize(
     timeout_seconds: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    max_sql_bytes: Option<usize>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -474,6 +475,7 @@ fn minimize(
             max_seconds,
             max_steps,
             timeout_seconds,
+            max_sql_bytes,
             schema,
         },
         schema_text,
@@ -481,7 +483,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, max_sql_bytes=None))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -507,6 +509,7 @@ fn reduce(
     strict_assertions: bool,
     exclude_moves: Option<Vec<String>>,
     pin: Option<Vec<String>>,
+    max_sql_bytes: Option<usize>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -531,6 +534,7 @@ fn reduce(
             timeout_seconds,
             work_budget: None,
             max_attempts: None,
+            max_sql_bytes,
             resume: None,
             proof_cache: None,
             include_generated,

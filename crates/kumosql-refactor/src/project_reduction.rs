@@ -46,7 +46,10 @@ pub mod verify;
 pub use assertions::AssertionMode;
 
 use crate::sqltools::{cte_names, print, single_query};
-use crate::table_minimizer::{minimize_tables, verify_tables, MinimizeOptions, TableMinimization};
+use crate::table_minimizer::{
+    effective_max_sql_bytes, minimize_tables, verify_tables, MinimizeOptions, Rejections,
+    TableMinimization,
+};
 
 const QUERY_KINDS: &[ModelKind] = &[ModelKind::Table, ModelKind::View, ModelKind::Sql];
 const CONTEXT: &[&str] = &[
@@ -139,6 +142,12 @@ pub struct ProjectReduction {
     pub rejected_moves: Vec<Value>,
     pub tried: usize,
     pub rejected: usize,
+    /// Every rejected move by reason code, over all moves the search checked (`rejected_moves`
+    /// keeps only a few examples with their text).
+    pub rejections: Rejections,
+    /// The cap on one table's SQL the rewrite search and the final proof ran under, in bytes (see
+    /// [`ReduceOptions::max_sql_bytes`]).
+    pub max_sql_bytes: usize,
     pub score_before: f64,
     pub score_after: f64,
     pub actions_before: usize,
@@ -328,6 +337,7 @@ impl ProjectReduction {
             "retained_assertions": self.retained_assertions,
             "assertion_mode": self.assertion_mode, "moves": self.moves,
             "rejected_moves": self.rejected_moves, "tried": self.tried, "rejected": self.rejected,
+            "rejections": self.rejections, "max_sql_bytes": self.max_sql_bytes,
             "files": self.files.iter().map(|f| json!({"path": f.path, "action": f.action})).collect::<Vec<_>>(),
             "changed_files": self.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
             "diff": self.patch(), "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
@@ -1688,6 +1698,12 @@ pub struct ReduceOptions {
     /// makes resuming exact: a run stopped at `n` checks and resumed with a limit of `m` gives the
     /// patch of one run with a limit of `m`.
     pub max_attempts: Option<u64>,
+    /// The most bytes of SQL one table may reach in the rewrite search and in the final proof of
+    /// the patch (see [`crate::table_minimizer::MinimizeOptions::max_sql_bytes`]). `None` (the
+    /// default) is [`crate::table_minimizer::MAX_SQL_CHARS`]. The value in effect is reported as
+    /// [`ProjectReduction::max_sql_bytes`]; a value from 1 to
+    /// [`crate::table_minimizer::MAX_SQL_BYTES_CEILING`] is accepted.
+    pub max_sql_bytes: Option<usize>,
     /// A state file (see [`resume`]): when it exists the search continues from it, and the state
     /// the search ends in is written back to it. **A local side effect**: it creates or replaces
     /// this one file, and the file holds the SQL the search had reached. `None` writes nothing.
@@ -1748,6 +1764,7 @@ impl Default for ReduceOptions {
             max_seconds: 300.0,
             work_budget: None,
             max_attempts: None,
+            max_sql_bytes: None,
             resume: None,
             proof_cache: None,
             timeout: None,
@@ -1784,6 +1801,8 @@ struct Plan {
     sources: Map<String, Value>,
     admission: kumosql_prover::admission::AdmissionPolicy,
     cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
+    /// The cap on one table's SQL, in bytes.
+    max_sql_bytes: usize,
     /// Files left as written because a header marks them as generated (empty with
     /// `include_generated`).
     generated_paths: BTreeSet<String>,
@@ -1925,6 +1944,7 @@ fn run_reduction(
             max_seconds: Some((options.max_seconds - started.elapsed().as_secs_f64()).max(1.0)),
             work_budget: options.work_budget,
             max_attempts: options.max_attempts,
+            max_sql_bytes: Some(plan.max_sql_bytes),
             resume: saved,
             proof_cache: options.proof_cache.clone(),
             progress: options.progress.clone(),
@@ -2029,6 +2049,8 @@ fn plan(
     options: &ReduceOptions,
 ) -> Result<Plan, ReductionError> {
     let models = &project.pipeline.models;
+    let max_sql_bytes =
+        effective_max_sql_bytes(options.max_sql_bytes).map_err(|e| ReductionError(e.0))?;
     let inputs = keep_set::Inputs {
         pipeline: &project.pipeline,
         reads: &project.reads,
@@ -2318,6 +2340,7 @@ fn plan(
         sources,
         admission: options.admission,
         cache: options.proof_cache.clone(),
+        max_sql_bytes,
         generated_paths,
         generated,
         derived,
@@ -2381,6 +2404,7 @@ fn build_with_state(
         score_before: project_score(&project.pipeline),
         actions_before: models.len(),
         resolution: project.pipeline.input_resolution(),
+        max_sql_bytes: plan.max_sql_bytes,
         ..ProjectReduction::default()
     };
     if let Some(m) = minimized {
@@ -2401,6 +2425,7 @@ fn build_with_state(
         result.stopped = m.stopped.clone();
         result.tried = m.tried;
         result.rejected = m.rejected;
+        result.rejections = m.rejections.clone();
         result.timed_out = m.timed_out_proofs > 0;
         result.work_units = m.work_units;
         result.move_ids = m.move_ids.clone();
@@ -2893,6 +2918,7 @@ fn verify_against_plan(
         timeout,
         admission: plan.admission,
         proof_cache: plan.cache.clone(),
+        max_sql_bytes: Some(plan.max_sql_bytes),
         ..MinimizeOptions::default()
     };
     let verdicts = match verify_tables(&plan.tables, after, &plan.protected, &options) {
