@@ -7,6 +7,10 @@ open ClosedKeys ClosedTypes ClosedUnion
 /-- Identifier spelling before folding. The traversal fragment includes
     calls rejected by closed admission. For calls the lists encode expression
     arguments, optional HAVING, ORDER BY, optional LIMIT and window keys.
+    ORDER BY holds each key and its COLLATE operand. The window lists hold
+    the PARTITION BY keys, then the window ORDER BY keys with their COLLATE
+    operands and the frame bound offsets. trace_exact reads each list
+    through `any`, so the order inside a list is not observed.
     A subquery payload belongs to another level. -/
 inductive Expr where
   | lit (v : Cell)

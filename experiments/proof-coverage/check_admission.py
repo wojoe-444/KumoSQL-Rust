@@ -56,6 +56,7 @@ SCHEMA = "crates/kumosql-prover/src/schema.rs"
 SMT = "crates/kumosql-prover/src/smt.rs"
 FD_REWRITE_SRC = "crates/kumosql-prover/src/fd_rewrite.rs"
 UTIL = "crates/kumosql-prover/src/util.rs"
+EXPR_WALK = "crates/kumosql-sql/src/expr_walk.rs"
 Z3 = "crates/kumosql-prover/src/z3.rs"
 SQLSOLVER = "crates/kumosql-prover/src/sqlsolver.rs"
 COMMANDS = {OUTPUT: "--admission", CONTAINMENT: "--containment", SQLX: "--sqlx",
@@ -977,16 +978,17 @@ def challenge_deadline(lean, compiled):
 
 def challenge_closed_syntax(lean, compiled):
     evaluator, util = (f"crates/kumosql-prover/src/{f}.rs" for f in ("eval", "util"))
-    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (AST, evaluator, util)}
+    sources = {p: (ROOT / p).read_text(encoding="utf-8") for p in (AST, evaluator, util, EXPR_WALK)}
     mutations = [
         (AST, "parts.last().map(|p| p.value.clone())", "parts.first().map(|p| p.value.clone())",
          "implicit_eq"),
         (AST, "inner.implicit_name()", "inner.implicit_name().and(None)", "implicit_eq"),
         (AST, "Some(alias.value.clone())", "Some(alias.value.to_uppercase())", "output_eq"),
         (evaluator, "    s.to_lowercase()\n", "    s.to_uppercase()\n", "lower_eq"),
-        (util, "out.push(right);", "out.extend([right].into_iter().take(0));", "trace_exact"),
-        (util, "out.extend(spec.partition_by.iter());",
-         "out.extend(spec.partition_by.iter().take(0));", "trace_exact"),
+        (EXPR_WALK, "$f(left)?;\n                $f(right)\n",
+         "$f(left)?;\n                { let _ = right; ControlFlow::Continue(()) }\n", "trace_exact"),
+        (EXPR_WALK, "for e in &spec.partition_by {",
+         "for e in spec.partition_by.iter().take(0) {", "trace_exact"),
         (util, "        f(e);", "        let _ = &f;", "trace_exact"),
         (util, "go(expr, f),", "{ let _ = expr; },", "trace_exact"),
         (util, "if is_aggregate_call(f) {", "if !is_aggregate_call(f) {", "aggregate_eq"),
@@ -996,7 +998,17 @@ def challenge_closed_syntax(lean, compiled):
     ]
     verify_mutations(lean, compiled, sources, mutations, BEHAVIOR / "ClosedSyntaxProof.lean",
                      CLOSED_SYNTAX)
-    print(f"Closed syntax controls rejected {len(mutations)} translated mutations")
+    # children the Lean trace has no slot for: the translator must refuse a source that drops one
+    bypasses = [
+        (EXPR_WALK, "if let Some(collate) = &order.collate {",
+         "if let Some(collate) = &None::<&Expr> {", None),
+        (EXPR_WALK, "visit_frame_bound_cf(&frame.start, f)?;", "", None),
+        (EXPR_WALK, "$f(low)?;", "", None),
+    ]
+    verify_mutations(lean, compiled, sources, bypasses, BEHAVIOR / "ClosedSyntaxProof.lean",
+                     CLOSED_SYNTAX, unsupported="unsupported Rust in syntax")
+    print(f"Closed syntax controls rejected {len(mutations)} translated mutations "
+          f"and {len(bypasses)} unsupported bypasses")
 
 
 def challenge_closed_layout(lean, compiled):

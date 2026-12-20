@@ -1,9 +1,10 @@
 //! Project label selection and shallow function traversal. The closed
 //! union translator separately matches the rest of Evaluator::select.
 use super::{check, function, slot, text, Result};
+use proc_macro2::TokenStream;
 use quote::quote;
 use std::fs;
-use syn::Block;
+use syn::{Block, Item};
 
 pub fn run() -> Result<()> {
     let ast = syn::parse_file(&fs::read_to_string("crates/kumosql-sql/src/ast.rs")?)?;
@@ -70,143 +71,164 @@ pub fn run() -> Result<()> {
     });
     check(text(&actual) == text(expected), "syntax lower")?;
 
+    // Expr::children is the single source of the traversal: util::children forwards to it, and it
+    // collects visit_children_cf, which expands one macro body and four helpers. Every piece is
+    // matched whole. The two slots drop a binary right operand or the window partition keys.
+    let walk = syn::parse_file(&fs::read_to_string("crates/kumosql-sql/src/expr_walk.rs")?)?;
     let signature: syn::Signature = syn::parse_quote!(fn children(e: &Expr) -> Vec<&Expr>);
     let actual = function(&util, "", "children", &text(signature))?;
-    let (right_src, right) = slot(
-        &actual,
-        quote!(out.push(right);),
-        quote!(out.extend([right].into_iter().take(0));),
-        "trace r",
-        "(trace r).take 0",
+    let expected: Block = syn::parse_quote!({ e.children() });
+    check(text(&actual) == text(expected), "syntax children")?;
+
+    let signature: syn::Signature = syn::parse_quote!(fn children(&self) -> Vec<&Expr>);
+    let actual = function(&walk, "Expr", "children", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        let mut out = Vec::new();
+        let _ = self.visit_children_cf::<()>(&mut |child| {
+            out.push(child);
+            ControlFlow::Continue(())
+        });
+        out
+    });
+    check(text(&actual) == text(expected), "syntax children collector")?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn visit_children_cf<'a, B>(
+            &'a self,
+            f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+        ) -> ControlFlow<B>
     );
+    let actual = function(&walk, "Expr", "visit_children_cf", &text(signature))?;
+    let expected: Block =
+        syn::parse_quote!({ visit_expr_children_body!(self, f, visit_function_exprs_cf,) });
+    check(text(&actual) == text(expected), "syntax children entry")?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn visit_order_by_cf<'a, B>(
+            order: &'a OrderByExpr,
+            f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+        ) -> ControlFlow<B>
+    );
+    let actual = function(&walk, "", "visit_order_by_cf", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        f(&order.expr)?;
+        if let Some(collate) = &order.collate {
+            f(collate)?;
+        }
+        ControlFlow::Continue(())
+    });
+    check(text(&actual) == text(expected), "syntax order by children")?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn visit_frame_bound_cf<'a, B>(
+            bound: &'a FrameBound,
+            f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+        ) -> ControlFlow<B>
+    );
+    let actual = function(&walk, "", "visit_frame_bound_cf", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        match bound {
+            FrameBound::Preceding(e) | FrameBound::Following(e) => f(e),
+            FrameBound::UnboundedPreceding
+            | FrameBound::CurrentRow
+            | FrameBound::UnboundedFollowing => ControlFlow::Continue(()),
+        }
+    });
+    check(text(&actual) == text(expected), "syntax frame children")?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn visit_window_spec_exprs_cf<'a, B>(
+            spec: &'a WindowSpec,
+            f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+        ) -> ControlFlow<B>
+    );
+    let actual = function(&walk, "", "visit_window_spec_exprs_cf", &text(signature))?;
     let (partition_src, partition) = slot(
         &actual,
-        quote!(out.extend(spec.partition_by.iter());),
-        quote!(out.extend(spec.partition_by.iter().take(0));),
+        quote!(for e in &spec.partition_by {
+            f(e)?;
+        }),
+        quote!(for e in spec.partition_by.iter().take(0) {
+            f(e)?;
+        }),
         "parts.flatMap trace",
         "(parts.flatMap trace).take 0",
     );
     let expected: Block = syn::parse_quote!({
-        let mut out: Vec<&Expr> = Vec::new();
-        match e {
-            Expr::Identifier(_)
-            | Expr::CompoundIdentifier(_)
-            | Expr::Parameter(_)
-            | Expr::Default
-            | Expr::Subquery(_)
-            | Expr::Exists(_)
-            | Expr::ArraySubquery(_) => {}
-            Expr::Literal(Literal::Interval(i)) => out.push(&i.value),
-            Expr::Literal(_) => {}
-            Expr::UnaryOp { expr, .. }
-            | Expr::IsNull { expr, .. }
-            | Expr::IsBool { expr, .. }
-            | Expr::Nested(expr)
-            | Expr::FieldAccess { expr, .. } => out.push(expr),
-            Expr::NamedArg { value, .. } => out.push(value),
-            Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-                out.push(left);
-                #right_src
-            }
-            Expr::InList { expr, list, .. } => {
-                out.push(expr);
-                out.extend(list.iter());
-            }
-            Expr::InSubquery { expr, .. } => out.push(expr),
-            Expr::InUnnest { expr, array, .. } => {
-                out.push(expr);
-                out.push(array);
-            }
-            Expr::Between {
-                expr, low, high, ..
-            } => {
-                out.push(expr);
-                out.push(low);
-                out.push(high);
-            }
-            Expr::Like { expr, pattern, .. } => {
-                out.push(expr);
-                out.push(pattern);
-            }
-            Expr::LikeQuantified { expr, patterns, .. } => {
-                out.push(expr);
-                match patterns {
-                    LikePatterns::List(list) => out.extend(list.iter()),
-                    LikePatterns::Unnest(x) => out.push(x),
-                    LikePatterns::Subquery(_) => {}
-                }
-            }
-            Expr::Case {
-                operand,
-                branches,
-                else_result,
-            } => {
-                if let Some(o) = operand {
-                    out.push(o);
-                }
-                for b in branches {
-                    out.push(&b.condition);
-                    out.push(&b.result);
-                }
-                if let Some(x) = else_result {
-                    out.push(x);
-                }
-            }
-            Expr::Cast {
-                expr,
-                format,
-                time_zone,
-                ..
-            } => {
-                out.push(expr);
-                out.extend(format.iter().map(|b| b.as_ref()));
-                out.extend(time_zone.iter().map(|b| b.as_ref()));
-            }
-            Expr::Extract {
-                part,
-                expr,
-                time_zone,
-            } => {
-                out.push(part);
-                out.push(expr);
-                out.extend(time_zone.iter().map(|b| b.as_ref()));
-            }
-            Expr::Struct { fields, .. } => out.extend(fields.iter().map(|f| &f.expr)),
-            Expr::Tuple(items)
-            | Expr::Array {
-                elements: items, ..
-            } => out.extend(items.iter()),
-            Expr::Subscript { expr, index, .. } => {
-                out.push(expr);
-                out.push(index);
-            }
-            Expr::Function(func) => {
-                for a in &func.args {
-                    if let FunctionArg::Expr(x) = a {
-                        out.push(x);
-                    }
-                }
-                if let Some(h) = &func.having {
-                    out.push(&h.expr);
-                }
-                out.extend(func.order_by.iter().map(|o| &o.expr));
-                if let Some(l) = &func.limit {
-                    out.push(l);
-                }
-                if let Some(WindowType::Spec(spec)) = &func.over {
-                    #partition_src
-                    out.extend(spec.order_by.iter().map(|o| &o.expr));
-                }
-            }
-            Expr::ScalarWith { bindings, body } => {
-                out.extend(bindings.iter().map(|(_, x)| x));
-                out.push(body);
-            }
-            Expr::Lambda { body, .. } => out.push(body),
+        #partition_src
+        for o in &spec.order_by {
+            visit_order_by_cf(o, f)?;
         }
-        out
+        if let Some(frame) = &spec.frame {
+            visit_frame_bound_cf(&frame.start, f)?;
+            if let Some(end) = &frame.end {
+                visit_frame_bound_cf(end, f)?;
+            }
+        }
+        ControlFlow::Continue(())
     });
-    check(text(&actual) == text(expected), "syntax children")?;
+    check(text(&actual) == text(expected), "syntax window children")?;
+
+    let signature: syn::Signature = syn::parse_quote!(
+        fn visit_function_exprs_cf<'a, B>(
+            func: &'a Function,
+            f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+        ) -> ControlFlow<B>
+    );
+    let actual = function(&walk, "", "visit_function_exprs_cf", &text(signature))?;
+    let expected: Block = syn::parse_quote!({
+        for arg in &func.args {
+            if let FunctionArg::Expr(e) = arg {
+                f(e)?;
+            }
+        }
+        if let Some(h) = &func.having {
+            f(&h.expr)?;
+        }
+        for o in &func.order_by {
+            visit_order_by_cf(o, f)?;
+        }
+        if let Some(l) = &func.limit {
+            f(l)?;
+        }
+        if let Some(WindowType::Spec(spec)) = &func.over {
+            visit_window_spec_exprs_cf(spec, f)?;
+        }
+        ControlFlow::Continue(())
+    });
+    check(text(&actual) == text(expected), "syntax function children")?;
+
+    // The macro body is not Rust until expanded: compare its token text.
+    let macros: Vec<_> = walk
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Macro(m)
+                if m.mac.path.is_ident("macro_rules")
+                    && m.ident
+                        .as_ref()
+                        .is_some_and(|n| n == "visit_expr_children_body") =>
+            {
+                Some(m)
+            }
+            _ => None,
+        })
+        .collect();
+    let [mac] = macros.as_slice() else {
+        return Err("missing or ambiguous visit_expr_children_body".into());
+    };
+    let tokens = |s: &str| s.parse::<TokenStream>().map(|t| t.to_string());
+    let actual = mac.mac.tokens.to_string();
+    let mutated = "{ let _ = right; ControlFlow::Continue(()) }";
+    let (right_text, right) = if actual.contains(&tokens(mutated)?) {
+        (mutated, "(trace r).take 0")
+    } else {
+        ("$f(right)", "trace r")
+    };
+    check(
+        mac.attrs.is_empty() && tokens(&CHILDREN_MACRO.replace("@RIGHT@", right_text))? == actual,
+        "syntax children macro",
+    )?;
 
     let signature: syn::Signature =
         syn::parse_quote!(fn visit_shallow(e: &Expr, f: &mut dyn FnMut(&Expr)));
@@ -364,3 +386,136 @@ end ClosedSyntax"#
     );
     Ok(())
 }
+
+const CHILDREN_MACRO: &str = r####"
+    ($self:expr, $f:expr, $visit_fn:ident, $($mut_kw:tt)?) => {
+        match $self {
+            Expr::Identifier(_)
+            | Expr::CompoundIdentifier(_)
+            | Expr::Parameter(_)
+            | Expr::Default
+            | Expr::Subquery(_)
+            | Expr::Exists(_)
+            | Expr::ArraySubquery(_) => ControlFlow::Continue(()),
+            Expr::Literal(Literal::Interval(i)) => $f(& $($mut_kw)? i.value),
+            Expr::Literal(_) => ControlFlow::Continue(()),
+            Expr::UnaryOp { expr, .. }
+            | Expr::IsNull { expr, .. }
+            | Expr::IsBool { expr, .. }
+            | Expr::Nested(expr)
+            | Expr::FieldAccess { expr, .. }
+            | Expr::InSubquery { expr, .. } => $f(expr),
+            Expr::NamedArg { value, .. } => $f(value),
+            Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
+                $f(left)?;
+                @RIGHT@
+            }
+            Expr::InList { expr, list, .. } => {
+                $f(expr)?;
+                for item in list {
+                    $f(item)?;
+                }
+                ControlFlow::Continue(())
+            }
+            Expr::InUnnest { expr, array, .. } => {
+                $f(expr)?;
+                $f(array)
+            }
+            Expr::Between {
+                expr, low, high, ..
+            } => {
+                $f(expr)?;
+                $f(low)?;
+                $f(high)
+            }
+            Expr::Like { expr, pattern, .. } => {
+                $f(expr)?;
+                $f(pattern)
+            }
+            Expr::LikeQuantified { expr, patterns, .. } => {
+                $f(expr)?;
+                match patterns {
+                    LikePatterns::List(list) => {
+                        for item in list {
+                            $f(item)?;
+                        }
+                        ControlFlow::Continue(())
+                    }
+                    LikePatterns::Unnest(e) => $f(e),
+                    LikePatterns::Subquery(_) => ControlFlow::Continue(()),
+                }
+            }
+            Expr::Case {
+                operand,
+                branches,
+                else_result,
+            } => {
+                if let Some(e) = operand {
+                    $f(e)?;
+                }
+                for b in branches {
+                    $f(& $($mut_kw)? b.condition)?;
+                    $f(& $($mut_kw)? b.result)?;
+                }
+                if let Some(e) = else_result {
+                    $f(e)?;
+                }
+                ControlFlow::Continue(())
+            }
+            Expr::Cast {
+                expr,
+                format,
+                time_zone,
+                ..
+            } => {
+                $f(expr)?;
+                if let Some(e) = format {
+                    $f(e)?;
+                }
+                if let Some(e) = time_zone {
+                    $f(e)?;
+                }
+                ControlFlow::Continue(())
+            }
+            Expr::Extract {
+                part,
+                expr,
+                time_zone,
+            } => {
+                $f(part)?;
+                $f(expr)?;
+                if let Some(e) = time_zone {
+                    $f(e)?;
+                }
+                ControlFlow::Continue(())
+            }
+            Expr::Struct { fields, .. } => {
+                for field in fields {
+                    $f(& $($mut_kw)? field.expr)?;
+                }
+                ControlFlow::Continue(())
+            }
+            Expr::Tuple(items)
+            | Expr::Array {
+                elements: items, ..
+            } => {
+                for item in items {
+                    $f(item)?;
+                }
+                ControlFlow::Continue(())
+            }
+            Expr::Subscript { expr, index, .. } => {
+                $f(expr)?;
+                $f(index)
+            }
+            Expr::Function(func) => $visit_fn(func, $f),
+            Expr::ScalarWith { bindings, body } => {
+                for (_, e) in bindings {
+                    $f(e)?;
+                }
+                $f(body)
+            }
+            Expr::Lambda { body, .. } => $f(body),
+        }
+    };
+"####;
