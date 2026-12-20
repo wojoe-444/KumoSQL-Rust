@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use kumosql_analysis::semantic_parity::ParitySide;
-use kumosql_pipeline::{Model, Pipeline, SchemaFile};
+use kumosql_pipeline::{Model, ModelKind, Pipeline, SchemaFile};
 use kumosql_refactor::consolidate::{fold_sql, FOLDABLE};
 use kumosql_refactor::pipeline_equivalence::{opaque, resolve_model, stored_rows_differ};
 use kumosql_refactor::sqltools::{nondeterministic, query_or_error};
@@ -55,6 +55,118 @@ pub struct ModelSelection {
 
 fn bad(message: impl Into<String>) -> CliError {
     CliError::new(ErrorKind::BadArguments, message)
+}
+
+/// A resolved comparison side: either a query model in `pipeline.models` or a Dataform
+/// `declaration` backed by columns from the supplied schema.
+enum ResolvedSide {
+    Model(String),
+    Declaration {
+        key: String,
+        sql: String,
+        file: Option<String>,
+    },
+}
+
+impl ResolvedSide {
+    fn key(&self) -> &str {
+        match self {
+            ResolvedSide::Model(k) | ResolvedSide::Declaration { key: k, .. } => k,
+        }
+    }
+}
+
+/// Whether `pipeline.source_schema` supplies columns for the declared table `key`.
+fn declaration_has_columns(pipeline: &Pipeline, key: &str) -> bool {
+    let lower = key.to_lowercase();
+    if pipeline
+        .source_schema
+        .iter()
+        .any(|(k, cols)| !cols.is_empty() && k.to_lowercase() == lower)
+    {
+        return true;
+    }
+    if let Some((_proj, rest)) = lower.split_once('.') {
+        if rest.contains('.') {
+            return pipeline
+                .source_schema
+                .iter()
+                .any(|(k, cols)| !cols.is_empty() && k.to_lowercase() == rest);
+        }
+    }
+    false
+}
+
+/// Build `SELECT * FROM \`<key>\`` for a declaration when schema columns exist, or return an
+/// actionable error explaining how to compare it.
+fn declaration_side(
+    pipeline: &Pipeline,
+    key: &str,
+    file: Option<String>,
+    flag: &str,
+) -> Result<ResolvedSide, CliError> {
+    if !declaration_has_columns(pipeline, key) {
+        return Err(bad(format!(
+            "{flag}: {key} is a declaration without SQL; pass --schema with the columns of {key} to compare it as `SELECT * FROM {key}`, or pass its SQL directly"
+        )));
+    }
+    Ok(ResolvedSide::Declaration {
+        key: key.to_string(),
+        sql: format!("SELECT * FROM `{key}`"),
+        file,
+    })
+}
+
+/// Resolve a model or Dataform `declaration` by key or trailing name.
+fn lookup_side(pipeline: &Pipeline, name: &str, flag: &str) -> Result<ResolvedSide, CliError> {
+    if name.trim().is_empty() {
+        return Err(bad(format!("{flag} needs a model name")));
+    }
+    match resolve_model(pipeline, name) {
+        Ok(key) => {
+            let model = &pipeline.models[&key];
+            if model.kind == ModelKind::Declaration {
+                return declaration_side(pipeline, &key, model.path.clone(), flag);
+            }
+            comparable(pipeline, &key)?;
+            Ok(ResolvedSide::Model(key))
+        }
+        Err(message) => {
+            if message.contains("ambiguous") {
+                return Err(CliError::new(
+                    ErrorKind::BadArguments,
+                    format!("{flag}: {message}"),
+                ));
+            }
+            let wanted = name.trim_matches('`').to_lowercase();
+            let exact = pipeline.sources.keys().find(|k| k.to_lowercase() == wanted);
+            let matches: Vec<&String> = match exact {
+                Some(key) => vec![key],
+                None => pipeline
+                    .sources
+                    .keys()
+                    .filter(|k| k.to_lowercase().ends_with(&format!(".{wanted}")))
+                    .collect(),
+            };
+            match matches.as_slice() {
+                [] => Err(CliError::new(
+                    ErrorKind::NotFound,
+                    format!("{flag}: {message}"),
+                )),
+                [key] => {
+                    let file = pipeline.source_paths.get(*key).cloned();
+                    declaration_side(pipeline, key, file, flag)
+                }
+                many => {
+                    let listed: Vec<&str> = many.iter().map(|k| k.as_str()).collect();
+                    Err(bad(format!(
+                        "{flag}: {wanted} is ambiguous: it could be declarations {}; give more of the name",
+                        listed.join(", ")
+                    )))
+                }
+            }
+        }
+    }
 }
 
 /// The key `name` stands for in `pipeline`, or an error naming the flag. An ambiguous name lists
@@ -205,13 +317,41 @@ fn inlined(
     Ok((folded, ordered))
 }
 
-fn side_of(side: &Side, key: &str, sql: String, inlined: Vec<String>) -> ParitySide {
+fn side_of(side: &Side, target: &ResolvedSide, sql: String, inlined: Vec<String>) -> ParitySide {
+    let (model, file) = match target {
+        ResolvedSide::Model(key) => (key.clone(), side.pipeline.models[key].path.clone()),
+        ResolvedSide::Declaration { key, file, .. } => (key.clone(), file.clone()),
+    };
     ParitySide {
-        model: key.to_string(),
-        file: side.pipeline.models[key].path.clone(),
+        model,
+        file,
         sql,
         revision: side.source.revision.clone(),
         inlined,
+    }
+}
+
+fn inlined_side(
+    pipeline: &Pipeline,
+    target: &ResolvedSide,
+    requested: &[String],
+    only_here: &BTreeSet<String>,
+    flag: &str,
+) -> Result<(String, Vec<String>), CliError> {
+    match target {
+        ResolvedSide::Model(key) => inlined(pipeline, key, requested, only_here, flag),
+        ResolvedSide::Declaration { key, sql, .. } => {
+            if requested
+                .iter()
+                .all(|n| n.trim().eq_ignore_ascii_case("all"))
+            {
+                Ok((sql.clone(), Vec::new()))
+            } else {
+                Err(bad(format!(
+                    "{flag}: {key} is a declaration and has no upstream models to inline"
+                )))
+            }
+        }
     }
 }
 
@@ -250,39 +390,45 @@ pub(crate) fn resolve(
     let right = right_loaded.as_ref().unwrap_or(&left);
     let (left_pipe, right_pipe) = (&left.pipeline, &right.pipeline);
 
-    let left_key = lookup(left_pipe, old_name, "--replaces")?;
-    let right_key = lookup(right_pipe, &selection.model, "--model")?;
-    comparable(left_pipe, &left_key)?;
-    comparable(right_pipe, &right_key)?;
+    let left_target = lookup_side(left_pipe, old_name, "--replaces")?;
+    let right_target = lookup_side(right_pipe, &selection.model, "--model")?;
+    let left_key = left_target.key();
+    let right_key = right_target.key();
 
-    let left_reads = closure(left_pipe, &left_key);
-    let right_reads = closure(right_pipe, &right_key);
+    let left_reads = match &left_target {
+        ResolvedSide::Model(k) => closure(left_pipe, k),
+        ResolvedSide::Declaration { .. } => BTreeSet::new(),
+    };
+    let right_reads = match &right_target {
+        ResolvedSide::Model(k) => closure(right_pipe, k),
+        ResolvedSide::Declaration { .. } => BTreeSet::new(),
+    };
     let only_left: BTreeSet<String> = left_reads
         .iter()
-        .filter(|k| !right_reads.contains(*k) && **k != right_key)
+        .filter(|k| !right_reads.contains(*k) && k.as_str() != right_key)
         .cloned()
         .collect();
     let only_right: BTreeSet<String> = right_reads
         .iter()
-        .filter(|k| !left_reads.contains(*k) && **k != left_key)
+        .filter(|k| !left_reads.contains(*k) && k.as_str() != left_key)
         .cloned()
         .collect();
-    let (left_sql, left_inlined) = inlined(
+    let (left_sql, left_inlined) = inlined_side(
         left_pipe,
-        &left_key,
+        &left_target,
         &selection.inline_left,
         &only_left,
         "--inline-left",
     )?;
-    let (right_sql, right_inlined) = inlined(
+    let (right_sql, right_inlined) = inlined_side(
         right_pipe,
-        &right_key,
+        &right_target,
         &selection.inline_right,
         &only_right,
         "--inline-right",
     )?;
     Ok((
-        side_of(&left, &left_key, left_sql, left_inlined),
-        side_of(right, &right_key, right_sql, right_inlined),
+        side_of(&left, &left_target, left_sql, left_inlined),
+        side_of(right, &right_target, right_sql, right_inlined),
     ))
 }

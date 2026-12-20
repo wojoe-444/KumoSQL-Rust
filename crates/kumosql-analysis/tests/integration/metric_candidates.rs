@@ -137,7 +137,7 @@ fn every_pair_reports_its_signals_and_evidence() {
     assert_eq!(s.name.evidence.matched, ["ratio", "refund"]);
     assert!(s.name.evidence.shared_unit_family);
     assert_eq!(s.name.score, 1.0);
-    assert_eq!(s.name.contribution, 0.5);
+    assert_eq!(s.name.contribution, 0.4);
     // Meaning: the shared source column and the same aggregate family.
     assert!(s
         .meaning
@@ -522,12 +522,13 @@ fn oversized_blocks_are_reported_not_silently_skipped() {
 
 #[test]
 fn weak_links_split_a_group_and_the_dropped_pair_is_reported() {
-    // a~b and b~c are strong (same name, same source); c~d is a weak, name-only link that would
-    // chain d into the group.
+    // a~b and b~c are strong (same name, same source); c~d is an exact-name-only link (score 0.40)
+    // that passes pair_threshold but falls below split_threshold (0.50), so it must not chain d
+    // into the group.
     let mut a = leaf("m.a", "refund_total", "proj.raw.refunds", "amount");
     let mut b = leaf("m.b", "refund_total", "proj.raw.refunds", "amount");
     let c = leaf("m.c", "refund_total", "proj.raw.refunds", "amount");
-    let d = leaf("m.d", "refund_total_daily", "proj.raw.other", "z");
+    let d = leaf("m.d", "refund_total", "proj.raw.other", "z");
     a.consumers = vec!["x".into()];
     b.consumers = vec!["x".into()];
     let result = cluster_metrics(&[a, b, c, d], &MetricCandidateOptions::default());
@@ -537,8 +538,55 @@ fn weak_links_split_a_group_and_the_dropped_pair_is_reported() {
         result
             .weak_pairs
             .iter()
-            .any(|p| p.b == MetricId::column("m.d", "refund_total_daily")),
+            .any(|p| p.b == MetricId::column("m.d", "refund_total")
+                && p.label == CandidateLabel::NameOnly
+                && p.score == 0.40),
         "{result:#?}"
+    );
+}
+
+#[test]
+fn default_weights_separate_name_only_noise_from_meaning_backed_pairs() {
+    let w = SignalWeights::default();
+    assert!(w.name < DEFAULT_SPLIT_THRESHOLD);
+    assert_eq!(w.name, DEFAULT_PAIR_THRESHOLD);
+    assert!((w.name + w.description + w.meaning + w.consumers - 1.0).abs() < 1e-9);
+
+    // Near-name-only pair with zero confirming signals is dropped below pair_threshold.
+    let near_a = leaf("m.a", "refund_total", "proj.raw.orders", "amount");
+    let near_b = leaf("m.b", "refund_total_daily", "proj.raw.invoices", "fee");
+    let near = cluster_metrics(&[near_a, near_b], &MetricCandidateOptions::default());
+    assert!(near.clusters.is_empty(), "{near:#?}");
+    assert!(near.weak_pairs.is_empty(), "{near:#?}");
+
+    // Meaning-backed pairs with closely related names stay strongly linked above split_threshold.
+    let m1 = leaf("m.a", "gross_refund_rate", "proj.raw.orders", "amount");
+    let m2 = leaf("m.b", "refund_rate", "proj.raw.orders", "amount");
+    let m3 = leaf("m.c", "refund_rate", "proj.raw.orders", "amount");
+    let noise = leaf("m.d", "refund_rate", "proj.raw.unrelated", "other");
+    let res = cluster_metrics(&[m1, m2, m3, noise], &MetricCandidateOptions::default());
+    assert_eq!(res.clusters.len(), 1, "{res:#?}");
+    assert_eq!(res.clusters[0].members.len(), 3, "{res:#?}");
+    assert!(res.clusters[0]
+        .members
+        .iter()
+        .all(|m| m != &MetricId::column("m.d", "refund_rate")));
+    let related = res.clusters[0]
+        .pairs
+        .iter()
+        .find(|p| p.a == MetricId::column("m.a", "gross_refund_rate"))
+        .expect("gross_refund_rate pair stays in cluster");
+    assert_eq!(related.label, CandidateLabel::MeaningBacked);
+    assert!(
+        related.score >= DEFAULT_SPLIT_THRESHOLD,
+        "score={}",
+        related.score
+    );
+    assert!(
+        res.weak_pairs
+            .iter()
+            .any(|p| p.b == MetricId::column("m.d", "refund_rate")),
+        "{res:#?}"
     );
 }
 

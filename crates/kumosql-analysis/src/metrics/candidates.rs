@@ -126,7 +126,9 @@ pub struct MetricSelection {
 }
 
 /// How much each signal counts toward a pair's score. The weights add to 1 by default, so a pair
-/// matched by name alone reaches at most `name`.
+/// matched by name alone reaches at most `name` (`0.40`): it can appear as a candidate pair at the
+/// default `pair_threshold`, but needs at least one confirming signal to survive splitting inside a
+/// multi-member cluster at the default `split_threshold` (`0.50`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct SignalWeights {
     pub name: f64,
@@ -138,9 +140,9 @@ pub struct SignalWeights {
 impl Default for SignalWeights {
     fn default() -> Self {
         SignalWeights {
-            name: 0.5,
+            name: 0.40,
             description: 0.15,
-            meaning: 0.25,
+            meaning: 0.35,
             consumers: 0.10,
         }
     }

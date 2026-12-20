@@ -89,6 +89,9 @@ enum MetricsSub {
         /// an `unknown` stays `unknown`. Each proof is limited to 30 seconds.
         #[arg(long)]
         prove: bool,
+        /// Maximum number of pairs to prove when --prove is set (default 25; 0 = unlimited).
+        #[arg(long = "max-proofs", value_name = "N")]
+        max_proofs: Option<usize>,
         /// A link to the JSON document, written into the Markdown report.
         #[arg(long = "json-link", value_name = "URL")]
         json_link: Option<String>,
@@ -172,6 +175,7 @@ impl MetricsArgs {
                 min_score,
                 format,
                 prove,
+                max_proofs,
                 json_link,
                 baseline,
                 fail_on,
@@ -211,6 +215,7 @@ impl MetricsArgs {
                             top,
                             min_score,
                             prove,
+                            max_proofs,
                             max_age_days,
                             as_of,
                             baseline,

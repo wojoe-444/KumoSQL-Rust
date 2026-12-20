@@ -608,6 +608,7 @@ def metric_consistency(
     top: int | None = None,
     min_score: float | None = None,
     prove: bool = False,
+    max_proofs: int | None = None,
     max_age_days: int | None = None,
     as_of: str | None = None,
     baseline: _Path | None = None,

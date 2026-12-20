@@ -151,6 +151,13 @@
         },
         "prove": {
           "type": "boolean"
+        },
+        "max_proofs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
         }
       }
     },
@@ -207,6 +214,14 @@
           "minimum": 0
         },
         "orphaned_acknowledgements": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "proofs_attempted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "proofs_skipped": {
           "type": "integer",
           "minimum": 0
         }

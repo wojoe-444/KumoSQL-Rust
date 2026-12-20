@@ -59,6 +59,9 @@ pub use render::{
 /// The schema id of the JSON document.
 pub const METRIC_CONSISTENCY_SCHEMA: &str = "kumosql/metric-consistency/v1";
 
+/// Default maximum number of pairs proved in a single `metrics consistency --prove` run.
+pub const DEFAULT_MAX_PROOFS: usize = 25;
+
 /// How a prover is attached: given the canonical and the other member of a pair, whether the two
 /// are proven equal. Only called for pairs that differ by definition and are not acknowledged.
 pub type ProveFn<'a> = dyn Fn(&MetricId, &MetricId) -> PairProof + 'a;
@@ -107,6 +110,8 @@ pub struct MetricConsistencyOptions<'a> {
     pub min_score: f64,
     /// Decide pairs that differ by definition.
     pub prove: Option<&'a ProveFn<'a>>,
+    /// Maximum number of pairs to call `prove` on (`None` or `Some(0)` = unlimited).
+    pub max_proofs: Option<usize>,
 }
 
 impl Default for MetricConsistencyOptions<'_> {
@@ -120,6 +125,7 @@ impl Default for MetricConsistencyOptions<'_> {
             top: None,
             min_score: 0.0,
             prove: None,
+            max_proofs: None,
         }
     }
 }
@@ -377,6 +383,13 @@ pub struct ConsistencySummary {
     pub proven_equivalent_pairs: usize,
     pub stale_acknowledgements: usize,
     pub orphaned_acknowledgements: usize,
+    /// Number of pairs sent to the prover (present when proving was enabled).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proofs_attempted: Option<usize>,
+    /// Number of provable pairs skipped because `max_proofs` was reached (present when proving was
+    /// enabled).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proofs_skipped: Option<usize>,
 }
 
 /// The report of `metric_consistency`.
@@ -435,7 +448,6 @@ fn build(
             cluster,
             &members,
             &acks,
-            options,
             &mut used_pairs,
             &mut stale,
         );
@@ -443,20 +455,54 @@ fn build(
         built.push(cluster_built);
     }
 
-    // The ranking: best first, with explicit tie-breaks.
-    built.sort_by(|a, b| {
-        b.ranking
-            .score
-            .total_cmp(&a.ranking.score)
-            .then_with(|| a.ranking.confidence.label.cmp(&b.ranking.confidence.label))
-            .then_with(|| {
-                b.ranking
-                    .confidence
-                    .score
-                    .total_cmp(&a.ranking.confidence.score)
-            })
-            .then_with(|| a.id.cmp(&b.id))
-    });
+    // First sort by pre-proof ranking so any proof budget goes to the highest-ranked clusters first.
+    sort_clusters(&mut built);
+
+    let (proofs_attempted, proofs_skipped) = if let Some(prove) = options.prove {
+        let budget = options.max_proofs.filter(|&n| n > 0);
+        let mut attempted = 0usize;
+        let mut skipped = 0usize;
+        let mut proven_keys: BTreeSet<(String, MetricId, MetricId)> = BTreeSet::new();
+        for c in &mut built {
+            let mut changed = false;
+            for pair in &mut c.pairs {
+                if pair.divergences.is_empty() || pair.status == PairStatus::Acknowledged {
+                    continue;
+                }
+                if budget.is_some_and(|cap| attempted >= cap) {
+                    skipped += 1;
+                    continue;
+                }
+                let outcome = prove(&pair.canonical, &pair.member);
+                attempted += 1;
+                if outcome.status == ProofStatus::Equivalent {
+                    pair.status = PairStatus::ProvenEquivalent;
+                    changed = true;
+                    let (a, b) = sorted_pair(&pair.canonical, &pair.member);
+                    proven_keys.insert((c.id.clone(), a, b));
+                }
+                pair.proof = Some(outcome);
+            }
+            if changed {
+                c.status = cluster_status(&c.pairs);
+                let confidence = c.ranking.confidence.clone();
+                c.ranking = rank_from_confidence(&c.members, &c.pairs, confidence);
+            }
+        }
+        if !proven_keys.is_empty() {
+            for d in &mut divergences {
+                if proven_keys.contains(&(d.cluster.clone(), d.a.clone(), d.b.clone())) {
+                    d.status = PairStatus::ProvenEquivalent;
+                }
+            }
+            // Re-sort after proven-equivalent pairs update cluster severity and rank scores.
+            sort_clusters(&mut built);
+        }
+        (Some(attempted), Some(skipped))
+    } else {
+        (None, None)
+    };
+
     let order: BTreeMap<String, usize> = built
         .iter()
         .enumerate()
@@ -510,6 +556,8 @@ fn build(
             .count(),
         stale_acknowledgements: acknowledgements.stale.len(),
         orphaned_acknowledgements: acknowledgements.orphaned.len(),
+        proofs_attempted,
+        proofs_skipped,
     };
     MetricConsistencyReport {
         summary,
@@ -580,7 +628,6 @@ fn build_cluster(
     cluster: &MetricCluster,
     members: &[&MetricCandidateInput],
     acks: &ack::Acknowledgements<'_>,
-    options: &MetricConsistencyOptions<'_>,
     used_pairs: &mut BTreeSet<(MetricId, MetricId)>,
     stale: &mut Vec<StaleAcknowledgement>,
 ) -> (ConsistencyCluster, Vec<Divergence>) {
@@ -654,23 +701,22 @@ fn build_cluster(
         }
         let diff = diff_metrics(&canonical_input.definition, &input.definition);
         let kinds = open_kinds(&diff);
-        let mut status;
         let mut acknowledgement = None;
-        let mut proof = None;
-        if kinds.is_empty() {
-            status = if diff.equal_definitions {
+        let proof = None;
+        let status = if kinds.is_empty() {
+            if diff.equal_definitions {
                 PairStatus::Identical
             } else {
                 PairStatus::Unresolved
-            };
+            }
         } else {
-            status = PairStatus::Divergent;
+            let mut pair_status = PairStatus::Divergent;
             if let Some(found) = acks.find(&canonical_id, &input.id) {
                 used_pairs.insert(sorted_pair(&canonical_id, &input.id));
                 if found.state == AckState::Fresh {
-                    status = PairStatus::Acknowledged;
+                    pair_status = PairStatus::Acknowledged;
                 } else {
-                    status = PairStatus::StaleAcknowledgement;
+                    pair_status = PairStatus::StaleAcknowledgement;
                     stale.push(StaleAcknowledgement {
                         a: sorted_pair(&canonical_id, &input.id).0,
                         b: sorted_pair(&canonical_id, &input.id).1,
@@ -683,16 +729,8 @@ fn build_cluster(
                 }
                 acknowledgement = Some(found);
             }
-            if status != PairStatus::Acknowledged {
-                if let Some(prove) = options.prove {
-                    let outcome = prove(&canonical_id, &input.id);
-                    if outcome.status == ProofStatus::Equivalent {
-                        status = PairStatus::ProvenEquivalent;
-                    }
-                    proof = Some(outcome);
-                }
-            }
-        }
+            pair_status
+        };
         let (a, b) = sorted_pair(&canonical_id, &input.id);
         for (difference, kind) in &kinds {
             divergences.push(Divergence {
@@ -728,15 +766,7 @@ fn build_cluster(
     pairs.sort_by(|x, y| x.member.cmp(&y.member));
     infos.sort_by(|x, y| x.id.cmp(&y.id));
 
-    let status = if pairs.iter().any(|p| p.status.is_open()) {
-        ClusterStatus::Divergent
-    } else if pairs.iter().any(|p| p.status == PairStatus::Acknowledged) {
-        ClusterStatus::Acknowledged
-    } else if pairs.iter().any(|p| p.status == PairStatus::Unresolved) {
-        ClusterStatus::Unresolved
-    } else {
-        ClusterStatus::Consistent
-    };
+    let status = cluster_status(&pairs);
     let ranking = rank(&infos, &pairs, cluster);
     (
         ConsistencyCluster {
@@ -772,7 +802,47 @@ fn sorted_pair(x: &MetricId, y: &MetricId) -> (MetricId, MetricId) {
     }
 }
 
+fn sort_clusters(built: &mut [ConsistencyCluster]) {
+    built.sort_by(|a, b| {
+        b.ranking
+            .score
+            .total_cmp(&a.ranking.score)
+            .then_with(|| a.ranking.confidence.label.cmp(&b.ranking.confidence.label))
+            .then_with(|| {
+                b.ranking
+                    .confidence
+                    .score
+                    .total_cmp(&a.ranking.confidence.score)
+            })
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+fn cluster_status(pairs: &[ConsistencyPair]) -> ClusterStatus {
+    if pairs.iter().any(|p| p.status.is_open()) {
+        ClusterStatus::Divergent
+    } else if pairs.iter().any(|p| p.status == PairStatus::Acknowledged) {
+        ClusterStatus::Acknowledged
+    } else if pairs.iter().any(|p| p.status == PairStatus::Unresolved) {
+        ClusterStatus::Unresolved
+    } else {
+        ClusterStatus::Consistent
+    }
+}
+
 fn rank(members: &[ClusterMember], pairs: &[ConsistencyPair], cluster: &MetricCluster) -> Ranking {
+    let confidence = Confidence {
+        score: cluster.score,
+        label: cluster.label,
+    };
+    rank_from_confidence(members, pairs, confidence)
+}
+
+fn rank_from_confidence(
+    members: &[ClusterMember],
+    pairs: &[ConsistencyPair],
+    confidence: Confidence,
+) -> Ranking {
     let models: BTreeSet<&String> = members.iter().flat_map(|m| &m.model_readers).collect();
     let external: BTreeSet<&String> = members.iter().flat_map(|m| &m.external_consumers).collect();
     let reach = Reach {
@@ -800,10 +870,6 @@ fn rank(members: &[ClusterMember], pairs: &[ConsistencyPair], cluster: &MetricCl
         None
     };
     let weight = level.map_or(0, severity_weight);
-    let confidence = Confidence {
-        score: cluster.score,
-        label: cluster.label,
-    };
     let score =
         super::candidates::round4(f64::from(reach.value) * f64::from(weight) * confidence.score);
     Ranking {

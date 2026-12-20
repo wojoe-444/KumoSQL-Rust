@@ -773,7 +773,7 @@ fn metric_proof(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), assets=Vec::new(), top=None, min_score=None, prove=false, max_age_days=None, as_of=None, baseline=None, fail_on=Vec::new(), data_dir=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), assets=Vec::new(), top=None, min_score=None, prove=false, max_proofs=None, max_age_days=None, as_of=None, baseline=None, fail_on=Vec::new(), data_dir=None, schema=None, schema_text=None))]
 #[allow(clippy::too_many_arguments)]
 fn metric_consistency(
     py: Python<'_>,
@@ -790,6 +790,7 @@ fn metric_consistency(
     top: Option<usize>,
     min_score: Option<f64>,
     prove: bool,
+    max_proofs: Option<usize>,
     max_age_days: Option<u32>,
     as_of: Option<String>,
     baseline: Option<PathBuf>,
@@ -826,6 +827,7 @@ fn metric_consistency(
                 top,
                 min_score,
                 prove,
+                max_proofs,
                 max_age_days,
                 as_of,
                 baseline,

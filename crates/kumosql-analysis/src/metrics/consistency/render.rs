@@ -236,6 +236,12 @@ fn header(report: &MetricConsistencyReport, gate: Option<&GateReport>) -> String
             report.acknowledgements.orphaned.len()
         ));
     }
+    if let Some(skipped) = s.proofs_skipped.filter(|&n| n > 0) {
+        let attempted = s.proofs_attempted.unwrap_or(0);
+        out.push_str(&format!(
+            "Proof budget reached: {attempted} pair(s) proved, {skipped} pair(s) skipped (raise `--max-proofs` or pass `0` for unlimited).\n\n"
+        ));
+    }
     out
 }
 
