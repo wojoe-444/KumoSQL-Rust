@@ -196,6 +196,40 @@ impl SchemaFile {
         parse_ddl_schema(sql).map(|ddl| ddl.schema)
     }
 
+    /// Convert this schema file into a flat [`kumosql_types::SchemaSnapshot`] for checks that
+    /// consume column lists by table name.
+    pub fn to_snapshot(&self, source: &str) -> kumosql_types::SchemaSnapshot {
+        let mut tables = indexmap::IndexMap::new();
+        for (key, fields) in &self.tables {
+            let parts: Vec<&str> = key.split('.').collect();
+            let (catalog, schema, table) = match parts.as_slice() {
+                [c, s, t] => (*c, *s, *t),
+                [s, t] => ("", *s, *t),
+                [t] => ("", "", *t),
+                _ => ("", "", key.as_str()),
+            };
+            let cols = fields
+                .iter()
+                .map(|f| kumosql_types::SnapshotColumn {
+                    catalog: catalog.to_string(),
+                    schema: schema.to_string(),
+                    table: table.to_string(),
+                    column: f.name.clone(),
+                    data_type: f.field_type.clone().unwrap_or_default(),
+                    is_nullable: f
+                        .mode
+                        .as_deref()
+                        .map(|m| !m.eq_ignore_ascii_case("REQUIRED")),
+                    is_partitioning: None,
+                    clustering_position: None,
+                    require_partition_filter: None,
+                })
+                .collect();
+            tables.insert(key.to_ascii_lowercase(), cols);
+        }
+        kumosql_types::SchemaSnapshot::from_tables(source.to_string(), tables)
+    }
+
     /// Parse schema text (see [`SchemaFile::load`]); `source` names it in errors.
     pub fn parse(text: &str, source: &str) -> Result<SchemaFile> {
         let trimmed = text.trim_start_matches('\u{feff}').trim();

@@ -27,6 +27,7 @@ schema` name is the first column.
 | `actions` | `kumosql actions` | `kumosql_api::actions` | `kumosql_pipeline::actions` | `kumosql/actions/v1` |
 | `malloy` | `kumosql malloy` | `kumosql_api::malloy` | `kumosql_pipeline::malloy_model` | `kumosql/malloy/v1` |
 | `malloy-resolve` | `kumosql malloy resolve` | `kumosql_api::malloy_resolve` | `kumosql_pipeline::malloy_model` | `kumosql/malloy-resolve/v1` |
+| `check-malloy` | `kumosql check-malloy` | `kumosql_api::check_malloy` | `kumosql_pipeline::malloy_check` | `kumosql/check-malloy/v1` |
 | `transforms` | `kumosql transforms` | `kumosql_api::transforms` | `kumosql_pipeline::transforms` | `kumosql/transforms/v1` |
 | `untangle` | `kumosql untangle` | `kumosql_api::untangle` | `kumosql_analysis::untangle` | `kumosql/untangle/v1` |
 | `serve` | `kumosql serve` | `kumosql_api::serve` | `kumosql_analysis::malloy_serving` | `kumosql/serve/v1` |
@@ -224,7 +225,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::lineage_table` | `warehouse-lineage` | |
 | `kumosql_pipeline::loader` | | Support module: loads a project for every project command. |
 | `kumosql_pipeline::malloy` | `table-profile` | |
-| `kumosql_pipeline::malloy_check` | | Library-only: confronts a Malloy model with held table facts. `malloy` and `serve` cover reading and serving. |
+| `kumosql_pipeline::malloy_check` | `check-malloy` | |
 | `kumosql_pipeline::malloy_model` | `malloy`, `malloy-resolve` | |
 | `kumosql_pipeline::pipeline` | | Support module: the loaded pipeline type. |
 | `kumosql_pipeline::policy_tags` | | Library-only: reads the policy tags a project declares. No command yet. |

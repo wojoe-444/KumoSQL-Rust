@@ -12,7 +12,8 @@
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "sources": { "type": "array", "items": { "$ref": "#/$defs/source" } },
     "files": { "description": "The files read, relative to the models folder, forward slashes, sorted.", "$ref": "#/$defs/strings" },
-    "unknown": { "type": "array", "items": { "$ref": "#/$defs/unknown" } }
+    "unknown": { "type": "array", "items": { "$ref": "#/$defs/unknown" } },
+    "run_joins": { "description": "Joins declared inside `run: <source> extend { ... }` blocks, sorted by file, line, source, alias. Omitted when empty.", "type": "array", "items": { "$ref": "#/$defs/run_join" } }
   },
   "$defs": {
     "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
@@ -74,6 +75,22 @@
         "kind": { "enum": ["one", "many", "cross"] },
         "on_columns": { "$ref": "#/$defs/strings" },
         "inherited_from": { "$ref": "#/$defs/nullable_string" }
+      }
+    },
+    "run_join": {
+      "type": "object",
+      "required": ["file", "line", "source", "alias", "target", "target_type", "target_file", "kind", "on_columns"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 0 },
+        "source": { "type": "string" },
+        "alias": { "type": "string" },
+        "target": { "type": "string" },
+        "target_type": { "enum": ["source", "table", "unknown"] },
+        "target_file": { "$ref": "#/$defs/nullable_string" },
+        "kind": { "enum": ["one", "many", "cross"] },
+        "on_columns": { "$ref": "#/$defs/strings" }
       }
     }
   }

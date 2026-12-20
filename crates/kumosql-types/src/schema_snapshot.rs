@@ -188,6 +188,15 @@ pub struct SchemaSnapshot {
 pub type Keep<'a> = &'a dyn Fn(&str, &str, &str) -> bool;
 
 impl SchemaSnapshot {
+    /// Build a snapshot from pre-grouped table columns (keys lower-cased).
+    pub fn from_tables(source: String, tables: IndexMap<String, Vec<SnapshotColumn>>) -> Self {
+        SchemaSnapshot {
+            tables,
+            source,
+            ..SchemaSnapshot::default()
+        }
+    }
+
     /// The number of tables.
     pub fn len(&self) -> usize {
         self.tables.len()

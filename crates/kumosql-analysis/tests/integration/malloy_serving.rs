@@ -652,6 +652,208 @@ fn deeply_nested_expressions_are_unknown_not_a_crash() {
 }
 
 #[test]
+fn parent_imports_resolve_inside_models_root_and_cannot_escape() {
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::write(
+        outer.path().join("outside.malloy"),
+        "source: secret is bigquery.table('proj.ds.secret') extend { primary_key: id }\n",
+    )
+    .unwrap();
+    let root = outer.path().join("root");
+    let models = root.join("models");
+    let cubes = root.join("semantic").join("generated").join("cubes");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::create_dir_all(&cubes).unwrap();
+    std::fs::write(models.join("orders.malloy"), MODEL).unwrap();
+    let run_file = cubes.join("summary.malloy");
+    std::fs::write(
+        &run_file,
+        "import '../../../models/orders.malloy'\nrun: orders -> by_status\n",
+    )
+    .unwrap();
+
+    // Without models_root, imports stay bounded to summary.malloy's folder.
+    let bounded =
+        check_serving_path(&run_file, "summary", None, None, ServingOptions::default()).unwrap();
+    assert_eq!(bounded.runs[0].status, RunStatus::Unknown);
+    assert!(!bounded.unknown.is_empty());
+
+    // With models_root, the parent import inside root resolves cleanly.
+    let ok = check_serving_path_with_root(
+        &run_file,
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
+        None,
+        Some(&root),
+    )
+    .unwrap();
+    assert_eq!(
+        ok.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        ok.runs[0].reason
+    );
+
+    // An import attempting to escape above models_root is refused.
+    let escape_file = cubes.join("escape.malloy");
+    std::fs::write(
+        &escape_file,
+        "import '../../../../outside.malloy'\nrun: secret -> { group_by: id; aggregate: n is count() }\n",
+    )
+    .unwrap();
+    let escaped = check_serving_path_with_root(
+        &escape_file,
+        "secret",
+        None,
+        None,
+        ServingOptions::default(),
+        None,
+        Some(&root),
+    )
+    .unwrap();
+    assert_eq!(escaped.runs[0].status, RunStatus::Unknown);
+    assert!(escaped
+        .unknown
+        .iter()
+        .any(|u| u.reason.contains("not read")));
+
+    // A run_file outside models_root is rejected.
+    let outside_run = outer.path().join("outside_run.malloy");
+    std::fs::write(&outside_run, "run: orders -> by_status\n").unwrap();
+    assert!(check_serving_path_with_root(
+        &outside_run,
+        "summary",
+        None,
+        None,
+        ServingOptions::default(),
+        None,
+        Some(&root),
+    )
+    .is_err());
+}
+
+#[test]
+fn inline_extend_compiles_with_dimensions_joins_filters_and_equivalence() {
+    let text = r#"
+source: orders is bigquery.table('proj.ds.orders') extend {
+  primary_key: order_id
+}
+source: items is bigquery.table('proj.ds.items') extend {
+  primary_key: id
+}
+run: orders extend {
+  join_one: items with item_id
+  dimension: item_name is items.name
+  dimension: status_upper is upper(status)
+  measure: total_amount is amount.sum()
+  where: status != 'cancelled'
+} -> {
+  group_by: item_name, status_upper
+  aggregate: total_amount
+}
+"#;
+    let target_sql = r#"
+SELECT
+  items.name AS item_name,
+  UPPER(orders.status) AS status_upper,
+  COALESCE(SUM(orders.amount), 0) AS total_amount
+FROM `proj.ds.orders` AS orders
+LEFT JOIN `proj.ds.items` AS items ON orders.item_id = items.id
+WHERE COALESCE(orders.status != 'cancelled', TRUE)
+GROUP BY item_name, status_upper
+"#;
+    let mut input =
+        ServingInput::new("inline_extend.malloy", text, "target_sql").with_target_sql(target_sql);
+    input.options = ServingOptions {
+        equivalence: true,
+        synthetic: true,
+        ..ServingOptions::default()
+    };
+    let report = check_serving(&input);
+    assert_eq!(
+        report.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        report.runs[0].reason
+    );
+    let sql = report.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("LEFT JOIN `proj.ds.items` AS items"), "{sql}");
+    assert!(sql.contains("UPPER(base.status) AS status_upper"), "{sql}");
+    assert!(
+        sql.contains("WHERE COALESCE(base.status != 'cancelled', TRUE)"),
+        "{sql}"
+    );
+    let eq = report.equivalence.as_ref().expect("equivalence requested");
+    assert_ne!(
+        eq.status,
+        EquivalenceLevel::Refuted,
+        "unexpected refutation: {:?}",
+        eq
+    );
+
+    // Inline view defined inside extend { ... } works too.
+    let view_report = check_alone(
+        r#"
+source: orders is bigquery.table('proj.ds.orders') extend { primary_key: order_id }
+run: orders extend {
+  dimension: grp is status
+  view: summary is { group_by: grp; aggregate: n is count() }
+} -> summary
+"#,
+    );
+    assert_eq!(
+        view_report.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        view_report.runs[0].reason
+    );
+}
+
+#[test]
+fn inline_extend_keeps_unsupported_constructs_honestly_unknown() {
+    for (malloy, expected) in [
+        (
+            "run: orders extend { join_many: lines is bigquery.table('proj.raw.lines') on id = lines.order_id } -> { group_by: lines.sku; aggregate: n is count() }",
+            "join_many",
+        ),
+        (
+            "run: orders extend { rename: s is status } -> { group_by: s; aggregate: n is count() }",
+            "rename:",
+        ),
+        (
+            "run: orders extend { accept: status } -> { group_by: status; aggregate: n is count() }",
+            "accept:",
+        ),
+        (
+            "run: orders extend { except: notes } -> { group_by: status; aggregate: n is count() }",
+            "except:",
+        ),
+        (
+            "run: orders extend { dimension: grp is status } -> { group_by: grp; nest: sub is { group_by: status } }",
+            "nest:",
+        ),
+        (
+            "run: orders extend { dimension: grp is status } -> { group_by: grp; aggregate: n is count() } -> { group_by: grp }",
+            "multi-stage",
+        ),
+    ] {
+        let r = check(malloy, "summary", None, None, ServingOptions::default());
+        assert_eq!(r.runs[0].status, RunStatus::Unknown, "{malloy}");
+        assert!(
+            r.runs[0]
+                .reason
+                .as_deref()
+                .unwrap_or("")
+                .contains(expected),
+            "{malloy}: {:?}",
+            r.runs[0].reason
+        );
+    }
+}
+
+#[test]
 fn a_cycle_between_definitions_is_unknown() {
     let r = check_alone(
         "source: o is bigquery.table('p.d.o') extend {\n  dimension: a is b + 1\n  dimension: b is a + 1\n}\n\

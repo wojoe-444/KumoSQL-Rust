@@ -834,14 +834,23 @@ pub fn read_malloy(text: &str, known: &BTreeMap<String, MalloySource>) -> Malloy
                 &mut result,
                 text,
             );
-        } else if statement
-            .windows(2)
-            .any(|w| w[0].is("table") && w[1].is("("))
-        {
-            result.unknown.push((
-                format!("line {}", statement[0].line),
-                format!("a {keyword}: over an inline table() is not analysed"),
-            ));
+        } else {
+            // Only flag inline table(...) when it appears in the statement base head,
+            // not inside an `extend { join_one: ... is table(...) }` block.
+            let body = &statement[2.min(statement.len())..];
+            let head_end = body
+                .iter()
+                .position(|t| t.is("{") || t.is("->"))
+                .unwrap_or(body.len());
+            if body[..head_end]
+                .windows(2)
+                .any(|w| w[0].is("table") && w[1].is("("))
+            {
+                result.unknown.push((
+                    format!("line {}", statement[0].line),
+                    format!("a {keyword}: over an inline table() is not analysed"),
+                ));
+            }
         }
     }
     let mut done: BTreeMap<String, MalloySource> = BTreeMap::new();
@@ -857,6 +866,51 @@ pub fn read_malloy(text: &str, known: &BTreeMap<String, MalloySource>) -> Malloy
     }
     result.sources = order.iter().filter_map(|n| done.get(n).cloned()).collect();
     result
+}
+
+/// Joins declared inside `run: <source> extend { ... }` blocks of `text`.
+///
+/// Returns `(source_name, run_line, join)` in source order.
+pub fn read_run_joins(text: &str) -> Vec<(String, usize, MalloyJoin)> {
+    let mut ignored_unknown = Vec::new();
+    let toks = tokens(text, &mut ignored_unknown);
+    let Some(depth) = depths(&toks) else {
+        return Vec::new();
+    };
+    let starts = statement_starts(&toks, &depth);
+    let mut out = Vec::new();
+    for (n, &start) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(toks.len());
+        let statement = &toks[start..end];
+        if statement[0].text != "run" {
+            continue;
+        }
+        let body = &statement[2.min(statement.len())..];
+        if body.len() < 4 || body[0].kind != "word" || !body[1].is("extend") || !body[2].is("{") {
+            continue;
+        }
+        let Some(rel_depths) = depths(&body[2..]) else {
+            continue;
+        };
+        let Some(rel_close) = rel_depths.iter().enumerate().find_map(|(i, &d)| {
+            if d == 0 && body[2 + i].is("}") {
+                Some(i)
+            } else {
+                None
+            }
+        }) else {
+            continue;
+        };
+        let block = &body[2..=2 + rel_close];
+        let mut entry = Raw::default();
+        read_block(&mut entry, block, text);
+        let source = body[0].text.clone();
+        let line = statement[0].line;
+        for join in entry.joins {
+            out.push((source.clone(), line, join));
+        }
+    }
+    out
 }
 
 pub(crate) fn base(head: &[Token]) -> (&'static str, String) {

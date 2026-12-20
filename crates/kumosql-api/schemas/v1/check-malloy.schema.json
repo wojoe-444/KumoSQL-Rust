@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/check-malloy.schema.json",
+  "title": "kumosql check-malloy",
+  "description": "Offline check of a Malloy model's primary keys, joins, columns and ratio measures against structural rules and optional local project/schema evidence.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "checked", "evidence", "counts", "findings", "unknown"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/check-malloy/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "config": {
+      "type": "object",
+      "required": ["path", "sha256"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "checked": {
+      "type": "object",
+      "required": ["files", "sources", "joins", "measures"],
+      "additionalProperties": false,
+      "properties": {
+        "files": { "type": "array", "items": { "type": "string" } },
+        "sources": { "type": "integer", "minimum": 0 },
+        "joins": { "type": "integer", "minimum": 0 },
+        "measures": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "required": ["project", "schema_snapshot", "saved_measurements"],
+      "additionalProperties": false,
+      "properties": {
+        "project": { "type": ["string", "null"] },
+        "schema_snapshot": { "type": "boolean" },
+        "saved_measurements": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "required": ["confirmed", "contradicted", "unconfirmed"],
+      "additionalProperties": false,
+      "properties": {
+        "confirmed": { "type": "integer", "minimum": 0 },
+        "contradicted": { "type": "integer", "minimum": 0 },
+        "unconfirmed": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/finding" }
+    },
+    "unknown": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["what", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "what": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "projectLocation": {
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                  "path": { "type": "string", "minLength": 1 },
+                  "reason": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["check", "status", "source", "at", "what", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "check": { "type": "string" },
+        "status": { "enum": ["confirmed", "contradicted", "unconfirmed"] },
+        "source": { "type": "string" },
+        "at": { "type": "string" },
+        "what": { "type": "string" },
+        "why": { "type": "string" },
+        "next": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

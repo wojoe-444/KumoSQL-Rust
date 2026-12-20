@@ -161,3 +161,210 @@ fn inline_models_take_schema_text_from_stdin() {
     let doc = run(&["malloy", "--stdin", "--schema", "-"], b"private_input", 2);
     assert_eq!(doc["error"]["kind"], "bad_arguments");
 }
+
+struct TempDir(std::path::PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "kumosql-malloy-text-{label}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn serve_target_sql_defaults_target_and_resolves_parent_imports() {
+    let outer = TempDir::new("serve-parent");
+    std::fs::write(
+        outer.path().join("outside.malloy"),
+        "source: secret is bigquery.table('proj.raw.secret') extend { primary_key: id }\n",
+    )
+    .unwrap();
+    let root = outer.path().join("project");
+    let models = root.join("models");
+    let cubes = root.join("semantic").join("cubes");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::create_dir_all(&cubes).unwrap();
+    std::fs::write(
+        models.join("orders.malloy"),
+        r#"
+source: orders is bigquery.table('proj.raw.orders') extend {
+  primary_key: order_id
+}
+source: regions is bigquery.table('proj.raw.regions') extend {
+  primary_key: id
+}
+"#,
+    )
+    .unwrap();
+    let run_file = cubes.join("orders_summary.malloy");
+    std::fs::write(
+        &run_file,
+        r#"
+import "../../models/orders.malloy"
+run: orders extend {
+  join_one: regions with region_id
+  dimension: region_name is regions.name
+  where: status != 'cancelled'
+} -> {
+  group_by: region_name
+  aggregate: total_amount is amount.sum()
+}
+"#,
+    )
+    .unwrap();
+
+    // --target-sql without --target defaults logical target to "target_sql",
+    // and --models-root enables parent imports inside the root boundary.
+    let target_sql = "SELECT r.name AS region_name, COALESCE(SUM(o.amount), 0) AS total_amount FROM `proj.raw.orders` o LEFT JOIN `proj.raw.regions` r ON o.region_id = r.id WHERE COALESCE(o.status != 'cancelled', TRUE) GROUP BY region_name";
+    let doc = run(
+        &[
+            "serve",
+            run_file.to_str().unwrap(),
+            "--models-root",
+            root.to_str().unwrap(),
+            "--target-sql",
+            target_sql,
+            "--equivalence",
+            "--synthetic",
+        ],
+        &[],
+        0,
+    );
+    assert_eq!(doc["schema"], "kumosql/serve/v1");
+    assert_eq!(doc["target"], "target_sql");
+    assert_eq!(doc["runs"][0]["status"], "compiled", "{doc}");
+    assert!(doc["equivalence"].is_object(), "{doc}");
+
+    // Escaping outside --models-root fails with exit 2.
+    let outside_run = outer.path().join("outside.malloy");
+    let err = run(
+        &[
+            "serve",
+            outside_run.to_str().unwrap(),
+            "--models-root",
+            root.to_str().unwrap(),
+            "--target-sql",
+            "SELECT 1",
+        ],
+        &[],
+        2,
+    );
+    assert_eq!(err["error"]["kind"], "bad_input");
+
+    // --project enclosing run_file also anchors parent imports.
+    std::fs::write(
+        root.join("workflow_settings.yaml"),
+        "defaultProject: proj\ndefaultDataset: ds\n",
+    )
+    .unwrap();
+    let defs = root.join("definitions");
+    std::fs::create_dir_all(&defs).unwrap();
+    std::fs::write(
+        defs.join("summary.sqlx"),
+        "config { type: \"table\", schema: \"ds\", name: \"summary\" }\nSELECT region_name, total_amount FROM proj.raw.orders\n",
+    )
+    .unwrap();
+    let proj_doc = run(
+        &[
+            "serve",
+            run_file.to_str().unwrap(),
+            "--project",
+            root.to_str().unwrap(),
+            "--target",
+            "proj.ds.summary",
+        ],
+        &[],
+        0,
+    );
+    assert_eq!(proj_doc["runs"][0]["status"], "compiled", "{proj_doc}");
+}
+
+#[test]
+fn check_malloy_cli_reports_findings_and_respects_models_root() {
+    let dir = TempDir::new("check-malloy");
+    let models = dir.path().join("models");
+    let nested = dir.path().join("semantic").join("cubes");
+    std::fs::create_dir_all(&models).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(
+        models.join("base.malloy"),
+        r#"
+source: items is bigquery.table('proj.ds.items') extend {
+  dimension: label is name
+}
+"#,
+    )
+    .unwrap();
+    let file = nested.join("orders.malloy");
+    std::fs::write(
+        &file,
+        r#"
+import "../../models/base.malloy"
+source: orders is bigquery.table('proj.ds.orders') extend {
+  primary_key: order_id
+  join_one: items with item_id
+  dimension: missing_col is nonexistent_col
+}
+"#,
+    )
+    .unwrap();
+    let schema = dir.path().join("schema.sql");
+    std::fs::write(
+        &schema,
+        "CREATE TABLE proj.ds.orders (order_id INT64, item_id INT64);\nCREATE TABLE proj.ds.items (id INT64, name STRING);\n",
+    )
+    .unwrap();
+
+    let doc = run(
+        &[
+            "check-malloy",
+            file.to_str().unwrap(),
+            "--models-root",
+            dir.path().to_str().unwrap(),
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        &[],
+        0,
+    );
+    assert_eq!(doc["schema"], "kumosql/check-malloy/v1");
+    assert_eq!(doc["evidence"]["schema_snapshot"], true);
+    let findings = doc["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|f| f["check"] == "join_without_key"),
+        "expected join_without_key finding: {doc}"
+    );
+    assert!(
+        findings.iter().any(|f| f["check"] == "missing_column"),
+        "expected missing_column finding: {doc}"
+    );
+    // Validate output strictly against the embedded JSON Schema.
+    let schema_out = Command::new(env!("CARGO_BIN_EXE_kumosql"))
+        .args(["schema", "check-malloy"])
+        .output()
+        .unwrap();
+    assert_eq!(schema_out.status.code(), Some(0), "{schema_out:?}");
+    let schema_doc: Value = serde_json::from_slice(&schema_out.stdout).unwrap();
+    jsonschema::meta::validate(&schema_doc).unwrap();
+    let validator = jsonschema::validator_for(&schema_doc).unwrap();
+    assert!(
+        validator.is_valid(&doc),
+        "schema errors: {:?}",
+        validator.iter_errors(&doc).collect::<Vec<_>>()
+    );
+}

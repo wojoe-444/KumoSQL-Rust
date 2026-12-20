@@ -175,6 +175,17 @@ fn entry(command: Command) -> Option<Entry> {
             "kumosql_pipeline::malloy_model",
             &["malloy-dir", "malloy-text", "table-schema"],
         ),
+        Command::CheckMalloy => e(
+            "check-malloy",
+            "check_malloy",
+            "kumosql_pipeline::malloy_check",
+            &[
+                "malloy-dir",
+                "malloy-run-file",
+                "dataform-project",
+                "table-schema",
+            ],
+        ),
         Command::Transforms => e(
             "transforms",
             "transforms",

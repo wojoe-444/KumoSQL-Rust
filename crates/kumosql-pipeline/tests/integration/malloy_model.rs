@@ -590,3 +590,56 @@ fn record_whose_fields_are_not_listed_is_unverified_not_missing() {
         (FieldStatus::Missing, Some("not_a_record"))
     );
 }
+
+#[test]
+fn run_extend_reports_joins_without_spurious_inline_table_warning() {
+    let text = r#"
+source: orders is bigquery.table('proj.ds.orders') extend {
+  primary_key: order_id
+}
+source: regions is bigquery.table('proj.ds.regions') extend {
+  primary_key: id
+}
+run: orders extend {
+  join_one: items is bigquery.table('proj.ds.items') on item_id = items.id
+  join_one: regions with region_id
+  dimension: item_label is items.label
+} -> {
+  group_by: item_label, regions.name
+  aggregate: order_count is count()
+}
+"#;
+    let model = read_malloy_files(&[("m.malloy".to_string(), text.to_string())]);
+    assert!(
+        model.unknown.is_empty(),
+        "unexpected unknowns: {:?}",
+        model.unknown
+    );
+    assert_eq!(model.run_joins.len(), 2, "{:?}", model.run_joins);
+    let items = model.run_joins.iter().find(|j| j.alias == "items").unwrap();
+    assert_eq!(items.source, "orders");
+    assert_eq!(items.target, "proj.ds.items");
+    assert_eq!(items.target_type, "table");
+    assert_eq!(items.target_file, None);
+    assert_eq!(items.kind, "one");
+    assert_eq!(items.on_columns, vec!["item_id", "items.id"]);
+    let regions = model
+        .run_joins
+        .iter()
+        .find(|j| j.alias == "regions")
+        .unwrap();
+    assert_eq!(regions.target, "regions");
+    assert_eq!(regions.target_type, "source");
+    assert_eq!(regions.target_file.as_deref(), Some("m.malloy"));
+    assert_eq!(regions.on_columns, vec!["region_id"]);
+
+    // Models without run-level extend joins omit run_joins from JSON.
+    let plain = read_malloy_files(&[(
+        "p.malloy".to_string(),
+        "source: orders is bigquery.table('proj.ds.orders') extend { primary_key: order_id }\n"
+            .to_string(),
+    )]);
+    assert!(plain.run_joins.is_empty());
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(json.get("run_joins").is_none());
+}

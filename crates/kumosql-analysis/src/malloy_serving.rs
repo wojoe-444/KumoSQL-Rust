@@ -68,7 +68,9 @@ use kumosql_pipeline::malloy::{
     split_malloy_items as split_items, split_malloy_properties as split_properties,
     strip_table_prefix, MalloySource, MalloyToken as Tok, MalloyTokenKind as K,
 };
-use kumosql_pipeline::malloy_check::{import_loader, read_files, ImportLoader, MalloyInputError};
+use kumosql_pipeline::malloy_check::{
+    import_loader, read_files_with_root, ImportLoader, MalloyInputError,
+};
 use kumosql_pipeline::{Pipeline, SchemaField, SchemaFile};
 use kumosql_prover::synthetic::{
     check_result_equivalence_with_runner, synthetic_schema_for, BuiltinRunner, QueryOutput,
@@ -2095,12 +2097,120 @@ struct RunOutcome {
     tables: BTreeSet<String>,
 }
 
-/// The source name and query body of a run: `src -> { ... }`, `src -> view`, `named_query`.
+enum RunQuery {
+    Inline(Vec<Tok>),
+    View(String),
+}
+
+struct RunTarget {
+    source: String,
+    extend: Option<Vec<Tok>>,
+    query: RunQuery,
+}
+
+fn render_malloy_tokens(tokens: &[Tok]) -> String {
+    tokens
+        .iter()
+        .map(|t| match t.kind {
+            K::Str => sql_string(&t.text),
+            K::Quoted => format!("`{}`", t.text.replace('`', "")),
+            K::Word | K::Num | K::Punct | K::At => t.text.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
+    let mut src = base.clone();
+    for (keyword, body) in split_properties(ext_tokens) {
+        match keyword.as_str() {
+            "dimension" | "measure" => {
+                for item in split_items(&body) {
+                    let (name, rest) = named(&item);
+                    match name {
+                        Some(n) if !rest.is_empty() => {
+                            src.fields.insert(
+                                n.to_ascii_lowercase(),
+                                (keyword.clone(), render_malloy_tokens(rest)),
+                            );
+                        }
+                        _ => src.unknown.push(format!(
+                            "an unnamed or malformed `{keyword}:` entry in inline extend"
+                        )),
+                    }
+                }
+            }
+            "join_one" | "join_many" | "join_cross" => {
+                for item in split_items(&body) {
+                    match read_join(&keyword, &item) {
+                        Some(j) => {
+                            src.joins.insert(j.alias.clone(), j);
+                        }
+                        None => src
+                            .unknown
+                            .push(format!("a `{keyword}:` in inline extend could not be read")),
+                    }
+                }
+            }
+            "where" => {
+                for item in split_items(&body) {
+                    if !item.is_empty() {
+                        src.filters.push(render_malloy_tokens(&item));
+                    }
+                }
+            }
+            "primary_key" => match body.as_slice() {
+                [k] if k.word() => src.primary_key = Some(k.text.clone()),
+                _ => src
+                    .unknown
+                    .push("`primary_key:` in inline extend could not be read".into()),
+            },
+            "view" | "query" => {
+                let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
+                let marks: Vec<usize> = (0..body.len())
+                    .filter(|&i| {
+                        d[i] == 0
+                            && body[i].word()
+                            && body.get(i + 1).is_some_and(|n| n.word_is("is"))
+                    })
+                    .collect();
+                for (n, &m) in marks.iter().enumerate() {
+                    let stop = marks.get(n + 1).copied().unwrap_or(body.len());
+                    src.views
+                        .insert(body[m].text.clone(), body[(m + 2).min(stop)..stop].to_vec());
+                }
+            }
+            "rename" | "accept" | "except" => {
+                let reason = format!("`{keyword}:` is not applied by the serving compiler");
+                if !src.unknown.contains(&reason) {
+                    src.unknown.push(reason);
+                }
+            }
+            "" => src
+                .unknown
+                .push("part of the inline extend is not a `property:` this compiler reads".into()),
+            other => src
+                .unknown
+                .push(if UNSUPPORTED_PROPERTIES.contains(&other) {
+                    format!("`{other}:` in inline extend is not compiled")
+                } else {
+                    format!(
+                        "`{other}:` in inline extend is not a source property this compiler reads"
+                    )
+                }),
+        }
+    }
+    src
+}
+
+/// The source name, optional inline `extend { ... }` body, and query stage of a run:
+/// `src -> { ... }`, `src -> view`, `src extend { ... } -> { ... }`, `src extend { ... } -> view`,
+/// or `named_query`.
 fn run_target(
     model: &Model,
     tokens: &[Tok],
     hops: usize,
-) -> Result<(String, Vec<Tok>), (Option<String>, String)> {
+) -> Result<RunTarget, (Option<String>, String)> {
     if tokens.is_empty() {
         return Err((None, "an empty run".into()));
     }
@@ -2124,14 +2234,31 @@ fn run_target(
         ));
     }
     let source = tokens[0].text.clone();
-    if !tokens.get(1).is_some_and(|t| t.is("->")) {
+    let (extend, after_source) = if tokens.get(1).is_some_and(|t| t.word_is("extend")) {
+        if !tokens.get(2).is_some_and(|t| t.is("{")) {
+            return Err((
+                Some(source),
+                "a run over an extended or inline source is not compiled".into(),
+            ));
+        }
+        let Some(close) = closing(tokens, 2) else {
+            return Err((
+                Some(source),
+                "an inline `extend { ... }` block never closes".into(),
+            ));
+        };
+        (Some(tokens[3..close].to_vec()), close + 1)
+    } else {
+        (None, 1)
+    };
+    if !tokens.get(after_source).is_some_and(|t| t.is("->")) {
         return Err((
             Some(source),
             "a run over an extended or inline source is not compiled".into(),
         ));
     }
     let depth = depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
-    let arrows = (0..tokens.len())
+    let arrows = (after_source..tokens.len())
         .filter(|&i| depth[i] == 0 && tokens[i].is("->"))
         .count();
     if arrows > 1 {
@@ -2140,11 +2267,11 @@ fn run_target(
             "a multi-stage pipeline (`->` more than once) is not compiled".into(),
         ));
     }
-    let rest = &tokens[2..];
+    let rest = &tokens[after_source + 1..];
     if rest
         .iter()
         .enumerate()
-        .any(|(i, t)| depth[i + 2] == 0 && t.is("+"))
+        .any(|(i, t)| depth[i + after_source + 1] == 0 && t.is("+"))
     {
         return Err((
             Some(source),
@@ -2152,32 +2279,18 @@ fn run_target(
         ));
     }
     if rest.len() == 1 && rest[0].word() {
-        let Some(src) = model.sources.get(&source) else {
-            return Err((
-                Some(source.clone()),
-                format!("source {source} was not read"),
-            ));
-        };
-        let Some(view) = src.views.get(&rest[0].text) else {
-            return Err((
-                Some(source.clone()),
-                format!("`{}` is not a view of source {source}", rest[0].text),
-            ));
-        };
-        return match view.as_slice() {
-            [open, inner @ .., close]
-                if open.is("{") && close.is("}") && closing(view, 0) == Some(view.len() - 1) =>
-            {
-                Ok((source, inner.to_vec()))
-            }
-            _ => Err((
-                Some(source),
-                format!("view `{}` is not a single `{{ ... }}` stage", rest[0].text),
-            )),
-        };
+        return Ok(RunTarget {
+            source,
+            extend,
+            query: RunQuery::View(rest[0].text.clone()),
+        });
     }
     if rest.first().is_some_and(|t| t.is("{")) && closing(rest, 0) == Some(rest.len() - 1) {
-        return Ok((source, rest[1..rest.len() - 1].to_vec()));
+        return Ok(RunTarget {
+            source,
+            extend,
+            query: RunQuery::Inline(rest[1..rest.len() - 1].to_vec()),
+        });
     }
     Err((
         Some(source),
@@ -2213,16 +2326,44 @@ fn compile_run(
         keys: BTreeMap::new(),
         tables: BTreeSet::new(),
     };
-    let (source, body) = match run_target(model, tokens, 0) {
+    let target = match run_target(model, tokens, 0) {
         Ok(found) => found,
         Err((source, reason)) => {
             report.source = source;
             return fail(report, reason);
         }
     };
+    let source = target.source;
     report.source = Some(source.clone());
-    let Some(src) = model.sources.get(&source).cloned() else {
+    let Some(base_src) = model.sources.get(&source) else {
         return fail(report, format!("source {source} was not read"));
+    };
+    let src = match &target.extend {
+        Some(ext) => Rc::new(extend_src(base_src, ext)),
+        None => base_src.clone(),
+    };
+    let body = match target.query {
+        RunQuery::Inline(body) => body,
+        RunQuery::View(name) => {
+            let Some(view) = src.views.get(&name) else {
+                return fail(report, format!("`{name}` is not a view of source {source}"));
+            };
+            match view.as_slice() {
+                [open, inner @ .., close]
+                    if open.is("{")
+                        && close.is("}")
+                        && closing(view, 0) == Some(view.len() - 1) =>
+                {
+                    inner.to_vec()
+                }
+                _ => {
+                    return fail(
+                        report,
+                        format!("view `{name}` is not a single `{{ ... }}` stage"),
+                    )
+                }
+            }
+        }
     };
     let mut problems: Vec<String> = Vec::new();
     if src.table.is_none() {
@@ -3329,15 +3470,33 @@ pub fn check_serving_path_with_sql(
     options: ServingOptions,
     target_sql: Option<&str>,
 ) -> Result<ServingReport, MalloyInputError> {
+    check_serving_path_with_root(
+        run_file, target, pipeline, schema, options, target_sql, None,
+    )
+}
+
+/// Like [`check_serving_path_with_sql`], anchoring relative imports at `models_root` when given.
+///
+/// When `models_root` is `Some(dir)`, `dir` must be an existing directory that canonically
+/// encloses `run_file`, and imports may traverse `../` only within `dir`. When `None`, imports
+/// stay inside `run_file.parent()`.
+pub fn check_serving_path_with_root(
+    run_file: &Path,
+    target: &str,
+    pipeline: Option<&Pipeline>,
+    schema: Option<&SchemaFile>,
+    options: ServingOptions,
+    target_sql: Option<&str>,
+    models_root: Option<&Path>,
+) -> Result<ServingReport, MalloyInputError> {
     if !run_file.is_file() {
         return Err(MalloyInputError(format!(
             "{} is not a file: pass the .malloy file holding the run: statements",
             run_file.display()
         )));
     }
-    let mut files = read_files(run_file)?;
+    let (mut files, root) = read_files_with_root(run_file, models_root)?;
     let (name, text) = files.remove(0);
-    let root = run_file.parent().map(Path::to_path_buf).unwrap_or_default();
     let loader = import_loader(&root);
     let input = ServingInput {
         run_file: (name, text),
