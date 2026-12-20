@@ -324,6 +324,27 @@ impl<'p> Placeholders<'p> {
 /// A definition for every output column of every model that builds a table (assertions and bare
 /// operations are left out).
 pub fn model_definitions(pipeline: &Pipeline, profiles: &dyn Profiles) -> Vec<Definition> {
+    model_definitions_matching(pipeline, profiles, None)
+}
+
+/// Like [`model_definitions`], but only profiles models that output at least one column whose
+/// normalized term is in `terms`, and returns only definitions for those terms.
+pub fn model_definitions_for(
+    pipeline: &Pipeline,
+    profiles: &dyn Profiles,
+    terms: &BTreeSet<String>,
+) -> Vec<Definition> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    model_definitions_matching(pipeline, profiles, Some(terms))
+}
+
+fn model_definitions_matching(
+    pipeline: &Pipeline,
+    profiles: &dyn Profiles,
+    terms: Option<&BTreeSet<String>>,
+) -> Vec<Definition> {
     let mut found = Vec::new();
     let mut placeholders = Placeholders {
         pipeline,
@@ -335,10 +356,24 @@ pub fn model_definitions(pipeline: &Pipeline, profiles: &dyn Profiles) -> Vec<De
         {
             continue;
         }
+        if let Some(wanted) = terms {
+            let has_match = pipeline
+                .output_columns(key)
+                .iter()
+                .any(|c| wanted.contains(&term_of(c, false)));
+            if !has_match {
+                continue;
+            }
+        }
         let Some(profile) = profiles.model(key) else {
             continue;
         };
         for attribute in &profile.attributes {
+            if let Some(wanted) = terms {
+                if !wanted.contains(&term_of(&attribute.column, false)) {
+                    continue;
+                }
+            }
             let meaning = attribute.meaning.clone();
             let kind = kind_of(meaning.as_deref()).to_string();
             let carried = matches!(

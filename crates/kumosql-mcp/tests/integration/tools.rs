@@ -777,3 +777,88 @@ fn arguments_are_checked() {
     let (e, failed) = call(&p, "list_tables", json!({"max_bytes": "big"}));
     assert!(failed && e["error"].as_str().unwrap().contains("integer"));
 }
+
+#[test]
+fn closed_world_mode_uses_lazy_describe_table_and_offline_hints() {
+    let f = fixture();
+    let full = project(&f, false);
+    let offline = kumosql_mcp::Project::without_saved_profiles_and_equivalences(
+        kumosql_mcp::index::load(&crate::common::options(&f), &[]).unwrap(),
+    );
+
+    // Lazy per-table describe_table matches full-project output fields.
+    for table in ["stg_orders", "orders_enriched", "customer_totals"] {
+        let a = ask(&full, "describe_table", json!({"table": table}));
+        let b = ask(&offline, "describe_table", json!({"table": table}));
+        for field in ["table", "kind", "grain", "grain_status", "role", "counts"] {
+            assert_eq!(a[field], b[field], "{table}.{field}\nfull={a}\noffline={b}");
+        }
+        assert!(!b.to_string().contains("profile_table"), "{b}");
+        assert!(!b.to_string().contains("--source-schema"), "{b}");
+    }
+
+    // Source without schema cites --schema and omits profile_table.
+    let mut bare_pipeline = kumosql_mcp::index::load(&crate::common::options(&f), &[]).unwrap();
+    bare_pipeline.source_schema.clear();
+    let bare_offline = kumosql_mcp::Project::without_saved_profiles_and_equivalences(bare_pipeline);
+    let src = ask(&bare_offline, "describe_table", json!({"table": "orders"}));
+    assert!(src.to_string().contains("--schema"), "{src}");
+    assert!(!src.to_string().contains("--source-schema"), "{src}");
+    assert!(!src.to_string().contains("profile_table"), "{src}");
+
+    // Table-level rows_filtered works without column or predicate and omits profile_table.
+    let rf = ask(
+        &offline,
+        "rows_filtered",
+        json!({"table": "customer_totals"}),
+    );
+    assert!(rf["counts"]["conditions"].as_u64().unwrap() > 0, "{rf}");
+    assert!(!rf.to_string().contains("profile_table"), "{rf}");
+
+    // find_existing unknown term suggests find_tables need=... (not query=...).
+    let fe = ask(
+        &offline,
+        "find_existing",
+        json!({"term": "no_such_col_abc"}),
+    );
+    assert!(fe["next"].to_string().contains("find_tables need="), "{fe}");
+    assert!(
+        !fe["next"].to_string().contains("find_tables query="),
+        "{fe}"
+    );
+
+    // opaque_next_for omits server-only BigQuery lookup flags in closed-world mode.
+    let hint = kumosql_mcp::tools::trace::opaque_next_for(&offline, "proj.ds.some_view");
+    assert!(!hint.contains("KUMOSQL_SCHEMA_FETCH=1"), "{hint}");
+    assert!(!hint.contains("--fetch-views-billed"), "{hint}");
+    let server_hint = kumosql_mcp::tools::trace::opaque_next_for(&full, "proj.ds.some_view");
+    assert!(
+        server_hint.contains("KUMOSQL_SCHEMA_FETCH=1"),
+        "{server_hint}"
+    );
+
+    // check_malloy rejects host file paths in closed-world mode, but accepts inline text.
+    let (err, failed) = call(&offline, "check_malloy", json!({"path": "orders.malloy"}));
+    assert!(failed, "{err}");
+    assert!(
+        err["error"]
+            .as_str()
+            .unwrap()
+            .contains("file paths are not available in offline mode"),
+        "{err}"
+    );
+    let ok_malloy = ask(
+        &offline,
+        "check_malloy",
+        json!({"text": "source: items is proj.ds.items { primary_key: id }"}),
+    );
+    assert!(ok_malloy["answer"].is_string(), "{ok_malloy}");
+
+    // metric_consistency runs in closed-world mode without reading host data dirs.
+    let mc = ask(
+        &offline,
+        "metric_consistency",
+        json!({"table": "customer_totals", "column": "total"}),
+    );
+    assert!(mc["answer"].is_string(), "{mc}");
+}

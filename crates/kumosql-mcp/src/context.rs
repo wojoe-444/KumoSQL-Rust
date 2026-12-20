@@ -82,7 +82,7 @@ pub struct ProjectProfiles<'p>(pub &'p Project);
 
 impl Profiles for ProjectProfiles<'_> {
     fn model(&self, key: &str) -> Option<TableProfileFacts> {
-        self.0.profiles().get(key).map(facts_of)
+        self.0.profile_of(key).as_ref().map(facts_of)
     }
 
     fn queries(&self, queries: &BTreeMap<String, String>) -> BTreeMap<String, TableProfileFacts> {
@@ -142,6 +142,9 @@ pub fn ratio_context(p: &Project) -> PipelineRatios<'_> {
 /// The partitioning the saved BigQuery table metadata gives each table, by lower-case full name.
 fn saved_partitionings(p: &Project) -> Arc<BTreeMap<String, kumosql_bq::TablePartitioning>> {
     p.memo("saved_partitionings", || {
+        if !p.load_saved_profiles_and_equivalences {
+            return BTreeMap::new();
+        }
         let mut found = BTreeMap::new();
         for (project, dataset, table, data) in saved_catalog(&p.inputs).saved_tables() {
             if let Some(layout) = kumosql_bq::partitioning_of(&data) {
@@ -243,6 +246,50 @@ pub fn definitions(p: &Project) -> Arc<Definitions> {
             &profiles,
         ));
         (found, malloy.1.clone())
+    })
+}
+
+/// The definition conflicts concerning the given output columns of one model, without profiling
+/// models that do not output any of those column names.
+pub fn definition_report_for(p: &Project, columns: &[String]) -> Report {
+    let terms: std::collections::BTreeSet<String> = columns
+        .iter()
+        .filter_map(|c| {
+            let term = definition_conflicts::term_of(c, false);
+            (!definition_conflicts::is_key_like(c) && !definition_conflicts::is_key_like(&term))
+                .then_some(term)
+        })
+        .collect();
+    if terms.is_empty() {
+        return Report::default();
+    }
+    crate::failure::guarded(|| {
+        let profiles = ProjectProfiles(p);
+        let mut found = definition_conflicts::model_definitions_for(&p.pipeline, &profiles, &terms);
+        let unknown = if p.settings.malloy.is_empty() {
+            Vec::new()
+        } else {
+            let malloy = malloy_sources(p);
+            found.extend(definition_conflicts::malloy_definitions(
+                &p.pipeline,
+                &malloy.0,
+                &profiles,
+            ));
+            malloy.1.clone()
+        };
+        let options = definition_conflicts::Options {
+            equivalences: saved_equivalences(p).to_vec(),
+            only: Some(terms.into_iter().collect()),
+            ..Default::default()
+        };
+        definition_conflicts::find_conflicts(found, &options, unknown)
+    })
+    .unwrap_or_else(|place| Report {
+        unknown: vec![(
+            "definition conflicts".into(),
+            format!("the check stopped (panic at {place})"),
+        )],
+        ..Report::default()
     })
 }
 

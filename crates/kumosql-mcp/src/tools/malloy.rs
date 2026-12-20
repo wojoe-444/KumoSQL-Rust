@@ -72,6 +72,12 @@ fn tool_files(p: &Project, args: &Args) -> Result<ToolFiles, ToolError> {
         .map(|f| f.canonicalize().unwrap_or_else(|_| f.clone()))
         .collect();
     if let Some(given) = args.str("path") {
+        if !p.load_saved_profiles_and_equivalences {
+            return Err(
+                ToolError::new("file paths are not available in offline mode")
+                    .with_next("Pass text=... with the Malloy source instead."),
+            );
+        }
         let mut roots: Vec<PathBuf> = Vec::new();
         roots.push(
             p.root()
@@ -117,9 +123,12 @@ fn tool_files(p: &Project, args: &Args) -> Result<ToolFiles, ToolError> {
         ));
     }
     if folders.is_empty() {
-        return Err(ToolError::new("no Malloy model to check").with_next(
-            "Pass path=... (a .malloy file or folder inside the project) or text=... (the Malloy source), or start the server with --malloy DIR.",
-        ));
+        let next = if p.load_saved_profiles_and_equivalences {
+            "Pass path=... (a .malloy file or folder inside the project) or text=... (the Malloy source), or start the server with --malloy DIR."
+        } else {
+            "Pass text=... with the Malloy source."
+        };
+        return Err(ToolError::new("no Malloy model to check").with_next(next));
     }
     let mut files: Vec<(String, String)> = Vec::new();
     let mut loaders: Vec<(String, Loader)> = Vec::new();
@@ -288,7 +297,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
 /// never a Malloy key.
 fn grain_of(p: &Project, key: &str) -> Option<(Vec<String>, String)> {
     if p.is_model(key) {
-        let profile = p.profiles().get(key)?;
+        let profile = p.profile_of(key)?;
         let grain = &profile.grain;
         if !grain.known() {
             return None;

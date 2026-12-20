@@ -15,9 +15,10 @@ use kumosql_analysis::data_profile::{self, KeyObservation};
 use kumosql_analysis::expression_search::{self, ExpressionIndex};
 use kumosql_analysis::source_grain::{self, ClaimKind, GrainClaim};
 use kumosql_analysis::table_profile::{
-    profile_pipeline, DeclaredGrain, DeclaredGrains, Grain, GrainStatus, TableProfile,
+    profile_model, profile_pipeline, DeclaredGrain, DeclaredGrains, Grain, GrainStatus,
+    TableProfile,
 };
-use kumosql_analysis::table_roles::{infer_roles, RoleOptions, TableRole};
+use kumosql_analysis::table_roles::{infer_role_of, infer_roles, RoleOptions, TableRole};
 use kumosql_pipeline::{ColumnLineage, ColumnRef, Pipeline};
 use kumosql_types::SchemaSnapshot;
 use serde_json::Value;
@@ -126,7 +127,9 @@ pub struct Project {
     saved: Saved,
     pub(crate) load_saved_profiles_and_equivalences: bool,
     profiles: OnceLock<BTreeMap<String, TableProfile>>,
+    model_profiles: Mutex<HashMap<String, Option<TableProfile>>>,
     roles: OnceLock<BTreeMap<String, TableRole>>,
+    model_roles: Mutex<HashMap<String, Option<TableRole>>>,
     downstream: OnceLock<BTreeMap<String, BTreeSet<String>>>,
     order: OnceLock<HashMap<String, usize>>,
     dead: OnceLock<BTreeMap<String, Vec<String>>>,
@@ -180,7 +183,9 @@ impl Project {
             saved,
             load_saved_profiles_and_equivalences: true,
             profiles: OnceLock::new(),
+            model_profiles: Mutex::new(HashMap::new()),
             roles: OnceLock::new(),
+            model_roles: Mutex::new(HashMap::new()),
             downstream: OnceLock::new(),
             order: OnceLock::new(),
             dead: OnceLock::new(),
@@ -288,6 +293,41 @@ impl Project {
         })
     }
 
+    /// Profile of one model, using the full-project cache when already built, otherwise profiling
+    /// only this model and its upstream dependencies.
+    pub fn profile_of(&self, key: &str) -> Option<TableProfile> {
+        if let Some(all) = self.profiles.get() {
+            return all.get(key).cloned();
+        }
+        if let Some(saved) = &self.saved.profiles {
+            self.mark_replayed("profiles");
+            return saved.get(key).cloned();
+        }
+        if let Ok(cache) = self.model_profiles.lock() {
+            if let Some(found) = cache.get(key) {
+                return found.clone();
+            }
+        }
+        let declared = self.declared_grain();
+        let mut combined = declared.clone();
+        for (model_key, claim) in self.grain_claims() {
+            if claim.in_project
+                && self.pipeline.models.contains_key(model_key)
+                && !combined.contains_key(model_key)
+            {
+                combined.insert(
+                    model_key.clone(),
+                    DeclaredGrain::new(claim.keys.clone(), claim.origin.clone()),
+                );
+            }
+        }
+        let found = profile_model(&self.pipeline, key, &combined);
+        if let Ok(mut cache) = self.model_profiles.lock() {
+            cache.insert(key.to_string(), found.clone());
+        }
+        found
+    }
+
     pub fn roles(&self) -> &BTreeMap<String, TableRole> {
         self.roles.get_or_init(|| {
             if let Some(saved) = &self.saved.roles {
@@ -296,6 +336,28 @@ impl Project {
             }
             infer_roles(&self.pipeline, &RoleOptions::default())
         })
+    }
+
+    /// Role of one table, using the full-project cache when already built, otherwise inspecting
+    /// only its direct readers.
+    pub fn role_of(&self, key: &str) -> Option<TableRole> {
+        if let Some(all) = self.roles.get() {
+            return all.get(key).cloned();
+        }
+        if let Some(saved) = &self.saved.roles {
+            self.mark_replayed("roles");
+            return saved.get(key).cloned();
+        }
+        if let Ok(cache) = self.model_roles.lock() {
+            if let Some(found) = cache.get(key) {
+                return found.clone();
+            }
+        }
+        let found = infer_role_of(&self.pipeline, key, &RoleOptions::default());
+        if let Ok(mut cache) = self.model_roles.lock() {
+            cache.insert(key.to_string(), found.clone());
+        }
+        found
     }
 
     pub fn downstream(&self) -> &BTreeMap<String, BTreeSet<String>> {
@@ -331,6 +393,15 @@ impl Project {
 
     pub fn dead_columns(&self) -> &BTreeMap<String, Vec<String>> {
         self.dead.get_or_init(|| self.pipeline.dead_columns())
+    }
+
+    /// Unused output columns of one model, using the full-project cache when already built,
+    /// otherwise checking only this model and its direct readers.
+    pub fn dead_columns_of(&self, key: &str) -> Vec<String> {
+        if let Some(all) = self.dead.get() {
+            return all.get(key).cloned().unwrap_or_default();
+        }
+        self.pipeline.dead_columns_of(key)
     }
 
     /// The normalized sub-expressions of every model (built once; saved parts are reused).

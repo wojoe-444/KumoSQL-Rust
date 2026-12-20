@@ -346,6 +346,29 @@ pub fn call(tool: &Tool, project: &Project, arguments: Option<&Value>) -> (J, bo
     })
 }
 
+/// Run one checked tool call without touching `ui.log`, populating `references`, rendering with
+/// the tool's cursor salt, capping to `max_bytes`, and isolating panics.
+///
+/// Returns `Err(Ok(tool_error))` when the tool itself refuses the request, or `Err(Err(place))`
+/// when a panic is caught (where `place` is a crate-relative `file:line`).
+pub fn run_bounded(
+    tool: &Tool,
+    project: &Project,
+    args: &Args,
+) -> Result<J, Result<ToolError, String>> {
+    let max_bytes = args.max_bytes();
+    let salt = tool.name;
+    match crate::failure::guarded(|| {
+        let mut answer = (tool.run)(project, args)?;
+        cite_targets(project, args, &mut answer);
+        Ok(render_for(&answer, max_bytes, salt))
+    }) {
+        Ok(Ok(body)) => Ok(hard_cap(body, max_bytes)),
+        Ok(Err(error)) => Err(Ok(error)),
+        Err(place) => Err(Err(place)),
+    }
+}
+
 /// The tables the question named are always cited: their action key and project-relative file.
 fn cite_targets(project: &Project, args: &Args, answer: &mut Answer) {
     for name in ["table", "left_table", "right_table"] {

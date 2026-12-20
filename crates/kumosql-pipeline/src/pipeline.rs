@@ -1408,6 +1408,65 @@ impl Pipeline {
         seen
     }
 
+    /// Output columns of one intermediate model that no downstream model reads.
+    ///
+    /// Uses the same rules as [`Self::dead_columns`] without scanning unrelated models.
+    pub fn dead_columns_of(&self, key: &str) -> Vec<String> {
+        let a = self.analysis();
+        if a.blind {
+            return Vec::new();
+        }
+        let downstream = self.downstream();
+        let cyclic: BTreeSet<String> = self.cyclic_models().into_iter().collect();
+        self.dead_columns_entry(key, a, &downstream, &cyclic)
+    }
+
+    fn dead_columns_entry(
+        &self,
+        key: &str,
+        a: &Analysis,
+        downstream: &BTreeMap<String, BTreeSet<String>>,
+        cyclic: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let readers = downstream.get(key).cloned().unwrap_or_default();
+        if readers.is_empty() || a.opaque_readers_of.contains(key) {
+            return Vec::new();
+        }
+        let model = self.models.get(key);
+        if model.is_some_and(|m| m.kind == ModelKind::Assertion) {
+            return Vec::new();
+        }
+        if readers
+            .iter()
+            .any(|r| !a.consumed.contains_key(r) || cyclic.contains(r))
+        {
+            return Vec::new();
+        }
+        let Some(outputs) = a.outputs.get(key) else {
+            return Vec::new();
+        };
+        if outputs.is_empty() || outputs.iter().any(|o| o == "*") {
+            return Vec::new();
+        }
+        if model.is_some_and(|m| !m.config_reads_unread.is_empty()) {
+            return Vec::new();
+        }
+        let mut used: BTreeSet<String> = readers
+            .iter()
+            .flat_map(|r| a.consumed.get(r).into_iter().flatten())
+            .filter(|c| c.table == key)
+            .map(|c| c.column.to_lowercase())
+            .collect();
+        if let Some(m) = model {
+            used.extend(m.config_reads.iter().map(|w| w.to_lowercase()));
+        }
+        outputs
+            .iter()
+            .filter(|c| !used.contains(&c.to_lowercase()))
+            .cloned()
+            .collect()
+    }
+
     /// Output columns of intermediate models that no downstream model reads.
     ///
     /// Terminal models and assertions are never reported. A model is skipped when any reader could
@@ -1422,43 +1481,7 @@ impl Pipeline {
             return result;
         }
         for key in &a.order {
-            let readers = downstream.get(key).cloned().unwrap_or_default();
-            if readers.is_empty() || a.opaque_readers_of.contains(key) {
-                continue;
-            }
-            let model = self.models.get(key);
-            if model.is_some_and(|m| m.kind == ModelKind::Assertion) {
-                continue;
-            }
-            if readers
-                .iter()
-                .any(|r| !a.consumed.contains_key(r) || cyclic.contains(r))
-            {
-                continue;
-            }
-            let Some(outputs) = a.outputs.get(key) else {
-                continue;
-            };
-            if outputs.is_empty() || outputs.iter().any(|o| o == "*") {
-                continue;
-            }
-            if model.is_some_and(|m| !m.config_reads_unread.is_empty()) {
-                continue;
-            }
-            let mut used: BTreeSet<String> = readers
-                .iter()
-                .flat_map(|r| a.consumed.get(r).into_iter().flatten())
-                .filter(|c| &c.table == key)
-                .map(|c| c.column.to_lowercase())
-                .collect();
-            if let Some(m) = model {
-                used.extend(m.config_reads.iter().map(|w| w.to_lowercase()));
-            }
-            let dead: Vec<String> = outputs
-                .iter()
-                .filter(|c| !used.contains(&c.to_lowercase()))
-                .cloned()
-                .collect();
+            let dead = self.dead_columns_entry(key, a, &downstream, &cyclic);
             if !dead.is_empty() {
                 result.insert(key.clone(), dead);
             }

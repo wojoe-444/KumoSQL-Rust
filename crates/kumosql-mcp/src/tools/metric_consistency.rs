@@ -58,7 +58,11 @@ fn report(p: &Project) -> Arc<MetricConsistencyReport> {
                 },
                 ..MetricCandidateOptions::default()
             },
-            acknowledgements: equivalences::load_all(&p.inputs.data_dir()),
+            acknowledgements: if p.load_saved_profiles_and_equivalences {
+                equivalences::load_all(&p.inputs.data_dir())
+            } else {
+                Vec::new()
+            },
             ..MetricConsistencyOptions::default()
         };
         metric_consistency(&p.pipeline, &options)

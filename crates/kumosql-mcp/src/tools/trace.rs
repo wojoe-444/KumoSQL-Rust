@@ -193,7 +193,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         ));
     }
     if let Some(view) = views.first() {
-        answer.next(opaque_next(view));
+        answer.next(opaque_next_for(p, view));
     }
     if let Some(step) = trace
         .hops
@@ -247,6 +247,15 @@ pub fn opaque_next(view: &str) -> String {
 schema lookup on (KUMOSQL_SCHEMA_FETCH=1: a free tables.get call), or add --fetch-views-billed for INFORMATION_SCHEMA.VIEWS \
 under the byte cap. Nothing is fetched otherwise."
     )
+}
+
+/// [`opaque_next`], omitting server-only BigQuery lookup flags in closed-world offline mode.
+pub fn opaque_next_for(p: &Project, view: &str) -> String {
+    if p.load_saved_profiles_and_equivalences {
+        opaque_next(view)
+    } else {
+        format!("The trace stops at view {view}, whose definition is not loaded in this project.")
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -533,7 +542,7 @@ fn source_column(p: &Project, column: &ColumnRef) -> Answer {
             format!("what {} reads", bare(&column.table)),
             explain("opaque_view"),
         );
-        answer.next(opaque_next(&column.table));
+        answer.next(opaque_next_for(p, &column.table));
     }
     answer.next(format!(
         "impact table={} column={} lists what depends on it.",
