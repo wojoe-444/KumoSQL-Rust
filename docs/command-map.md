@@ -276,6 +276,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::scopes` | | Application state: saved scopes. |
 | `kumosql_refactor::shared_model_advice` | `shared-models` | |
 | `kumosql_refactor::shared_models` | `shared-models` | |
+| `kumosql_refactor::sqlx_project` | `to-sqlx` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
 | `kumosql_refactor::table_minimizer` | `minimize` | |
 | `kumosql_refactor::tags` | | Application state: tags. |

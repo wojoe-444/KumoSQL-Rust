@@ -123,7 +123,9 @@ pub use capabilities::{
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
 mod assertions;
+mod sqlx_project;
 pub use assertions::{assertions, AssertionsOutput};
+pub use sqlx_project::SqlxProjectInput;
 mod cache_clear;
 mod infer_schema;
 pub use cache_clear::{cache_clear, CacheClearOutput};
@@ -1345,6 +1347,18 @@ pub enum SqlInput {
 /// the converter rejects is `bad_input`. The converter's message is not passed on, since it could
 /// quote the SQL.
 pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
+    to_sqlx_in(input, None)
+}
+
+/// [`to_sqlx`] for a project: the tables it declares become `${ref(...)}` calls in its style,
+/// each model gets the config the project's conventions and documentation (and proved facts)
+/// support, with the source of every field, and an existing model that provably returns the
+/// query is reported (`project` in the document). Reads the project folder, the convention file
+/// and the documentation pages; writes nothing.
+pub fn to_sqlx_in(
+    input: &SqlInput,
+    project: Option<&SqlxProjectInput>,
+) -> Result<Envelope<Conversion>, CliError> {
     let read;
     let (text, what) = match input {
         SqlInput::File(path) => {
@@ -1368,12 +1382,15 @@ pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
         }
         SqlInput::Text(text) => (text.as_str(), "the SQL text".to_string()),
     };
-    let conversion = kumosql_pipeline::to_sqlx::convert(text).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadInput,
-            format!("{what} could not be converted to SQLX"),
-        )
-    })?;
+    let conversion = match project {
+        Some(project) => sqlx_project::convert_in_project(text, &what, project)?,
+        None => kumosql_pipeline::to_sqlx::convert(text).map_err(|_| {
+            CliError::new(
+                ErrorKind::BadInput,
+                format!("{what} could not be converted to SQLX"),
+            )
+        })?,
+    };
     Ok(Envelope::new(Command::ToSqlx, conversion))
 }
 
@@ -1460,6 +1477,8 @@ pub enum Request {
     },
     ToSqlx {
         input: SqlInput,
+        /// Follow this project (see [`SqlxProjectInput`]); without it the SQL is converted alone.
+        project: Option<SqlxProjectInput>,
     },
     ContainmentJson {
         profiles: String,
@@ -2332,7 +2351,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
-        Request::ToSqlx { input } => Output::document(to_sqlx(input), pretty),
+        Request::ToSqlx { input, project } => {
+            Output::document(to_sqlx_in(input, project.as_ref()), pretty)
+        }
         Request::Containment { profiles, a, b, .. } => {
             Output::document(containment(profiles, a, b, None), pretty)
         }

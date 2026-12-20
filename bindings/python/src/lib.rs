@@ -755,8 +755,15 @@ fn query_containment(
 /// `sql` (SQL text); both or neither is a `bad_arguments` error document. Nothing is written to
 /// disk: the SQLX files are in the document.
 #[pyfunction]
-#[pyo3(signature = (path=None, sql=None))]
-fn to_sqlx(py: Python<'_>, path: Option<PathBuf>, sql: Option<String>) -> (i32, String) {
+#[pyo3(signature = (path=None, sql=None, project=None, conventions=None, documented_keys=None))]
+fn to_sqlx(
+    py: Python<'_>,
+    path: Option<PathBuf>,
+    sql: Option<String>,
+    project: Option<PathBuf>,
+    conventions: Option<PathBuf>,
+    documented_keys: Option<Vec<PathBuf>>,
+) -> (i32, String) {
     let input = match (path, sql) {
         (Some(path), None) => SqlInput::File(path),
         (None, Some(sql)) => SqlInput::Text(sql),
@@ -769,7 +776,12 @@ fn to_sqlx(py: Python<'_>, path: Option<PathBuf>, sql: Option<String>) -> (i32, 
             return (output.exit_code, output.stdout);
         }
     };
-    run(py, Request::ToSqlx { input }, None)
+    let project = project.map(|project_dir| kumosql_api::SqlxProjectInput {
+        project_dir,
+        conventions,
+        documented_keys: documented_keys.unwrap_or_default(),
+    });
+    run(py, Request::ToSqlx { input, project }, None)
 }
 
 /// `kumosql schema <command>`: `(exit_status, json_text)`. An unknown command name is a
