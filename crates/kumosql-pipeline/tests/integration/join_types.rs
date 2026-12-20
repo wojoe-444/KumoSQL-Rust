@@ -215,3 +215,30 @@ fn a_model_column_takes_its_type_from_its_query() {
     assert_eq!(found[0].right.table, "p.d.keyed");
     assert_eq!(found[0].right.type_source, TypeSource::Inferred);
 }
+
+#[test]
+fn nested_cast_labels_inner_type_clearly() {
+    let sql = format!(
+        "{READER}CAST(CAST(o.location_key AS INT64) AS STRING) = CAST(l.location_key AS STRING)"
+    );
+    let schema_json = r#"{
+      "p.shop.orders": {"fields": [{"name": "order_id", "type": "INT64"}, {"name": "location_key", "type": "STRING"}]},
+      "p.shop.locations": {"fields": [{"name": "location_key", "type": "INT64"}]}
+    }"#;
+    let loaded = SchemaFile::parse(schema_json, "schema.json").unwrap();
+    let options = LoadOptions::with_schema(Some(loaded.to_source_schema()));
+    let p = load_from_files_with(&files(&[("report", &sql)]), &options).unwrap();
+    let found = join_key_findings(&p, Some(&loaded));
+    // Verify nested cast with one-sided cast mismatch clarifies inner type
+    let one_sided_sql =
+        format!("{READER}CAST(CAST(o.location_key AS INT64) AS STRING) = l.location_key");
+    let p2 = load_from_files_with(&files(&[("report", &one_sided_sql)]), &options).unwrap();
+    let found2 = join_key_findings(&p2, Some(&loaded));
+    assert_eq!(found.len(), 0);
+    assert_eq!(found2.len(), 1);
+    assert!(
+        found2[0].line.contains("(inner type INT64,"),
+        "expected labeled inner type in: {}",
+        found2[0].line
+    );
+}

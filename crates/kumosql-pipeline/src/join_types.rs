@@ -884,7 +884,15 @@ fn message(detail: &JoinKeyDetail) -> String {
         MismatchKind::ImplicitCoercion => "differ and rely on implicit coercion",
         MismatchKind::OneSidedCast => "are compared through a cast on one side only",
     };
-    let side = |s: &JoinKeySide| format!("{} {} ({})", label(s), s.ty, s.type_source.as_str());
+    let side = |s: &JoinKeySide| match &s.cast_to {
+        Some(_) => format!(
+            "{} (inner type {}, {})",
+            label(s),
+            s.ty,
+            s.type_source.as_str()
+        ),
+        None => format!("{} {} ({})", label(s), s.ty, s.type_source.as_str()),
+    };
     format!(
         "{place}{} and {} {what} ({})",
         side(&detail.left),

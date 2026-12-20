@@ -864,6 +864,20 @@ impl Pipeline {
         self.resolver().is_ambiguous(&parts)
     }
 
+    /// Known table keys matching an unresolved ambiguous reference, sorted (empty otherwise).
+    pub fn ambiguous_candidates(&self, reference: &str) -> Vec<String> {
+        if self.resolve(reference).is_some() {
+            return Vec::new();
+        }
+        let parts = split_reference(reference);
+        let list = self.resolver().candidates(&parts);
+        if list.len() > 1 {
+            list
+        } else {
+            Vec::new()
+        }
+    }
+
     /// Keys of known tables a wildcard reference (`d.events_*`) matches.
     pub fn wildcard_members(&self, reference: &str) -> Vec<String> {
         let parts = split_reference(reference);
@@ -1658,6 +1672,18 @@ impl TargetResolver {
             }
         }
         false
+    }
+
+    pub(crate) fn candidates(&self, parts: &[String]) -> Vec<String> {
+        for start in 0..parts.len() {
+            let found = self.matches(parts, start);
+            if !found.is_empty() {
+                let mut list: Vec<String> = found.into_iter().cloned().collect();
+                list.sort();
+                return list;
+            }
+        }
+        Vec::new()
     }
 }
 

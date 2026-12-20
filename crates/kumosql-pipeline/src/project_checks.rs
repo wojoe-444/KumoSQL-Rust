@@ -164,6 +164,26 @@ fn clip(text: &str, limit: usize) -> String {
     }
 }
 
+/// Replace internal SQLX placeholder tokens and lifted subquery CTE names with readable labels.
+fn humanize_tokens(text: &str) -> String {
+    use std::sync::OnceLock;
+    static SQLX_TOKEN: OnceLock<regex::Regex> = OnceLock::new();
+    static LIFTED_CTE: OnceLock<regex::Regex> = OnceLock::new();
+    static LIFTED_NAME: OnceLock<regex::Regex> = OnceLock::new();
+
+    let sqlx =
+        SQLX_TOKEN.get_or_init(|| regex::Regex::new(r"`?__sqlx_token_\d+__`?").expect("valid"));
+    let lifted_cte = LIFTED_CTE.get_or_init(|| {
+        regex::Regex::new(r"(?i)\bCTE\s+`?__lifted_subquery_[A-Za-z0-9_]*`?").expect("valid")
+    });
+    let lifted_name = LIFTED_NAME
+        .get_or_init(|| regex::Regex::new(r"`?__lifted_subquery_[A-Za-z0-9_]*`?").expect("valid"));
+
+    let out = sqlx.replace_all(text, "<template>");
+    let out = lifted_cte.replace_all(&out, "a subquery");
+    lifted_name.replace_all(&out, "a subquery").into_owned()
+}
+
 /// Every finding of the project the loaded project alone gives, in a fixed order: the static
 /// checks, the partition checks (from the repository's config) and the ratio check.
 pub fn findings(pipeline: &Pipeline) -> Vec<Finding> {
@@ -413,23 +433,28 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
             } else {
                 "partition_not_pruned"
             };
-            let shown = issue
+            let suffix = on(&kinds);
+            let raw_filter = issue
                 .filter
                 .as_deref()
-                .map(|f| clip(f, 70))
+                .map(humanize_tokens)
                 .unwrap_or_else(|| "no filter".into());
-            let suffix = on(&kinds);
-            let line = format!(
-                "{} reads {} (partitioned on {}): {shown} ({})",
+            let prefix = format!(
+                "{} reads {} (partitioned on {}): ",
                 short(key),
                 issue.table,
                 issue.partitioning.column,
-                issue.rule,
             );
+            let tail = format!(" ({}){suffix}", issue.rule);
+            let budget = 150usize
+                .saturating_sub(prefix.chars().count() + tail.chars().count())
+                .clamp(12, 70);
+            let shown = clip(&raw_filter, budget);
+            let line = format!("{prefix}{shown}{tail}");
             found.push(Finding {
                 check: code.into(),
                 table: key.clone(),
-                line: clip(&line, 150 - suffix.len()) + &suffix,
+                line,
                 related: vec![issue.table.clone()],
                 join_key: None,
                 file: None,
@@ -440,7 +465,7 @@ pub fn partition_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<
                 "{}{}: not checked for partition filters: {}",
                 short(key),
                 on(&kinds),
-                clip(&why, 90)
+                clip(&humanize_tokens(&why), 90)
             );
             found.push(Finding {
                 check: "partition_check_incomplete".into(),
@@ -473,8 +498,12 @@ pub fn ratio_findings(pipeline: &Pipeline, facts: &ProjectFacts<'_>) -> Vec<Find
         .map(|f| Finding {
             check: kumosql_types::ratio_check::PROJECT_CHECK.into(),
             table: f.model,
-            line: f.line,
-            related: f.related,
+            line: humanize_tokens(&f.line),
+            related: f
+                .related
+                .into_iter()
+                .filter(|r| !r.contains("__lifted_subquery_") && !r.contains("__sqlx_token_"))
+                .collect(),
             join_key: None,
             file: None,
         })
@@ -550,7 +579,14 @@ pub fn summarize_findings(items: &[Finding], wanted: Option<&str>) -> Vec<CheckS
                     // one check asked for lists as many as fit beside the rest of the answer
                     let mut examples: Vec<String> = Vec::new();
                     for item in about.iter().take(limit) {
-                        let line = clip(&item.line, 150);
+                        let line = if matches!(
+                            item.check.as_str(),
+                            "partition_not_pruned" | "partition_filter_required"
+                        ) {
+                            item.line.clone()
+                        } else {
+                            clip(&item.line, 150)
+                        };
                         let used: usize = examples.iter().map(|e| e.len() + 3).sum();
                         if !examples.is_empty() && used + line.len() > EXAMPLE_BYTES {
                             break;
@@ -592,4 +628,60 @@ pub fn table_notes(pipeline: &Pipeline, key: &str) -> Vec<String> {
         }
     }
     notes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn humanize_tokens_replaces_internal_placeholders_and_lifted_subqueries() {
+        assert_eq!(
+            humanize_tokens("event_date >= __sqlx_token_000__"),
+            "event_date >= <template>"
+        );
+        assert_eq!(
+            humanize_tokens("AVG(rate) from CTE __lifted_subquery_2"),
+            "AVG(rate) from a subquery"
+        );
+        assert_eq!(
+            humanize_tokens("AVG(rate) from `__lifted_subquery_0`"),
+            "AVG(rate) from a subquery"
+        );
+    }
+
+    #[test]
+    fn partition_not_pruned_preserves_rule_tag_and_hides_sqlx_token() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "workflow_settings.yaml".to_string(),
+            "defaultProject: very_long_project_name\ndefaultDataset: analytics_reporting_dataset\n"
+                .to_string(),
+        );
+        files.insert(
+            "definitions/very_long_source_events_table.sqlx".to_string(),
+            "config { type: \"table\", bigquery: { partitionBy: \"event_date\" } }\n\
+             SELECT event_date, user_id, payload_column_alpha_beta_gamma FROM `very_long_project_name.raw.orders`\n"
+                .to_string(),
+        );
+        files.insert(
+            "definitions/very_long_downstream_summary_model.sqlx".to_string(),
+            "config { type: \"table\" }\n\
+             SELECT user_id FROM ${ref(\"very_long_source_events_table\")}\n\
+             WHERE CAST(event_date AS STRING) IN ('2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05')\n"
+                .to_string(),
+        );
+        let pipeline = crate::loader::load_from_files(&files, None).unwrap();
+        let found = findings(&pipeline);
+        let part = found
+            .iter()
+            .find(|f| f.check == "partition_not_pruned")
+            .expect("expected partition_not_pruned finding");
+        assert!(
+            part.line.trim_end().ends_with(')'),
+            "trailing (rule) tag was clipped: {}",
+            part.line
+        );
+        assert!(!part.line.contains("__sqlx_token_"), "{}", part.line);
+    }
 }

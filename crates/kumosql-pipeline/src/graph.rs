@@ -727,7 +727,31 @@ pub fn build_query_graph(
             decorator_count: e.decorators.len(),
         })
         .collect();
-    let finished = finish(nodes.into_values().collect(), edges);
+    let mut finished = finish(nodes.into_values().collect(), edges);
+    // Reconcile true 1-node self-loops (e.g. `${self()}` or `${ref("self")}` on a non-incremental
+    // model) so `graph.cycles` agrees with `pipeline.cycle_report().cycles`, while leaving benign
+    // incremental `${self()}` references out of `graph.cycles`.
+    let report = pipeline.cycle_report();
+    let mut added_cycle = false;
+    for cycle in &report.cycles {
+        if cycle.models.len() == 1 {
+            let member = cycle.models[0].to_lowercase();
+            if !finished
+                .cycles
+                .iter()
+                .any(|c| c.len() == 1 && c[0].eq_ignore_ascii_case(&member))
+            {
+                if let Some(node) = finished.nodes.iter_mut().find(|n| n.id == member) {
+                    node.cyclic = true;
+                }
+                finished.cycles.push(vec![member]);
+                added_cycle = true;
+            }
+        }
+    }
+    if added_cycle {
+        finished.cycles.sort();
+    }
     GraphResult {
         nodes: finished.nodes,
         edges: finished.edges,

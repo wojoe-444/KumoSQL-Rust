@@ -843,7 +843,13 @@ pub fn assess_change_with_reports(
         pipeline.models.contains_key(&table) && downstream.get(&table).is_none_or(|d| d.is_empty());
     let mut reasons = Vec::new();
     if !target_known {
-        reasons.push("target_not_found".to_string());
+        let candidates = pipeline.ambiguous_candidates(&report_table);
+        if candidates.len() > 1 {
+            reasons.push("ambiguous_target".to_string());
+            reasons.push(format!("ambiguous_candidates: {}", candidates.join(", ")));
+        } else {
+            reasons.push("target_not_found".to_string());
+        }
     }
     if !unknown.is_empty() {
         reasons.push("unknown_readers".into());

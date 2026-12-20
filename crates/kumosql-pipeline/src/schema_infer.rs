@@ -110,6 +110,15 @@ impl SchemaInference {
     }
 }
 
+fn is_internal_or_metadata_table(table: &str) -> bool {
+    let normalized = table.replace('`', "").to_ascii_lowercase();
+    normalized.split('.').any(|part| {
+        part == "information_schema"
+            || (part.starts_with("__sqlx_") && part.ends_with("__"))
+            || part.contains("__sqlx_token_")
+    })
+}
+
 /// Derive the columns of every undeclared source table from the project's reads of it.
 ///
 /// A table is a source here when some model reads it, no model writes it, and neither the
@@ -135,7 +144,10 @@ pub fn infer_source_schemas(pipeline: &Pipeline, known: Option<&SchemaFile>) -> 
     let mut readers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (model, tables) in &reads {
         for table in tables {
-            if model_keys.contains(&table.to_lowercase()) || declared(table) {
+            if model_keys.contains(&table.to_lowercase())
+                || declared(table)
+                || is_internal_or_metadata_table(table)
+            {
                 continue;
             }
             readers
@@ -476,5 +488,34 @@ mod tests {
         assert!(truncated);
         assert!(sql.contains("'c0'") && !sql.contains(&format!("'c{}'", MAX_CHECK_COLUMNS + 5)));
         kumosql_sql::validate_readonly_query(&sql).unwrap();
+    }
+
+    #[test]
+    fn filters_internal_placeholders_and_information_schema() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "workflow_settings.yaml".to_string(),
+            "defaultProject: proj\ndefaultDataset: ds\n".to_string(),
+        );
+        files.insert(
+            "definitions/report.sqlx".to_string(),
+            "config { type: \"table\" }\n\
+             SELECT o.order_id, t.table_name\n\
+             FROM `proj.ds.orders` o\n\
+             JOIN `proj.ds.INFORMATION_SCHEMA.TABLES` t ON TRUE\n\
+             JOIN `__sqlx_token_000__` m ON TRUE\n"
+                .to_string(),
+        );
+        let pipeline = crate::loader::load_from_files(&files, None).unwrap();
+        let inferred = infer_source_schemas(&pipeline, None);
+        let names: Vec<&str> = inferred.sources.iter().map(|s| s.table.as_str()).collect();
+        assert!(names.iter().any(|n| n.ends_with(".orders")), "{names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|n| n.to_ascii_lowercase().contains("information_schema")),
+            "{names:?}"
+        );
+        assert!(!names.iter().any(|n| n.contains("__sqlx_")), "{names:?}");
     }
 }
