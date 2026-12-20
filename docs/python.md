@@ -79,6 +79,7 @@ for result in paths["results"]:
 | `prove(..., record=PATH)` | `kumosql prove ... --record FILE` (writes a replayable record; opt-in) |
 | `reduce(..., work_budget=, max_attempts=, resume=, proof_cache=)`, `minimize(..., work_budget=, proof_cache=)` | `--work-budget`, `--max-attempts`, `--resume`, `--proof-cache` ([budgets and cache](proof-records.md)) |
 | `minimize(..., admit=)`, `reduce(..., admit=)`, `verify(..., admit=)`, `apply_plan(..., admit=)` | `--admit CATEGORIES` (`"universal,execution"` admits the `stable_query` assumption of `CURRENT_DATE`-style calls; [execution admission](cli.md#reduce-and-minimize-execution-admission)) |
+| `reduce(..., migrate_assertions=True)` | `kumosql reduce ... --migrate-assertions` ([inline assertions of an intermediate](upstream/docs/project-reduction.md)) |
 | `check(sql)` | `kumosql check SQL` |
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |

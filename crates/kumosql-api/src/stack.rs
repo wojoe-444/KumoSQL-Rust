@@ -132,6 +132,7 @@ fn options(
             .map(read_compiled_input)
             .transpose()?,
         generated_marker: crate::project_scan::configured_generated_marker(),
+        migrate_assertions: args.keep_args.migrate_assertions,
         keep_policy: args.keep_args.policy()?,
         ranking: args.keep_args.ranking()?,
         admission: crate::edit_policy(args.keep_args.admit).0,

@@ -1777,6 +1777,7 @@ def reduce(
     proof_cache: StrPath | None = None,
     max_sql_bytes: int | None = None,
     admit: str | None = None,
+    migrate_assertions: bool = False,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
@@ -1792,6 +1793,14 @@ def reduce(
     ``keep_assertions`` is ``False`` (the default: an assertion goes only when it checks nothing a
     kept action reads, and the result says why), ``True`` (the same) or ``"strict"`` (no assertion
     is dropped). The result lists ``retained_assertions`` with what keeps each one.
+
+    An intermediate table with inline ``assertions`` (``uniqueKey``, ``nonNull``,
+    ``rowConditions``) may be folded away when a table that stays is proved to return the same
+    rows on the checked columns and already states its checks. With ``migrate_assertions`` it may
+    also go when its checks can move: into the config of such a table, or else into new standalone
+    assertion files over its own query. ``migrated_assertions`` lists where each check went
+    (``status`` ``subsumed`` or ``migrated``). ``migrate_assertions`` has no effect with
+    ``keep_assertions="strict"``.
 
     ``keep`` may contain ``"auto"``: it keeps every action that only assertions read (or nothing
     reads). Every table a ``usage`` export names (CSV or JSON as ``untangle`` reads it, or a
@@ -1860,6 +1869,7 @@ def reduce(
             proof_cache,
             _max_sql_bytes(max_sql_bytes),
             admit,
+            bool(migrate_assertions),
         )
     )
 

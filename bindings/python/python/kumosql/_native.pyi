@@ -533,6 +533,7 @@ def reduce(
     proof_cache: _Path | None = None,
     max_sql_bytes: int | None = None,
     admit: str | None = None,
+    migrate_assertions: bool = False,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(

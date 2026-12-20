@@ -570,6 +570,15 @@ pub enum ParityAnalysis {
         /// means the default.
         #[arg(long, value_name = "MODE", num_args = 0..=1, default_missing_value = "guarding")]
         keep_assertions: Option<KeepAssertionsMode>,
+        /// Let an intermediate table with inline `assertions` (uniqueKey, nonNull, rowConditions)
+        /// be folded away by moving its checks: into the config of a table that stays and is
+        /// proved to return the same rows on the checked columns, or else into new standalone
+        /// `type: "assertion"` files over the folded table's own query. Without it such a table
+        /// goes only when a table that stays already states its checks; otherwise it stays.
+        /// `migrated_assertions` lists where each check went. No effect with
+        /// `--keep-assertions strict`.
+        #[arg(long)]
+        migrate_assertions: bool,
         /// Require every surviving table to remain proved equal.
         #[arg(long)]
         strict: bool,
@@ -1500,6 +1509,7 @@ impl ParityAnalysis {
                 compiled,
                 keep,
                 keep_assertions,
+                migrate_assertions,
                 strict,
                 no_rewrite,
                 no_factor,
@@ -1551,6 +1561,7 @@ impl ParityAnalysis {
                         protect_schemas,
                         protect_names,
                         strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
+                        migrate_assertions,
                         preview,
                         exclude_moves,
                         pin,

@@ -531,7 +531,7 @@ fn minimize(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None, admit=None))]
+#[pyo3(signature = (project_dir, keep, keep_assertions=false, strict=false, no_rewrite=false, no_factor=false, new_table_type="view".to_string(), max_seconds=None, timeout_seconds=None, schema=None, schema_text=None, compiled=None, include_generated=false, keep_file=None, usage=None, allow_delete=None, protect_schemas=None, protect_names=None, preview=false, strict_assertions=false, exclude_moves=None, pin=None, work_budget=None, max_attempts=None, resume=None, proof_cache=None, max_sql_bytes=None, admit=None, migrate_assertions=false))]
 #[allow(clippy::too_many_arguments)]
 fn reduce(
     py: Python<'_>,
@@ -563,6 +563,7 @@ fn reduce(
     proof_cache: Option<PathBuf>,
     max_sql_bytes: Option<usize>,
     admit: Option<String>,
+    migrate_assertions: bool,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -603,6 +604,7 @@ fn reduce(
                 protect_names: protect_names.unwrap_or_default(),
                 preview,
                 strict_assertions,
+                migrate_assertions,
                 exclude_moves: exclude_moves.unwrap_or_default(),
                 pin: pin.unwrap_or_default(),
                 admit,

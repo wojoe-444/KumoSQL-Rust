@@ -400,15 +400,16 @@ The output has `keep_set`: `{explicit, auto_roots: {no_readers, usage_exports, p
 
 ### Reduce: assertions
 
-An assertion is a guard, so `reduce` keeps every standalone assertion that checks a table a kept action reads: a declared source a kept model joins, a model, or a kept output itself, also when the reduction folds the intermediate in between. Everything such an assertion reads stays with it, and one that reads a table with a declared key or NOT NULL column stays as written. An assertion goes only when it checks nothing a kept action reads. A table with `assertions` in its config that a kept action reads is not folded away.
+An assertion is a guard, so `reduce` keeps every standalone assertion that checks a table a kept action reads: a declared source a kept model joins, a model, or a kept output itself, also when the reduction folds the intermediate in between. Everything such an assertion reads stays with it, and one that reads a table with a declared key or NOT NULL column stays as written. An assertion goes only when it checks nothing a kept action reads. A table with `assertions` in its config that a kept action reads is not folded away, unless its checks go somewhere that still runs them: a table that stays, proved to return the same rows on the checked columns, already states them (`subsumed`), or, with `--migrate-assertions`, they are added to such a table's config or written as new standalone `type: "assertion"` files over the folded table's own query (`migrated`). A table whose checks cannot all be placed stays.
 
-`--keep-assertions strict` never drops any assertion, standalone or in a table's config. The bare `--keep-assertions` is the default behaviour.
+`--keep-assertions strict` never drops any assertion, standalone or in a table's config, and keeps every table with config assertions (`--migrate-assertions` has no effect with it). The bare `--keep-assertions` is the default behaviour.
 
 The output lists what happened to each assertion, additively in `kumosql/reduce/v1`:
 
 - `retained_assertions`: `model`, `path`, `kind`, `handling` (`as_written` or `proved_same_rows`) and `kept_by`, the dependencies that keep it (`checks_kept_input` with the `table` and the actions that `read_by` it, `checks_kept_action`, `config_assertions_on_kept_table`, `named`, `supplies_fact` and `strict_mode`).
 - `dropped_assertions`: `model`, `path`, `why`, a `code` (`checks_nothing`, `checks_unneeded_tables`, `table_removed`) and the tables it `checks`.
 - `assertion_mode`: `guarding` or `strict`.
+- `migrated_assertions`: one entry per check of the config `assertions` of a removed intermediate: `model`, `path`, `check` (`kind` `uniqueKey` with `columns`, `nonNull` with `column`, `rowConditions` with `condition`), `status` (`subsumed` or `migrated`), `target` (`kind` `config` or `standalone`, `model`, `path`), `why` and `reproved` (the rows the check reads re-proved against the patch). `migrate_assertions` says whether `--migrate-assertions` was in effect. See [project reduction](upstream/docs/project-reduction.md).
 - `fact_dependencies` (when a source declares a key or NOT NULL column): each fact, who supplies it (`supplied_by`: assertions whose mined fact states it, or the declaration alone), the kept outputs whose proofs may rest on it (`used_by_proofs`) and `stripped`. A fact stated by an assertion that is dropped or disabled is removed before the search, so no move rests on it.
 
 ### Reduce: composed proofs and resuming

@@ -39,6 +39,7 @@ use serde_json::{json, Map, Value};
 
 mod assertions;
 pub mod keep_set;
+mod migration;
 pub mod resume;
 pub mod stack;
 pub mod verify;
@@ -135,6 +136,14 @@ pub struct ProjectReduction {
     pub retained_assertions: Vec<Value>,
     /// `guarding` or `strict` (see [`AssertionMode`]).
     pub assertion_mode: String,
+    /// What became of each check of the inline `assertions` of a table the reduction removed:
+    /// `{model, path, check, status, target, why, reproved}`, `status` being `subsumed` (a table
+    /// that stays is proved to return the same rows and already states the check) or `migrated`
+    /// (written into the config of such a table, or into a new standalone assertion; see
+    /// [`ReduceOptions::migrate_assertions`]).
+    pub migrated_assertions: Vec<Value>,
+    /// [`ReduceOptions::migrate_assertions`].
+    pub migrate_assertions: bool,
     /// Each declared key and NOT NULL column the reduction may prove with, who supplies it (an
     /// assertion or the declaration) and which kept outputs' proofs may rest on it.
     pub fact_dependencies: Vec<Value>,
@@ -342,7 +351,9 @@ impl ProjectReduction {
             "removed": self.removed, "changed": self.changed, "added": self.added, "fixed": self.fixed,
             "dropped_assertions": self.dropped_assertions,
             "retained_assertions": self.retained_assertions,
-            "assertion_mode": self.assertion_mode, "moves": self.moves,
+            "assertion_mode": self.assertion_mode,
+            "migrated_assertions": self.migrated_assertions,
+            "migrate_assertions": self.migrate_assertions, "moves": self.moves,
             "rejected_moves": self.rejected_moves, "tried": self.tried, "rejected": self.rejected,
             "rejections": self.rejections, "max_sql_bytes": self.max_sql_bytes,
             "column_sources": self.column_sources.to_json(),
@@ -1698,6 +1709,14 @@ pub struct ReduceOptions {
     /// What may be dropped: by default only an assertion that guards nothing a kept action reads;
     /// with [`AssertionMode::Strict`] none.
     pub assertions: AssertionMode,
+    /// Let the reduction fold away an intermediate table whose config has inline `assertions`
+    /// (`uniqueKey`, `nonNull`, `rowConditions`) by moving its checks: into the config of a table
+    /// that stays and is proved to return the same rows on the columns each check reads, or else
+    /// into new standalone `type: "assertion"` files over the folded table's own query (see
+    /// [`ProjectReduction::migrated_assertions`]). Without it (the default) such a table goes
+    /// only when a table that stays already states every one of its checks on proved-equal rows;
+    /// otherwise it stays. Ignored with [`AssertionMode::Strict`], which keeps every such table.
+    pub migrate_assertions: bool,
     /// Every surviving table must stay proved equal on the columns it keeps.
     pub strict: bool,
     /// `false`: only delete what the kept outputs do not need.
@@ -1784,6 +1803,7 @@ impl Default for ReduceOptions {
         ReduceOptions {
             keep_assertions: false,
             assertions: AssertionMode::default(),
+            migrate_assertions: false,
             strict: false,
             rewrite: true,
             factor: true,
@@ -1845,6 +1865,16 @@ struct Plan {
     keep_policy: keep_set::KeepPolicy,
     /// Actions the caller pinned.
     pinned: Vec<String>,
+    /// Tables with inline assertions the search may remove, with their checks (see
+    /// [`migration`]).
+    config_candidates: BTreeMap<String, Vec<migration::Check>>,
+    /// Per candidate, the needed tables whose own config already states every one of its checks.
+    subsuming: BTreeMap<String, Vec<String>>,
+    /// Per candidate, its `retained_assertions` entry should it stay.
+    deferred_retained: BTreeMap<String, Value>,
+    migrate_assertions: bool,
+    /// What became of the candidates the search removed (set after the search).
+    settlement: migration::Settlement,
 }
 
 /// The smallest project found that still produces every kept output, as a proved patch. Reads the
@@ -1948,7 +1978,7 @@ fn run_reduction(
             misses: 0,
             stored: 0,
         });
-    let plan = plan(project, keep, options)?;
+    let mut plan = plan(project, keep, options)?;
     if let Some(progress) = &options.progress {
         progress(&format!(
             "{} of {} actions are needed; {} stay as written",
@@ -1967,12 +1997,15 @@ fn run_reduction(
         ));
     }
     let mut minimized: Option<TableMinimization> = None;
-    let saved = match &options.resume {
+    let mut saved = match &options.resume {
         Some(path) if options.rewrite => resume::load(path)?,
         _ => None,
     };
     let resumed = saved.is_some();
-    if options.rewrite {
+    // A table with inline assertions the search removed and whose checks could not be settled is
+    // pinned again, and the search runs once more: each round pins at least one more table.
+    let mut searching = options.rewrite;
+    while searching {
         let minimize = MinimizeOptions {
             sources: plan.sources.clone(),
             fixed: plan.fixed.clone(),
@@ -1985,7 +2018,7 @@ fn run_reduction(
             work_budget: options.work_budget,
             max_attempts: options.max_attempts,
             max_sql_bytes: Some(plan.max_sql_bytes),
-            resume: saved,
+            resume: saved.take(),
             proof_cache: options.proof_cache.clone(),
             progress: options.progress.clone(),
             admission: plan.admission,
@@ -1994,10 +2027,49 @@ fn run_reduction(
             ranking: Some(std::sync::Arc::new(ranking_config(options))),
             ..MinimizeOptions::default()
         };
+        minimized = None;
+        plan.settlement = migration::Settlement::default();
         match minimize_tables(&plan.tables, &plan.protected, &minimize) {
             Ok(m) => minimized = Some(m),
-            Err(error) => notes.push(format!("queries were not rewritten: {error}")),
+            Err(error) => {
+                notes.push(format!("queries were not rewritten: {error}"));
+                break;
+            }
         }
+        let Some(m) = &minimized else { break };
+        let after: Vec<(String, String)> = m
+            .tables
+            .iter()
+            .filter(|(k, _)| plan.needed.contains(*k) || m.added.contains(*k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let settlement = migration::settle(project, &plan, &after, &m.moves, options.timeout);
+        if settlement.refused.is_empty() {
+            plan.settlement = settlement;
+            searching = false;
+            continue;
+        }
+        for key in &settlement.refused {
+            plan.config_candidates.remove(key);
+            if !plan.protected.contains(key) {
+                plan.protected.push(key.clone());
+            }
+        }
+        notes.push(format!(
+            "{} stayed: its inline assertions could not be {} (no table that stays is proved to \
+             return its rows{}); the search ran again with it kept",
+            settlement.refused.join(", "),
+            if plan.migrate_assertions {
+                "migrated"
+            } else {
+                "settled"
+            },
+            if plan.migrate_assertions {
+                ", and no standalone assertion over its query re-proved"
+            } else {
+                " and states its checks; see --migrate-assertions"
+            }
+        ));
     }
     if let (Some(path), Some(m)) = (&options.resume, &minimized) {
         resume::save(path, &m.search)?;
@@ -2040,6 +2112,8 @@ fn run_reduction(
     if !result.verified && minimized.as_ref().is_some_and(|m| !m.moves.is_empty()) {
         notes.push("the rewritten queries did not re-prove after writing them back; only unneeded actions were removed".into());
         let timed_out_before = result.timed_out;
+        // without the moves every table with inline assertions stays
+        plan.settlement = migration::Settlement::default();
         let (rebuilt, final_sql, added) =
             build_with_state(project, &plan, None, &options.new_table_type, &notes);
         result = rebuilt;
@@ -2298,14 +2372,54 @@ fn plan(
             "handling": handling,
         }));
     }
-    // a table with assertions in its config that a kept action reads stays: the assertions run
-    // with the table, so folding it away would drop them
+    // A table with assertions in its config that a kept action reads stays: the assertions run
+    // with the table, so folding it away would drop them. In `guarding` mode an intermediate
+    // whose checks are all known may go instead when a table that stays is proved to carry its
+    // rows and states its checks, or (with `migrate_assertions`) when its checks move elsewhere;
+    // see `migration`.
+    let migrate_assertions = options.migrate_assertions && !strict_assertions;
+    let unpinning = !strict_assertions
+        && options.rewrite
+        && options.resume.is_none()
+        && !options.keep_policy.preview
+        && !project.files.is_empty();
+    let config_checks: BTreeMap<String, Vec<migration::Check>> = needed
+        .iter()
+        .filter(|k| has_config_assertions(project, k))
+        .filter_map(|k| migration::checks_of(&models[k]).map(|c| (k.clone(), c)))
+        .collect();
+    let mut subsuming: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut eligible: BTreeSet<String> = BTreeSet::new();
+    for (key, checks) in &config_checks {
+        let model = &models[key];
+        let others: Vec<String> = config_checks
+            .iter()
+            .filter(|(other, theirs)| *other != key && checks.iter().all(|c| c.covered_by(theirs)))
+            .map(|(other, _)| other.clone())
+            .collect();
+        let ok = unpinning
+            && !checks.is_empty()
+            && !kept.contains(key)
+            && !fixed_why.contains_key(key)
+            && matches!(model.kind, ModelKind::Table | ModelKind::View)
+            && model.path.is_some()
+            && project.movable.get(key).copied().unwrap_or(false)
+            // a proof must never rest on a fact this table's checks supply
+            && !facts.iter().any(|f| f.assertions.contains(key))
+            && (migrate_assertions || !others.is_empty());
+        if ok {
+            eligible.insert(key.clone());
+            subsuming.insert(key.clone(), others);
+        }
+    }
+    let mut deferred_retained: BTreeMap<String, Value> = BTreeMap::new();
     for key in needed.iter().filter(|k| has_config_assertions(project, k)) {
         let model = &models[key];
+        let deferred = eligible.contains(key);
         let handling = if fixed_why.contains_key(key) {
             "as_written"
         } else {
-            if !protected.contains(key) {
+            if !protected.contains(key) && !deferred {
                 protected.push(key.clone());
             }
             "proved_same_rows"
@@ -2319,10 +2433,15 @@ fn plan(
                 read_by: set.get(&key.to_lowercase()).cloned().unwrap_or_default(),
             }
         };
-        retained_assertions.push(json!({
+        let entry = json!({
             "model": key, "path": patch_path(project, key, model.path.as_deref()),
             "kind": "config_assertions", "kept_by": [kept_by.to_json()], "handling": handling,
-        }));
+        });
+        if deferred {
+            deferred_retained.insert(key.clone(), entry);
+        } else {
+            retained_assertions.push(entry);
+        }
     }
     // actions read from JavaScript stay as they are
     for key in needed.iter() {
@@ -2359,6 +2478,20 @@ fn plan(
     for key in cyclic_models(&needed, &fixed_why, project) {
         fixed_why.insert(key, "part of a dependency cycle; stays as written".into());
     }
+    // a candidate something else pinned since stays, as any table with config assertions
+    let mut config_candidates: BTreeMap<String, Vec<migration::Check>> = BTreeMap::new();
+    for (key, mut entry) in std::mem::take(&mut deferred_retained) {
+        if protected.contains(&key) || fixed_why.contains_key(&key) {
+            if fixed_why.contains_key(&key) {
+                entry["handling"] = json!("as_written");
+            }
+            retained_assertions.push(entry);
+        } else {
+            config_candidates.insert(key.clone(), config_checks[&key].clone());
+            deferred_retained.insert(key, entry);
+        }
+    }
+    subsuming.retain(|k, _| config_candidates.contains_key(k));
     let mut tables = Vec::new();
     let mut fixed: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
     let mut checked = Vec::new();
@@ -2423,6 +2556,11 @@ fn plan(
         derived,
         keep_policy: options.keep_policy.clone(),
         pinned: pinned_keys,
+        config_candidates,
+        subsuming,
+        deferred_retained,
+        migrate_assertions,
+        settlement: migration::Settlement::default(),
     })
 }
 
@@ -2752,9 +2890,120 @@ fn build_with_state(
             .added
             .push(json!({"model": key, "path": path, "readers": readers}));
     }
+    // the inline assertions of the tables the search removed go where the settlement says
+    let settlement = &plan.settlement;
+    let mut migrated: Vec<Value> = Vec::new();
+    let mut planned_paths: BTreeSet<String> = files.iter().map(|f| f.path.clone()).collect();
+    let mut taken_names: BTreeSet<String> = models
+        .values()
+        .map(|m| m.target.name.to_lowercase())
+        .chain(
+            added
+                .keys()
+                .map(|k| k.rsplit('.').next().unwrap_or(k).to_lowercase()),
+        )
+        .collect();
+    for decision in &settlement.decisions {
+        let source = &decision.source;
+        let source_model = &models[source];
+        let source_path = patch_path(project, source, source_model.path.as_deref());
+        let mut written: Vec<(String, String)> = Vec::new();
+        let mut target_path: Option<String> = None;
+        match &decision.destination {
+            migration::Destination::Table { model, add } => {
+                let target = &models[model];
+                target_path = target.path.clone();
+                if let (false, Some(path)) = (add.is_empty(), &target.path) {
+                    let existing = migration::checks_of(target).unwrap_or_default();
+                    let index = files
+                        .iter()
+                        .position(|f| f.path == *path && f.action == "modify");
+                    let text = match index {
+                        Some(i) => files[i].after.clone(),
+                        None => project.texts.get(model).cloned().unwrap_or_default(),
+                    };
+                    match migration::add_config_assertions(&text, &existing, add) {
+                        Some(after) => {
+                            match index {
+                                Some(i) => files[i].after = after,
+                                None => files.push(FileChange {
+                                    path: path.clone(),
+                                    action: "modify".into(),
+                                    before: text,
+                                    after,
+                                }),
+                            }
+                            if !result.changed.contains(model) {
+                                result.changed.push(model.clone());
+                            }
+                        }
+                        None => result.notes.push(format!(
+                            "{model}: the config assertions moved from {source} could not be written"
+                        )),
+                    }
+                }
+            }
+            migration::Destination::Standalone { files: queries } => {
+                let directory = source_model
+                    .path
+                    .as_deref()
+                    .and_then(|p| p.rsplit_once('/'))
+                    .map(|(d, _)| format!("{d}/"))
+                    .unwrap_or_default();
+                for (stem, sql) in queries {
+                    let mut name = stem.clone();
+                    let mut n = 2;
+                    while taken_names.contains(&name.to_lowercase())
+                        || project
+                            .files
+                            .contains_key(&format!("{directory}{name}.sqlx"))
+                        || planned_paths.contains(&format!("{directory}{name}.sqlx"))
+                    {
+                        name = format!("{stem}_{n}");
+                        n += 1;
+                    }
+                    let path = format!("{directory}{name}.sqlx");
+                    match written_sql(project, sql, &resolve, &names, &added_keys) {
+                        Ok(body) => {
+                            files.push(FileChange {
+                                path: path.clone(),
+                                action: "add".into(),
+                                before: String::new(),
+                                after: migration::standalone_file(
+                                    &source_model.target.name,
+                                    &source_model.tags,
+                                    &body,
+                                ),
+                            });
+                            result.added.push(json!({
+                                "model": name, "path": path, "kind": "assertion",
+                                "migrated_from": source,
+                            }));
+                        }
+                        Err(_) => result.notes.push(format!(
+                            "{source}: a standalone assertion for its inline assertions could not be written"
+                        )),
+                    }
+                    planned_paths.insert(path.clone());
+                    // an assertion's action name is its file name: no two may share one
+                    taken_names.insert(name.to_lowercase());
+                    written.push((name, path));
+                }
+            }
+        }
+        migrated.extend(migration::entries(
+            decision,
+            source_path.as_deref(),
+            target_path.as_deref(),
+            &written,
+        ));
+    }
     let mut dropped = plan.dropped_assertions.clone();
     for entry in &removed {
         let model = entry["model"].as_str().unwrap_or("");
+        if settlement.decision(model).is_some() {
+            continue;
+        }
         if has_config_assertions(project, model) {
             let why = entry["why"].as_str().unwrap_or("");
             let text = if why.starts_with("not needed") {
@@ -2788,10 +3037,20 @@ fn build_with_state(
         }
     }
     // a declaration stays while anything that stays may name it
+    let migrated_queries = settlement
+        .decisions
+        .iter()
+        .flat_map(|d| match &d.destination {
+            migration::Destination::Standalone { files } => {
+                files.iter().map(|(_, sql)| sql.clone()).collect()
+            }
+            migration::Destination::Table { .. } => Vec::new(),
+        });
     let surviving: String = final_sql
         .values()
         .chain(added.values())
         .cloned()
+        .chain(migrated_queries)
         .chain(
             final_sql
                 .keys()
@@ -2851,6 +3110,14 @@ fn build_with_state(
         .collect();
     result.assertion_mode = plan.assertion_mode.as_str().to_string();
     result.retained_assertions = plan.retained_assertions.clone();
+    // a table that could have gone but stays keeps its config assertions, proved as ever
+    for (key, entry) in &plan.deferred_retained {
+        if final_sql.contains_key(key) {
+            result.retained_assertions.push(entry.clone());
+        }
+    }
+    result.migrated_assertions = migrated;
+    result.migrate_assertions = plan.migrate_assertions;
     let proof_notes: BTreeMap<String, Vec<String>> = result
         .proofs
         .iter()
@@ -3058,6 +3325,39 @@ fn verify(
         result.verified = false;
         return;
     }
+    // every moved check is where the report says, in the project as patched
+    for decision in &plan.settlement.decisions {
+        let landed = match &decision.destination {
+            migration::Destination::Table { model, add } => reloaded
+                .pipeline
+                .models
+                .get(model)
+                .and_then(migration::checks_of)
+                .is_some_and(|now| add.iter().all(|c| c.covered_by(&now))),
+            migration::Destination::Standalone { .. } => {
+                let paths: Vec<&str> = result
+                    .migrated_assertions
+                    .iter()
+                    .filter(|e| e["model"] == decision.source.as_str())
+                    .filter_map(|e| e["target"]["path"].as_str())
+                    .collect();
+                !paths.is_empty()
+                    && paths.iter().all(|path| {
+                        reloaded.pipeline.models.values().any(|m| {
+                            m.kind == ModelKind::Assertion && m.path.as_deref() == Some(*path)
+                        })
+                    })
+            }
+        };
+        if !landed {
+            result.notes.push(format!(
+                "the inline assertions of {} are missing from the patched project",
+                decision.source
+            ));
+            result.verified = false;
+            return;
+        }
+    }
     let after: Vec<(String, String)> = reloaded
         .pipeline
         .models
@@ -3065,6 +3365,28 @@ fn verify(
         .map(|k| (k.clone(), reloaded.sql[k].clone()))
         .collect();
     let after_keys: BTreeSet<String> = reloaded.pipeline.models.keys().cloned().collect();
+    // and the checks run there as they did: the patched config or files are proved to fail on
+    // the same rows the removed table's own assertions would have
+    for decision in &plan.settlement.decisions {
+        let checks: Vec<migration::Check> =
+            decision.checks.iter().map(|(c, _)| c.clone()).collect();
+        if let Err(why) = migration::head_carries(
+            project,
+            plan,
+            &decision.source,
+            &checks,
+            &reloaded,
+            &after,
+            timeout,
+        ) {
+            result.notes.push(format!(
+                "the inline assertions of {} do not run in the patched project: {why}",
+                decision.source
+            ));
+            result.verified = false;
+            return;
+        }
+    }
     verify_against_plan(result, plan, &after, &after_keys, timeout);
 }
 
@@ -3113,7 +3435,19 @@ fn verify_against_plan(
         max_sql_bytes: Some(plan.max_sql_bytes),
         ..MinimizeOptions::default()
     };
-    let verdicts = match verify_tables(&plan.tables, after, &plan.protected, &options) {
+    // every check moved off a removed table: its rows are proved again against the patch
+    let probes: Vec<&migration::Probe> =
+        plan.settlement.decisions.iter().map(|d| &d.probe).collect();
+    let mut original = plan.tables.clone();
+    let mut candidate = after.to_vec();
+    let mut protected = plan.protected.clone();
+    for probe in &probes {
+        original.push((probe.name.clone(), probe.original.clone()));
+        candidate.push((probe.name.clone(), probe.candidate.clone()));
+        protected.push(probe.name.clone());
+    }
+    let probe_names: BTreeSet<String> = probes.iter().map(|p| p.name.clone()).collect();
+    let verdicts = match verify_tables(&original, &candidate, &protected, &options) {
         Ok(v) => v,
         Err(error) => {
             result
@@ -3171,7 +3505,29 @@ fn verify_against_plan(
             }
         }
     }
+    for decision in &plan.settlement.decisions {
+        let holds = verdicts
+            .get(&decision.probe.name)
+            .is_some_and(|v| v.holds());
+        if !holds {
+            ok = false;
+            result.notes.push(format!(
+                "the rows the inline assertions of {} checked did not re-prove where they moved",
+                decision.source
+            ));
+        }
+        for entry in result
+            .migrated_assertions
+            .iter_mut()
+            .filter(|e| e["model"] == decision.source.as_str())
+        {
+            entry["reproved"] = json!(holds);
+        }
+    }
     for (name, verdict) in &verdicts {
+        if probe_names.contains(name) {
+            continue;
+        }
         if !result.keep.contains(name) && !plan.checked.contains(name) && !verdict.holds() {
             ok = false;
             result.notes.push(

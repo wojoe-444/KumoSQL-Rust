@@ -209,7 +209,15 @@ pub(super) fn verify_loaded(
     keep: &[String],
     options: &ReduceOptions,
 ) -> Result<Verification, ReductionError> {
-    let plan = plan(project, keep, options)?;
+    // Every table with inline assertions the head may have removed is a candidate: whether its
+    // checks went is checked against the head below, whatever the run that made the head allowed.
+    let planning = ReduceOptions {
+        migrate_assertions: true,
+        rewrite: true,
+        resume: None,
+        ..options.clone()
+    };
+    let plan = plan(project, keep, &planning)?;
     let mut out = Verification {
         keep: plan.kept.clone(),
         files: file_changes(&project.files, &head),
@@ -362,6 +370,28 @@ pub(super) fn verify_loaded(
                 "retained_assertion",
                 "missing",
                 "an assertion that guards a kept input is missing from the head",
+            ));
+        }
+    }
+    // a table with inline assertions the head removed: its checks must still run in the head
+    for (source, checks) in &plan.config_candidates {
+        if after_keys.contains(source) {
+            continue;
+        }
+        if let Err(why) = migration::head_carries(
+            project,
+            &plan,
+            source,
+            checks,
+            &reloaded,
+            &after,
+            options.timeout,
+        ) {
+            out.outputs.push(OutputVerdict::plain(
+                source,
+                "retained_assertion",
+                "missing",
+                &format!("the inline assertions of a table the head removed do not run: {why}"),
             ));
         }
     }

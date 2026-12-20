@@ -31,6 +31,12 @@ pub struct ReduceKeepArgs {
     /// Never drop any assertion (`--keep-assertions strict`). Without it an assertion goes only
     /// when it checks nothing a kept action reads, and the output says why.
     pub strict_assertions: bool,
+    /// `--migrate-assertions`: let an intermediate table with inline `assertions` (`uniqueKey`,
+    /// `nonNull`, `rowConditions`) be folded away by moving its checks into the config of a table
+    /// that stays and is proved to return the same rows, or into new standalone assertion files
+    /// over its own query. Without it such a table goes only when a table that stays already
+    /// states its checks on proved-equal rows. Ignored with `strict_assertions`.
+    pub migrate_assertions: bool,
     /// Plan only: list deletions and folds, prove nothing.
     pub preview: bool,
     /// Moves the rewrite search must not take, by id (a `move_details` entry of an earlier
