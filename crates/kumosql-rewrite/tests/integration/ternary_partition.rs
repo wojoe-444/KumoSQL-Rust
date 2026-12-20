@@ -7,7 +7,7 @@
 //! cargo test -p kumosql-rewrite --test ternary_partition -j 2 -- --ignored --nocapture   # extended run
 //! ```
 
-#[path = "ternary_partition/mod.rs"]
+#[path = "../ternary_partition/mod.rs"]
 mod tlp;
 
 use std::time::Duration;

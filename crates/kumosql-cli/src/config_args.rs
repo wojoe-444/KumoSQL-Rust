@@ -75,7 +75,7 @@ const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql
 
 /// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
 /// `cost_rates` key fills in.
-const COST_COMMANDS: [&str; 3] = ["untangle", "change-report", "cube-plan"];
+const COST_COMMANDS: [&str; 4] = ["untangle", "change-report", "cube-plan", "reduce"];
 
 /// The argument of each project command that takes the compiled graph (`change-report` takes the
 /// head project's). A flag beats the file's `compiled` key.
@@ -207,6 +207,25 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
             }
         }
         if top && (name == "reduce" || name == "change-report") {
+            if name == "reduce" {
+                if id == "score_weights" && !settings.score_weights.is_empty() {
+                    let values: Vec<&'static str> = settings
+                        .score_weights
+                        .iter()
+                        // the other axes of `untangle` do not apply to a move
+                        .filter(|(axis, _)| {
+                            matches!(axis.as_str(), "complexity" | "duplication" | "depth")
+                        })
+                        .map(|(axis, weight)| leak(format!("{axis}={weight}")))
+                        .collect();
+                    return arg.default_values(values);
+                }
+                if let (Some(limit), "max_axis_worsening") =
+                    (settings.max_axis_worsening, id.as_str())
+                {
+                    return arg.default_value(leak(limit.to_string()));
+                }
+            }
             let globs = match id.as_str() {
                 "protect_schemas" => &settings.protected.schemas,
                 "protect_names" => &settings.protected.names,

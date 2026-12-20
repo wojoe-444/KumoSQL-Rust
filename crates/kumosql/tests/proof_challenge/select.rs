@@ -13,10 +13,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::challenge::Candidate;
-use crate::format::{self, Mode};
-use crate::modes::{run, PublicProver};
-use crate::score::{attribute, classify};
+use super::challenge::Candidate;
+use super::format::{self, Mode};
+use super::modes::{run, PublicProver};
+use super::score::{attribute, classify};
 
 /// What the four-mode feed held before selection, per mode.
 #[derive(Debug, Default, Clone)]

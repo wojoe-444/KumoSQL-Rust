@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value as Json};
 
-use crate::evidence::Credit;
-use crate::format::{Expected, Mode};
-use crate::score::{Cause, Outcome, Record, Witness};
+use super::evidence::Credit;
+use super::format::{Expected, Mode};
+use super::score::{Cause, Outcome, Record, Witness};
 
 /// Case id -> mode name -> the outcome class that must not be lost (`proved` or `refuted`).
 pub type Floor = BTreeMap<String, BTreeMap<String, String>>;

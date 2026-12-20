@@ -544,6 +544,7 @@ fn reduce(
                 strict_assertions,
                 exclude_moves: exclude_moves.unwrap_or_default(),
                 pin: pin.unwrap_or_default(),
+                ..Default::default()
             },
             schema,
         },

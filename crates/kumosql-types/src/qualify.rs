@@ -72,17 +72,13 @@ pub fn qualify_query(query: &mut Query, catalog: &TypeCatalog) -> QualifyReport 
 
 /// Qualify the query a statement reads; DML statements are left alone.
 pub fn qualify_statement(statement: &mut Statement, catalog: &TypeCatalog) -> QualifyReport {
-    let query = match statement {
-        Statement::Query(q) => Some(&mut **q),
-        Statement::CreateTable(c) => c.query.as_deref_mut(),
-        Statement::CreateView(c) => Some(&mut *c.query),
-        Statement::Insert(i) => match &mut i.source {
-            InsertSource::Query(q) => Some(&mut **q),
-            InsertSource::Values(_) => None,
-        },
-        _ => None,
-    };
-    match query {
+    if matches!(
+        statement,
+        Statement::CreateTableFunction(_) | Statement::ExportData(_)
+    ) {
+        return QualifyReport::default();
+    }
+    match statement.query_mut() {
         Some(q) => qualify_query(q, catalog),
         None => QualifyReport::default(),
     }

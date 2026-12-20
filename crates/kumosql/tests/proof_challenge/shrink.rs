@@ -16,8 +16,8 @@ use kumosql::sql::parser::parse_query;
 use kumosql::sql::printer::{expr_to_sql, query_to_sql_compact};
 use kumosql::sql::{BinaryOperator, Expr, Query, SelectItem, SetExpr};
 
-use crate::classify::{check, Question};
-use crate::generate::{cell_text, Rows};
+use super::classify::{check, Question};
+use super::generate::{cell_text, Rows};
 
 /// Bounds of one shrink.
 pub const MAX_STEPS: usize = 2_000;

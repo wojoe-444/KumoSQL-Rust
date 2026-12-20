@@ -7,7 +7,7 @@ use kumosql::eval::datetime::parse_date;
 use kumosql::eval::{evaluate, Database, EvalOptions, Table, Value};
 use serde_json::Value as Json;
 
-use crate::format::{canonical_bag, Case};
+use super::format::{canonical_bag, Case};
 
 /// The form two texts are compared in: lower case, whitespace runs collapsed, backticks dropped.
 /// It finds a pair copied into a Rust string, a JSON field or a SQL file. It does not see

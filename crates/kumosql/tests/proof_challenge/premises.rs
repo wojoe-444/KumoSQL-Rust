@@ -19,8 +19,8 @@
 use kumosql::eval::{group_key, EvalType, Key, Value};
 use kumosql::prover::ProverSchema;
 
-use crate::evidence::{classify as classify_assumption, Basis};
-use crate::generate::{Rows, Shape};
+use super::evidence::{classify as classify_assumption, Basis};
+use super::generate::{Rows, Shape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {

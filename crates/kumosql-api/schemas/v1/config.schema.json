@@ -88,7 +88,8 @@
             "names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
             "tags": { "type": "array", "items": { "type": "string", "minLength": 1 } }
           }
-        }
+        },
+        "max_axis_worsening": { "description": "reduce: the most a move may worsen one score axis while improving another, in weighted units; absent when the file does not set it.", "type": "number", "minimum": 0 }
       }
     },
     "origins": {
@@ -115,7 +116,8 @@
         "cache": { "$ref": "#/$defs/origin" },
         "generated_header_lines": { "$ref": "#/$defs/origin" },
         "existing_cubes": { "$ref": "#/$defs/origin" },
-        "schedules": { "$ref": "#/$defs/origin" }
+        "schedules": { "$ref": "#/$defs/origin" },
+        "max_axis_worsening": { "$ref": "#/$defs/origin" }
       }
     }
   },

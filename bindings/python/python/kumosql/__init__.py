@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping, Sequence
-from typing import Any, Union
+from typing import Any, Literal, Union, overload
 
 from . import _native
 
@@ -145,6 +145,14 @@ def _document(result: tuple[int, str]) -> dict[str, Any]:
         error = document["error"]
         raise KumoSQLError(error["kind"], error["message"])
     return document
+
+
+def _records(result: tuple[int, str]) -> list[dict[str, Any]]:
+    # JSON lines: one record per line, as the binary prints them. A failure is one error document.
+    status, text = result
+    if status != 0:
+        _document(result)
+    return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 
 def _schema_args(
@@ -1181,6 +1189,42 @@ def coverage(
     return _document(_native.coverage(dir, path, text, *_schema_args(schema, schema_text)))
 
 
+@overload
+def warehouse_lineage(
+    *,
+    jobs: Sequence[StrPath] = ...,
+    project: StrPath | None = ...,
+    columns: StrPath | None = ...,
+    roots: Sequence[str] = ...,
+    targets: Sequence[str] = ...,
+    rows: str = ...,
+    window_start: str | None = ...,
+    window_end: str | None = ...,
+    schema: Schema | None = ...,
+    schema_text: str | None = ...,
+    format: Literal["json"] = ...,
+    chains: str = ...,
+    compact: bool = ...,
+    detail_job_ids: int | None = ...,
+) -> dict[str, Any]: ...
+@overload
+def warehouse_lineage(
+    *,
+    jobs: Sequence[StrPath] = ...,
+    project: StrPath | None = ...,
+    columns: StrPath | None = ...,
+    roots: Sequence[str] = ...,
+    targets: Sequence[str] = ...,
+    rows: str = ...,
+    window_start: str | None = ...,
+    window_end: str | None = ...,
+    schema: Schema | None = ...,
+    schema_text: str | None = ...,
+    format: Literal["jsonl"],
+    chains: str = ...,
+    compact: bool = ...,
+    detail_job_ids: int | None = ...,
+) -> list[dict[str, Any]]: ...
 def warehouse_lineage(
     *,
     jobs: Sequence[StrPath] = (),
@@ -1193,28 +1237,43 @@ def warehouse_lineage(
     window_end: str | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
-) -> dict[str, Any]:
-    """Build a warehouse column lineage table from local job exports (``kumosql warehouse-lineage``)."""
+    format: str = "json",
+    chains: str = "inline",
+    compact: bool = False,
+    detail_job_ids: int | None = None,
+) -> dict[str, Any] | list[dict[str, Any]]:
+    """Build a warehouse column lineage table from local job exports (``kumosql warehouse-lineage``).
+
+    ``format="jsonl"`` returns the records of the JSON-lines form (a ``header``, ``inputs``, ``summary``,
+    then one record per table, column row and shared chain step) as a list of dicts, in the order
+    the CLI prints them. ``chains`` is ``"inline"`` (the default), ``"shared"`` (each step once in
+    ``chain_steps``, rows list ``chain_refs``) or ``"omit"``. ``compact`` leaves out detail that grows with
+    the graph rather than the targets. ``detail_job_ids`` caps the job ids a table's detail lists.
+    """
     if isinstance(jobs, (str, os.PathLike)):
         raise TypeError("pass jobs as a sequence of paths, not a single path")
     if isinstance(roots, str):
         raise TypeError("pass roots as a sequence of strings, not a single string")
     if isinstance(targets, str):
         raise TypeError("pass targets as a sequence of strings, not a single string")
-    return _document(
-        _native.warehouse_lineage(
-            list(jobs),
-            project,
-            columns,
-            list(roots),
-            list(targets),
-            rows,
-            window_start,
-            window_end,
-            *_schema_args(schema, schema_text),
-        )
+    result = _native.warehouse_lineage(
+        list(jobs),
+        project,
+        columns,
+        list(roots),
+        list(targets),
+        rows,
+        window_start,
+        window_end,
+        *_schema_args(schema, schema_text),
+        format,
+        chains,
+        compact,
+        detail_job_ids,
     )
-
+    if format == "jsonl":
+        return _records(result)
+    return _document(result)
 
 
 def table_profile(

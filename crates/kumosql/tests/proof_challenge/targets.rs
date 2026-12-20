@@ -9,7 +9,7 @@ use kumosql::prover::{
     prove_equivalent, EquivalenceResult, ProveOptions, ProverSchema, TableSchema,
 };
 
-use crate::challenge::{Candidate, RUN_TIMEOUT};
+use super::challenge::{Candidate, RUN_TIMEOUT};
 
 pub struct Target {
     pub id: &'static str,
@@ -315,7 +315,7 @@ pub fn candidate(target: &Target) -> Result<Candidate, Box<EquivalenceResult>> {
             .split_whitespace()
             .eq(target.right.split_whitespace()),
         // the facts the proof actually consumed, not the facts supplied
-        evidence_mode: if crate::premises::premises(&result.assumptions, &[])
+        evidence_mode: if super::premises::premises(&result.assumptions, &[])
             .iter()
             .any(|p| p.authorized)
         {

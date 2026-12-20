@@ -188,7 +188,7 @@ impl<'a, 'i> Emitter<'a, 'i> {
             .collect();
         let diff: String = changes.iter().map(FileChange::diff).collect();
         let mut notes = std::mem::take(&mut self.notes);
-        let undeclared = self.undeclared_tables(&cubes);
+        let undeclared = self.undeclared_tables();
         if !undeclared.is_empty() {
             notes.push(format!(
                 "tables the project does not declare are written as they are, not as ref(): {}",
@@ -537,7 +537,7 @@ impl<'a, 'i> Emitter<'a, 'i> {
     fn find_consumers(&self, names: &NameContext) -> Vec<Consumer<'a>> {
         let pipeline = self.input.pipeline;
         let mut out = Vec::new();
-        for (i, planned) in self.input.plan.outputs.iter().enumerate() {
+        for planned in self.input.plan.outputs.iter() {
             let spec = self
                 .input
                 .request
@@ -563,10 +563,8 @@ impl<'a, 'i> Emitter<'a, 'i> {
                 })
                 .collect();
             let mut consumer = Consumer {
-                position: i,
                 output: planned.id.clone(),
                 source: planned.source.clone(),
-                key: None,
                 model: None,
                 read: None,
                 refusal: None,
@@ -579,7 +577,6 @@ impl<'a, 'i> Emitter<'a, 'i> {
                     ))
                 }
                 [(key, model)] => {
-                    consumer.key = Some((*key).clone());
                     consumer.model = Some(model);
                     match not_the_query(model) {
                         Some((code, detail)) => consumer.refusal = Some(Reason::new(code, detail)),
@@ -868,8 +865,7 @@ impl<'a, 'i> Emitter<'a, 'i> {
     }
 
     /// The tables the written models read that the project does not declare.
-    fn undeclared_tables(&self, cubes: &[EmittedCube]) -> Vec<String> {
-        let _ = cubes;
+    fn undeclared_tables(&self) -> Vec<String> {
         let mut out: BTreeSet<String> = BTreeSet::new();
         let own: BTreeSet<String> = self
             .generated
@@ -898,12 +894,8 @@ impl<'a, 'i> Emitter<'a, 'i> {
 }
 
 struct Consumer<'a> {
-    #[allow(dead_code)]
-    position: usize,
     output: String,
     source: String,
-    #[allow(dead_code)]
-    key: Option<String>,
     model: Option<&'a Model>,
     read: Option<ExistingCube>,
     refusal: Option<Reason>,

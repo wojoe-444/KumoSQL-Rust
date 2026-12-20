@@ -19,6 +19,7 @@ mod keep_assertions;
 mod keep_auto;
 mod long_paths;
 mod metric_proof;
+mod move_ranking;
 mod project_admission;
 mod refactors;
 mod scopes_and_catalogs;

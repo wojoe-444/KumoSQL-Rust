@@ -2298,6 +2298,10 @@ pub struct ReduceOutput {
     /// The actions pinned with `--pin`, as project keys.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<String>,
+    /// Axes, flags, rank and score of each move, the moves refused for their axes and the project
+    /// totals (see the reduce chapter of the CLI guide). Absent when the search did not run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub move_ranking: Option<Value>,
 }
 
 /// Limits that make a reduction reproducible, and the opt-in proof cache.
@@ -2464,6 +2468,7 @@ pub(crate) fn reduce_with_schema(
         keep_policy: limits.keep_args.policy()?,
         exclude_moves: limits.keep_args.exclude_moves.clone(),
         pin: limits.keep_args.pin.clone(),
+        ranking: limits.keep_args.ranking()?,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -2538,6 +2543,7 @@ pub(crate) fn reduce_with_schema(
                 .cloned()
                 .unwrap_or_default(),
             pinned: reduction.pinned,
+            move_ranking: json.get_mut("move_ranking").map(Value::take),
         },
     ))
 }

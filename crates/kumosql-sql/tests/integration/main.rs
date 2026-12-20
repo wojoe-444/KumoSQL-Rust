@@ -10,3 +10,7 @@ mod source_spans;
 mod sqlfluff_layout;
 mod sqlx_adversarial;
 mod sqlx_parser;
+
+mod lean_literals;
+mod lean_operators;
+mod lean_sentinels;

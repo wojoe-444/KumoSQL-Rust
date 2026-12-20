@@ -923,7 +923,7 @@ fn ids_that_give_one_assertion_name_are_refused() {
 fn the_request_schema_and_the_output_schema_name_the_new_kinds() {
     for schema in [
         kumosql_api::BUSINESS_CHECKS_REQUEST_SCHEMA,
-        include_str!("../schemas/v1/business-checks.schema.json"),
+        include_str!("../../schemas/v1/business-checks.schema.json"),
     ] {
         assert!(schema.contains("period_calendar") && schema.contains("calendar_integrity"));
     }

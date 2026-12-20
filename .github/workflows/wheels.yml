@@ -6,13 +6,15 @@ name: Python wheels
 # a current Python.
 #
 # On PRs, check bindings only for bindings, manifest or workflow changes and build no
-# wheels; main, manual runs and tags check and build everything. Only version tags publish, with PyPI gated by PYPI_PUBLISH.
+# wheels; nightly runs, manual runs and version tags check and build everything. Only version tags
+# publish, with PyPI gated by PYPI_PUBLISH.
 
 on:
   pull_request:
   push:
-    branches: [main]
     tags: ["v*"]
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 permissions:

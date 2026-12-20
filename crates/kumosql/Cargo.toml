@@ -88,51 +88,6 @@ serde.workspace = true
 serde_json.workspace = true
 rust_decimal.workspace = true
 
-# The integration tests use many modules together.
-[[test]]
-name = "check_mining_roundtrip"
-required-features = ["local"]
-
-[[test]]
-name = "computed_row_conditions"
-required-features = ["local"]
-
-[[test]]
-name = "join_removal_walkthrough"
-required-features = ["local"]
-
-[[test]]
-name = "sqlx_public_api"
-required-features = ["local"]
-
-[[test]]
-name = "four_mode_harness"
-required-features = ["local"]
-
-[[test]]
-name = "proof_challenge"
-required-features = ["local"]
-
-[[test]]
-name = "upstream_intake"
-required-features = ["local"]
-
-[[test]]
-name = "incremental_execution_paths"
-required-features = ["refactor"]
-
-[[test]]
-name = "query_facade"
-required-features = ["rewrite"]
-
-[[test]]
-name = "editor"
-required-features = ["rewrite"]
-
-[[test]]
-name = "project_session_facade"
-required-features = ["rewrite"]
-
 [[example]]
 name = "editor_batch"
 required-features = ["rewrite"]

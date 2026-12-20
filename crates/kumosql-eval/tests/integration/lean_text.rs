@@ -1,6 +1,5 @@
 //! Exercise both SQL entry points on synthetic Unicode and binary inputs.
-#[path = "lean_behavior/dual.rs"]
-mod dual;
+use super::lean_dual as dual;
 use dual::{db, int, run};
 use kumosql_eval::{Database, EvalFailure, EvalType, Value};
 

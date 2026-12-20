@@ -19,7 +19,7 @@ Run `python3 -ISB experiments/check_lean.py` with Lean 4.24.0 on PATH to check t
 ## Shared prover canary
 
 ```sh
-cargo test -p kumosql-prover --test prover_canary -- --nocapture
+cargo test -p kumosql-prover --test integration prover_canary -- --nocapture
 ```
 
 The canary covers shared Python proof cases and negative controls under both BigQuery parsing and optional extended syntax. See [the architecture notes](../ARCHITECTURE.md#python-reference) for the reference revision and what the canary measures. The [archived scoreboard](upstream/docs/scoreboard.md) and [eval inventory](upstream/docs/evals/README.md) give the Python project's historical results and corpus provenance.
@@ -45,7 +45,7 @@ The development-only [`kumosql-regression-bench`](../crates/kumosql-regression-b
 ## Four-mode proof harness
 
 ```sh
-cargo test -p kumosql --test four_mode_harness -- --nocapture
+cargo test -p kumosql --test integration four_mode_harness -- --nocapture
 ```
 
 Runs the same BigQuery pairs with SQL alone, names and types, assertion-free project definitions and explicit contracts, and prints per-family denominators for each mode, raw and credited. See [the harness guide](four-mode-harness.md) for the fixture format and scoring rules.
@@ -53,7 +53,7 @@ Runs the same BigQuery pairs with SQL alone, names and types, assertion-free pro
 ## Proof challenge
 
 ```sh
-cargo test --offline -j 2 -p kumosql --test proof_challenge -- --nocapture
+cargo test --offline -j 2 -p kumosql --test integration proof_challenge -- --nocapture
 ```
 
 Runs the harness's successful proofs and targeted rules on seeded synthetic databases with `kumosql-eval`, and checks each listed premise on the data. The run fails on an in-domain counterexample or an unsafe automatic admission that the known-issue ledger does not list. Add `--ignored` for the extended run. See [the proof challenge guide](proof-challenge.md).
@@ -61,7 +61,7 @@ Runs the harness's successful proofs and targeted rules on seeded synthetic data
 ## Upstream regression intake
 
 ```sh
-cargo test --offline -j 2 -p kumosql --test upstream_intake -- --nocapture
+cargo test --offline -j 2 -p kumosql --test integration upstream_intake -- --nocapture
 ```
 
 Validates the review records of other engines' fixes, checks each accepted pair for duplicates and held-out exposure, and replays it with both evaluators and the four-mode scoring. See [the intake guide](upstream-regression-intake.md).

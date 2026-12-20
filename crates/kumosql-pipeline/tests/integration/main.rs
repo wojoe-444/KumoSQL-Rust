@@ -24,6 +24,7 @@ mod job_writers;
 mod join_types;
 mod lineage;
 mod lineage_goldens;
+mod lineage_scale;
 mod lineage_status;
 mod lineage_table;
 mod malloy_check;
@@ -40,3 +41,7 @@ mod targeted;
 mod to_sqlx;
 mod transforms;
 mod warehouse_schema;
+
+mod git_options;
+mod lean_scanner;
+mod lineage_scale_memory;

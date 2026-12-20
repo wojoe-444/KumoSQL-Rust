@@ -17,8 +17,8 @@ use kumosql::prover::eval::{same_bag, Relation, Table};
 use kumosql::prover::schema::normalize_table_key;
 use kumosql::prover::{evaluate_sql, Database, Value};
 
-use crate::format::Case;
-use crate::shape::table_key;
+use super::format::Case;
+use super::shape::table_key;
 
 /// What looking a table up by name found.
 pub enum Lookup<'a> {
