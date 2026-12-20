@@ -414,8 +414,7 @@ pub fn dedup<T: PartialEq + Clone>(items: impl IntoIterator<Item = T>) -> Vec<T>
 
 /// sha256 hex of a text (fingerprints of canonical forms).
 pub fn fingerprint(text: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(text.as_bytes()))
+    kumosql_core::sha256_hex(text)
 }
 
 #[cfg(test)]

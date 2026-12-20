@@ -307,16 +307,10 @@ fn verified(
 }
 
 fn statement_query(s: &mut Statement) -> Option<&mut Query> {
-    match s {
-        Statement::Query(q) => Some(q),
-        Statement::CreateTable(c) => c.query.as_deref_mut(),
-        Statement::CreateView(c) => Some(&mut c.query),
-        Statement::Insert(i) => match &mut i.source {
-            InsertSource::Query(q) => Some(q),
-            InsertSource::Values(_) => None,
-        },
-        Statement::ExportData(e) => Some(&mut e.query),
-        _ => None,
+    if matches!(s, Statement::CreateTableFunction(_)) {
+        None
+    } else {
+        s.query_mut()
     }
 }
 
