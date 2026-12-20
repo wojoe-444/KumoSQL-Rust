@@ -53,7 +53,7 @@ pub const ORDER_ASSUMPTION: &str =
     "the rows are compared as a bag; ORDER BY keys are carried over but the order itself is not proven";
 
 /// Why a query or model was not read, or could not answer, as a stable code. The `reason` text
-/// of a [`ModelReuse`] explains it in words and names no SQL beyond identifiers.
+/// of a [`ModelReuse`] describes the structural reason generically without naming input identifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReasonCode {
     /// The SQL does not parse.
@@ -345,7 +345,7 @@ type Unsupported = Reject;
 
 fn parse_one(sql: &str) -> Result<Query, Unsupported> {
     let statements = kumosql_sql::parse_statements(sql)
-        .map_err(|e| Reject::new(ReasonCode::ParseError, format!("parse error: {e}")))?;
+        .map_err(|_| Reject::new(ReasonCode::ParseError, "parse error"))?;
     match <[Statement; 1]>::try_from(statements) {
         Ok([Statement::Query(q)]) => Ok(*q),
         _ => Err(Reject::new(ReasonCode::NotAQuery, "not a single query")),
@@ -497,7 +497,7 @@ fn qualify_expr(
                 ]));
             }
             if owners.len() > 1 {
-                problem = Some(format!("ambiguous column {}", i.value));
+                problem = Some("ambiguous column".to_string());
             }
         }
         Ok(col.clone())
@@ -1272,10 +1272,7 @@ fn match_spine(
         if !is_unique_lookup(mo, options) {
             return Err(Reject::new(
                 ReasonCode::LeftJoinNotUnique,
-                format!(
-                    "the model LEFT JOINs {} on a key that is not declared unique, so it may repeat rows the query does not",
-                    mo.table
-                ),
+                "the model LEFT JOINs a table on a key that is not declared unique, so it may repeat rows the query does not",
             ));
         }
         let alias = &mo.alias;
@@ -1292,10 +1289,7 @@ fn match_spine(
         if filters {
             return Err(Reject::new(
                 ReasonCode::LeftJoinUnmatched,
-                format!(
-                    "the model filters, groups or deduplicates on its LEFT JOIN of {}, which the query does not read",
-                    mo.table
-                ),
+                "the model filters, groups or deduplicates on a LEFT JOIN table, which the query does not read",
             ));
         }
     }
@@ -1879,10 +1873,7 @@ fn name_clash(sqls: &[&str], options: &ReuseOptions) -> Result<String, Reject> {
         for t in q.referenced_tables() {
             let name = t.name.to_lowercase();
             if name == options.model_name.to_lowercase() {
-                return Ok(format!(
-                    "the SQL reads a table called {}, the name the model is given",
-                    options.model_name
-                ));
+                return Ok("the SQL reads a table with the same name as the model".to_string());
             }
             let prefix: Vec<String> = [t.project.clone(), t.dataset.clone()]
                 .into_iter()
@@ -1903,22 +1894,10 @@ fn name_clash(sqls: &[&str], options: &ReuseOptions) -> Result<String, Reject> {
     }
     for (name, found) in &spellings {
         if known.contains(name) && found.len() > 1 {
-            let shown: Vec<String> = found
-                .iter()
-                .map(|p| {
-                    if p == "<with>" {
-                        format!("WITH {name}")
-                    } else if p.is_empty() {
-                        name.clone()
-                    } else {
-                        format!("{p}.{name}")
-                    }
-                })
-                .collect();
-            return Ok(format!(
-                "{} would be read as the same table {name}",
-                shown.join(" and ")
-            ));
+            return Ok(
+                "a CTE or qualified table clashes with another table sharing the same short name"
+                    .to_string(),
+            );
         }
     }
     Ok(String::new())

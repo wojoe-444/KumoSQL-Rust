@@ -1262,24 +1262,22 @@ pub(crate) fn reconcile_sql_with_schema(
     known: Option<kumosql_analysis::known_differences::KnownSet>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<ReconcileSqlOutput>, CliError> {
+    let left_spec = classify_input_spec(left)?;
+    let right_spec = classify_input_spec(right)?;
+    if let (InputSpec::Table(l), InputSpec::Table(r)) = (left_spec, right_spec) {
+        let l_raw = l.trim().trim_matches('`');
+        let r_raw = r.trim().trim_matches('`');
+        let l_key = schema.and_then(|s| s.resolve(l_raw)).unwrap_or(l_raw);
+        let r_key = schema.and_then(|s| s.resolve(r_raw)).unwrap_or(r_raw);
+        if l_key.eq_ignore_ascii_case(r_key) {
+            return Err(bad_args("--left and --right must name different tables"));
+        }
+    }
     let schema = schema.ok_or_else(|| {
         bad_args("--schema is required for offline reconcile-sql column resolution")
     })?;
     if keys.is_empty() {
         return Err(bad_args("give at least one --key column"));
-    }
-    let left_spec = classify_input_spec(left)?;
-    let right_spec = classify_input_spec(right)?;
-    if let (InputSpec::Table(l), InputSpec::Table(r)) = (left_spec, right_spec) {
-        let l_key = schema
-            .resolve(l.trim().trim_matches('`'))
-            .unwrap_or_else(|| l.trim().trim_matches('`'));
-        let r_key = schema
-            .resolve(r.trim().trim_matches('`'))
-            .unwrap_or_else(|| r.trim().trim_matches('`'));
-        if l_key.eq_ignore_ascii_case(r_key) {
-            return Err(bad_args("--left and --right must name different tables"));
-        }
     }
     let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
     let options = ReconcileOptions {

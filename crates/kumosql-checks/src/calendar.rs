@@ -474,12 +474,16 @@ impl PeriodCalendar {
                      \x20 SELECT DATE_TRUNC({first}, ISOWEEK) AS first_week, \
                      DATE_TRUNC({last}, ISOWEEK) AS last_week{from}\n\
                      ),\n\
-                     calendar AS (\n\
-                     \x20 SELECT ROW_NUMBER() OVER (ORDER BY week_start) AS seq,\n\
-                     \x20   FORMAT('%d-W%02d', EXTRACT(ISOYEAR FROM week_start), EXTRACT(ISOWEEK FROM week_start)) AS period_key,\n\
-                     \x20   week_start AS period_start,\n\
-                     \x20   DATE_ADD(week_start, INTERVAL 6 DAY) AS period_end\n\
+                     weeks AS (\n\
+                     \x20 SELECT DISTINCT week_start AS period_start\n\
                      \x20 FROM bounds, UNNEST(GENERATE_DATE_ARRAY(first_week, last_week, INTERVAL 7 DAY)) AS week_start\n\
+                     ),\n\
+                     calendar AS (\n\
+                     \x20 SELECT ROW_NUMBER() OVER (ORDER BY period_start) AS seq,\n\
+                     \x20   FORMAT('%d-W%02d', EXTRACT(ISOYEAR FROM period_start), EXTRACT(ISOWEEK FROM period_start)) AS period_key,\n\
+                     \x20   period_start,\n\
+                     \x20   DATE_ADD(period_start, INTERVAL 6 DAY) AS period_end\n\
+                     \x20 FROM weeks\n\
                      )"
                 )
             }
@@ -490,18 +494,28 @@ impl PeriodCalendar {
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
-                    "year_starts AS (\n\
-                     \x20 SELECT year_start, LEAD(year_start) OVER (ORDER BY year_start) AS next_start\n\
+                    "year_start_list AS (\n\
+                     \x20 SELECT DISTINCT year_start\n\
                      \x20 FROM UNNEST([{dates}]) AS year_start\n\
                      ),\n\
-                     calendar AS (\n\
-                     \x20 SELECT ROW_NUMBER() OVER (ORDER BY week_start) AS seq,\n\
-                     \x20   FORMAT('%d-W%02d', EXTRACT(YEAR FROM y.year_start), 1 + DIV(DATE_DIFF(week_start, y.year_start, DAY), 7)) AS period_key,\n\
+                     year_starts AS (\n\
+                     \x20 SELECT year_start, LEAD(year_start) OVER (ORDER BY year_start) AS next_start\n\
+                     \x20 FROM year_start_list\n\
+                     ),\n\
+                     fiscal_weeks AS (\n\
+                     \x20 SELECT DISTINCT\n\
                      \x20   week_start AS period_start,\n\
-                     \x20   DATE_ADD(week_start, INTERVAL 6 DAY) AS period_end\n\
+                     \x20   FORMAT('%d-W%02d', EXTRACT(YEAR FROM y.year_start), 1 + DIV(DATE_DIFF(week_start, y.year_start, DAY), 7)) AS period_key\n\
                      \x20 FROM year_starts AS y,\n\
                      \x20   UNNEST(GENERATE_DATE_ARRAY(y.year_start, DATE_SUB(y.next_start, INTERVAL 1 DAY), INTERVAL 7 DAY)) AS week_start\n\
                      \x20 WHERE y.next_start IS NOT NULL\n\
+                     ),\n\
+                     calendar AS (\n\
+                     \x20 SELECT ROW_NUMBER() OVER (ORDER BY period_start, period_key) AS seq,\n\
+                     \x20   period_key,\n\
+                     \x20   period_start,\n\
+                     \x20   DATE_ADD(period_start, INTERVAL 6 DAY) AS period_end\n\
+                     \x20 FROM fiscal_weeks\n\
                      )"
                 )
             }
@@ -512,10 +526,14 @@ impl PeriodCalendar {
                 end,
                 ..
             } => format!(
-                "calendar AS (\n\
-                 \x20 SELECT ROW_NUMBER() OVER (ORDER BY c.{start}) AS seq,\n\
-                 \x20   c.{key} AS period_key, c.{start} AS period_start, c.{end} AS period_end\n\
+                "calendar_rows AS (\n\
+                 \x20 SELECT DISTINCT c.{key} AS period_key, c.{start} AS period_start, c.{end} AS period_end\n\
                  \x20 FROM {table} AS c\n\
+                 ),\n\
+                 calendar AS (\n\
+                 \x20 SELECT ROW_NUMBER() OVER (ORDER BY period_start, period_key, period_end) AS seq,\n\
+                 \x20   period_key, period_start, period_end\n\
+                 \x20 FROM calendar_rows\n\
                  )",
                 table = ident(table),
                 key = ident(key),
@@ -653,9 +671,9 @@ impl PeriodCalendar {
             format!("{key_list}, ")
         };
         let partition = if keys.is_empty() {
-            "ORDER BY seq".to_owned()
+            "ORDER BY seq, period_key".to_owned()
         } else {
-            format!("PARTITION BY {key_list} ORDER BY seq")
+            format!("PARTITION BY {key_list} ORDER BY seq, period_key")
         };
         let mut gap = self.entity_select(&keys);
         gap.push(format!("'gap' AS {}", ident(&names[0])));

@@ -2028,6 +2028,14 @@ mod tests {
         assert!(input.dynamic);
         assert!(!input.dynamic_for_ties());
 
+        // Literal table-valued function refs in FROM are also accepted for tie analysis.
+        let tvf_sql =
+            r#"SELECT col_a, ROW_NUMBER() OVER (ORDER BY col_a) FROM ${ref("ds", "my_tvf")}(1)"#;
+        let tvf_report = check_tie_determinism_with(tvf_sql, &TieFacts::default());
+        assert_eq!(tvf_report.unsupported, None, "{tvf_report:?}");
+        assert_eq!(tvf_report.findings.len(), 1, "{tvf_report:?}");
+        assert_eq!(tvf_report.findings[0].function, "ROW_NUMBER");
+
         // Non-literal refs, embedded refs, and bare value-position refs stay unsupported.
         for bad in [
             r#"SELECT ${ref("ds", "my_" + suffix)}(col_a) FROM ${ref("ds", "orders")}"#,

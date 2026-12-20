@@ -831,6 +831,15 @@ pub(crate) fn replay_with_schema(
         .map(|fact| fact.id.clone())
         .collect();
 
+    let recorded_ids: std::collections::BTreeSet<&str> =
+        recorded.facts.iter().map(|f| f.id.as_str()).collect();
+    let unrecorded_facts: Vec<String> = fresh
+        .facts
+        .iter()
+        .filter(|fact| !recorded_ids.contains(fact.id.as_str()))
+        .map(|fact| fact.id.clone())
+        .collect();
+
     let (verdict, reason_code, reason) = if !missing_facts.is_empty() {
         (
             ReplayVerdict::Invalidated,
@@ -838,6 +847,15 @@ pub(crate) fn replay_with_schema(
             format!(
                 "{} fact(s) the proof used are no longer declared",
                 missing_facts.len()
+            ),
+        )
+    } else if !unrecorded_facts.is_empty() {
+        (
+            ReplayVerdict::Invalidated,
+            ReplayReason::FactsNotDeclared,
+            format!(
+                "the replay relied on {} fact(s) not listed in the record",
+                unrecorded_facts.len()
             ),
         )
     } else if fresh.status != recorded.status {

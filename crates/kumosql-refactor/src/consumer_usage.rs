@@ -697,9 +697,16 @@ fn is_consumer_row(row: &Row) -> bool {
         || row.contains_key("frequency")
 }
 
-/// Rows of text: a JSON array or document, JSON lines or CSV. The first flag tells whether the
-/// text was a canonical or assets document.
-fn read_rows(text: &str) -> Result<Vec<Row>, UsageFormatError> {
+fn has_table_ref_key(row: &Row) -> bool {
+    TABLE_KEYS.iter().any(|k| row.contains_key(*k))
+        || TABLE_LIST_KEYS.iter().any(|k| row.contains_key(*k))
+        || QUERY_KEYS.iter().any(|k| row.contains_key(*k))
+        || row.contains_key("statistics")
+}
+
+/// Rows of text: a JSON array or document, JSON lines or CSV, paired with the top-level JSON
+/// wrapper key when present (`rows`, `usage`, `jobs`, `data`, `consumers`, `dashboards`).
+fn read_rows(text: &str) -> Result<(Option<&'static str>, Vec<Row>), UsageFormatError> {
     let clean = text.trim_start_matches('\u{feff}');
     let head = clean.trim_start();
     let objects = |items: Vec<Value>| -> Result<Vec<Row>, UsageFormatError> {
@@ -714,7 +721,7 @@ fn read_rows(text: &str) -> Result<Vec<Row>, UsageFormatError> {
     if head.starts_with('[') {
         let items: Vec<Value> =
             serde_json::from_str(head).map_err(|_| bad("the usage input is not valid JSON"))?;
-        return objects(items);
+        return Ok((None, objects(items)?));
     }
     if head.starts_with('{') {
         return match serde_json::from_str::<Value>(head) {
@@ -741,10 +748,10 @@ fn read_rows(text: &str) -> Result<Vec<Row>, UsageFormatError> {
                                 }
                             }
                         }
-                        return Ok(rows);
+                        return Ok((Some(key), rows));
                     }
                 }
-                Ok(vec![doc])
+                Ok((None, vec![doc]))
             }
             Ok(_) => Err(bad("the usage input is not a JSON object or array")),
             Err(_) => {
@@ -757,7 +764,7 @@ fn read_rows(text: &str) -> Result<Vec<Row>, UsageFormatError> {
                             .map_err(|_| bad("the usage input is not valid JSON or JSON lines"))
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                objects(items)
+                Ok((None, objects(items)?))
             }
         };
     }
@@ -781,7 +788,7 @@ fn read_rows(text: &str) -> Result<Vec<Row>, UsageFormatError> {
             break;
         }
     }
-    Ok(rows)
+    Ok((None, rows))
 }
 
 fn from_assets(report: &Row) -> ConsumerUsage {
@@ -824,7 +831,7 @@ fn from_assets(report: &Row) -> ConsumerUsage {
 
 /// Read one export. `Ok(None)` means the text is a flat table usage file, not a consumer export.
 pub fn parse(text: &str) -> Result<Option<ConsumerUsage>, UsageFormatError> {
-    let rows = read_rows(text)?;
+    let (wrapper, rows) = read_rows(text)?;
     if rows.len() > MAX_ROWS {
         return Err(bad(format!(
             "the usage input exceeds the {MAX_ROWS}-row limit"
@@ -841,6 +848,15 @@ pub fn parse(text: &str) -> Result<Option<ConsumerUsage>, UsageFormatError> {
         .iter()
         .any(|r| r.get("reads").is_some_and(Value::is_array) && !is_job_row(r));
     let shaped = rows.iter().any(|r| is_job_row(r) || is_consumer_row(r));
+    if matches!(wrapper, Some("jobs" | "dashboards" | "consumers" | "data"))
+        && !rows.is_empty()
+        && !rows.iter().any(has_table_ref_key)
+    {
+        return Err(bad(format!(
+            "the usage '{}' array is present, but none of its entries contain table references",
+            wrapper.unwrap_or_default()
+        )));
+    }
     if !shaped && !canonical {
         return Ok(None);
     }
@@ -1229,5 +1245,30 @@ mod tests {
         assert_eq!(u.consumers[0].name, "exec_board");
         assert_eq!(u.consumers[0].kind, "dashboard");
         assert_eq!(u.consumers[0].reads.len(), 2);
+    }
+
+    #[test]
+    fn metadata_only_wrapper_arrays_report_missing_table_references() {
+        for (wrapper, json) in [
+            (
+                "jobs",
+                r#"{"jobs": [{"job_id": "j1", "schedule": "0 * * * *"}]}"#,
+            ),
+            (
+                "jobs",
+                r#"{"jobs": [{"id": "j1", "schedule": "0 * * * *"}]}"#,
+            ),
+            (
+                "dashboards",
+                r#"{"dashboards": [{"name": "exec_board", "owner": "analytics"}]}"#,
+            ),
+        ] {
+            let err = parse(json).unwrap_err().to_string();
+            assert!(
+                err.contains(wrapper) && err.contains("table references"),
+                "unexpected error for {json}: {err}"
+            );
+            assert!(!err.contains("j1") && !err.contains("exec_board"), "{err}");
+        }
     }
 }

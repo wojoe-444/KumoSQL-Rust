@@ -271,6 +271,36 @@ fn replay_detects_a_record_that_no_longer_matches() {
     assert_eq!(verdict["verdict"], "invalidated");
     assert_eq!(verdict["reason_code"], "fingerprints_changed");
 
+    // emptying or removing facts while inputs still supply them invalidates the replay
+    let mut emptied_facts = original.clone();
+    emptied_facts["facts"] = json!([]);
+    let changed = scratch.path("emptied_facts.json");
+    write_json(&changed, &emptied_facts);
+    let verdict = replay(&changed, None, None);
+    assert_eq!(verdict["verdict"], "invalidated", "{verdict}");
+    assert_eq!(verdict["reason_code"], "facts_not_declared", "{verdict}");
+    assert!(
+        verdict["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not listed in the record"),
+        "{verdict}"
+    );
+
+    let mut dropped_contract = original.clone();
+    dropped_contract["facts"] = json!(dropped_contract["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["source"] == "schema")
+        .cloned()
+        .collect::<Vec<_>>());
+    let changed = scratch.path("dropped_contract.json");
+    write_json(&changed, &dropped_contract);
+    let verdict = replay(&changed, None, None);
+    assert_eq!(verdict["verdict"], "invalidated", "{verdict}");
+    assert_eq!(verdict["reason_code"], "facts_not_declared", "{verdict}");
+
     // a record from another build is re-proved by this one and says so
     let mut older = original.clone();
     older["kumosql_version"] = json!("0.0.1");

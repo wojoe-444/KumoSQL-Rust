@@ -37,10 +37,10 @@ impl Flat {
     }
 }
 
-fn not_inlinable(name: &str, why: &str) -> Reject {
+fn not_inlinable(_name: &str, why: &str) -> Reject {
     Reject::new(
         ReasonCode::CteNotInlinable,
-        format!("the CTE {name} is not a plain select-project-join: {why}"),
+        format!("a CTE is not a plain select-project-join: {why}"),
     )
 }
 
@@ -411,9 +411,7 @@ fn splice(
                     {
                         return Err(Reject::new(
                             ReasonCode::CteNotInlinable,
-                            format!(
-                                "the CTE {cte} is LEFT JOINed but is not one table read through plain columns"
-                            ),
+                            "a CTE is LEFT JOINed but is not one table read through plain columns",
                         ));
                     }
                     // a filter inside the nullable side is a condition of the join itself
@@ -567,7 +565,7 @@ fn take_copy(
     if *count > 1 && flat.volatile {
         return Err(Reject::new(
             ReasonCode::CteNondeterministic,
-            format!("the CTE {cte} calls a nondeterministic function and is read more than once"),
+            "a CTE calls a nondeterministic function and is read more than once",
         ));
     }
     Ok(instantiate(flat, alias, used))
