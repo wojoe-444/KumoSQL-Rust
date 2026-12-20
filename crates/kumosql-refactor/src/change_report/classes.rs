@@ -1,0 +1,475 @@
+//! One class per modified model: `config_only`, `refactor`, `behavior_change` or `unclassified`.
+//!
+//! The class is what a reviewer wants first. It never overrides the verification label; it
+//! reads the same evidence and says what kind of change it is:
+//!
+//! * `config_only`: the description, tags, assertions or column docs changed and the query is
+//!   identical after normalization (layout, keyword case). The prover is **not** run for such a
+//!   change: there is no query change to prove.
+//! * `refactor`: the query changed, the verification label is `proven` and the proof was admitted
+//!   under the active admission policy. The evidence lists the assumption categories the proof
+//!   rests on.
+//! * `behavior_change`: a difference is *established*, never merely unproven: the prover found a
+//!   witnessed difference (a database on which the two queries return different results), the
+//!   difference surface is exact (every row satisfying it is treated differently), the output
+//!   columns moved, or an execution setting changed (`disabled`, incremental settings, ...). The
+//!   evidence summarizes the affected columns and rows and, for a changed `WHERE`, `HAVING` or
+//!   `QUALIFY`, the predicate before and after.
+//! * `unclassified`: anything else, with the typed `unknown_reason` of the verification. An
+//!   unproven change with no evidence of a difference is `unclassified`.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use kumosql_pipeline::Model;
+use kumosql_prover::admission::PremiseKind;
+use kumosql_prover::assumptions::category_of;
+use kumosql_prover::{
+    DifferenceSurface, Resolution, ResolutionKind, UnknownReasonCode, VerdictReason,
+};
+use kumosql_rewrite::{layout_only_change, Verification};
+use kumosql_sql::ast::{Expr, Query, Select, SelectItem, SetExpr};
+use kumosql_sql::printer::{expr_to_sql, query_to_sql};
+use serde::Serialize;
+use serde_json::{json, Map, Value};
+
+/// The four classes, as spelled in the JSON.
+pub const CLASSES: [&str; 4] = ["config_only", "refactor", "behavior_change", "unclassified"];
+
+/// Definition parts that are configuration of what is checked or in what order things run, not of
+/// what is materialized: `constraints` (the assertions) can be part of a config-only change.
+const CONFIG_PARTS: &[&str] = &["constraints"];
+/// Parts that neither change what is materialized nor are config the issue lists.
+const ORDERING_PARTS: &[&str] = &["dependencies"];
+
+/// Counts the runs of the equivalence prover and of the difference search, so a caller (a test)
+/// can show a change never reached them.
+pub(super) fn count(counter: Option<&AtomicUsize>) {
+    if let Some(counter) = counter {
+        counter.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+fn same<T: Serialize>(a: &T, b: &T) -> bool {
+    serde_json::to_value(a).ok() == serde_json::to_value(b).ok()
+}
+
+/// Which of description, tags, assertions and column docs differ, by name.
+pub(super) fn config_changes(old: &Model, new: &Model) -> Vec<&'static str> {
+    let mut changed = Vec::new();
+    if old.description != new.description {
+        changed.push("description");
+    }
+    let tags = |m: &Model| {
+        m.tags
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    if tags(old) != tags(new) {
+        changed.push("tags");
+    }
+    if old.non_null != new.non_null
+        || old.assertion_unique_keys != new.assertion_unique_keys
+        || old.row_conditions != new.row_conditions
+        || old.assertion_scope.claims != new.assertion_scope.claims
+    {
+        changed.push("assertions");
+    }
+    if old.columns_doc != new.columns_doc {
+        changed.push("column_docs");
+    }
+    changed
+}
+
+/// Whether everything of the model other than its description, tags, assertions and column docs
+/// reads the same.
+fn rest_unchanged(old: &Model, new: &Model) -> bool {
+    old.target == new.target
+        && old.partition_by == new.partition_by
+        && old.cluster_by == new.cluster_by
+        && old.require_partition_filter == new.require_partition_filter
+        && old.has_output == new.has_output
+        && old.masked_expressions == new.masked_expressions
+        && old.config_reads_unread == new.config_reads_unread
+        && !old.assertion_scope.config_unreadable
+        && !new.assertion_scope.config_unreadable
+        && same(&old.policy_tags, &new.policy_tags)
+}
+
+fn sql_identical(old: &Model, new: &Model) -> bool {
+    old.sql == new.sql || layout_only_change(&old.sql, &new.sql)
+}
+
+/// The config-only change of a model, when it is one: some of description, tags, assertions and
+/// column docs changed and nothing else did (the query is identical after normalization, the
+/// resolved output and the execution settings are unchanged). `None` otherwise.
+pub(super) fn config_only(
+    old: &Model,
+    new: &Model,
+    delta: &Map<String, Value>,
+    definition: &[&str],
+) -> Option<Vec<&'static str>> {
+    let changed = config_changes(old, new);
+    let only_config = definition.iter().all(|d| CONFIG_PARTS.contains(d));
+    (!changed.is_empty()
+        && only_config
+        && delta.is_empty()
+        && rest_unchanged(old, new)
+        && sql_identical(old, new))
+    .then_some(changed)
+}
+
+/// What the verifier established about a changed query, read once from its result.
+#[derive(Debug, Clone, Default)]
+pub(super) struct ProofSummary {
+    /// A check recorded a witnessed difference for some statement.
+    pub refuted: bool,
+    pub admitted: bool,
+    pub methods: Vec<String>,
+    pub assumptions: Vec<String>,
+    pub categories: Vec<&'static str>,
+}
+
+impl ProofSummary {
+    pub(super) fn of(result: &Verification) -> Self {
+        let mut summary = ProofSummary {
+            admitted: result.admission.permitted,
+            ..ProofSummary::default()
+        };
+        let kinds = [
+            PremiseKind::SuccessfulResultsScope,
+            PremiseKind::ClosedEvaluation,
+            PremiseKind::DeclaredType,
+            PremiseKind::DeclaredFact,
+            PremiseKind::NoNan,
+            PremiseKind::FloatAggregationOrder,
+            PremiseKind::SameTieBreaking,
+            PremiseKind::Routine,
+            PremiseKind::ExactArithmetic,
+            PremiseKind::NameResolution,
+            PremiseKind::Unrecognized,
+        ];
+        for check in result
+            .checks
+            .iter()
+            .filter(|c| c.kind == "equivalence_proof")
+        {
+            for key in ["methods", "assumptions"] {
+                let target = if key == "methods" {
+                    &mut summary.methods
+                } else {
+                    &mut summary.assumptions
+                };
+                for item in check
+                    .evidence
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    if !target.iter().any(|t| t == item) {
+                        target.push(item.to_string());
+                    }
+                }
+            }
+            for proof in check
+                .evidence
+                .get("proofs")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if proof["outcome"] == "witnessed_difference" {
+                    summary.refuted = true;
+                }
+                for premise in proof["premises"].as_array().into_iter().flatten() {
+                    let category = kinds
+                        .iter()
+                        .find(|k| serde_json::to_value(k).ok().as_ref() == Some(&premise["kind"]))
+                        .map(|k| category_of(*k).as_str());
+                    if let Some(category) = category {
+                        if !summary.categories.contains(&category) {
+                            summary.categories.push(category);
+                        }
+                    }
+                }
+            }
+        }
+        summary.categories.sort_unstable();
+        summary
+    }
+}
+
+/// `WHERE`, `HAVING` and `QUALIFY` of each select that reads differently, and the output
+/// columns of the main select whose expression changed.
+#[derive(Debug, Clone, Default)]
+pub(super) struct QueryDiff {
+    pub predicates: Vec<Value>,
+    pub columns: Vec<String>,
+}
+
+fn restore(text: String, model: &Model) -> String {
+    model
+        .masked_tokens
+        .iter()
+        .zip(&model.masked_expressions)
+        .fold(text, |text, (token, original)| {
+            text.replace(token, original)
+        })
+}
+
+fn collect<'a>(query: &'a Query, prefix: &str, out: &mut Vec<(String, &'a Select)>) {
+    for cte in query.with.iter().flat_map(|w| &w.ctes) {
+        collect(&cte.query, &format!("CTE {}", cte.name.value), out);
+    }
+    fn body<'a>(set: &'a SetExpr, found: &mut Vec<&'a Select>, nested: &mut Vec<&'a Query>) {
+        match set {
+            SetExpr::Select(select) => found.push(select),
+            SetExpr::Query(query) => nested.push(query),
+            SetExpr::SetOperation { left, right, .. } => {
+                body(left, found, nested);
+                body(right, found, nested);
+            }
+            SetExpr::From(_) => {}
+        }
+    }
+    let (mut found, mut nested) = (Vec::new(), Vec::new());
+    body(&query.body, &mut found, &mut nested);
+    let many = found.len() > 1;
+    for (n, select) in found.into_iter().enumerate() {
+        let label = if many {
+            format!("{prefix} (select {})", n + 1)
+        } else {
+            prefix.to_string()
+        };
+        out.push((label, select));
+    }
+    for query in nested {
+        collect(query, prefix, out);
+    }
+}
+
+fn item_name(item: &SelectItem) -> String {
+    match item {
+        SelectItem::Expr {
+            alias: Some(alias), ..
+        } => alias.value.to_lowercase(),
+        SelectItem::Expr {
+            expr: Expr::Identifier(id),
+            ..
+        } => id.value.to_lowercase(),
+        SelectItem::Expr {
+            expr: Expr::CompoundIdentifier(parts),
+            ..
+        } => parts
+            .last()
+            .map(|p| p.value.to_lowercase())
+            .unwrap_or_default(),
+        _ => query_to_sql(&Query::from_select(Select::new(vec![item.clone()]))),
+    }
+}
+
+fn item_sql(item: &SelectItem) -> String {
+    query_to_sql(&Query::from_select(Select::new(vec![item.clone()])))
+}
+
+/// Compare the resolved queries of two models clause by clause. `None` when either does not
+/// parse as one query.
+pub(super) fn query_diff(old: &Model, new: &Model) -> Option<QueryDiff> {
+    let (a, b) = (
+        kumosql_sql::parse_query(&old.sql).ok()?,
+        kumosql_sql::parse_query(&new.sql).ok()?,
+    );
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    collect(&a, "main query", &mut left);
+    collect(&b, "main query", &mut right);
+    let mut diff = QueryDiff::default();
+    for (label, before) in &left {
+        let Some((_, after)) = right.iter().find(|(l, _)| l == label) else {
+            continue;
+        };
+        let clauses: [(&str, &Option<Expr>, &Option<Expr>); 3] = [
+            ("where", &before.where_clause, &after.where_clause),
+            ("having", &before.having, &after.having),
+            ("qualify", &before.qualify, &after.qualify),
+        ];
+        for (clause, x, y) in clauses {
+            if x == y {
+                continue;
+            }
+            let text = |e: &Option<Expr>, m: &Model| e.as_ref().map(|e| restore(expr_to_sql(e), m));
+            diff.predicates.push(json!({
+                "in": label, "clause": clause, "before": text(x, old), "after": text(y, new),
+            }));
+        }
+    }
+    if let (Some((_, before)), Some((_, after))) = (
+        left.iter().find(|(l, _)| l.starts_with("main query")),
+        right.iter().find(|(l, _)| l.starts_with("main query")),
+    ) {
+        let names = |s: &Select| s.projection.iter().map(item_name).collect::<Vec<_>>();
+        let (old_names, new_names) = (names(before), names(after));
+        for (name, item) in old_names.iter().zip(&before.projection) {
+            if let Some(position) = new_names.iter().position(|n| n == name) {
+                if item_sql(item) != item_sql(&after.projection[position])
+                    && !diff.columns.contains(name)
+                {
+                    diff.columns.push(name.clone());
+                }
+            }
+        }
+    }
+    diff.columns.sort();
+    Some(diff)
+}
+
+/// What the classifier reads.
+pub(super) struct Facts<'a> {
+    /// The config-only change, from [`config_only`].
+    pub config: Option<Vec<&'static str>>,
+    pub delta: &'a Map<String, Value>,
+    pub definition: &'a [&'a str],
+    /// The final verification object of the change.
+    pub verification: &'a Value,
+    pub proof: Option<&'a ProofSummary>,
+    pub surface: Option<&'a DifferenceSurface>,
+    pub diff: Option<&'a QueryDiff>,
+}
+
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect()
+}
+
+fn fallback_reason(verification: &Value) -> VerdictReason {
+    VerdictReason::new(
+        UnknownReasonCode::MissingRule,
+        format!(
+            "change class: verification is {}",
+            verification["label"].as_str().unwrap_or("unknown")
+        ),
+        Resolution {
+            kind: ResolutionKind::ProverRule,
+            detail: "no evidence either way: a rule for this kind of change, or a check on data, would settle it".into(),
+            rule_family: None,
+        },
+    )
+}
+
+/// The class of one modified model and the evidence for it: `(class, evidence)`.
+pub(super) fn classify(f: &Facts<'_>) -> (&'static str, Value) {
+    if let Some(changed) = &f.config {
+        return (
+            "config_only",
+            json!({
+                "reason": format!("only configuration changed: {}; the query is identical after normalization", changed.join(", ")),
+                "changed": changed,
+                "sql": "identical_after_normalization",
+                "prover_run": false,
+            }),
+        );
+    }
+    let behavioral: Vec<&str> = f
+        .definition
+        .iter()
+        .copied()
+        .filter(|d| !CONFIG_PARTS.contains(d) && !ORDERING_PARTS.contains(d))
+        .collect();
+    let columns_moved = ["columns_added", "columns_removed"].iter().any(|k| {
+        f.delta
+            .get(*k)
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    }) || f.delta.get("columns_reordered") == Some(&json!(true));
+    let refuted = f.proof.is_some_and(|p| p.refuted);
+    let surface = f.surface.filter(|s| s.verified && s.exact);
+    let mut bases: Vec<&str> = Vec::new();
+    if !behavioral.is_empty() {
+        bases.push("execution_settings");
+    }
+    if columns_moved {
+        bases.push("output_columns");
+    }
+    if refuted {
+        bases.push("counterexample");
+    }
+    if surface.is_some() {
+        bases.push("difference_surface");
+    }
+    let predicates = f.diff.map(|d| d.predicates.clone()).unwrap_or_default();
+    if !bases.is_empty() {
+        let mut evidence = Map::new();
+        evidence.insert(
+            "reason".into(),
+            json!(format!("a difference is established: {}", bases.join(", "))),
+        );
+        evidence.insert("bases".into(), json!(bases));
+        evidence.insert("prover_run".into(), json!(f.proof.is_some()));
+        if !behavioral.is_empty() {
+            evidence.insert("definition_changed".into(), json!(behavioral));
+        }
+        let mut columns: Vec<String> = Vec::new();
+        for key in ["columns_added", "columns_removed"] {
+            columns.extend(strings(f.delta.get(key)));
+        }
+        columns.extend(f.diff.map(|d| d.columns.clone()).unwrap_or_default());
+        columns.sort();
+        columns.dedup();
+        if !columns.is_empty() {
+            evidence.insert("affected_columns".into(), json!(columns));
+        }
+        if !predicates.is_empty() {
+            evidence.insert("predicate_changes".into(), json!(predicates));
+        }
+        if let Some(surface) = surface {
+            evidence.insert(
+                "difference_surface".into(),
+                json!({
+                    "predicate_sql": surface.predicate_sql, "tables": surface.tables,
+                    "exact": surface.exact, "description": surface.description,
+                }),
+            );
+            evidence.insert("affected_rows".into(), json!(surface.description));
+        } else if !predicates.is_empty() {
+            evidence.insert(
+                "affected_rows".into(),
+                json!("the rows a changed WHERE, HAVING or QUALIFY clause keeps"),
+            );
+        }
+        return ("behavior_change", Value::Object(evidence));
+    }
+    if f.verification["label"] == "proven" {
+        if let Some(proof) = f.proof.filter(|p| p.admitted && !p.refuted) {
+            return (
+                "refactor",
+                json!({
+                    "reason": "the query changed and was proved equivalent; the proof was admitted",
+                    "prover_run": true,
+                    "admitted": true,
+                    "proof_methods": proof.methods,
+                    "assumption_categories": proof.categories,
+                    "assumptions": proof.assumptions,
+                }),
+            );
+        }
+    }
+    let reason = serde_json::from_value::<VerdictReason>(f.verification["unknown_reason"].clone())
+        .unwrap_or_else(|_| fallback_reason(f.verification));
+    let mut evidence = Map::new();
+    evidence.insert(
+        "reason".into(),
+        json!("nothing establishes either that the behavior is kept or that it changed"),
+    );
+    evidence.insert("prover_run".into(), json!(f.proof.is_some()));
+    evidence.insert("unknown_reason".into(), json!(reason));
+    if !predicates.is_empty() {
+        evidence.insert("predicate_changes".into(), json!(predicates));
+    }
+    ("unclassified", Value::Object(evidence))
+}

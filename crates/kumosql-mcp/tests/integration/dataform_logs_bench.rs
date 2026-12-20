@@ -206,7 +206,12 @@ fn choose(project: &Project) -> Chosen {
             .cloned()
             .unwrap_or_else(|| "x".into())
     };
-    let widest_columns = column_names(&cards[&widest]);
+    // the first columns of the widest table: a card carries its references, so ask for a full page
+    let widest_card = asker.ask(
+        "describe_table",
+        json!({"table": widest, "max_bytes": 20000}),
+    );
+    let widest_columns = column_names(&widest_card);
     // the computation that appears in the most models (then the longest text)
     let index = project.expression_index();
     let copied_expression = index

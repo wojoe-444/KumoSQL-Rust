@@ -1,0 +1,3 @@
+CREATE OR REPLACE TABLE analytics.t AS SELECT 1 AS id;
+---
+CREATE OR REPLACE TABLE analytics.u AS SELECT 2 AS id;

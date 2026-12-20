@@ -400,3 +400,285 @@ fn query_sources_are_enabled_only_when_every_asset_matches() {
     assert_eq!(payload["ci"]["conclusion"], json!("success"));
     assert_eq!(payload["evidence_coverage"]["proven"], json!(1));
 }
+
+// ---------------------------------------------------------------------------- change classes
+
+fn model(name: &str, kind: ModelKind, sql: &str) -> Model {
+    Model::new(Target::new("p", "d", name), kind, sql).with_path(format!("definitions/{name}.sqlx"))
+}
+
+fn pipeline_with(models: Vec<Model>, columns: &[&str]) -> Pipeline {
+    Pipeline::new(
+        models,
+        vec![Target::new("p", "raw", "orders")],
+        schema(columns),
+    )
+}
+
+fn pipeline(models: Vec<Model>) -> Pipeline {
+    pipeline_with(models, &["id", "status", "amount"])
+}
+
+/// The class of the only change of a report between two one-model snapshots, with the number of
+/// prover runs the report made.
+fn classified(base: Model, head: Model) -> (Value, usize) {
+    let runs = std::sync::atomic::AtomicUsize::new(0);
+    let report = build_change_report(
+        &pipeline(vec![base]),
+        &pipeline(vec![head]),
+        &ReportOptions {
+            skip_overlaps: true,
+            prover_runs: Some(&runs),
+            ..ReportOptions::default()
+        },
+    );
+    let changes = report["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1, "{report}");
+    (
+        changes[0].clone(),
+        runs.load(std::sync::atomic::Ordering::SeqCst),
+    )
+}
+
+const ORDERS: &str = "SELECT id, amount FROM `p.raw.orders` WHERE amount > 10";
+
+#[test]
+fn a_description_edit_is_config_only_and_never_runs_the_prover() {
+    let base = model("o", ModelKind::Table, ORDERS);
+    let mut head = model("o", ModelKind::Table, ORDERS);
+    head.description = Some("Orders above the floor".into());
+    head.tags = vec!["finance".into()];
+    let (change, runs) = classified(base, head);
+    assert_eq!(runs, 0, "{change}");
+    assert_eq!(change["class"], json!("config_only"), "{change}");
+    assert_eq!(
+        change["class_evidence"]["changed"],
+        json!(["description", "tags"])
+    );
+    assert_eq!(change["class_evidence"]["prover_run"], json!(false));
+    assert_eq!(
+        change["class_evidence"]["sql"],
+        json!("identical_after_normalization")
+    );
+    assert_eq!(change["verification"]["label"], json!("unchanged"));
+    assert!(change["verification"]["checks"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn assertions_and_layout_with_a_config_change_stay_config_only() {
+    let base = model("o", ModelKind::Table, ORDERS);
+    let mut head = model(
+        "o",
+        ModelKind::Table,
+        "select id,\n       amount\nfrom `p.raw.orders`\nwhere amount > 10",
+    );
+    head.non_null = vec!["id".into()];
+    let (change, runs) = classified(base, head);
+    assert_eq!(runs, 0, "{change}");
+    assert_eq!(change["class"], json!("config_only"), "{change}");
+    assert_eq!(change["class_evidence"]["changed"], json!(["assertions"]));
+}
+
+#[test]
+fn a_config_edit_together_with_a_query_change_is_not_config_only() {
+    let base = model("o", ModelKind::Table, ORDERS);
+    let mut head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id, amount FROM `p.raw.orders`",
+    );
+    head.description = Some("now all orders".into());
+    let (change, runs) = classified(base, head);
+    assert!(runs > 0);
+    assert_ne!(change["class"], json!("config_only"), "{change}");
+}
+
+#[test]
+fn a_changed_where_predicate_is_a_behavior_change_with_the_predicate_diff() {
+    let base = model("o", ModelKind::Table, ORDERS);
+    let head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id, amount FROM `p.raw.orders` WHERE amount > 100",
+    );
+    let (change, _) = classified(base, head);
+    assert_eq!(change["class"], json!("behavior_change"), "{change}");
+    let evidence = &change["class_evidence"];
+    assert_eq!(
+        evidence["predicate_changes"],
+        json!([{"in": "main query", "clause": "where", "before": "amount > 10", "after": "amount > 100"}]),
+        "{evidence}"
+    );
+    assert!(!evidence["bases"].as_array().unwrap().is_empty());
+    assert!(evidence["affected_rows"].is_string(), "{evidence}");
+}
+
+#[test]
+fn a_proven_rewrite_is_a_refactor_with_its_assumption_categories() {
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id, amount FROM `p.raw.orders` WHERE amount > 10 AND 1 = 1",
+    );
+    let head = model("o", ModelKind::Table, ORDERS);
+    let (change, runs) = classified(base, head);
+    assert!(runs > 0);
+    assert_eq!(change["verification"]["label"], json!("proven"), "{change}");
+    assert_eq!(change["class"], json!("refactor"), "{change}");
+    let evidence = &change["class_evidence"];
+    assert_eq!(evidence["admitted"], json!(true));
+    assert_eq!(
+        evidence["assumption_categories"],
+        json!(["universal"]),
+        "{evidence}"
+    );
+    assert_eq!(evidence["proof_methods"], json!(["canonical"]));
+}
+
+#[test]
+fn an_execution_setting_change_is_a_behavior_change_with_the_setting_named() {
+    let base = model("o", ModelKind::Table, ORDERS);
+    let mut head = model("o", ModelKind::Table, ORDERS);
+    head.disabled = true;
+    let (change, _) = classified(base, head);
+    assert_eq!(change["class"], json!("behavior_change"), "{change}");
+    assert_eq!(
+        change["class_evidence"]["definition_changed"],
+        json!(["disabled"])
+    );
+    assert_eq!(
+        change["class_evidence"]["bases"],
+        json!(["execution_settings"])
+    );
+}
+
+#[test]
+fn a_moved_output_contract_names_the_affected_columns() {
+    let sql = "SELECT * FROM `p.raw.orders`";
+    let base = pipeline(vec![model("s", ModelKind::View, sql)]);
+    let other = pipeline_with(
+        vec![model("s", ModelKind::View, sql)],
+        &["id", "status", "amount", "extra"],
+    );
+    let report = build_change_report(
+        &base,
+        &other,
+        &ReportOptions {
+            skip_overlaps: true,
+            ..ReportOptions::default()
+        },
+    );
+    let change = change(&report, "d.s");
+    assert_eq!(change["class"], json!("behavior_change"), "{change}");
+    assert_eq!(
+        change["class_evidence"]["affected_columns"],
+        json!(["extra"])
+    );
+}
+
+#[test]
+fn only_modified_models_are_classified() {
+    let base = pipeline(vec![model("gone", ModelKind::Table, ORDERS)]);
+    let head = pipeline(vec![model("new", ModelKind::Table, ORDERS)]);
+    let report = build_change_report(
+        &base,
+        &head,
+        &ReportOptions {
+            skip_overlaps: true,
+            ..ReportOptions::default()
+        },
+    );
+    for c in report["changes"].as_array().unwrap() {
+        assert!(c.get("class").is_none(), "{c}");
+    }
+}
+
+#[test]
+fn an_unproven_change_with_no_evidence_of_a_difference_is_unclassified() {
+    // the prover has no rule for either pattern: nothing says the rows differ
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `p.raw.orders` WHERE REGEXP_CONTAINS(status, r'^a')",
+    );
+    let head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `p.raw.orders` WHERE REGEXP_CONTAINS(status, r'^b')",
+    );
+    let (change, _) = classified(base, head);
+    assert_eq!(change["verification"]["label"], json!("unproven"));
+    assert_eq!(change["class"], json!("unclassified"), "{change}");
+    let evidence = &change["class_evidence"];
+    assert_eq!(
+        evidence["unknown_reason"],
+        change["verification"]["unknown_reason"]
+    );
+    assert_eq!(evidence["unknown_reason"]["code"], json!("missing_rule"));
+    // the predicate diff is still shown, as text, without claiming a difference
+    assert_eq!(evidence["predicate_changes"][0]["clause"], json!("where"));
+    assert!(evidence.get("bases").is_none());
+}
+
+#[test]
+fn a_proof_the_policy_does_not_admit_is_not_a_refactor() {
+    // proven only under an assumption about float aggregation order that nothing authorizes
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id, SUM(amount) s FROM `p.raw.orders` GROUP BY id",
+    );
+    let head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id, SUM(amount) s FROM `p.raw.orders` GROUP BY 1",
+    );
+    let (change, _) = classified(base, head);
+    assert_ne!(change["verification"]["label"], json!("proven"), "{change}");
+    assert_eq!(change["class"], json!("unclassified"), "{change}");
+    assert!(change["class_evidence"]["unknown_reason"]["code"].is_string());
+}
+
+#[test]
+fn every_modified_model_has_exactly_one_known_class() {
+    let base = pipeline(vec![
+        model("a", ModelKind::Table, ORDERS),
+        model("b", ModelKind::Table, ORDERS),
+        model("c", ModelKind::Table, ORDERS),
+    ]);
+    let mut described = model("a", ModelKind::Table, ORDERS);
+    described.description = Some("x".into());
+    let head = pipeline(vec![
+        described,
+        model(
+            "b",
+            ModelKind::Table,
+            "SELECT id, amount FROM `p.raw.orders` WHERE amount > 11",
+        ),
+        model(
+            "c",
+            ModelKind::Table,
+            "SELECT id, amount FROM `p.raw.orders` WHERE amount > 10 AND TRUE",
+        ),
+    ]);
+    let report = build_change_report(
+        &base,
+        &head,
+        &ReportOptions {
+            skip_overlaps: true,
+            ..ReportOptions::default()
+        },
+    );
+    let mut classes = Vec::new();
+    for c in report["changes"].as_array().unwrap() {
+        let class = c["class"].as_str().unwrap_or_else(|| panic!("{c}"));
+        assert!(kumosql_refactor::change_report::CLASSES.contains(&class));
+        assert!(c["class_evidence"]["reason"].is_string(), "{c}");
+        classes.push(class.to_string());
+    }
+    classes.sort();
+    assert_eq!(classes, ["behavior_change", "config_only", "refactor"]);
+}

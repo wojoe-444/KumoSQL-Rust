@@ -72,6 +72,7 @@
             "usd_per_slot_hour": { "type": "number", "minimum": 0 }
           }
         },
+        "cache": { "description": "Whether runs keep the analysis cache; absent when the file does not set it.", "type": "boolean" },
         "existing_cubes": {
           "description": "The models cube-plan starts from as existing cubes; absent when the file sets none.",
           "type": "object",
@@ -105,6 +106,7 @@
         "metrics": { "$ref": "#/$defs/origin" },
         "conventions": { "$ref": "#/$defs/origin" },
         "cost_rates": { "$ref": "#/$defs/origin" },
+        "cache": { "$ref": "#/$defs/origin" },
         "existing_cubes": { "$ref": "#/$defs/origin" }
       }
     }

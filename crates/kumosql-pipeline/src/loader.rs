@@ -82,6 +82,9 @@ pub struct LoadOptions {
     /// [`crate::generated_files`]). `None` is [`crate::generated_files::DEFAULT_MARKER`]; an
     /// empty string turns detection off.
     pub generated_marker: Option<String>,
+    /// A cache for the analysis of the loaded pipeline (see [`crate::analysis_cache`]); `None`
+    /// (the default) caches nothing and writes nothing.
+    pub cache: Option<std::sync::Arc<crate::analysis_cache::AnalysisCache>>,
 }
 
 impl LoadOptions {
@@ -1539,6 +1542,7 @@ fn finish(mut project: Project, options: &LoadOptions) -> Pipeline {
         source_paths: project.source_paths,
         limits: options.limits.unwrap_or_else(LineageLimits::from_env),
         warehouse_schema: options.warehouse_schema.clone(),
+        cache: options.cache.clone(),
         ..Pipeline::default()
     };
     pipeline.invalidate();

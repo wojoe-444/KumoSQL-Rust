@@ -718,6 +718,7 @@ impl ProjectSession {
             warehouse_schema: None,
             compiled_graph: None,
             generated_marker: None,
+            cache: None,
         };
         crate::loader::load_named_sql_with(&inputs, &options)
     }

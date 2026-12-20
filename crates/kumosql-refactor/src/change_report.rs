@@ -17,6 +17,8 @@
 //!   ([`kumosql_analysis::cost`]);
 //! * `consumers`: transitive readers from the query graph, `complete: false` whenever the graph has
 //!   gaps;
+//! * `class` and `class_evidence`: one of `config_only`, `refactor`, `behavior_change` and
+//!   `unclassified` per modified model, with the evidence ([`classes`]);
 //! * `overlaps` (advisory): existing tables that already provide the same attributes.
 //!
 //! Nothing here needs credentials or network access, and a failure in one model becomes a
@@ -24,6 +26,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::AtomicUsize;
 
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_pipeline::{
@@ -36,6 +39,10 @@ use serde_json::{json, Map, Value};
 
 use crate::catalogs::Owned;
 use crate::consumer_usage::{table_key, ConsumerUsage};
+
+mod classes;
+pub use classes::CLASSES;
+use classes::{classify, config_only, count, Facts, ProofSummary};
 
 pub const COST_BASES: &[&str] = &["measured", "estimate", "upper_bound"];
 pub const PARSE_CODES: &[&str] = &[
@@ -486,6 +493,9 @@ pub struct ReportOptions<'a> {
     /// lists the ones it reaches as `external_consumers`, and the report lists those that read a
     /// table neither snapshot has as `unmatched_external_consumers`.
     pub usage: Option<&'a ConsumerUsage>,
+    /// Counts every run of the equivalence prover and of the difference search, so a test can show
+    /// that a change (a config-only one) never reached them.
+    pub prover_runs: Option<&'a AtomicUsize>,
 }
 
 /// Compare two pipelines and return the `report` payload. Models are matched by key, so a rename is
@@ -503,6 +513,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         )
     });
     let keys: BTreeSet<&String> = base.models.keys().chain(head.models.keys()).collect();
+    let mut surfaces = 0;
     for key in keys {
         let old = base.models.get(key);
         let new = head.models.get(key);
@@ -514,6 +525,11 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let mut verification: Value;
         let mut unknown: Option<VerdictReason>;
         let readers: Value;
+        // what the class is read from (see [`classes`]); only a modified model has one
+        let mut config: Option<Vec<&'static str>> = None;
+        let mut proof: Option<ProofSummary> = None;
+        let mut diff: Option<classes::QueryDiff> = None;
+        let mut surface: Option<kumosql_prover::DifferenceSurface> = None;
         // the text and the execution settings are unchanged: only the resolved output moved
         let mut contract_only = false;
         match (old, new) {
@@ -522,15 +538,30 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                 let after = raw_text(options.head_root, options.head_texts, new);
                 delta = contract_delta(&contract(base, key), &contract(head, key));
                 definition = definition_changes(old, new);
-                if before == after && delta.is_empty() && definition.is_empty() {
+                config = config_only(old, new, &delta, &definition);
+                if before == after
+                    && delta.is_empty()
+                    && definition.is_empty()
+                    && classes::config_changes(old, new).is_empty()
+                {
                     continue;
                 }
-                contract_only = before == after && definition.is_empty();
-                let mut v = if before == after {
+                contract_only = before == after && definition.is_empty() && config.is_none();
+                let mut v = if let Some(changed) = &config {
+                    // nothing to prove: the query is identical after normalization
+                    unknown = None;
+                    json!({
+                        "label": "unchanged",
+                        "reason": format!("the query is identical after normalization; only {} changed", changed.join(", ")),
+                        "checks": [],
+                    })
+                } else if before == after {
                     unknown = Some(unverified_definition(&delta, &definition));
                     json!({"label": "unproven", "reason": unchanged_text_reason(&delta, &definition, new), "checks": []})
                 } else if old.is_query() && new.is_query() {
+                    count(options.prover_runs);
                     let result = verify_rewrite(&before, &after, None);
+                    proof = Some(ProofSummary::of(&result));
                     unknown = result.unknown_reason.clone();
                     let mut v = json!({
                         "label": result.status.as_str(), "reason": result.reason,
@@ -582,8 +613,11 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                         delta_reason(&delta)
                     ));
                 }
-                if before != after && old.is_query() && new.is_query() {
+                if before != after && old.is_query() && new.is_query() && config.is_none() {
                     texts = Some((before, after));
+                }
+                if config.is_none() {
+                    diff = classes::query_diff(old, new);
                 }
                 verification = v;
                 readers = consumers
@@ -659,6 +693,7 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                 "after": estimate(after_ctx, new, "a head snapshot that holds the model: it was removed"),
             });
         }
+        let delta_for_class = delta.clone();
         if !delta.is_empty() {
             change["contract"] = Value::Object(delta);
         }
@@ -669,24 +704,45 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         if !external.is_empty() {
             change["external_consumers"] = json!(external);
         }
-        if options.explain_differences
-            && kind == "modified"
-            && change["verification"]["label"] == "unproven"
+        if kind == "modified"
+            && matches!(
+                change["verification"]["label"].as_str(),
+                Some("unproven" | "planner_checked")
+            )
+            && surfaces < MAX_COMPARED_MODELS
         {
             if let Some((before, after)) = &texts {
-                if let Some(found) = kumosql_prover::find_difference_surface(
+                // the search is bounded: a model past the limit is classified on the rest of its
+                // evidence
+                surfaces += 1;
+                count(options.prover_runs);
+                surface = kumosql_prover::find_difference_surface(
                     before,
                     after,
                     &kumosql_prover::ProveOptions::default(),
-                )
-                .filter(|s| s.verified)
-                {
-                    change["except_when"] = json!({
-                        "sql": found.predicate_sql, "tables": found.tables, "exact": found.exact,
-                        "description": found.description,
-                    });
-                }
+                );
             }
+        }
+        if options.explain_differences && change["verification"]["label"] == "unproven" {
+            if let Some(found) = surface.as_ref().filter(|s| s.verified) {
+                change["except_when"] = json!({
+                    "sql": found.predicate_sql, "tables": found.tables, "exact": found.exact,
+                    "description": found.description,
+                });
+            }
+        }
+        if kind == "modified" {
+            let (class, evidence) = classify(&Facts {
+                config,
+                delta: &delta_for_class,
+                definition: &definition,
+                verification: &change["verification"],
+                proof: proof.as_ref(),
+                surface: surface.as_ref(),
+                diff: diff.as_ref(),
+            });
+            change["class"] = json!(class);
+            change["class_evidence"] = evidence;
         }
         if let Some((base_owned, head_owned)) = &options.owned {
             let owner = if kind == "removed" {
