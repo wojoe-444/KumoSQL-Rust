@@ -810,6 +810,94 @@ fn reduce_keeps_an_assertion_that_guards_a_kept_source_and_strict_keeps_every_as
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn reduce_migrates_the_inline_assertions_of_a_folded_intermediate_only_when_asked() {
+    let dir = std::env::temp_dir().join(format!(
+        "kumosql_cli_migrate_assertions_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("definitions")).unwrap();
+    let write = |path: &str, text: &str| std::fs::write(dir.join(path), text).unwrap();
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: shop_marts\n",
+    );
+    write(
+        "definitions/events.sqlx",
+        "config { type: \"declaration\", database: \"p\", schema: \"shop\", name: \"events\" }\n",
+    );
+    write(
+        "definitions/stg_events.sqlx",
+        "config {\n  type: \"view\",\n  assertions: { uniqueKey: [\"event_id\"], nonNull: [\"user_id\"], rowConditions: [\"event_ts IS NOT NULL\"] }\n}\nSELECT event_id, user_id, event_ts FROM ${ref(\"events\")} WHERE kind = 'click'\n",
+    );
+    write(
+        "definitions/daily_clicks.sqlx",
+        "config { type: \"table\" }\nSELECT user_id, COUNT(*) AS clicks FROM ${ref(\"stg_events\")} GROUP BY user_id\n",
+    );
+    let p = dir.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec!["reduce", p, "--keep", "daily_clicks"];
+        args.extend_from_slice(extra);
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert_valid(Command::Reduce, &out)
+    };
+    let removed = |doc: &Value| -> bool {
+        doc["removed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["model"] == "p.shop_marts.stg_events")
+    };
+
+    // without the flag the intermediate keeps its checks by staying
+    let plain = run(&[]);
+    assert_eq!(plain["migrate_assertions"], false);
+    assert!(!removed(&plain), "{plain}");
+    assert_eq!(plain["migrated_assertions"], serde_json::json!([]));
+    assert!(plain["retained_assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["model"] == "p.shop_marts.stg_events" && r["kind"] == "config_assertions"));
+
+    let migrated = run(&["--migrate-assertions"]);
+    assert_eq!(migrated["verified"], true, "{migrated}");
+    assert_eq!(migrated["migrate_assertions"], true);
+    assert!(removed(&migrated), "{migrated}");
+    let entries = migrated["migrated_assertions"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{migrated}");
+    assert!(entries.iter().all(|e| e["status"] == "migrated"
+        && e["target"]["kind"] == "standalone"
+        && e["reproved"] == true));
+    let added: Vec<&str> = migrated["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["action"] == "add")
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        added,
+        [
+            "definitions/stg_events_assertions_rowConditions.sqlx",
+            "definitions/stg_events_assertions_uniqueKey_0.sqlx"
+        ]
+    );
+    // a dry run: nothing was written
+    assert!(!dir
+        .join("definitions/stg_events_assertions_uniqueKey_0.sqlx")
+        .exists());
+
+    // strict mode keeps every table with inline assertions
+    let strict = run(&["--migrate-assertions", "--keep-assertions", "strict"]);
+    assert_eq!(strict["migrate_assertions"], false);
+    assert!(!removed(&strict));
+    assert_eq!(strict["migrated_assertions"], serde_json::json!([]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `model-reuse` reads non-recursive CTEs, `LEFT JOIN` spines and `QUALIFY`, and says in a typed
 /// `reason_code` what it still refuses. The schema file's types and `--unique-keys` reach the
 /// prover; the document matches the shipped JSON Schema and the library's own output.

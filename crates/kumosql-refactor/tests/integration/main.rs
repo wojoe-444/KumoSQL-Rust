@@ -20,6 +20,7 @@ mod keep_assertions;
 mod keep_auto;
 mod long_paths;
 mod metric_proof;
+mod migrate_assertions;
 mod move_ranking;
 mod project_admission;
 mod proof_tiers;

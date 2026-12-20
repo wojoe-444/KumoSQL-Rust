@@ -2675,6 +2675,14 @@ pub struct ReduceOutput {
     pub retained_assertions: Vec<Value>,
     /// `guarding` (an assertion goes only when it guards nothing a kept action reads) or `strict`.
     pub assertion_mode: String,
+    /// What became of each check of the inline `assertions` of a table the reduction removed:
+    /// `{model, path, check, status, target, why, reproved}`. `status` is `subsumed` (a table
+    /// that stays is proved to return the same rows on the columns the check reads and already
+    /// states it) or `migrated` (`target.kind` `config`: written into such a table's config;
+    /// `standalone`: written as a new assertion file over the removed table's own query).
+    pub migrated_assertions: Vec<Value>,
+    /// Whether `--migrate-assertions` was in effect.
+    pub migrate_assertions: bool,
     /// The declared keys and NOT NULL columns a proof may rest on, the assertion or declaration
     /// that supplies each, and the kept outputs whose proofs may use it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -2894,6 +2902,7 @@ pub(crate) fn reduce_with_schema(
         } else {
             kumosql_refactor::project_reduction::AssertionMode::Guarding
         },
+        migrate_assertions: limits.keep_args.migrate_assertions,
         strict,
         rewrite: !no_rewrite,
         factor: !no_factor,
@@ -2955,6 +2964,11 @@ pub(crate) fn reduce_with_schema(
                 .as_str()
                 .unwrap_or("guarding")
                 .to_string(),
+            migrated_assertions: json["migrated_assertions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            migrate_assertions: reduction.migrate_assertions,
             fact_dependencies: json["fact_dependencies"]
                 .as_array()
                 .cloned()

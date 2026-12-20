@@ -1872,6 +1872,67 @@ def test_prove_writes_a_record_only_when_asked_and_minimize_takes_a_budget_and_c
     assert "proof_cache" not in kumosql.minimize(tables, ["big"])
 
 
+def _project_with_inline_assertions(root: Path) -> Path:
+    """A synthetic project: a staging view with inline assertions that a kept output aggregates."""
+    project = root / "project"
+    (project / "definitions").mkdir(parents=True)
+    (project / "workflow_settings.yaml").write_text(
+        "defaultProject: p\ndefaultDataset: shop_marts\n", encoding="utf-8"
+    )
+    (project / "definitions" / "events.sqlx").write_text(
+        'config { type: "declaration", database: "p", schema: "shop", name: "events" }\n',
+        encoding="utf-8",
+    )
+    (project / "definitions" / "stg_events.sqlx").write_text(
+        'config {\n  type: "view",\n  assertions: { uniqueKey: ["event_id"], nonNull: ["user_id"],'
+        ' rowConditions: ["event_ts IS NOT NULL"] }\n}\n'
+        "SELECT event_id, user_id, event_ts FROM ${ref(\"events\")} WHERE kind = 'click'\n",
+        encoding="utf-8",
+    )
+    (project / "definitions" / "daily_clicks.sqlx").write_text(
+        'config { type: "table" }\n'
+        'SELECT user_id, COUNT(*) AS clicks FROM ${ref("stg_events")} GROUP BY user_id\n',
+        encoding="utf-8",
+    )
+    return project
+
+
+def test_reduce_migrates_inline_assertions_only_when_asked(
+    kumosql_bin: Path, tmp_path: Path
+) -> None:
+    project = _project_with_inline_assertions(tmp_path)
+    plain = kumosql.reduce(project, ["daily_clicks"], max_seconds=60.0)
+    assert plain["migrate_assertions"] is False
+    assert plain["migrated_assertions"] == []
+    assert all(r["model"] != "p.shop_marts.stg_events" for r in plain["removed"])
+
+    moved = kumosql.reduce(project, ["daily_clicks"], max_seconds=60.0, migrate_assertions=True)
+    assert moved["verified"] is True
+    assert moved["migrate_assertions"] is True
+    assert [e["check"]["kind"] for e in moved["migrated_assertions"]] == [
+        "uniqueKey",
+        "nonNull",
+        "rowConditions",
+    ]
+    assert {e["target"]["kind"] for e in moved["migrated_assertions"]} == {"standalone"}
+    assert all(e["reproved"] is True for e in moved["migrated_assertions"])
+    # a dry run: the emitted assertion files are only in the patch
+    assert not (project / "definitions" / "stg_events_assertions_uniqueKey_0.sqlx").exists()
+    assert_same_document(
+        moved,
+        run_cli(
+            kumosql_bin,
+            ["reduce", project, "--keep", "daily_clicks", "--max-seconds", "60", "--migrate-assertions"],
+        ).stdout,
+    )
+
+    strict = kumosql.reduce(
+        project, ["daily_clicks"], keep_assertions="strict", migrate_assertions=True
+    )
+    assert strict["migrate_assertions"] is False
+    assert strict["migrated_assertions"] == []
+
+
 def test_sql_size_cap_is_reported_and_every_rejection_is_counted() -> None:
     default = kumosql.minimize(PARITY_TABLES, ["sales_daily"], schema=PARITY_SCHEMA)
     assert default["max_sql_bytes"] == 200000
