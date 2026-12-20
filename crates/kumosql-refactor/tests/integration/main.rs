@@ -23,5 +23,6 @@ mod project_admission;
 mod refactors;
 mod scopes_and_catalogs;
 mod shared_model_advice;
+mod size_cap_and_rejections;
 mod sqlx_project;
 mod stacking;

@@ -33,14 +33,33 @@ use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, Replac
 mod compose;
 mod exclusions;
 mod ranking;
+mod rejections;
 mod search_state;
 pub use exclusions::move_id;
 pub use ranking::{MoveRanking, RankingConfig, RefusedMove, OBJECTIVE_AXES};
 
 pub use compose::Provenance;
+use rejections::{classify_proof, RejectionCode, COULD_NOT_EXPAND, GREW_TOO_LARGE};
+pub use rejections::{rejection_codes, RejectionCount, Rejections};
 pub use search_state::{Branch, SearchState};
 
+/// The default cap on the SQL of one table, in bytes (see [`MinimizeOptions::max_sql_bytes`]).
 pub const MAX_SQL_CHARS: usize = 200_000;
+
+/// The largest cap [`MinimizeOptions::max_sql_bytes`] accepts, in bytes.
+pub const MAX_SQL_BYTES_CEILING: usize = 64 * 1024 * 1024;
+
+/// The cap a search runs under: `requested`, or [`MAX_SQL_CHARS`] when none was given. A cap of
+/// zero or above [`MAX_SQL_BYTES_CEILING`] is refused.
+pub fn effective_max_sql_bytes(requested: Option<usize>) -> Result<usize, MinimizationError> {
+    match requested {
+        None => Ok(MAX_SQL_CHARS),
+        Some(n) if (1..=MAX_SQL_BYTES_CEILING).contains(&n) => Ok(n),
+        Some(_) => Err(err(format!(
+            "max_sql_bytes must be a whole number from 1 to {MAX_SQL_BYTES_CEILING}"
+        ))),
+    }
+}
 
 /// The input cannot be minimized as given.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +202,10 @@ pub struct TableMinimization {
     pub tried: usize,
     pub rejected: usize,
     pub rejected_moves: Vec<Value>,
+    /// Every rejected move by reason (`rejected_moves` keeps only a few examples).
+    pub rejections: Rejections,
+    /// The cap on one table's SQL the search ran under, in bytes.
+    pub max_sql_bytes: usize,
     pub stopped: String,
     pub seconds: f64,
     pub unscored: usize,
@@ -213,6 +236,7 @@ impl TableMinimization {
             "score": self.score, "original_score": self.original_score, "moves": self.moves,
             "removed": self.removed, "changed": self.changed, "added": self.added,
             "tried": self.tried, "rejected": self.rejected, "rejected_moves": self.rejected_moves,
+            "rejections": self.rejections, "max_sql_bytes": self.max_sql_bytes,
             "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
             "complexity_unscored_tables": self.unscored,
             "evidence": "proof: every changed protected table is proved equal to its original by the prover",
@@ -244,6 +268,12 @@ pub struct MinimizeOptions {
     /// and resumed (see `resume`) with a limit of `m` gives the result of one run with a limit of
     /// `m`. `None` (the default) is no limit.
     pub max_attempts: Option<u64>,
+    /// The most bytes of SQL one table may reach: a move that makes any table's SQL longer, or
+    /// whose expansion into a single query for the prover is longer, is rejected as
+    /// `sql_too_large`. `None` (the default) is [`MAX_SQL_CHARS`]. A loose cap admits moves that
+    /// grow a query before a later move shrinks it, at the cost of larger prover inputs; it must
+    /// be from 1 to [`MAX_SQL_BYTES_CEILING`].
+    pub max_sql_bytes: Option<usize>,
     /// Continue a search from the [`SearchState`] of an earlier result (`TableMinimization::search`).
     /// It must belong to the same tables, protected set and options, or the search is refused.
     pub resume: Option<SearchState>,
@@ -355,6 +385,10 @@ struct Setup {
     timeout: Option<std::time::Duration>,
     cache: Option<std::sync::Arc<ProofCache>>,
     timed_out: std::cell::Cell<usize>,
+    /// The cap on one table's SQL, in bytes.
+    max_sql_bytes: usize,
+    /// Why the last [`check`] rejected its candidate.
+    rejection: std::cell::Cell<Option<RejectionCode>>,
     forms: RefCell<BTreeMap<String, Vec<String>>>,
     reads_cache: RefCell<BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)>>,
     new_tables: RefCell<BTreeMap<String, String>>,
@@ -363,6 +397,12 @@ struct Setup {
 }
 
 impl Setup {
+    /// A rejection of the candidate being checked, with its code and reason text.
+    fn reject(&self, code: RejectionCode, why: String) -> (bool, Vec<String>, String) {
+        self.rejection.set(Some(code));
+        (false, Vec::new(), why)
+    }
+
     fn resolve(&self, name: &str) -> Option<String> {
         let known = self.known.borrow();
         if known.contains(name) {
@@ -685,6 +725,8 @@ fn prepare(
         timeout: options.timeout,
         cache: options.proof_cache.clone(),
         timed_out: std::cell::Cell::new(0),
+        max_sql_bytes: effective_max_sql_bytes(options.max_sql_bytes)?,
+        rejection: std::cell::Cell::new(None),
         forms: RefCell::default(),
         reads_cache: RefCell::default(),
         new_tables: RefCell::default(),
@@ -1078,7 +1120,7 @@ fn prove_expanded(
                 false,
                 Vec::new(),
                 format!("{key}: {e}"),
-                not_proved("could not expand"),
+                not_proved(COULD_NOT_EXPAND),
             )
         }
     };
@@ -1093,17 +1135,17 @@ fn prove_expanded(
                 false,
                 Vec::new(),
                 format!("{key}: {e}"),
-                not_proved("could not expand"),
+                not_proved(COULD_NOT_EXPAND),
             )
         }
     };
     let (left, right) = (print(&left), print(&right));
-    if left.len().max(right.len()) > MAX_SQL_CHARS {
+    if left.len().max(right.len()) > setup.max_sql_bytes {
         return (
             false,
             Vec::new(),
-            format!("{key}: the SQL grew too large"),
-            not_proved("the SQL grew too large"),
+            format!("{key}: {GREW_TOO_LARGE}"),
+            not_proved(GREW_TOO_LARGE),
         );
     }
     let signature = (left.clone(), right.clone());
@@ -1262,11 +1304,14 @@ fn check_proved(
         Some(k) => k.to_vec(),
         None => default_keys(setup, state),
     };
-    if state.values().any(|s| s.len() > MAX_SQL_CHARS) {
-        return (false, Vec::new(), "the SQL grew too large".into());
+    if state.values().any(|s| s.len() > setup.max_sql_bytes) {
+        return setup.reject(RejectionCode::SqlTooLarge, GREW_TOO_LARGE.into());
     }
     if let Some(key) = keys.iter().find(|k| !state.contains_key(*k)) {
-        return (false, Vec::new(), format!("{key} no longer exists"));
+        return setup.reject(
+            RejectionCode::TableMissing,
+            format!("{key} no longer exists"),
+        );
     }
     if let Some(missing) = dangling(setup, state, &keys) {
         let who = if keys.len() == 1 {
@@ -1274,9 +1319,8 @@ fn check_proved(
         } else {
             "a protected table".into()
         };
-        return (
-            false,
-            Vec::new(),
+        return setup.reject(
+            RejectionCode::ReadsMissingTable,
             format!("{who} reads {missing}, which no longer exists"),
         );
     }
@@ -1299,15 +1343,14 @@ fn check_proved(
                 AdmissionCode::ExternalPremise,
                 &reason,
             )));
-            return (false, Vec::new(), reason);
+            return setup.reject(RejectionCode::AmbiguousNames, reason);
         }
         if after.get(key).is_none_or(Vec::is_empty) || after.get(key) != before.get(key) {
             if setup.checked.contains(key) && kept_in_order(after.get(key), before.get(key)) {
                 continue;
             }
-            return (
-                false,
-                Vec::new(),
+            return setup.reject(
+                RejectionCode::OutputColumnsChanged,
                 format!("{key}: output columns are not known to be the same"),
             );
         }
@@ -1315,9 +1358,8 @@ fn check_proved(
     for (key, sql) in state {
         if setup.original.get(key) != Some(sql) {
             if let Some(name) = captured(setup, sql) {
-                return (
-                    false,
-                    Vec::new(),
+                return setup.reject(
+                    RejectionCode::NameCaptured,
                     format!("{key}: a WITH table named {name} would hide the table of that name"),
                 );
             }
@@ -1387,8 +1429,9 @@ fn check_proved(
         }
         if !outcome.0 {
             let outcome = refused.unwrap_or(outcome);
+            let code = classify_proof(&outcome.3);
             admissions.push(outcome.3);
-            return (false, Vec::new(), outcome.2);
+            return setup.reject(code, outcome.2);
         }
         // the models this proof read by name: when some were proved locally, so is it composed
         let used: Vec<(String, &compose::Link)> = composition
@@ -1444,6 +1487,7 @@ const NOT_ADMITTED: &str = "automatic use does not admit";
 /// proof is admitted under the minimizer's [`AdmissionPolicy`].
 fn check(setup: &Setup, state: &BTreeMap<String, String>, keys: Option<&[String]>) -> Checked {
     let mut admissions: Vec<Admission> = Vec::new();
+    setup.rejection.set(None);
     let (ok, assumptions, why) = check_proved(setup, state, keys, &mut admissions);
     let admission = if ok {
         all_of(
@@ -2370,6 +2414,8 @@ pub fn minimize_tables(
     let mut tried = 0usize;
     let mut rejected = 0usize;
     let mut rejected_moves: Vec<Value> = Vec::new();
+    // every rejected move by reason (a cell: the search closures and the fold check share it)
+    let rejection_counts: RefCell<BTreeMap<String, usize>> = RefCell::default();
     let mut steps = 0usize;
     let mut stop = String::new();
     let mut phase = "main".to_string();
@@ -2394,6 +2440,16 @@ pub fn minimize_tables(
         tried = saved.tried;
         rejected = saved.rejected;
         rejected_moves = saved.rejected_moves.clone();
+        let mut counts = saved.rejection_counts.clone();
+        // a state saved before reasons were counted: keep the total exact
+        let counted: usize = counts.values().sum();
+        if counted < rejected {
+            counts.insert(
+                RejectionCode::Unclassified.as_str().to_string(),
+                rejected - counted,
+            );
+        }
+        *rejection_counts.borrow_mut() = counts;
     }
     let ranking_config: Option<std::sync::Arc<RankingConfig>> = options.ranking.clone();
     let measurer = ranking::Measurer::new(&ranking_config.clone().unwrap_or_default());
@@ -2432,6 +2488,13 @@ pub fn minimize_tables(
         }
         true
     };
+    let count_rejection = |code: Option<RejectionCode>| {
+        let code = code.unwrap_or(RejectionCode::Unclassified).as_str();
+        *rejection_counts
+            .borrow_mut()
+            .entry(code.to_string())
+            .or_default() += 1;
+    };
     let better = |a: (f64, usize), b: (f64, usize)| {
         if options.lower_score_only {
             a.0 < b.0
@@ -2456,6 +2519,7 @@ pub fn minimize_tables(
         }
         if !ok {
             *rejected += 1;
+            count_rejection(setup.rejection.take());
             if rejected_moves.len() < 20 && !rejected_moves.iter().any(|m| m["move"] == label) {
                 rejected_moves
                     .push(json!({"move": label, "why": why.chars().take(200).collect::<String>()}));
@@ -2601,6 +2665,7 @@ pub fn minimize_tables(
                 skip = 0;
             } else {
                 rejected += 1;
+                count_rejection(setup.rejection.take());
                 phase = "done".into();
             }
         } else {
@@ -2645,6 +2710,7 @@ pub fn minimize_tables(
         tried,
         rejected,
         rejected_moves: rejected_moves.clone(),
+        rejection_counts: rejection_counts.borrow().clone(),
         added_tables: search_state::added_tables(&setup),
         assumed: assumed.borrow().clone(),
         refused: refused.borrow().clone(),
@@ -2729,6 +2795,7 @@ pub fn minimize_tables(
         ))
     });
     let unscored = *setup.unscored.borrow();
+    let rejections = Rejections::from_counts(&rejection_counts.borrow());
     Ok(TableMinimization {
         ranking,
         score: pipeline_score(&out),
@@ -2748,6 +2815,8 @@ pub fn minimize_tables(
             .iter()
             .map(|m| json!({"move": setup.label(m["move"].as_str().unwrap_or("")), "why": setup.label(m["why"].as_str().unwrap_or(""))}))
             .collect(),
+        rejections,
+        max_sql_bytes: setup.max_sql_bytes,
         stopped: stop,
         seconds: started.elapsed().as_secs_f64(),
         unscored,
