@@ -57,6 +57,8 @@ pub enum Local {
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
         #[command(flatten)]
+        render: crate::format_args::FormatArgs,
+        #[command(flatten)]
         common: Common,
     },
     /// Discover or invoke a local, read-only MCP tool.
@@ -127,9 +129,10 @@ impl Local {
                 head_compiled,
                 usage,
                 cost,
+                render,
                 common,
             } => (
-                Request::ChangeReport {
+                render.apply(Request::ChangeReport {
                     base: base.or(base_flag).unwrap_or_default(),
                     head: head.or(head_flag).unwrap_or_default(),
                     repo,
@@ -138,7 +141,7 @@ impl Local {
                     schema: common.schema,
                     usage,
                     cost: cost.options(),
-                },
+                }),
                 common.pretty,
             ),
             Self::Mcp(Mcp::Tools { output }) => (Request::McpTools, output.pretty),

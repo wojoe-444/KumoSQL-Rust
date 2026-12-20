@@ -140,7 +140,9 @@ pub use semantic_parity::{
 };
 mod parity_core;
 pub use parity_core::*;
+mod ci_render;
 mod parity_analysis;
+pub use ci_render::{OutputFormat, RenderedRequest};
 mod reduce_keep;
 pub use parity_analysis::*;
 pub use reduce_keep::ReduceKeepArgs;
@@ -1637,6 +1639,9 @@ pub enum Request {
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
+    /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
+    /// (`--format`): the request runs as usual and its document is rendered.
+    Rendered(Box<RenderedRequest>),
     TableProfile {
         project_dir: Option<PathBuf>,
         sql: Option<String>,
@@ -2040,6 +2045,9 @@ pub fn run_with_options(
 }
 
 fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
+    if let Request::Rendered(rendered) = request {
+        return ci_render::run(rendered, pretty, text, run_inner);
+    }
     let path = match request {
         Request::MalloyText { schema, .. }
         | Request::ServeSql { schema, .. }
@@ -2089,6 +2097,10 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricAcknowledge { schema, .. }
         | Request::DuplicateDrift { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
+        // handled above: the inner request runs through this function
+        Request::Rendered(_) => {
+            return Output::error(&CliError::internal("unrendered request"), pretty)
+        }
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2483,6 +2495,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::ParityCore(inner) => inner.run(schema, pretty),
+        Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,
             sql,

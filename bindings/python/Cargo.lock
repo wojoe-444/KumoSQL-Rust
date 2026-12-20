@@ -555,6 +555,7 @@ dependencies = [
  "kumosql-assets",
  "kumosql-checks",
  "kumosql-contracts",
+ "kumosql-core",
  "kumosql-duckdb",
  "kumosql-eval",
  "kumosql-facts",

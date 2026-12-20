@@ -73,22 +73,59 @@ fn display(model: &Model) -> String {
     model.path.clone().unwrap_or_default()
 }
 
+/// A file of a snapshot as read from its texts or its folder, when it can be read.
+fn read_file(
+    root: Option<&Path>,
+    texts: Option<&BTreeMap<String, String>>,
+    path: &str,
+) -> Option<String> {
+    if let Some(text) = texts.and_then(|t| t.get(path)) {
+        return Some(text.clone());
+    }
+    let root = root?;
+    kumosql_core::fs_paths::read_to_string(root.join(path)).ok()
+}
+
+/// The model's file as read from the snapshot, when it can be read.
+fn file_text(
+    root: Option<&Path>,
+    texts: Option<&BTreeMap<String, String>>,
+    model: &Model,
+) -> Option<String> {
+    read_file(root, texts, model.path.as_deref()?)
+}
+
+/// The project-relative file a model came from: the loader's source path, else the model's own.
+fn source_file(pipeline: &Pipeline, key: &str, model: &Model) -> Option<String> {
+    pipeline
+        .source_paths
+        .get(key)
+        .cloned()
+        .or_else(|| model.path.clone())
+        .map(|p| p.replace('\\', "/"))
+}
+
 fn raw_text(
     root: Option<&Path>,
     texts: Option<&BTreeMap<String, String>>,
     model: &Model,
 ) -> String {
-    if let (Some(texts), Some(path)) = (texts, &model.path) {
-        if let Some(text) = texts.get(path) {
-            return text.clone();
+    file_text(root, texts, model).unwrap_or_else(|| model.sql.clone())
+}
+
+/// The 1-based line of `after` where it first differs from `before`: the first line that is
+/// not the same, or the line after the last one of `after` when it only lost lines (then
+/// clamped to its last line). Line endings do not count as a difference.
+fn first_changed_line(before: &str, after: &str) -> u32 {
+    let mut old = before.lines();
+    let mut line = 0u32;
+    for new in after.lines() {
+        line += 1;
+        if old.next() != Some(new) {
+            return line;
         }
     }
-    if let (Some(root), Some(path)) = (root, &model.path) {
-        if let Ok(text) = kumosql_core::fs_paths::read_to_string(root.join(path)) {
-            return text;
-        }
-    }
-    model.sql.clone()
+    line.max(1)
 }
 
 /// Parts of a model other than its full-refresh query whose change can alter what it materializes
@@ -498,6 +535,23 @@ pub struct ReportOptions<'a> {
     pub prover_runs: Option<&'a AtomicUsize>,
 }
 
+/// The line of the changed model's file to point a reviewer at (see [`first_changed_line`]): only
+/// when the files of both snapshots could be read.
+fn source_line(
+    options: &ReportOptions<'_>,
+    before: Option<&str>,
+    after: Option<&str>,
+) -> Option<u32> {
+    let after = read_file(options.head_root, options.head_texts, after?)?;
+    match before {
+        Some(path) => {
+            let before = read_file(options.base_root, options.base_texts, path)?;
+            Some(first_changed_line(&before, &after))
+        }
+        None => Some(1),
+    }
+}
+
 /// Compare two pipelines and return the `report` payload. Models are matched by key, so a rename is
 /// a removal plus an addition.
 pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOptions<'_>) -> Value {
@@ -679,6 +733,19 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let mut change = json!({
             "model": name, "kind": kind, "verification": verification, "cost": cost, "consumers": readers,
         });
+        // where to look: the model's file, and for a modified or added model the first line of
+        // the file that changed (only when both files could be read, so the line is the source's
+        // and never the compiled SQL's)
+        let old_file = old.and_then(|m| source_file(base, key, m));
+        let new_file = new.and_then(|m| source_file(head, key, m));
+        if let Some(path) = new_file.as_ref().or(old_file.as_ref()) {
+            change["file"] = json!(path);
+            if new.is_some() {
+                if let Some(line) = source_line(options, old_file.as_deref(), new_file.as_deref()) {
+                    change["line"] = json!(line);
+                }
+            }
+        }
         if let Some((before_ctx, after_ctx)) = &cost_contexts {
             let estimate =
                 |ctx: &kumosql_analysis::cost::CostContext, model: Option<&Model>, gone: &str| {

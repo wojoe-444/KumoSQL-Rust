@@ -43,7 +43,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql lineage --compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through compiled Dataform actions and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
-| `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision |
+| `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision; `--format markdown\|sarif` for pull requests |
 | `kumosql mcp tools` | Available local MCP tools and their input schemas |
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
@@ -83,7 +83,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql pipeline-graph <project-dir>` | The project DAG: nodes, edges, topological layers, roots, leaves and cycles |
 | `kumosql impact <project-dir> --table TABLE [--column C] [--usage FILE] [--jobs PATH]` (or `--target TABLE.COLUMN`) | The downstream blast radius of a table or column change, with the [readers outside the project](external-consumers.md) a usage export names. For a column, every [downstream column and reader](targeted-lineage.md) with the transform of each hop |
 | `kumosql schema-change <project-dir> --before FILE --after FILE` | Before and after schema snapshots compared against a project |
-| `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch` |
+| `kumosql project-checks <project-dir>` | Static repository checks for a Dataform project, including `join_key_type_mismatch`; `--format markdown\|sarif` for pull requests |
 | `kumosql column-docs <project-dir>` | Column documentation and its coverage |
 | `kumosql coverage <project-dir>` | Pipeline coverage metrics and optional release-gate thresholds |
 | `kumosql warehouse-lineage` | A [warehouse column lineage](warehouse-lineage.md) table from local job-history exports and an optional schema or project |
@@ -98,7 +98,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run) |
 | `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run) |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
-| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle; see [untangle](#untangle-groups-axes-and-noise-control) |
+| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle, with `--format markdown\|sarif`; see [untangle](#untangle-groups-axes-and-noise-control) |
 | `kumosql ci-check <base> <head>` | A conservative CI conclusion comparing two local Dataform snapshots |
 | `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor |
 | `kumosql consolidate <project-dir> --table TABLE --target TARGET` | A dry-run proposal folding tables into a target (writes no files) |
@@ -305,6 +305,16 @@ Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`.
 ```
 
 `error.kind` is one of `not_found`, `not_readable`, `bad_schema_file`, `bad_input`, `bad_arguments`, or `internal`. Messages refer to files by name only. They never include file contents or SQL. `--help` and `--version` print plain text and exit with status 0.
+
+## Markdown and SARIF output
+
+`change-report`, `untangle` and `project-checks` take `--format json|markdown|sarif` (default `json`), `--json-link URL` (an http or https link to the full JSON, written into the Markdown) and `--max-chars N` (the Markdown's size limit, 200 to 1,000,000, default 60,000). `metrics consistency` has `--format` and `--json-link` too. Markdown is a summary table and collapsible details that never cut a row or a block; SARIF 2.1.0 has the findings at the `.sqlx` file and line, with rule ids and severities. Neither has a JSON Schema, and both are deterministic. See [Markdown and SARIF for pull requests](ci-output.md).
+
+```sh
+kumosql change-report origin/main HEAD --format markdown --json-link "$ARTIFACT_URL/report.json"
+kumosql untangle origin/main --compare HEAD --format sarif
+kumosql project-checks . --format sarif --max-chars 20000
+```
 
 ## Determinism
 
@@ -518,7 +528,7 @@ Folder scans skip symbolic links. You can pass a linked file explicitly. Tableau
 kumosql change-report base head --pretty
 ```
 
-Supply two Dataform project states, each a local folder or a [git revision](#comparing-git-revisions). An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Each modified model also has a `class` (`config_only`, `refactor`, `behavior_change` or `unclassified`) with its `class_evidence`; see [change classes](cost-and-change-reports.md#change-classes). Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. With `--stats FILE` (repeatable), `--dry-run-bytes FILE` or the rate flags `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` (defaults from `cost_rates` of `kumosql.yaml`), each change also has a `cost_estimate` with the bytes, slot time and money of the model `before` and `after`, each with its source or the input that is missing; see [cost estimates](cost-estimates.md). A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. `--usage FILE` (repeatable, or the `usage` key of `kumosql.yaml`) adds [readers outside the project](external-consumers.md): each change lists the BI workbooks, scheduled jobs and warehouse readers it reaches as `external_consumers`, with the columns they read, and `unmatched_external_consumers` lists readers of tables neither snapshot has. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It applies no edits. A git revision is read read-only from the object store; see [Comparing git revisions](#comparing-git-revisions).
+Supply two Dataform project states, each a local folder or a [git revision](#comparing-git-revisions). An optional `--schema` applies to both. The `changes` array lists added, removed and modified models by key. A rename appears as a removal and an addition. Each change includes a verification label and check outcomes, downstream consumers and whether the reader list is complete. A changed output contract can also list added, removed or reordered columns, changed lineage and changes in table reads. `definition_changed` names execution settings that changed besides the full-refresh query, such as `disabled` or an incremental table's `incremental_query` and `merge_key`, without their SQL; such a change is never labelled proven. Each modified model also has a `class` (`config_only`, `refactor`, `behavior_change` or `unclassified`) with its `class_evidence`; see [change classes](cost-and-change-reports.md#change-classes). Costs are unavailable because this command takes no billing data, and each `cost` says so in `missing_input`. With `--stats FILE` (repeatable), `--dry-run-bytes FILE` or the rate flags `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` (defaults from `cost_rates` of `kumosql.yaml`), each change also has a `cost_estimate` with the bytes, slot time and money of the model `before` and `after`, each with its source or the input that is missing; see [cost estimates](cost-estimates.md). A verification labelled `unproven` carries an `unknown_reason` (a typed code, where, and what would settle it; fragments never include literals). Check `diagnostics` for the snapshot, asset and diagnostic code before relying on an empty change list. `--usage FILE` (repeatable, or the `usage` key of `kumosql.yaml`) adds [readers outside the project](external-consumers.md): each change lists the BI workbooks, scheduled jobs and warehouse readers it reaches as `external_consumers`, with the columns they read, and `unmatched_external_consumers` lists readers of tables neither snapshot has. Each change also has the project-relative `file` of the model and, when both files could be read, the `line` of the first difference in it. The command skips overlap searches and excludes raw diagnostic text, proof details and timestamps. It applies no edits. `--format markdown` prints a pull request comment (a table of changed models with class, verification, consumers including external ones and changed lineage columns, then details) and `--format sarif` code scanning annotations; see [Markdown and SARIF output](#markdown-and-sarif-output). A git revision is read read-only from the object store; see [Comparing git revisions](#comparing-git-revisions).
 
 ### Discover and call local MCP tools
 
