@@ -28,12 +28,11 @@ fn invalid(text: impl Into<String>) -> ProfileError {
 
 /// A column name as a GoogleSQL identifier; a name that cannot be quoted safely is refused.
 pub fn ident(name: &str) -> Result<String, ProfileError> {
-    if name.chars().any(|c| "`\\\n\r\0".contains(c)) {
-        return Err(invalid(format!(
+    kumosql_sql::quote_backtick_ident_strict(name).map_err(|_| {
+        invalid(format!(
             "a column name with a backtick, backslash or line break cannot be used: {name:?}"
-        )));
-    }
-    Ok(format!("`{name}`"))
+        ))
+    })
 }
 
 /// The text type of the engine (both engines here read GoogleSQL).
