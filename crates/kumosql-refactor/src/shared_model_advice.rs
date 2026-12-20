@@ -42,14 +42,14 @@ const GENERIC_NAMES: &[&str] = &[
 /// The most existing models the reuse search tries to prove against.
 pub const MAX_REUSE_CANDIDATES: usize = 8;
 
-fn two_part_re() -> &'static Regex {
+pub(crate) fn two_part_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
         Regex::new(r#"\$\{\s*ref\(\s*(?:"[^"\\\n]*"|'[^'\\\n]*')\s*,"#).expect("regex")
     })
 }
 
-fn js_string(value: &str) -> String {
+pub(crate) fn js_string(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
 
@@ -264,7 +264,7 @@ impl InferredConfig {
     }
 }
 
-fn last_ident(e: &Expr) -> Option<String> {
+pub(crate) fn last_ident(e: &Expr) -> Option<String> {
     match e {
         Expr::Identifier(i) => Some(i.value.to_lowercase()),
         Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
@@ -292,7 +292,7 @@ fn conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
 /// Output columns that are plain columns of the one table the query reads and that its WHERE
 /// clause rejects NULL for (`IS NOT NULL`, or a comparison with a constant, which is never true
 /// of NULL). Nothing else is claimed.
-fn filtered_not_null(sql: &str) -> Vec<String> {
+pub(crate) fn filtered_not_null(sql: &str) -> Vec<String> {
     let Ok(query) = query_or_error(sql) else {
         return Vec::new();
     };
@@ -501,6 +501,21 @@ pub fn infer_config(
     }
     out.non_null = non_null;
     out
+}
+
+/// How many `ref()` calls of the project name one part (`ref("name")`) and how many name two or
+/// more (`ref("schema", "name")`).
+pub(crate) fn ref_style_counts(pipeline: &Pipeline) -> (usize, usize) {
+    static ONE: OnceLock<Regex> = OnceLock::new();
+    let one = ONE.get_or_init(|| {
+        Regex::new(r#"\$\{\s*ref\(\s*(?:"[^"\\\n]*"|'[^'\\\n]*')\s*\)"#).expect("regex")
+    });
+    let mut counts = (0, 0);
+    for model in pipeline.models.values() {
+        counts.0 += one.find_iter(&model.raw_text).count();
+        counts.1 += two_part_re().find_iter(&model.raw_text).count();
+    }
+    counts
 }
 
 /// The ref the patch writes to read model `name` (of `schema`).

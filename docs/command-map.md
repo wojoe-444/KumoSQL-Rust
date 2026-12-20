@@ -87,6 +87,8 @@ schema` name is the first column.
 | `metric-proof` | `kumosql metric-proof` | `kumosql_api::metric_proof` | `kumosql_refactor::metric_proof` | `kumosql/metric-proof/v1` |
 | `metric-consistency` | `kumosql metrics consistency` | `kumosql_api::metric_consistency` | `kumosql_analysis::metrics` | `kumosql/metric-consistency/v1` |
 | `metric-acknowledge` | `kumosql metrics acknowledge` | `kumosql_api::metric_acknowledge` | `kumosql_analysis::metrics` | `kumosql/metric-acknowledge/v1` |
+| `baseline-write` | `kumosql baseline write` | `kumosql_api::baseline_write` | `kumosql_analysis::baseline` | `kumosql/baseline-write/v1` |
+| `baseline-update` | `kumosql baseline update` | `kumosql_api::baseline_update` | `kumosql_analysis::baseline` | `kumosql/baseline-update/v1` |
 | `metric-diff` | `kumosql metric-diff` | `kumosql_api::metric_diff` | `kumosql_analysis::metrics` | `kumosql/metric-diff/v1` |
 | `duplicate-drift` | `kumosql duplicate-drift` | `kumosql_api::duplicate_drift` | `kumosql_refactor::duplicate_drift` | `kumosql/duplicate-drift/v1` |
 | `job-lineage-compare` | `kumosql job-lineage-compare` | `kumosql_api::job_lineage_compare` | `kumosql_pipeline::job_reads` | `kumosql/job-lineage-compare/v1` |
@@ -151,8 +153,10 @@ means adding a command or writing down why not.
 | `kumosql_analysis::assertion_audit` | `assertions` | |
 | `kumosql_analysis::assertion_facts` | `facts` | |
 | `kumosql_analysis::audit_columns` | | Library-only: proposes load-timestamp columns from comparison results a caller produced; no local input format is defined. |
+| `kumosql_analysis::baseline` | `baseline-write`, `baseline-update`, `untangle` | |
 | `kumosql_analysis::cost` | `change-report`, `untangle`, `cube-plan` | |
 | `kumosql_analysis::crosswalk` | | Library-only: column crosswalk suggestions over equivalences an application keeps. |
+| `kumosql_analysis::cube_existing` | `cube-plan` | |
 | `kumosql_analysis::cube_plan` | `cube-plan` | |
 | `kumosql_analysis::cube_semantic` | `cube-plan` | |
 | `kumosql_analysis::data_profile` | | Generates read-only profiling SQL for a caller-supplied executor. `kumosql` runs no SQL; `containment` reads the saved profiles. |
@@ -276,6 +280,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::scopes` | | Application state: saved scopes. |
 | `kumosql_refactor::shared_model_advice` | `shared-models` | |
 | `kumosql_refactor::shared_models` | `shared-models` | |
+| `kumosql_refactor::sqlx_project` | `to-sqlx` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
 | `kumosql_refactor::table_minimizer` | `minimize` | |
 | `kumosql_refactor::tags` | | Application state: tags. |

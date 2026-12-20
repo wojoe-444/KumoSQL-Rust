@@ -16,8 +16,11 @@ use std::io::Read;
 use std::path::Path;
 
 use kumosql_analysis::cost::CostContext;
+use kumosql_analysis::cube_existing::{
+    read_existing_cubes, ExistingCube, ExistingSelector, NameContext, UnreadCube,
+};
 use kumosql_analysis::cube_plan::{
-    apply_stats, estimate_plan_cost, plan_cubes_with_shortcuts, CubePlan, CubePlanRequest, JoinKey,
+    apply_stats, estimate_plan_cost, plan_cubes_against, CubePlan, CubePlanRequest, JoinKey,
     JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
 };
 use kumosql_analysis::cube_semantic::{
@@ -38,6 +41,69 @@ pub const CUBE_PLAN_REQUEST_SCHEMA: &str =
 
 /// The largest request, in UTF-8 bytes.
 pub const MAX_CUBE_PLAN_BYTES: usize = 1024 * 1024;
+
+/// Which models of a project are existing cubes (`--project`, `--existing-schema`,
+/// `--existing-name`, `--existing-tag`; the `existing_cubes` key of `kumosql.yaml`). The
+/// plan then starts from them and reports itself as a delta: reuse, extend and new.
+///
+/// A model is selected when its schema or name matches a glob (`*` and `?`, case-insensitive)
+/// or it carries a tag. The project is read from local files only; nothing is run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExistingCubeOptions {
+    /// The Dataform project folder.
+    pub project: Option<std::path::PathBuf>,
+    /// Schema (dataset) globs.
+    pub schemas: Vec<String>,
+    /// Model or table name globs.
+    pub names: Vec<String>,
+    /// Tags.
+    pub tags: Vec<String>,
+}
+
+impl ExistingCubeOptions {
+    /// Whether no existing cubes are asked for.
+    pub fn is_empty(&self) -> bool {
+        self.project.is_none()
+            && self.schemas.is_empty()
+            && self.names.is_empty()
+            && self.tags.is_empty()
+    }
+
+    fn selector(&self) -> ExistingSelector {
+        ExistingSelector {
+            schemas: self.schemas.clone(),
+            names: self.names.clone(),
+            tags: self.tags.clone(),
+        }
+    }
+
+    /// The selected models of the project, read as cubes.
+    fn read(
+        &self,
+        request: &CubePlanRequest,
+    ) -> Result<(Vec<ExistingCube>, Vec<UnreadCube>), CliError> {
+        let selector = self.selector();
+        let Some(project) = &self.project else {
+            if selector.is_empty() {
+                return Ok((Vec::new(), Vec::new()));
+            }
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--existing-schema, --existing-name and --existing-tag need --project, the Dataform project folder",
+            ));
+        };
+        if selector.is_empty() {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                "--project needs --existing-schema, --existing-name or --existing-tag to say which models are existing cubes",
+            ));
+        }
+        require_dir(project, "project folder")?;
+        let pipeline = crate::load_project(project, None)?;
+        let found = read_existing_cubes(&pipeline, &selector, &NameContext::from_request(request));
+        Ok((found.cubes, found.unread))
+    }
+}
 
 /// Admission policy for `kumosql cube-plan --contracts`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -519,6 +585,19 @@ pub fn plan_cube_request_with_contracts(
     contracts: Option<&Path>,
     policy: Option<ContractPolicy>,
 ) -> Result<Envelope<CubePlan>, CliError> {
+    plan_cube_request_against(request, contracts, policy, &ExistingCubeOptions::default())
+}
+
+/// [`plan_cube_request_with_contracts`] starting from the existing cubes of a project: the plan
+/// carries a `delta` (reuse, extend, new) when the request or the project names existing cubes.
+pub fn plan_cube_request_against(
+    request: &CubePlanRequest,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    existing: &ExistingCubeOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
+    let (cubes, unread) = existing.read(request)?;
+    let asked = existing.project.is_some();
     let eff_policy = policy.unwrap_or_default();
     let (shortcuts, pre_skipped) = match contracts {
         Some(path) => {
@@ -532,9 +611,9 @@ pub fn plan_cube_request_with_contracts(
         for sc in &mut req.shortcuts {
             sc.authorized = false;
         }
-        plan_cubes_with_shortcuts(&req, &shortcuts)
+        plan_cubes_against(&req, &cubes, &unread, &shortcuts, asked)
     } else {
-        plan_cubes_with_shortcuts(request, &shortcuts)
+        plan_cubes_against(request, &cubes, &unread, &shortcuts, asked)
     }
     .map_err(|e| bad_input(e.0))?;
 
@@ -590,12 +669,13 @@ pub fn plan_cube_request_with_cost(
     contracts: Option<&Path>,
     policy: Option<ContractPolicy>,
     cost: Option<&CostContext>,
+    existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let Some(ctx) = cost else {
-        return plan_cube_request_with_contracts(request, contracts, policy);
+        return plan_cube_request_against(request, contracts, policy, existing);
     };
     let (filled, applied) = apply_stats(request, ctx);
-    let mut envelope = plan_cube_request_with_contracts(&filled, contracts, policy)?;
+    let mut envelope = plan_cube_request_against(&filled, contracts, policy, existing)?;
     envelope.report.stats_applied = applied;
     envelope.report.cost_estimate = Some(estimate_plan_cost(&filled, &envelope.report, ctx));
     Ok(envelope)
@@ -607,6 +687,7 @@ pub fn cube_plan_json_with_options(
     contracts: Option<&Path>,
     policy: Option<ContractPolicy>,
     cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let context = cost.context()?;
     plan_cube_request_with_cost(
@@ -614,6 +695,7 @@ pub fn cube_plan_json_with_options(
         contracts,
         policy,
         context.as_ref(),
+        existing,
     )
 }
 
@@ -623,6 +705,7 @@ pub fn cube_plan_with_options(
     contracts: Option<&Path>,
     policy: Option<ContractPolicy>,
     cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     require_file(request, "request file")?;
     let file = std::fs::File::open(request).map_err(|_| {
@@ -631,7 +714,13 @@ pub fn cube_plan_with_options(
             format!("the request file {} cannot be read", display_name(request)),
         )
     })?;
-    cube_plan_json_with_options(&read_cube_plan_json(file)?, contracts, policy, cost)
+    cube_plan_json_with_options(
+        &read_cube_plan_json(file)?,
+        contracts,
+        policy,
+        cost,
+        existing,
+    )
 }
 
 /// The JSON Schema (draft 2020-12) of a `kumosql/output-spec/v1` document, as shipped in
@@ -653,6 +742,7 @@ pub fn cube_plan_outputs_with_options(
     contracts: Option<&Path>,
     policy: Option<ContractPolicy>,
     cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let Some(model_dir) = model else {
         return Err(CliError::new(
@@ -686,7 +776,7 @@ pub fn cube_plan_outputs_with_options(
         None => None,
     };
     let model = kumosql_pipeline::malloy_model::read_malloy_dir(model_dir);
-    cube_plan_outputs_text(&text, &model, base, contracts, policy, cost)
+    cube_plan_outputs_text(&text, &model, base, contracts, policy, cost, existing)
 }
 
 /// [`cube_plan_outputs_with_options`] on texts and a model in hand.
@@ -697,6 +787,7 @@ pub fn cube_plan_outputs_text(
     contracts: Option<&Path>,
     policy: Option<ContractPolicy>,
     cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let spec = parse_output_spec(spec).map_err(|e| bad_input(e.0))?;
     let translation = translate_output_spec(model, &spec).map_err(|e| bad_input(e.0))?;
@@ -719,7 +810,13 @@ pub fn cube_plan_outputs_text(
     let mut envelope = if request.outputs.is_empty() {
         Envelope::new(Command::CubePlan, CubePlan::empty(request.cost.clone()))
     } else {
-        plan_cube_request_with_cost(&request, contracts, policy, cost.context()?.as_ref())?
+        plan_cube_request_with_cost(
+            &request,
+            contracts,
+            policy,
+            cost.context()?.as_ref(),
+            existing,
+        )?
     };
     envelope.report.semantic = Some(translation.report);
     Ok(envelope)

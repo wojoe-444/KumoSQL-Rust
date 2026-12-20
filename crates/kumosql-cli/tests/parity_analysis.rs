@@ -808,3 +808,100 @@ fn reduce_keeps_an_assertion_that_guards_a_kept_source_and_strict_keeps_every_as
     assert_ne!(code, Some(0), "an unknown mode is refused");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `model-reuse` reads non-recursive CTEs, `LEFT JOIN` spines and `QUALIFY`, and says in a typed
+/// `reason_code` what it still refuses. The schema file's types and `--unique-keys` reach the
+/// prover; the document matches the shipped JSON Schema and the library's own output.
+#[test]
+fn model_reuse_reads_ctes_left_joins_and_qualify() {
+    let schema = parity_fixtures().join("model_reuse_schema.json");
+    let s = schema.to_str().unwrap();
+    let reuse = |query: &str, model: &str, extra: &[&str]| -> Value {
+        let mut args = vec!["model-reuse", query, model, "--schema", s];
+        args.extend_from_slice(extra);
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        assert_valid(Command::ModelReuse, &out)
+    };
+    let filtered = "SELECT id, amount, region FROM orders WHERE amount > 0";
+
+    // a CTE query is read as the block it defines
+    let doc = reuse(
+        "WITH big AS (SELECT id, amount, region FROM orders WHERE amount > 0) \
+         SELECT id FROM big WHERE region = 3",
+        filtered,
+        &[],
+    );
+    assert_eq!(doc["status"], "rewritten", "{doc:#}");
+    assert_eq!(doc["sql"], "SELECT mv0.id FROM mv0 WHERE mv0.region = 3");
+    assert!(doc.get("reason_code").is_none(), "{doc:#}");
+
+    // a lookup the model lacks is joined over it
+    let doc = reuse(
+        "SELECT o.id, c.country FROM orders o LEFT JOIN customers c ON o.customer = c.customer",
+        "SELECT o.id, o.customer FROM orders o",
+        &[],
+    );
+    assert_eq!(doc["status"], "rewritten", "{doc:#}");
+    assert!(doc["sql"].as_str().unwrap().contains("LEFT JOIN customers"));
+
+    // a model lookup the query lacks: refused without a declared unique key, proven with one
+    let spine = "SELECT o.id, o.amount, c.country FROM orders o \
+                 LEFT JOIN customers c ON o.customer = c.customer";
+    let query = "SELECT o.id, o.amount FROM orders o";
+    let doc = reuse(query, spine, &[]);
+    assert_eq!(doc["status"], "no_rewrite", "{doc:#}");
+    assert_eq!(doc["reason_code"], "left_join_not_unique", "{doc:#}");
+    let doc = reuse(
+        query,
+        spine,
+        &["--unique-keys", r#"{"customers": [["customer"]]}"#],
+    );
+    assert_eq!(doc["status"], "proven_not_admitted", "{doc:#}");
+    assert!(doc["sql"].is_null());
+
+    // QUALIFY: a different window, or none in the query, is refused with its code
+    let dedup = "ROW_NUMBER() OVER (PARTITION BY customer ORDER BY amount DESC, id) = 1";
+    let model = format!("SELECT id, amount, customer FROM orders QUALIFY {dedup}");
+    let doc = reuse("SELECT id, amount FROM orders", &model, &[]);
+    assert_eq!(doc["reason_code"], "qualify_missing_in_query", "{doc:#}");
+    let doc = reuse(
+        "SELECT id, amount FROM orders \
+         QUALIFY ROW_NUMBER() OVER (PARTITION BY region ORDER BY amount DESC, id) = 1",
+        &model,
+        &[],
+    );
+    assert_eq!(doc["reason_code"], "qualify_differs", "{doc:#}");
+
+    // a recursive CTE stays unsupported, with its code
+    let doc = reuse(
+        "WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 3) \
+         SELECT n FROM r",
+        filtered,
+        &[],
+    );
+    assert_eq!(doc["status"], "unsupported", "{doc:#}");
+    assert_eq!(doc["reason_code"], "recursive_cte", "{doc:#}");
+
+    // the binary prints what the library returns
+    let api = kumosql_cli::run(
+        &Request::ModelReuse {
+            query: "SELECT o.id, o.amount FROM orders o".into(),
+            model: spine.into(),
+            model_name: "mv0".into(),
+            identity: false,
+            unique_keys: BTreeMap::new(),
+            not_null: BTreeMap::new(),
+            schema: Some(schema.clone()),
+        },
+        false,
+    );
+    let (out, _, _) = cli(&[
+        "model-reuse",
+        "SELECT o.id, o.amount FROM orders o",
+        spine,
+        "--schema",
+        s,
+    ]);
+    assert_eq!(out, api.stdout);
+}

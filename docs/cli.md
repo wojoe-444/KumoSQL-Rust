@@ -23,7 +23,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
-| `kumosql to-sqlx [<sql-file>]` | SQL (a workbook, a job's script, DDL and DML) converted to Dataform SQLX files, returned in the document |
+| `kumosql to-sqlx [<sql-file>] [--project DIR]` | SQL (a workbook, a job's script, DDL and DML) converted to Dataform SQLX files, returned in the document; with a project, in its conventions |
 | `kumosql schema <command>` | The JSON Schema for a command's output |
 
 ### Commands added since 0.3.0
@@ -43,7 +43,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql lineage --compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through compiled Dataform actions and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
-| `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision; `--format markdown\|sarif` for pull requests |
+| `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision; `--format markdown\|sarif` for pull requests. `--fail-on behavior_change` is a [CI gate](baseline-gates.md) for protected outputs |
 | `kumosql mcp tools` | Available local MCP tools and their input schemas |
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
@@ -76,7 +76,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql sql-script [SQL]` | GoogleSQL script statements split and classified, without echoing the SQL text |
 | `kumosql translate-duckdb [SQL]` | GoogleSQL or static SQLX translated to DuckDB SQL offline (DuckDB is never run) |
 | `kumosql ties [SQL]` | Tie-dependent operations in a query |
-| `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys |
+| `kumosql simplify-fd [SQL]` | A query simplified with functional dependencies and unique keys; wildcards expand from the schema first, see [wildcards in simplify-fd](functional-dependencies.md#wildcards-in-simplify-fd) |
 | `kumosql semantic-parity <legacy-sql> [replacement-sql]` | Whether a replacement query or star specification keeps the information of a legacy query, optionally masked to the columns consumers read |
 | `kumosql contracts-admit <contracts>` | A JSON or YAML contract manifest, or a saved facts report, admitted under a policy |
 | `kumosql facts-propagate <project-dir>` | Admitted contract facts propagated through a Dataform pipeline |
@@ -98,7 +98,9 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run) |
 | `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run) |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
-| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle, with `--format markdown\|sarif`; see [untangle](#untangle-groups-axes-and-noise-control) |
+| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle, with `--format markdown\|sarif`; see [untangle](#untangle-groups-axes-and-noise-control). `--baseline FILE` with `--fail-on-regression`, `--tolerance X`, `--max-score-delta N` and `--fail-on new-findings[:KIND]` gate a run against a stored baseline (see [CI gates](baseline-gates.md)) |
+| `kumosql baseline write <project-dir> [--out FILE] [--force]` | Store the project's [quality baseline](baseline-gates.md#what-the-baseline-holds) (scores per axis and group, finding fingerprints) in a file to commit. Writes that one file, only where you say (default `kumosql-baseline.json` in the project folder) |
+| `kumosql baseline update <project-dir> --baseline FILE [--accept-regressions]` | Refresh the baseline file and print what improved. A regression refuses the update (exit status 3) unless `--accept-regressions` |
 | `kumosql ci-check <base> <head>` | A conservative CI conclusion comparing two local Dataform snapshots |
 | `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor |
 | `kumosql consolidate <project-dir> --table TABLE --target TARGET` | A dry-run proposal folding tables into a target (writes no files) |
@@ -293,7 +295,7 @@ kumosql untangle analytics --suppressions untangle-suppressions.yaml
 **Diamond filter drift.** A `diamond_drift` finding is one per model and shared ancestor. Its `drift` object counts the `branch_pairs` that meet there and lists each pair whose filters are not provably the same. Filters are compared by meaning with the predicate prover, not as text, so alias, spacing, case and conjunct-order differences never produce a finding. Each drifted pair has a `relation`: `subset` (one branch keeps every row the other keeps, and `narrower` names the stricter one), `disjoint` (no row passes both), `conflicting` (they overlap, but each keeps rows the other drops) or `undecided` (the prover could not settle it, so nothing is claimed). `first_only` and `second_only` list the predicates that differ. For `subset` and `conflicting`, `examples` holds a row of ancestor column values that one branch admits and the other drops (two rows for `conflicting`, one per direction). Every example is evaluated against both filters with the local evaluator before it is reported; when no row can be checked the pair is `undecided` with a `note`, and no row is made up. Where a branch passes through several models, same-named columns are treated as the same term. The finding's `impact` is the drifted pairs times the models times the readers, times one plus the model's query and view counts when `--usage` is given. All of this runs on your machine.
 
 
-**Fingerprints.** Each finding has a `fingerprint` of 16 hex characters: a digest of the finding kind, the normalized SQL it is about (the canonical form the duplicate and expression analyses use: whitespace, keyword case, comments and operand order do not matter) and the model keys. Never a line number or raw text. Reformatting a model keeps the fingerprint; changing what the duplicated code does, or the set of models, changes it. A near-duplicate finding is identified by its models only, so it stays the same while the copies drift.
+**Fingerprints.** Each finding has a `fingerprint` of 16 hex characters: a digest of the finding kind, the normalized SQL it is about (the canonical form the duplicate and expression analyses use: whitespace, keyword case, comments and operand order do not matter) and the model keys. Never a line number or raw text. Reformatting a model keeps the fingerprint; changing what the duplicated code does, or the set of models, changes it. A near-duplicate finding is identified by its models only, so it stays the same while the copies drift. [`kumosql baseline write`](baseline-gates.md) stores every fingerprint, so a gate can tell a new finding from existing debt.
 
 **Suppressions (`--suppressions FILE`).** A local YAML or JSON file (at most 1 MiB and 10,000 entries) read once, never written:
 
@@ -318,7 +320,7 @@ Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`.
 | Status | Meaning | stdout | stderr |
 | --- | --- | --- | --- |
 | `0` | The report was printed, even if it lists unknown entries | The report | Nothing |
-| `3` | A gate flag tripped (`metrics consistency --fail-on new-metric-divergence`): the report was printed in full | The report (or its Markdown or SARIF form) | One line, `kumosql: gate ... failed: ...` |
+| `3` | A gate flag tripped (`metrics consistency --fail-on new-metric-divergence`, the `untangle` baseline gates, `change-report --fail-on behavior_change`, or a `baseline update` that would record a regression; see [CI gates](baseline-gates.md)): the report was printed in full | The report (or its Markdown or SARIF form) | One line per tripped gate, `kumosql: gate ... failed: ...` |
 | `2` | An input error: a missing or unreadable file or folder argument, a bad `--schema` file, an unreadable profiles file, or bad arguments (including a containment selector that matches no profiled column) | A `kumosql/error/v1` document | One line, `kumosql: error: ...` |
 | `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line |
 
@@ -504,7 +506,7 @@ Answers from saved data profiles: either one JSON file (a single profile, a list
 {"schema":"kumosql/containment/v1","kumosql_version":"0.4.2","a":"sales.country","b":"regions.code","status":"not_contained","reason":"2 value(s) known to occur in A are not in B's complete value set","missing_examples":["DE","FR"],"nulls_in_a":0,"comparison":"text","a_values":2,"b_values":3}
 ```
 
-### `kumosql to-sqlx [<sql-file>]`
+### `kumosql to-sqlx [<sql-file>] [--project DIR] [--conventions FILE] [--documented-keys PATH]...`
 
 Converts SQL, such as a workbook, a scheduled job's script, or a mix of `CREATE TABLE ... AS SELECT`, views, `INSERT`, `UPDATE`, `MERGE` and `CALL` statements, into Dataform SQLX files. The SQL is read from the file, or from standard input when the file is `-` or left out. The conversion is done by `kumosql_pipeline::to_sqlx::convert`.
 
@@ -528,6 +530,16 @@ echo '{"cells":["CREATE TABLE ds.t AS SELECT 1 AS id", "INSERT INTO ds.t VALUES 
 - Comments before a statement stay with it. For a `CREATE ... AS` model they are written right after the `config` block, above the query, so every file still opens with `config {`. Dash banners (`-- -----`, `--------`) are ordinary comments. Only a line holding just `---` is rejected as an SQLX separator, and `---` inside a string literal or a block comment is plain text.
 
 In Rust, `kumosql::pipeline::to_sqlx::convert(input)` returns the files and warnings without the CLI envelope.
+
+#### Following a project (`--project`)
+
+`--project DIR` names a Dataform project the generated models should join. Without it nothing below happens and the output is what it always was. `--conventions FILE` (or `conventions` in `kumosql.yaml`) and `--documented-keys PATH` (or `documented_keys`; repeatable, files or folders) name the convention file and the documentation pages; both need `--project`. The project folder, the convention file and the pages are read locally and nothing is written. The SQLX files carry the changes; the new `project_changes` object of the document explains them.
+
+- **References.** A table the project declares (a declaration, or a model that builds a table) and the SQL reads by name becomes `${ref(...)}`, including the tables of a comma join and of subqueries. The style is the project's own: `ref("name")` or `ref("schema", "name")`, whichever its models mostly write (`project_changes.reference_style`, with the evidence; with no `ref()` at all the two-part form is used because it is never ambiguous). A one-part `ref` is used only when the name is unique among the declared tables, and a table of another project gets `ref("project", "schema", "name")`. A table the project does not declare, or that several models match, stays raw and is listed in `undeclared_tables` (per model and for the whole conversion). A model never refers to itself, and a read of an earlier generated model keeps its two-part `ref`.
+- **Config.** `config` of each model lists every field the project filled in, with `sources` saying where each value came from: `docs_page` (a documented key or description), `proved_fact` (the grain KumoSQL derives from the query, or a column the `WHERE` clause rejects `NULL` for), `convention` (the required tags and, when a description is required, one listing what the query reads) or `input_sql` (a description already in the `OPTIONS`). `uniqueKey` and `nonNull` come only from a documented key or a proved fact, never from a guess. A documented key of the table the query reads is carried to the model only when the query just selects its columns (renamed or not) and filters its rows: a join, grouping or set operation drops it. Convention rules the new model breaks (naming pattern, schema for its prefix, missing tag or description) are reported in `convention_violations` and as warnings; the target is never renamed, because later statements may read it. Documentation pages may carry a `descriptions` mapping beside `keys` (see [assertion audit](assertion-audit.md)).
+- **Reuse.** `reuse` lists existing models of the project that already hold the query, each with the prover's verdict. `equivalent` means the query equals a projection of the model. `containing` means the query equals itself with a table it reads replaced by the model: the model holds every row the query needs, and `proposed_query` is the query reading it. Only a proof the default admission policy accepts (no authorised facts, no error-scope relaxation) is reported. A model that differs by one predicate, lacks a column the query needs, or whose containment the prover does not show is not reported. The generated file itself is not rewritten: the choice is yours.
+
+In Rust, `kumosql::refactor::sqlx_project::convert_for_project` does the same given a loaded project, and `kumosql_api::to_sqlx_in` reads the files. In Python, `kumosql.to_sqlx(path, project=..., conventions=..., documented_keys=[...])`.
 
 ```json
 {"schema":"kumosql/to-sqlx/v1","kumosql_version":"0.2.1","files":[{"path":"definitions/001_orders_clean.sqlx","contents":"config {\n  type: \"table\",\n  name: \"orders_clean\",\n  schema: \"analytics\"\n}\n\nSELECT id AS order_id, ..."},{"path":"definitions/002_order_totals.sqlx","contents":"config {\n  type: \"view\",\n  ...}\n\nSELECT order_id, SUM(amount) AS total\nFROM ${ref(\"analytics\", \"orders_clean\")}\n..."}],"warnings":[]}
@@ -581,9 +593,11 @@ Every `prove` report carries a `record`: the version and commit, the rules that 
 
 Reads one `kumosql/business-checks-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) and returns one zero-row BigQuery query per check: join match counts, disjoint keys, effective period overlaps, invoice reconciliation and calendar checks of period columns (with Dataform assertion text). Nothing is run, and the document says so (`"executed": false`). See [business checks](business-checks.md#one-request-from-the-cli-python-or-a-rust-host) for the request format, a complete example and the strictness rules. Errors name the check by position and the field by its schema name, never the request's values.
 
-### `kumosql cube-plan [REQUEST] [--outputs SPEC --model DIR]`
+### `kumosql cube-plan [REQUEST] [--outputs SPEC --model DIR] [--project DIR --existing-schema GLOB ...]`
 
 Reads one `kumosql/cube-plan-request/v1` JSON file (or `-`, the default, for stdin; up to 1 MiB) listing output cubes (fact table, joined dimensions, group-by columns, filters and measures), optional pinned and existing cubes, table statistics and cost overrides. Returns the shared intermediates worth materializing, the source and a SQL sketch for every output, the planned cost against computing every output from its base tables, and the reasons roll-ups were refused. Nothing is run (`"executed": false`). See [cube planning](cube-plan.md) for the request format, the roll-up rules and the cost model. `--stats`, `--dry-run-bytes` and the rate flags add `stats_applied` (row and distinct counts that came from statistics) and a `cost_estimate` of bytes, slot time and money for the plan against the naive plan; see [cost estimates](cost-estimates.md). Errors name the field by position, never the request's values.
+
+`--project DIR` with `--existing-schema GLOB`, `--existing-name GLOB` and `--existing-tag TAG` (each repeatable; a model matching any is a cube) reads the selected aggregate models of a Dataform project as existing cubes (grain, filters, joins and measures parsed from their queries) and plans against them. The plan gains a `delta` that separates `reuse` (outputs an existing cube answers, each with a roll-up proof), `extend` (existing cubes that should gain a measure or grain column, with the impact on their current readers) and `new` (outputs that need new cubes, with the reason each existing cube was not used); models that could not be read as cubes are listed in `delta.unread` with a code. `existing_cubes` of `kumosql.yaml` supplies the selection (and `project_dir` the folder). The project is read from local files; nothing is written. See [existing cubes](cube-plan.md#existing-cubes-as-the-baseline).
 
 `--outputs SPEC --model DIR` plans the outputs of a `kumosql/output-spec/v1` YAML or JSON file over the Malloy sources in `DIR`, instead of (or, with a request file, together with) a hand-written request. The plan gains a `semantic` section: the share of the spec's measures that were planned, a typed reason for each one that was not, the checked join plan of every nested path, and how families merge. See [semantic inputs](cube-plan.md#semantic-inputs-malloy-models-and-output-specs). `--model` and `--outputs` go together; the request file is then optional.
 
@@ -610,6 +624,40 @@ Finds work that repeats across the models of a Dataform project: identical logic
 ### `kumosql shared-models <project-dir> [--group-id ID] [--name NAME] [--kind view|table] [--min-nodes N] [--conventions FILE]`
 
 Lists the CTEs repeated across models and, with `--group-id`, a dry-run patch that moves one into a new model (nothing is written). The patch's config follows the project: schema, tags, description, `uniqueKey` and `nonNull` from the consumers and the query, and two-part `ref()` when the project writes them. `--conventions FILE` (or `conventions` in `kumosql.yaml`) names a YAML file of rules (name prefix and pattern, required tags, required description, schema per prefix) the new model is linted against. The patch also reports an existing model that already holds the query (`reuse`, with every consumer proved against it) and a view-or-table recommendation with its evidence (`materialization`). See [shared models](refactor.md#shared-models-conventions-reuse-and-materialization).
+
+### `kumosql model-reuse <query> <model> [--schema FILE] [--unique-keys JSON] [--not-null JSON]`
+
+Looks for a replacement of `query` that reads `model` (named `mv0`, or `--model-name`) and returns it only when the prover proves that it equals the query with the model's own SQL substituted for its name. Every candidate goes through that proof, so a shape the reader now accepts only widens what is proposed: a candidate the prover cannot prove stays `no_rewrite`, and a proof that rests on a declared key or on both queries succeeding is reported as `proven_not_admitted` under the default admission policy, with its `assumptions`.
+
+The reader accepts these shapes, in the query and in the model:
+
+| Shape | How it is read |
+| --- | --- |
+| Non-recursive `WITH` | Each CTE that is a plain select-project-join (inner, cross and `LEFT` joins over base tables, a filter, no grouping, `DISTINCT`, window, `LIMIT` or subquery) is spliced into the select that reads it, once per reference, under fresh table aliases. Two references are two independent copies, which is what reading the CTE twice means. A CTE read on the nullable side of a `LEFT JOIN` must be one table read through plain columns, and its filter becomes part of the join's `ON`. Queries that differ only in how they use a CTE are read as the same block. |
+| `LEFT JOIN` spine | A query and a model that join the same tables on the same keys (aliases and the order of an `=` do not matter) read as one spine. A lookup the query adds over the model is joined over the model on its own keys. A lookup the model carries and the query does not is dropped only when its `ON` pins every column of a key declared in `--unique-keys`: such a lookup matches at most one row, so it neither adds nor removes rows. The prover discharges that with the declared key and the declared types of the join columns, so `--schema` should give the types; without them the proof stays `unknown`. An inner join written after a `LEFT JOIN` of the same chain is not read. |
+| `QUALIFY` | A query's `QUALIFY` is carried onto the replacement, over the model's columns. A model's `QUALIFY` is used only for a query with the identical `QUALIFY` (same predicate, same window specification) over the identical rows. A deduplicating window must order by a declared unique key to be proven, as ties are otherwise broken arbitrarily. |
+
+What is still refused says why in `reason_code`, a stable code next to the `reason` text (the text names no SQL). The status is `unsupported` when the query or model was not read and `no_rewrite` when both were read and the model cannot answer.
+
+| `reason_code` | Meaning |
+| --- | --- |
+| `recursive_cte` | `WITH RECURSIVE` |
+| `cte_not_inlinable` | A CTE that aggregates, deduplicates, uses a window, a set operation, `LIMIT`, a derived table or its own `WITH`, or that is `LEFT JOIN`ed other than as one table through plain columns |
+| `cte_nondeterministic` | A CTE that calls a nondeterministic function and is read more than once |
+| `left_join_not_unique` | The model carries a lookup the query lacks, on a key not declared unique |
+| `left_join_unmatched` | The model filters, groups or deduplicates on a lookup the query does not read |
+| `left_join_over_aggregate` | The query adds a lookup the aggregating model lacks |
+| `left_join_order` | An inner join after a `LEFT JOIN` in one chain |
+| `unsupported_join` | `RIGHT`, `FULL` or `NATURAL` join, or a `LEFT JOIN` without `ON` |
+| `using_join` | A `USING` join |
+| `qualify_differs` | Different `QUALIFY` predicates or window specifications |
+| `qualify_missing_in_query` | The model has a `QUALIFY` the query lacks |
+| `qualify_filter_conflict` | The query filters or joins rows the model's `QUALIFY` already chose among |
+| `qualify_over_aggregate` | `QUALIFY` together with `GROUP BY` or an aggregate |
+| `limit_or_offset`, `unsupported_query_form`, `derived_table`, `star_projection`, `unsupported_grouping`, `unsupported_expression`, `named_window` | Other shapes the reader does not accept |
+| `parse_error`, `not_a_query`, `name_clash`, `unresolved_column` | Input problems |
+
+The field is absent when a candidate was simply not proven. The output is deterministic, the command makes no connection, and `kumosql view-candidates` mines the inner-join part of queries that also `LEFT JOIN`, so a workload that shares a spine yields a view over its inner join. See [proof admission](project-proof-admission.md) for the default policy.
 
 ### `kumosql infer-schema <project-dir> [--schema FILE]`
 

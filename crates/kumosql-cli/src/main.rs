@@ -3,6 +3,7 @@
 
 mod config_args;
 mod cost_args;
+mod existing_args;
 mod format_args;
 mod malloy_args;
 
@@ -20,6 +21,7 @@ use kumosql_cli::{
 };
 use malloy_args::{bad_args, TextArgs};
 
+mod baseline_args;
 mod local_args;
 mod metrics_args;
 mod parity_analysis_args;
@@ -199,6 +201,8 @@ enum Cmd {
         /// The date suppression expiries are compared with (YYYY-MM-DD; default: today, UTC).
         #[arg(long, value_name = "DATE")]
         today: Option<String>,
+        #[command(flatten)]
+        gates: baseline_args::UntangleGateArgs,
         #[command(flatten)]
         cost: cost_args::CostArgs,
         #[command(flatten)]
@@ -382,6 +386,9 @@ enum Cmd {
     /// Metric consistency: the ranked report of metric clusters and acknowledgements of intended
     /// differences (`metrics consistency`, `metrics acknowledge`).
     Metrics(metrics_args::MetricsArgs),
+    /// The stored quality baseline for CI gates (`baseline write`, `baseline update`); the gates
+    /// themselves are flags of `untangle` and `change-report`.
+    Baseline(baseline_args::BaselineArgs),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -421,6 +428,19 @@ enum Cmd {
         /// The SQL file; `-` or nothing reads standard input.
         #[arg(value_name = "SQL_FILE")]
         input: Option<PathBuf>,
+        /// A Dataform project folder to follow: the tables it declares become `${ref(...)}` calls
+        /// in its style, each model gets config with the source of every field, and an existing
+        /// model that provably returns the query is reported. Reads local files only.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// With --project: a YAML convention file (required tags and description, naming rules).
+        /// Default: `conventions` of kumosql.yaml.
+        #[arg(long, value_name = "FILE", requires = "project")]
+        conventions: Option<PathBuf>,
+        /// With --project: Markdown or YAML documentation pages (or folders) with documented keys
+        /// and descriptions. Repeatable. Default: `documented_keys` of kumosql.yaml.
+        #[arg(long = "documented-keys", value_name = "PATH", requires = "project")]
+        documented_keys: Vec<PathBuf>,
         /// Read local files only (the default and the only mode).
         #[arg(long)]
         offline: bool,
@@ -460,6 +480,8 @@ enum Cmd {
         policy: Option<kumosql_cli::ContractPolicy>,
         #[command(flatten)]
         cost: cost_args::CostArgs,
+        #[command(flatten)]
+        existing: existing_args::ExistingArgs,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -979,6 +1001,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             let common = args.common_mut();
             (&mut common.schema, common.pretty, false)
         }
+        Cmd::Baseline(args) => {
+            let common = args.common_mut();
+            (&mut common.schema, common.pretty, false)
+        }
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format { .. }
@@ -1121,6 +1147,7 @@ fn request(
             suppressions,
             today,
             cost,
+            gates,
             render,
             common,
         } => (
@@ -1147,6 +1174,7 @@ fn request(
                     suppressions,
                     today,
                     cost: cost.options(),
+                    gates: gates.gates(),
                 },
                 schema: common.schema,
             }),
@@ -1385,6 +1413,7 @@ fn request(
             }
             (request, pretty)
         }
+        Cmd::Baseline(args) => args.request(config)?,
         Cmd::Metrics(args) => {
             let (mut request, pretty) = args.request()?;
             if let Request::MetricConsistency { params, .. } = &mut request {
@@ -1423,14 +1452,26 @@ fn request(
             },
             common.pretty,
         ),
-        Cmd::ToSqlx { input, pretty, .. } => {
+        Cmd::ToSqlx {
+            input,
+            project,
+            conventions,
+            documented_keys,
+            pretty,
+            ..
+        } => {
             let input = match input {
                 Some(path) if path.as_os_str() != "-" => SqlInput::File(path),
                 _ => SqlInput::Text(std::io::read_to_string(std::io::stdin().lock()).map_err(
                     |_| CliError::new(ErrorKind::BadInput, "standard input is not UTF-8 text"),
                 )?),
             };
-            (Request::ToSqlx { input }, pretty)
+            let project = project.map(|project_dir| kumosql_cli::SqlxProjectInput {
+                project_dir,
+                conventions,
+                documented_keys,
+            });
+            (Request::ToSqlx { input, project }, pretty)
         }
         Cmd::BusinessChecks { request, output } => {
             let request = if request.as_os_str() == "-" {
@@ -1449,6 +1490,7 @@ fn request(
             contracts,
             policy,
             cost,
+            existing,
             output,
         } => (
             Request::CubePlanOutputs {
@@ -1458,6 +1500,7 @@ fn request(
                 contracts,
                 policy,
                 cost: cost.options(),
+                existing: existing.options(),
             },
             output.pretty,
         ),
@@ -1468,6 +1511,7 @@ fn request(
             contracts,
             policy,
             cost,
+            existing,
             output,
         } => {
             let request = request.unwrap_or_else(|| PathBuf::from("-"));
@@ -1477,6 +1521,7 @@ fn request(
                     contracts,
                     policy,
                     cost: cost.clone().options(),
+                    existing: existing.options(),
                 }
             } else {
                 Request::CubePlan {
@@ -1484,6 +1529,7 @@ fn request(
                     contracts,
                     policy,
                     cost: cost.options(),
+                    existing: existing.options(),
                 }
             };
             (request, output.pretty)

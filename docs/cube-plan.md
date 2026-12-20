@@ -38,7 +38,7 @@ A complete example is [`examples/cube-plan-request.json`](examples/cube-plan-req
 - **Joins**: `{"dim", "on": [{"fact", "dim"}], "kind": "inner" | "left", "every_row_matches"}`. `every_row_matches` declares that every fact row finds a dimension row.
 - **Filters**: `{"column", "op", "value", "selectivity"}` with `op` one of `=`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not_in` (an array value), `is_null`, `is_not_null` (no value). Filters are compared literally: two filters are the same when column, operator and value are.
 - **Measures**: `{"name", "agg", "column", "filters"}` with `agg` one of `sum`, `count` (no column for `COUNT(*)`), `min`, `max`, `avg`, `count_distinct`. Measure `filters` act like `AGG(...) FILTER (WHERE ...)`.
-- **`pinned`** cubes are built whatever they cost; the rest of the plan is chosen around them and may read them. **`existing`** cubes are already materialized: free to read, never rebuilt.
+- **`pinned`** cubes are built whatever they cost; the rest of the plan is chosen around them and may read them. **`existing`** cubes are already materialized: free to read, never rebuilt. An existing cube may carry `columns`, the physical name of each column the planner reads (`stores__region` is `region_name`), so the proof SQL reads it through a subquery that renames them; existing cubes of a project are read from their models (see [existing cubes](#existing-cubes-as-the-baseline)).
 - **`tables`**: `rows`, `key` (columns unique together) and `distinct` counts per column, all optional.
 - **`cost`**: overrides of the cost model below.
 - **`sketch_precision`**: the precision (10 to 24, default 15) of the `HLL_COUNT` sketches offered for distinct counts; see [distinct counts](#distinct-counts).
@@ -109,6 +109,7 @@ Building from a table or cube of `R` rows costs `scan_row * R`, plus `join_row *
 - `intermediates`: pinned and chosen shared cubes in build order, each with its spec (`group_by`, `joins`, `filters`, `measures`), `estimated_rows`, `source` (`base` or a cube id), `late_joins`, `cost`, build `sql` and what it `serves`.
 - `outputs`: in request order, each with `source`, `late_joins`, `cost`, `naive_cost`, `sql` and what it `serves`.
 - `existing`: each existing cube and what reads it.
+- `delta`: present when the request or the project names existing cubes: the plan as **reuse**, **extend** and **new** (see [existing cubes](#existing-cubes-as-the-baseline)).
 - `stats_applied` and `cost_estimate`: present only with cost inputs (see above).
 - `semantic`: present only with `--outputs`; the share of the spec's measures planned and a typed reason for each that was not (see [semantic inputs](#semantic-inputs-malloy-models-and-output-specs)).
 - `distinct_options`: present when an output counts distinct values: the bridge and the sketch of each (see above).
@@ -189,6 +190,42 @@ let translation = translate_output_spec(&model, &spec)?;
 
 `kumosql_api::cube_plan_outputs_with_options` runs the whole flow on files; `cube_plan_outputs_text` takes the spec text and a model in hand.
 
+## Existing cubes as the baseline
+
+Projects that already maintain shared aggregate models should not get new cubes that overlap them. `kumosql cube-plan REQUEST --project DIR --existing-schema agg_* ` reads the selected models of the Dataform project in `DIR` as existing cubes (fact table, joined dimensions, grain, row filters and measures parsed from the model's query), plans against them, and reports the plan as a delta. Selection is by **schema** glob (`--existing-schema`), **name** glob (`--existing-name`, matched against the model and table name) or **tag** (`--existing-tag`); a model matching any criterion is a cube. All three repeat, and the `existing_cubes` key of [`kumosql.yaml`](config.md) supplies them (`schemas`, `names`, `tags`) when the flags are absent. The project is read from local files; nothing is run, written or fetched. The cubes a request declares under `existing` are in the delta too.
+
+```bash
+kumosql cube-plan request.json --project . --existing-schema "agg_*" --existing-tag shared_cube
+```
+
+`delta` has five parts, every list in a fixed order:
+
+- **`reuse`** (request order): outputs an existing cube answers. Each has the `cube`, a `proof` and the cost of reading the cube against the base tables. The proof is the roll-up proof of every other roll-up of the plan, from the [rules above](#roll-up-rules), with the SQL that computes the output from the cube (the cube's own column names, renamed to the planner's in a subquery). When several cubes prove, the cheapest is named, ties by id. An output with a proof from an existing cube reads it in the plan whatever the cost model says: `outputs[].source` is the cube and no shared cube is built for it.
+- **`extend`** (by cube id): existing cubes that would answer outputs if they gained something. `adds` lists the new `grain_columns`, the `joins` that supply them (only joins that keep every fact row exactly once) and the new `measures`; `serves` has each output with its proof **from the extended cube** (`extended`, with a build sketch in `extended_sql`). The extension is the smallest the search finds: grain columns are dropped first, then measures, while the proof still holds. `impact` says what it does to the cube's current readers, the models of the project that read it:
+  - `additive`: only measures were added. Existing columns and rows are unchanged; a reader that selects `*` gains columns.
+  - `row_count_changes`: a grain column was added, so the cube has more rows (`rows_before`, `rows_after` are estimates). Every reader that aggregates, counts or joins on the cube sees different results unless it re-aggregates to the old grain, so every reader is listed with this effect.
+  
+  The plan reads an extended cube like an existing one (`outputs[].source` is the cube), so `planned_cost` does not include building the extension: `rebuild_cost` is the cost-model cost of rebuilding the extended cube. The model's SQL is not rewritten.
+- **`new`** (request order): outputs no existing cube answers or could answer, with the `source` the plan computes them from (`base` or a shared cube) and, per existing cube on the same fact table, why it was not reused (`reuse`, the roll-up rule that failed) and why no extension helps (`extend`).
+- **`existing_cubes`**: every cube read, with its `model`, `path`, `readers` and the output columns of the model that were not read as a measure (`skipped_measures`).
+- **`unread`**: selected models that could not be read as cubes, each with a typed `code` (`sql_unparseable`, `shape_not_representable`, `fact_not_a_table`, `join_not_representable`, `filter_not_representable`, `ambiguous_column`, `not_an_aggregate`, `grouping_not_representable`, `grain_not_representable`, `group_by_not_selected`, `no_measure_read`, `name_collision`, `incremental_table`, `unknown_kind`, `has_operations`, `masked_expression`). Models whose stored table need not equal their query are never reuse or extend candidates and are listed here: incremental tables (they hold rows merged or appended over past runs), models of computed (unknown) kind, models with pre or post operations, and models with unresolved Dataform expressions. Disabled models are not selected at all.
+
+What is never proposed:
+
+- **Reuse needs a proof.** An output is reuse only when the roll-up rules prove it, so these are never reuse: a filter on a column the cube's grain does not keep, `COUNT DISTINCT` of a column outside the grain, `AVG` over a coarser grain than the cube (it needs a `SUM` and a `COUNT`; an `AVG` at the cube's own grain is a copy), and a cube that keeps only rows an output does not (a stricter filter). They are `extend` when adding columns would make the proof pass, else `new`.
+- **A cube is not extended** when it keeps only rows the output does not (adding columns cannot widen it), when it joins a table in a way that can drop or repeat fact rows and the output does not join it the same way, or when a join the output needs would.
+
+### How a model is read as a cube
+
+The reader is strict, because the proof rests on the cube's definition being exactly what was read. A model is a cube when its query is one `SELECT` over a plain table (the fact), optionally `INNER` or `LEFT` joined to other plain tables on `fact.column = dim.column` (joined by `AND`), with a `WHERE` that is a conjunction of comparisons of a column with literals (`= != < <= > >=`, `IN`, `NOT IN`, `IS [NOT] NULL`, `BETWEEN`), a `GROUP BY` of plain columns (by name, position or `ALL`; a select alias is read only when it is its own column, `f.channel AS channel`, because a name that is both an alias and a column of a table is settled by the warehouse's schema) that are all selected, and aggregates `SUM`, `COUNT`, `MIN`, `MAX`, `AVG` of a column, `COUNT(*)` or `COUNT(DISTINCT column)`.
+
+- A shape outside this is `unread` with a code, never guessed: `WITH`, set operations, `DISTINCT`, `HAVING`, `QUALIFY`, `LIMIT`, `ROLLUP`, `CUBE`, grouping sets, derived tables, other join kinds, an unreadable `WHERE` condition (a function of a column, `OR`, `= NULL`) or a grouping expression (`DATE_TRUNC(day, MONTH)`). Dropping a filter or a grain expression would make the cube look looser or coarser than it is.
+- A select column that is not a plain grain column or a readable aggregate (a ratio, `SUM(DISTINCT x)`, a conditional aggregate, a column with no name) is left out of the measures and listed in `skipped_measures`: the cube then offers fewer measures, which only makes the planner more careful.
+- Tables are matched to the request's table names by the full name, `dataset.table` or the table name alone (case-insensitive) when exactly one request name fits and the project has no other table of that name; qualify the request's names to tell same-named tables apart. A table the request does not name keeps its full name, so no output reads it. An `INNER` join counts as `every_row_matches` only when the request declares the same join with that flag.
+- Rows are estimated when the cube declares none.
+
+The reader is the library type `kumosql_analysis::cube_existing::ExistingCube` (a `CubeSpec` with its model, readers and physical column names); `plan_cubes_against` plans a request against any such cubes.
+
 ## Rust
 
 ```rust
@@ -198,6 +235,17 @@ let request: CubePlanRequest = serde_json::from_str(&text)?;
 let plan = plan_cubes(&request)?;
 // Or one proof: Ok(RollupProof { late_joins, sql }) or Err(reason).
 let proof = check_rollup(&request.outputs[1], &request.outputs[0], &request.tables);
+```
+
+```rust
+use kumosql_analysis::cube_existing::{read_existing_cubes, ExistingSelector, NameContext};
+use kumosql_analysis::cube_plan::plan_cubes_against;
+
+let selector = ExistingSelector { schemas: vec!["agg_*".into()], ..Default::default() };
+let found = read_existing_cubes(&pipeline, &selector, &NameContext::from_request(&request));
+let plan = plan_cubes_against(&request, &found.cubes, &found.unread, &[], true)?;
+let delta = plan.delta.expect("existing cubes were asked for");
+// delta.reuse, delta.extend, delta.new
 ```
 
 `kumosql_api::cube_plan_json` returns the same document as the CLI.

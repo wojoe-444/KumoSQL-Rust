@@ -10,6 +10,7 @@
     "schema": {"const": "kumosql/cube-plan/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": {"$ref": "#/$defs/projectLocation"},
     "executed": {"const": false},
     "search": {"enum": ["exhaustive", "greedy"]},
     "cost_model": {
@@ -74,9 +75,198 @@
       "description": "For every count_distinct measure of an output: the exact distinct-key bridge and the approximate sketch, each sized. Omitted when no output counts distinct values.",
       "type": "array",
       "items": {"$ref": "#/$defs/distinct_option"}
-    }
+    },
+    "delta": {"$ref": "#/$defs/delta"}
   },
   "$defs": {
+    "projectLocation": {
+      "description": "Where the project folder (--project) was found under the folder the command was given, and the folders skipped on the way. Present when a project was read.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {"description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1},
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": {"type": "integer", "minimum": 0},
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": {"path": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}}
+              }
+            }
+          }
+        }
+      }
+    },
+    "delta": {
+      "description": "The plan as a delta over the existing cubes (the request's existing cubes and the project models selected with --project): the outputs an existing cube answers (reuse, each with a roll-up proof), the existing cubes that should gain measures or grain columns (extend, with the impact on their readers), and the outputs that need new cubes (new). Present when the request or the project names existing cubes.",
+      "type": "object",
+      "required": ["existing_cubes", "reuse", "extend", "new"],
+      "additionalProperties": false,
+      "properties": {
+        "existing_cubes": {"type": "array", "items": {"$ref": "#/$defs/existing_cube"}},
+        "reuse": {"type": "array", "items": {"$ref": "#/$defs/delta_reuse"}},
+        "extend": {"type": "array", "items": {"$ref": "#/$defs/delta_extend"}},
+        "new": {"type": "array", "items": {"$ref": "#/$defs/delta_new"}},
+        "unread": {"description": "Selected models that could not be read as cubes, with a typed code.", "type": "array", "items": {"$ref": "#/$defs/unread_cube"}}
+      }
+    },
+    "cube_spec": {
+      "type": "object",
+      "required": ["id", "fact", "joins", "group_by", "filters", "measures"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "table": {"type": "string"},
+        "fact": {"type": "string"},
+        "joins": {"type": "array", "items": {"type": "object"}},
+        "group_by": {"$ref": "#/$defs/ids"},
+        "filters": {"type": "array", "items": {"type": "object"}},
+        "measures": {"type": "array", "items": {"type": "object", "required": ["name", "agg"]}},
+        "rows": {"type": "number"},
+        "columns": {"description": "Physical names of the grain columns, by the planner's names.", "type": "object", "additionalProperties": {"type": "string"}}
+      }
+    },
+    "existing_cube": {
+      "description": "An existing cube: the grain (group_by), filters, joins and measures read from its model, with the model, its file and its readers.",
+      "type": "object",
+      "required": ["id", "fact", "joins", "group_by", "filters", "measures"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string"},
+        "table": {"type": "string"},
+        "fact": {"type": "string"},
+        "joins": {"type": "array", "items": {"type": "object"}},
+        "group_by": {"$ref": "#/$defs/ids"},
+        "filters": {"type": "array", "items": {"type": "object"}},
+        "measures": {"type": "array", "items": {"type": "object", "required": ["name", "agg"]}},
+        "rows": {"type": "number"},
+        "columns": {"description": "Physical names of the grain columns, by the planner's names.", "type": "object", "additionalProperties": {"type": "string"}},
+        "model": {"type": "string"},
+        "path": {"type": "string"},
+        "readers": {"$ref": "#/$defs/ids"},
+        "skipped_measures": {
+          "description": "Output columns of the model that were not read as a measure.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["column", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "column": {"type": "string"},
+              "reason": {"enum": ["not_an_aggregate_of_a_column", "distinct_not_supported", "unnamed", "repeated_name"]}
+            }
+          }
+        }
+      }
+    },
+    "unread_cube": {
+      "type": "object",
+      "required": ["model", "code", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "model": {"type": "string"},
+        "code": {"enum": ["sql_unparseable", "shape_not_representable", "fact_not_a_table", "join_not_representable", "filter_not_representable", "ambiguous_column", "not_an_aggregate", "grouping_not_representable", "grain_not_representable", "group_by_not_selected", "no_measure_read", "name_collision", "incremental_table", "unknown_kind", "has_operations", "masked_expression"]},
+        "detail": {"type": "string"}
+      }
+    },
+    "rollup_proof": {
+      "type": "object",
+      "required": ["late_joins", "sql"],
+      "additionalProperties": false,
+      "properties": {"late_joins": {"$ref": "#/$defs/ids"}, "sql": {"type": "string"}}
+    },
+    "delta_reuse": {
+      "description": "An output an existing cube answers: the roll-up proof (the same rules as every roll-up of the plan) and its SQL.",
+      "type": "object",
+      "required": ["output", "cube", "proof", "estimated_rows", "cost", "naive_cost"],
+      "additionalProperties": false,
+      "properties": {
+        "output": {"type": "string"},
+        "cube": {"type": "string"},
+        "proof": {"$ref": "#/$defs/rollup_proof"},
+        "estimated_rows": {"type": "number"},
+        "cost": {"type": "number"},
+        "naive_cost": {"type": "number"}
+      }
+    },
+    "delta_extend": {
+      "description": "An existing cube that would answer outputs if it gained grain columns or measures, with the proofs from the extended cube and the impact on its current readers.",
+      "type": "object",
+      "required": ["cube", "table", "adds", "serves", "impact", "extended", "extended_sql", "rebuild_cost"],
+      "additionalProperties": false,
+      "properties": {
+        "cube": {"type": "string"},
+        "table": {"type": "string"},
+        "adds": {
+          "type": "object",
+          "required": ["grain_columns", "joins", "measures"],
+          "additionalProperties": false,
+          "properties": {
+            "grain_columns": {"$ref": "#/$defs/ids"},
+            "joins": {"type": "array", "items": {"type": "object"}},
+            "measures": {"type": "array", "items": {"type": "object", "required": ["name", "agg"]}}
+          }
+        },
+        "serves": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["output", "proof"],
+            "additionalProperties": false,
+            "properties": {"output": {"type": "string"}, "proof": {"$ref": "#/$defs/rollup_proof"}}
+          }
+        },
+        "impact": {
+          "type": "object",
+          "required": ["kind", "rows_before", "rows_after", "readers"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": {"enum": ["additive", "row_count_changes"]},
+            "rows_before": {"type": "number"},
+            "rows_after": {"type": "number"},
+            "readers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["model", "effect"],
+                "additionalProperties": false,
+                "properties": {"model": {"type": "string"}, "effect": {"enum": ["additive", "row_count_changes"]}}
+              }
+            }
+          }
+        },
+        "extended": {"$ref": "#/$defs/cube_spec"},
+        "extended_sql": {"type": "string"},
+        "rebuild_cost": {"type": "number"}
+      }
+    },
+    "delta_new": {
+      "type": "object",
+      "required": ["output", "source", "considered"],
+      "additionalProperties": false,
+      "properties": {
+        "output": {"type": "string"},
+        "source": {"type": "string"},
+        "considered": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["cube", "reuse", "extend"],
+            "additionalProperties": false,
+            "properties": {"cube": {"type": "string"}, "reuse": {"type": "string"}, "extend": {"type": "string"}}
+          }
+        }
+      }
+    },
     "semantic_reason_code": {
       "enum": [
         "unknown_source", "ambiguous_source", "source_not_a_table", "unknown_measure",

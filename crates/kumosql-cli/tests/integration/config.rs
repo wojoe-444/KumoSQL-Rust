@@ -575,3 +575,75 @@ fn generated_header_lines_key_reaches_untangle_and_is_validated() {
         assert_eq!(run.code, 2, "{bad}: {}", run.stdout);
     }
 }
+
+#[test]
+fn existing_cubes_key_selects_the_models_cube_plan_starts_from() {
+    let repo = Repo::new("existing_cubes");
+    repo.write(
+        "proj/definitions/agg_sales.sqlx",
+        "config { type: \"table\", schema: \"agg\", tags: [\"shared_cube\"] }\nSELECT customer_id, SUM(amount) AS revenue\nFROM ${ref(\"orders\")}\nGROUP BY customer_id",
+    );
+    repo.write(
+        "request.json",
+        r#"{"request":"kumosql/cube-plan-request/v1",
+        "tables":[{"name":"orders","rows":1000}],
+        "outputs":[
+          {"id":"revenue_by_customer","fact":"orders","group_by":["orders.customer_id"],
+           "measures":[{"name":"revenue","agg":"sum","column":"orders.amount"}]},
+          {"id":"revenue_by_day","fact":"orders","group_by":["orders.day"],
+           "measures":[{"name":"revenue","agg":"sum","column":"orders.amount"}]}]}"#,
+    );
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\nexisting_cubes: { schemas: [agg] }\n",
+    );
+    let doc = valid(&repo.run(".", &["cube-plan", "request.json"]), "cube-plan");
+    assert_eq!(doc["delta"]["reuse"][0]["output"], "revenue_by_customer");
+    assert_eq!(doc["delta"]["reuse"][0]["cube"], "p.agg.agg_sales");
+    assert_eq!(doc["delta"]["extend"][0]["cube"], "p.agg.agg_sales");
+    assert_eq!(doc["delta"]["new"], serde_json::json!([]));
+    let shown = valid(&repo.run(".", &["config", "--explain"]), "config");
+    assert_eq!(shown["settings"]["existing_cubes"]["schemas"][0], "agg");
+    assert_eq!(shown["origins"]["existing_cubes"], "file");
+    // a flag replaces the file's selection
+    let none = valid(
+        &repo.run(
+            ".",
+            &["cube-plan", "request.json", "--existing-schema", "nothing"],
+        ),
+        "cube-plan",
+    );
+    assert_eq!(none["delta"]["reuse"], serde_json::json!([]));
+    assert_eq!(none["delta"]["new"].as_array().unwrap().len(), 2);
+    // flags work without the key, with the project named
+    let bare = Repo::new("existing_flags");
+    bare.write(
+        "proj/definitions/agg_sales.sqlx",
+        "config { type: \"table\", schema: \"agg\", tags: [\"shared_cube\"] }\nSELECT customer_id, SUM(amount) AS revenue\nFROM ${ref(\"orders\")}\nGROUP BY customer_id",
+    );
+    bare.write(
+        "request.json",
+        &std::fs::read_to_string(repo.path("request.json")).unwrap(),
+    );
+    let by_tag = valid(
+        &bare.run(
+            ".",
+            &[
+                "cube-plan",
+                "request.json",
+                "--project",
+                "proj",
+                "--existing-tag",
+                "shared_cube",
+            ],
+        ),
+        "cube-plan",
+    );
+    assert_eq!(by_tag["delta"]["reuse"][0]["cube"], "p.agg.agg_sales");
+    // a selection without a project is refused
+    let run = bare.run(
+        ".",
+        &["cube-plan", "request.json", "--existing-tag", "shared_cube"],
+    );
+    assert_eq!(run.code, 2, "{}", run.stdout);
+}

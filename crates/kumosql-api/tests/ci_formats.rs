@@ -68,6 +68,7 @@ fn change_report(base: &Path, head: &Path) -> Request {
         schema: None,
         usage: Vec::new(),
         cost: Default::default(),
+        gates: Default::default(),
     }
 }
 

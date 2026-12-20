@@ -24,7 +24,17 @@ KumoSQL is a library-first Rust workspace. Expose reusable operations through Ru
 
 The root `Cargo.toml` sets `[profile.dev] debug = 0` (matching CI). In short-lived agent worktrees,
 prefer `CARGO_INCREMENTAL=0` and run targeted crate commands (for example `cargo test -p <crate>`)
-instead of `--workspace --all-features`; let CI run the full workspace matrix.
+instead of `--workspace --all-features`; let CI run the full workspace matrix. For host-level
+build acceleration (`sccache`, `cargo-nextest`, fast linkers, and local `PYO3_PYTHON`), see
+[docs/dev-speed.md](docs/dev-speed.md) (keep machine-specific settings in `~/.cargo/config.toml`,
+never in a repository `.cargo/config.toml`).
+
+## Changelog fragments
+
+For user-visible changes, add a fragment file under `changelog.d/<slug>.md` instead of editing
+`CHANGELOG.md` directly on feature pull requests (see `changelog.d/README.md`). Validate with
+`python3 scripts/assemble-changelog.py --check`. Fragments are folded into `CHANGELOG.md` at
+release time with `python3 scripts/assemble-changelog.py --release <version>`.
 
 ## Before pushing
 

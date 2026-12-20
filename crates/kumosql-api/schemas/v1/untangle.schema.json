@@ -21,6 +21,7 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "gates": { "description": "The CI gates asked for, each with its verdict. Absent without gates.", "type": "array", "items": { "$ref": "#/$defs/gateResult" } },
     "cycles": {
       "description": "Dependency cycles with their edges in order, each edge's origins (file and 1-based line) and a class. Absent when the project has none. Does not affect scores or findings.",
       "type": "object",
@@ -172,6 +173,35 @@
     }
   },
   "$defs": {
+    "gateResult": {
+      "description": "The verdict of one CI gate. A failed gate sets the exit status 3; the document is printed in full.",
+      "type": "object",
+      "required": ["gate", "passed", "measured", "threshold", "offenders", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "gate": { "enum": ["fail-on-regression", "max-score-delta", "new-findings", "behavior_change"] },
+        "passed": { "type": "boolean" },
+        "measured": { "description": "What was measured: the largest rise of an axis or group score, the rise of the total score, the number of new findings, or the number of protected outputs that changed behavior.", "type": "number" },
+        "threshold": { "description": "What it was held to: the tolerance, N, or 0.", "type": "number" },
+        "offenders": {
+          "description": "What tripped the gate; empty when it passed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["subject", "baseline", "current", "delta"],
+            "additionalProperties": false,
+            "properties": {
+              "subject": { "description": "axis:NAME, group:BY/GROUP, total_score, finding:FINGERPRINT or model:NAME.", "type": "string", "minLength": 1 },
+              "baseline": { "type": ["number", "null"] },
+              "current": { "type": ["number", "null"] },
+              "delta": { "description": "current minus baseline, for a score.", "type": ["number", "null"] },
+              "detail": { "description": "For a finding its kind and models; for a model its class.", "type": "string" }
+            }
+          }
+        },
+        "message": { "description": "One line: which gate failed and by how much.", "type": "string", "minLength": 1 }
+      }
+    },
     "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
     "cost_u64": {
       "description": "A figure with its source, or the input that is missing. Never null.",
