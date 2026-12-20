@@ -38,11 +38,12 @@
     "resolution": {
       "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
       "type": "object",
-      "required": ["from_compiled_graph", "from_sqlx"],
+      "required": ["from_compiled_graph", "from_sqlx", "assertions"],
       "additionalProperties": false,
       "properties": {
         "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
-        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
+        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 },
+        "assertions": { "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": { "from_compiled_graph": { "type": "integer", "minimum": 0 }, "from_sqlx": { "type": "integer", "minimum": 0 } } }
       }
     },
     "schema": { "const": "kumosql/reduce/v1" },
@@ -126,6 +127,34 @@
         "complete": { "type": "boolean" }
       }
     },
+    "move_details": {
+      "description": "Every move of the search with its stable id, in the order taken. Pass an id to --exclude-move to leave the move out (the search then goes on without it and the result is proved again).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "move"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^m-[0-9a-f]{10}$" },
+          "move": { "type": "string" }
+        }
+      }
+    },
+    "excluded_moves": {
+      "description": "What became of each move excluded with --exclude-move: excluded (the search met it and left it out) or not_found (no such move came up; the id may come from another project or other options).",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "move", "status"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^m-[0-9a-f]{10}$" },
+          "move": { "type": ["string", "null"] },
+          "status": { "enum": ["excluded", "not_found"] }
+        }
+      }
+    },
+    "pinned": { "description": "The actions pinned with --pin, as project keys. Each stays exactly as written, with everything it reads.", "$ref": "#/$defs/strings" },
     "proof_cache": {
       "type": "object",
       "required": ["lookups", "hits", "misses", "stored", "hit_rate"],

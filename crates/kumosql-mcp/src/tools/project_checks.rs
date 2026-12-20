@@ -81,6 +81,7 @@ fn definition_findings(p: &Project) -> Vec<Finding> {
                 line: term.summary(),
                 related: related.into_iter().collect(),
                 join_key: None,
+                file: None,
             }
         })
         .collect()

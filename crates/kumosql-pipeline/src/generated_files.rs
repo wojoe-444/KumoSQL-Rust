@@ -5,8 +5,7 @@
 //! overwrites an edit of such a file, so analyses treat the file as owned by its spec: a refactor
 //! leaves it alone unless asked (`--include-generated`) and a finding about it names the spec.
 //!
-//! The loader ([`crate::loader`]) reads the first [`HEADER_LINES`] lines of every `.sqlx` and
-//! `.sql` file and records each match in [`crate::Pipeline::generated_files`]: the file, the spec
+//! The loader ([`crate::loader`]) reads the header of every `.sqlx` and `.sql` file and records each match in [`crate::Pipeline::generated_files`]: the file, the spec
 //! path the marker names (normalized relative to the project root), the action key of the model
 //! the file defines, and typed [`GeneratedReason`]s when the file is not a live, configured
 //! action. Nothing is read beyond the project's own files: the spec path is recorded, never
@@ -25,6 +24,17 @@
 //!   `-- Generated from` matches `-- Generated from specs/a.yaml (generator 3)`.
 //! * An empty marker turns detection off.
 //!
+//! # The header
+//!
+//! The header is the first [`DEFAULT_HEADER_LINES`] lines of the file, or the number the project
+//! sets with `generated_header_lines` (at most [`MAX_HEADER_LINES`]). A `.sqlx` file often opens
+//! with a long `config { ... }` block, so a leading block is skipped and its lines do not count:
+//! the marker may follow the block. The block ends at its matching brace; braces inside strings
+//! (double or single quotes, backticks) and comments (`//`, `/* */`) are ignored. Only a block that
+//! comes before any other code is skipped, and only when it closes within [`MAX_CONFIG_LINES`]
+//! lines and [`MAX_CONFIG_BYTES`] bytes; a longer or unclosed block is read as ordinary lines.
+//! Nothing after the header is searched, so the scan of a file stays bounded.
+//!
 //! A marker is limited to [`MAX_MARKER_BYTES`] bytes and a header line to [`MAX_LINE_BYTES`].
 
 use std::collections::BTreeMap;
@@ -36,8 +46,22 @@ use crate::types::{Model, PipelineDiagnostic};
 /// The marker used when `generated_marker` is not set.
 pub const DEFAULT_MARKER: &str = "-- Generated from {spec}. Do not edit.";
 
-/// How many lines at the top of a file are searched for the marker.
-pub const HEADER_LINES: usize = 20;
+/// How many lines at the top of a file (not counting a leading `config` block) are searched for
+/// the marker when `generated_header_lines` is not set.
+pub const DEFAULT_HEADER_LINES: usize = 40;
+
+/// The former name of [`DEFAULT_HEADER_LINES`].
+#[deprecated(note = "use DEFAULT_HEADER_LINES; a project can set generated_header_lines")]
+pub const HEADER_LINES: usize = DEFAULT_HEADER_LINES;
+
+/// The most header lines a project can ask for with `generated_header_lines`.
+pub const MAX_HEADER_LINES: usize = 1000;
+
+/// The longest leading `config` block, in lines, that is skipped before the header is counted.
+pub const MAX_CONFIG_LINES: usize = 2000;
+
+/// The longest leading `config` block, in bytes, that is skipped before the header is counted.
+pub const MAX_CONFIG_BYTES: usize = 128 * 1024;
 
 /// The longest marker accepted; a longer one is ignored (detection is off).
 pub const MAX_MARKER_BYTES: usize = 256;
@@ -102,6 +126,8 @@ pub struct Marker {
     prefix: String,
     /// `Some(text after the placeholder)` when the marker has a `{spec}` placeholder.
     suffix: Option<String>,
+    /// How many header lines are searched.
+    header_lines: usize,
 }
 
 impl Marker {
@@ -116,10 +142,12 @@ impl Marker {
             Some((prefix, suffix)) => Some(Marker {
                 prefix: prefix.trim_start().to_string(),
                 suffix: Some(suffix.trim_end().to_string()),
+                header_lines: DEFAULT_HEADER_LINES,
             }),
             None => Some(Marker {
                 prefix: lower,
                 suffix: None,
+                header_lines: DEFAULT_HEADER_LINES,
             }),
         }
     }
@@ -130,11 +158,38 @@ impl Marker {
         Marker::parse(configured.unwrap_or(DEFAULT_MARKER))
     }
 
+    /// This marker searching `lines` header lines (`generated_header_lines`); `None` keeps
+    /// [`DEFAULT_HEADER_LINES`]. The number is clamped to `1..=`[`MAX_HEADER_LINES`].
+    pub fn with_header_lines(mut self, lines: Option<usize>) -> Marker {
+        if let Some(lines) = lines {
+            self.header_lines = lines.clamp(1, MAX_HEADER_LINES);
+        }
+        self
+    }
+
     /// The raw spec text of the first header line that carries the marker: `None` when no line
     /// does, `Some("")` when one does and names no spec.
     fn find(&self, text: &str) -> Option<String> {
-        for line in text.lines().take(HEADER_LINES) {
-            let line = line.trim();
+        let mut offset = 0;
+        let mut counted = 0;
+        let mut config_allowed = true;
+        while offset < text.len() && counted < self.header_lines {
+            let end = text[offset..]
+                .find('\n')
+                .map_or(text.len(), |i| offset + i + 1);
+            let line = text[offset..end].trim();
+            if config_allowed && starts_config_block(line) {
+                config_allowed = false;
+                if let Some(after) = config_block_end(text, offset) {
+                    offset = after;
+                    continue;
+                }
+            }
+            offset = end;
+            counted += 1;
+            if !line.is_empty() && !is_comment(line) {
+                config_allowed = false;
+            }
             if line.len() > MAX_LINE_BYTES {
                 continue;
             }
@@ -160,6 +215,76 @@ impl Marker {
         }
         None
     }
+}
+
+fn is_comment(line: &str) -> bool {
+    ["--", "//", "/*", "*", "#"]
+        .iter()
+        .any(|start| line.starts_with(start))
+}
+
+/// Whether the trimmed `line` opens a `config { ... }` block.
+fn starts_config_block(line: &str) -> bool {
+    line.strip_prefix("config")
+        .is_some_and(|rest| rest.trim_start().starts_with('{'))
+}
+
+/// Where the line after the `config { ... }` block that starts on the line at `start` begins:
+/// `None` when the block does not close within [`MAX_CONFIG_LINES`] lines and
+/// [`MAX_CONFIG_BYTES`] bytes. Braces in strings and comments do not count.
+fn config_block_end(text: &str, start: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let limit = bytes.len().min(start + MAX_CONFIG_BYTES);
+    let mut i = start + text[start..].find('{')?;
+    let mut depth = 0usize;
+    let mut lines = 1usize;
+    while i < limit {
+        match bytes[i] {
+            b'\n' => {
+                lines += 1;
+                if lines > MAX_CONFIG_LINES {
+                    return None;
+                }
+            }
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(text[i..].find('\n').map_or(text.len(), |n| i + n + 1));
+                }
+            }
+            quote @ (b'"' | b'\'' | b'`') => {
+                i += 1;
+                while i < limit && bytes[i] != quote {
+                    match bytes[i] {
+                        b'\\' => i += 1,
+                        b'\n' => lines += 1,
+                        _ => {}
+                    }
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < limit && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < limit && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                    if bytes[i] == b'\n' {
+                        lines += 1;
+                    }
+                    i += 1;
+                }
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// The spec path `raw` as a project-relative path with forward slashes and no `.` or `..`
@@ -338,9 +463,96 @@ mod tests {
     #[test]
     fn only_the_header_is_searched() {
         let marker = Marker::resolve(None).unwrap();
-        let mut text = "SELECT 1\n".repeat(HEADER_LINES);
+        let mut text = "SELECT 1\n".repeat(DEFAULT_HEADER_LINES);
         text.push_str("-- Generated from a.yaml. Do not edit.\n");
         assert_eq!(marker.find(&text), None);
+        let wider = marker
+            .clone()
+            .with_header_lines(Some(DEFAULT_HEADER_LINES + 1));
+        assert_eq!(wider.find(&text).as_deref(), Some("a.yaml"));
+    }
+
+    fn after_config(lines: usize, tail: &str) -> String {
+        let mut text = String::from("config {\n  type: \"table\",\n");
+        for n in 0..lines {
+            text.push_str(&format!("  // line {n}\n"));
+        }
+        text.push_str("  description: \"has } and { in it\",\n}\n");
+        text.push_str(tail);
+        text
+    }
+
+    #[test]
+    fn a_marker_after_a_long_config_block_is_found() {
+        let marker = Marker::resolve(None).unwrap();
+        let text = after_config(
+            60,
+            "-- Generated from specs/a.yaml. Do not edit.\nselect 1\n",
+        );
+        assert_eq!(marker.find(&text).as_deref(), Some("specs/a.yaml"));
+        // the same text without the skipped block lines would be past the default header
+        assert!(text.lines().count() > DEFAULT_HEADER_LINES);
+    }
+
+    #[test]
+    fn config_block_braces_in_strings_and_comments_do_not_end_it() {
+        let marker = Marker::resolve(None).unwrap();
+        let text = "config {\n  description: 'a } b',\n  /* } */\n  other: `}`, // }\n  tags: [\"x\"]\n}\n-- Generated from a.yaml. Do not edit.\n";
+        assert_eq!(marker.find(text).as_deref(), Some("a.yaml"));
+    }
+
+    #[test]
+    fn a_marker_before_the_config_block_is_found_too() {
+        let marker = Marker::resolve(None).unwrap();
+        let mut text = String::from("-- Generated from a.yaml. Do not edit.\n");
+        text.push_str(&after_config(100, "select 1\n"));
+        assert_eq!(marker.find(&text).as_deref(), Some("a.yaml"));
+    }
+
+    #[test]
+    fn the_header_after_a_config_block_is_still_bounded() {
+        let marker = Marker::resolve(None).unwrap();
+        let mut tail = "select 1\n".repeat(DEFAULT_HEADER_LINES);
+        tail.push_str("-- Generated from a.yaml. Do not edit.\n");
+        let text = after_config(60, &tail);
+        assert_eq!(marker.find(&text), None);
+        let wider = marker.with_header_lines(Some(DEFAULT_HEADER_LINES + 5));
+        assert_eq!(wider.find(&text).as_deref(), Some("a.yaml"));
+    }
+
+    #[test]
+    fn only_a_leading_config_block_is_skipped() {
+        let marker = Marker::resolve(None).unwrap();
+        let mut text = String::from("select 1\nconfig {\n");
+        text.push_str(&"  a: 1,\n".repeat(DEFAULT_HEADER_LINES));
+        text.push_str("}\n-- Generated from a.yaml. Do not edit.\n");
+        assert_eq!(marker.find(&text), None);
+    }
+
+    #[test]
+    fn an_unclosed_or_oversized_config_block_is_read_as_lines() {
+        let marker = Marker::resolve(None).unwrap();
+        let unclosed = "config {\n  a: 1,\n-- Generated from a.yaml. Do not edit.\n";
+        assert_eq!(marker.find(unclosed).as_deref(), Some("a.yaml"));
+        let huge = after_config(MAX_CONFIG_LINES, "-- Generated from a.yaml. Do not edit.\n");
+        assert_eq!(marker.find(&huge), None);
+    }
+
+    #[test]
+    fn configured_header_lines_are_clamped() {
+        let marker = Marker::resolve(None).unwrap();
+        assert_eq!(marker.clone().with_header_lines(Some(0)).header_lines, 1);
+        assert_eq!(
+            marker
+                .clone()
+                .with_header_lines(Some(usize::MAX))
+                .header_lines,
+            MAX_HEADER_LINES
+        );
+        assert_eq!(
+            marker.with_header_lines(None).header_lines,
+            DEFAULT_HEADER_LINES
+        );
     }
 
     #[test]

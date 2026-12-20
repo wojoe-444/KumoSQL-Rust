@@ -40,6 +40,8 @@ use serde_json::{json, Map, Value};
 mod assertions;
 pub mod keep_set;
 pub mod resume;
+pub mod stack;
+pub mod verify;
 
 pub use assertions::AssertionMode;
 
@@ -166,6 +168,12 @@ pub struct ProjectReduction {
     /// With [`ReduceOptions::resume`]: `{resumed, complete}` (whether an earlier state was
     /// continued, and whether the search ended on its own rather than at a limit).
     pub resume: Option<Value>,
+    /// Every move with its stable id: `{id, move}` (see [`crate::table_minimizer::move_id`]).
+    pub move_ids: Vec<Value>,
+    /// What became of each move the caller excluded: `{id, move, status}`.
+    pub excluded_moves: Vec<Value>,
+    /// The actions the caller pinned, as project keys.
+    pub pinned: Vec<String>,
 }
 
 impl ProjectReduction {
@@ -324,6 +332,10 @@ impl ProjectReduction {
             "resolution": {
                 "from_compiled_graph": self.resolution.from_compiled_graph,
                 "from_sqlx": self.resolution.from_sqlx,
+                "assertions": {
+                    "from_compiled_graph": self.resolution.assertions.from_compiled_graph,
+                    "from_sqlx": self.resolution.assertions.from_sqlx,
+                },
             },
             "evidence": "proof: every kept output of the patched project is re-proved equal to the original",
         });
@@ -343,6 +355,15 @@ impl ProjectReduction {
         }
         if let Some(limit) = self.max_attempts {
             out["attempt_budget"] = json!(limit);
+        }
+        if !self.move_ids.is_empty() {
+            out["move_details"] = json!(self.move_ids);
+        }
+        if !self.excluded_moves.is_empty() {
+            out["excluded_moves"] = json!(self.excluded_moves);
+        }
+        if !self.pinned.is_empty() {
+            out["pinned"] = json!(self.pinned);
         }
         if let Some(resume) = &self.resume {
             out["resume"] = resume.clone();
@@ -582,7 +603,7 @@ fn load_project(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
 ) -> Result<Project, ReductionError> {
-    load_project_with_graph(files, pipeline, None, None)
+    load_project_with_graph(files, pipeline, None, None, None)
 }
 
 /// [`load_project`], giving a pipeline loaded here the dependencies and declarations of a compiled
@@ -593,6 +614,7 @@ fn load_project_with_graph(
     pipeline: Option<Pipeline>,
     graph: Option<&Value>,
     generated_marker: Option<&str>,
+    generated_header_lines: Option<usize>,
 ) -> Result<Project, ReductionError> {
     let pipeline = match pipeline {
         Some(p) => p,
@@ -601,6 +623,7 @@ fn load_project_with_graph(
                 &files,
                 &kumosql_pipeline::LoadOptions {
                     generated_marker: generated_marker.map(str::to_string),
+                    generated_header_lines,
                     ..Default::default()
                 },
             )
@@ -800,6 +823,26 @@ fn generated_to_leave(project: &Project, options: &ReduceOptions) -> BTreeMap<St
             })
         })
         .collect()
+}
+
+/// The actions the caller pinned, each with the reason it stays as written.
+fn pinned_to_leave(
+    project: &Project,
+    options: &ReduceOptions,
+) -> Result<BTreeMap<String, String>, ReductionError> {
+    if options.pin.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    Ok(resolve_keep(&project.pipeline, &options.pin)
+        .map_err(|e| ReductionError(format!("--pin: {e}")))?
+        .into_iter()
+        .map(|key| {
+            (
+                key,
+                "pinned: kept as written at the caller's request".to_string(),
+            )
+        })
+        .collect())
 }
 
 fn fixed_reason(project: &Project, leave: &BTreeMap<String, String>, key: &str) -> String {
@@ -1599,10 +1642,19 @@ pub struct ReduceOptions {
     /// The comment that marks a generated file (`None`: the default marker; an empty string
     /// turns detection off).
     pub generated_marker: Option<String>,
+    /// How many header lines are searched for the marker (`None`: the default).
+    pub generated_header_lines: Option<usize>,
     /// What usage exports, protected patterns, a saved keep-set and `--preview` add to the plain
     /// keep list (see [`keep_set`]). The keep name `auto` also keeps every action that only
     /// assertions read.
     pub keep_policy: keep_set::KeepPolicy,
+    /// Moves the rewrite search must not take, by id (see [`crate::table_minimizer::move_id`])
+    /// or by the text of the move. The search goes on without them and the result is proved as
+    /// always; the report says which exclusions it met.
+    pub exclude_moves: Vec<String>,
+    /// Actions that stay exactly as written, and so does everything they read. Names or paths,
+    /// as for the keep list.
+    pub pin: Vec<String>,
 }
 
 impl Default for ReduceOptions {
@@ -1626,7 +1678,10 @@ impl Default for ReduceOptions {
             compiled_graph: None,
             include_generated: false,
             generated_marker: None,
+            generated_header_lines: None,
             keep_policy: keep_set::KeepPolicy::default(),
+            exclude_moves: Vec::new(),
+            pin: Vec::new(),
         }
     }
 }
@@ -1658,6 +1713,8 @@ struct Plan {
     /// The keep-set and what named each root (see [`keep_set`]).
     derived: keep_set::Derived,
     keep_policy: keep_set::KeepPolicy,
+    /// Actions the caller pinned.
+    pinned: Vec<String>,
 }
 
 /// The smallest project found that still produces every kept output, as a proved patch. Reads the
@@ -1689,6 +1746,7 @@ pub fn reduce_files(
         None,
         options.compiled_graph.as_ref(),
         options.generated_marker.as_deref(),
+        options.generated_header_lines,
     )?;
     run_reduction(&project, keep, options, started, false)
 }
@@ -1780,6 +1838,7 @@ fn run_reduction(
             proof_cache: options.proof_cache.clone(),
             progress: options.progress.clone(),
             admission: plan.admission,
+            exclude_moves: options.exclude_moves.clone(),
             ..MinimizeOptions::default()
         };
         match minimize_tables(&plan.tables, &plan.protected, &minimize) {
@@ -1891,7 +1950,12 @@ fn plan(
         &|roots| needed(project, roots).0,
     )?;
     let kept = derived.kept.clone();
-    let leave = generated_to_leave(project, options);
+    let mut leave = generated_to_leave(project, options);
+    let pinned = pinned_to_leave(project, options)?;
+    let pinned_keys: Vec<String> = pinned.keys().cloned().collect();
+    for (key, why) in pinned {
+        leave.insert(key, why);
+    }
     let generated_paths: BTreeSet<String> = if options.include_generated {
         BTreeSet::new()
     } else {
@@ -2166,6 +2230,7 @@ fn plan(
         generated,
         derived,
         keep_policy: options.keep_policy.clone(),
+        pinned: pinned_keys,
     })
 }
 
@@ -2246,7 +2311,10 @@ fn build_with_state(
         result.rejected = m.rejected;
         result.timed_out = m.timed_out_proofs > 0;
         result.work_units = m.work_units;
+        result.move_ids = m.move_ids.clone();
+        result.excluded_moves = m.excluded_moves.clone();
     }
+    result.pinned = plan.pinned.clone();
     let reasons = removal_reasons(&result.moves);
     let mut removed: Vec<Value> = Vec::new();
     let dropped_models: BTreeSet<String> = plan

@@ -535,3 +535,36 @@ fn the_config_file_supplies_the_protected_outputs() {
     assert_eq!(code, 3, "{err}");
     assert!(err.contains("reporting.fct_sales"), "{err}");
 }
+
+#[test]
+fn a_tripped_gate_still_renders_the_pull_request_formats() {
+    let dir = Scratch::new("formats");
+    let project = dir.project("shop");
+    let baseline = write_baseline(&dir, &project);
+    dir.write("shop/definitions/marts/fct_returns.sqlx", FCT_RETURNS);
+    for format in ["markdown", "sarif"] {
+        let out = Process::new(BIN)
+            .args([
+                "untangle",
+                &project,
+                "--baseline",
+                &baseline,
+                "--fail-on-regression",
+                "--format",
+                format,
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(3), "{format}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            !stdout.contains("\"kumosql/untangle/v1\""),
+            "{format}: {stdout}"
+        );
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert!(
+            stderr.starts_with("kumosql: gate fail-on-regression failed: "),
+            "{stderr}"
+        );
+    }
+}

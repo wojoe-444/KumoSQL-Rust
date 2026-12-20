@@ -536,3 +536,42 @@ fn cost_rates_key_fills_the_rate_flags_and_a_flag_wins() {
     let run = repo.run(".", &["untangle", "--usd-per-tb", "nan"]);
     assert_eq!(run.code, 2, "{}", run.stdout);
 }
+
+#[test]
+fn generated_header_lines_key_reaches_untangle_and_is_validated() {
+    let repo = Repo::new("header-lines");
+    let notes = "-- note\n".repeat(45);
+    repo.write(
+        "proj/definitions/gen.sqlx",
+        &format!(
+            "config {{ type: \"table\" }}\n{notes}-- Generated from specs/a.yaml. Do not edit.\nSELECT customer_id, SUM(amount) AS revenue\nFROM ${{ref(\"orders\")}}\nGROUP BY customer_id"
+        ),
+    );
+    let generated = |doc: &Value| -> Option<bool> {
+        doc["models"]
+            .as_array()?
+            .iter()
+            .find(|m| m["path"] == "definitions/gen.sqlx")
+            .and_then(|m| m["generated"].as_bool())
+    };
+    repo.write("kumosql.yaml", "project_dir: proj\n");
+    let narrow = valid(&repo.run(".", &["untangle"]), "untangle");
+    assert_eq!(generated(&narrow), Some(false));
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\ngenerated_header_lines: 100\n",
+    );
+    let wide = valid(&repo.run(".", &["untangle"]), "untangle");
+    assert_eq!(generated(&wide), Some(true));
+    let shown = valid(&repo.run(".", &["config", "--explain"]), "config");
+    assert_eq!(shown["settings"]["generated_header_lines"], 100);
+    assert_eq!(shown["origins"]["generated_header_lines"], "file");
+    for bad in ["0", "1001", "many"] {
+        repo.write(
+            "kumosql.yaml",
+            &format!("project_dir: proj\ngenerated_header_lines: {bad}\n"),
+        );
+        let run = repo.run(".", &["untangle"]);
+        assert_eq!(run.code, 2, "{bad}: {}", run.stdout);
+    }
+}

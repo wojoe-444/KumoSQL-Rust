@@ -21,7 +21,7 @@
 //! conjuncts along the branch, with table aliases removed. Where a branch passes through
 //! several models, same-named columns are treated as the same term.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use kumosql_eval::{evaluate, Database, EvalOptions, Value as EvalValue};
 use kumosql_pipeline::sqlutil::{and_all, column_parts, columns_of};
@@ -155,6 +155,88 @@ fn drift_facts() -> PredicateFacts {
             present_when: None,
         }],
         ..PredicateFacts::default()
+    }
+}
+
+impl Verdict {
+    /// The same verdict seen from the other side: the branches swap places.
+    fn swapped(&self) -> Verdict {
+        Verdict {
+            relation: self.relation,
+            first_narrower: self.relation == "subset" && !self.first_narrower,
+            first_not_second: self.second_not_first.clone(),
+            second_not_first: self.first_not_second.clone(),
+            note: self.note.clone(),
+        }
+    }
+}
+
+/// Verdicts already reached in one scoring run, so a pair of filter sets is never proven twice.
+///
+/// Diamonds that share an ancestor, or branches built from the same few filters, meet the same
+/// pair again and again. A pair is keyed without regard to order: the verdict is stored for the
+/// order it was first asked in and turned around for the other. Identical filter sets are
+/// equivalent without any lookup or proof.
+#[derive(Default)]
+pub(crate) struct DriftMemo {
+    /// Each filter set seen, numbered in order of first sight.
+    ids: HashMap<BTreeSet<String>, usize>,
+    /// `(lower id, higher id)` to the verdict with the lower-numbered set as `first`.
+    verdicts: HashMap<(usize, usize), Verdict>,
+}
+
+impl DriftMemo {
+    /// Number of distinct pairs decided so far.
+    #[cfg(test)]
+    fn decided(&self) -> usize {
+        self.verdicts.len()
+    }
+
+    fn id_of(&mut self, set: &BTreeSet<String>) -> usize {
+        if let Some(&id) = self.ids.get(set) {
+            return id;
+        }
+        let id = self.ids.len();
+        self.ids.insert(set.clone(), id);
+        id
+    }
+
+    /// [`classify_branches`], remembered.
+    pub(crate) fn classify(
+        &mut self,
+        first: &BTreeSet<String>,
+        second: &BTreeSet<String>,
+    ) -> Verdict {
+        self.classify_with(first, second, classify_branches)
+    }
+
+    /// The memo around any `decide` (the tests count its calls).
+    fn classify_with(
+        &mut self,
+        first: &BTreeSet<String>,
+        second: &BTreeSet<String>,
+        decide: impl FnOnce(&BTreeSet<String>, &BTreeSet<String>) -> Verdict,
+    ) -> Verdict {
+        if first == second {
+            return Verdict::plain("equivalent");
+        }
+        let (a, b) = (self.id_of(first), self.id_of(second));
+        let key = (a.min(b), a.max(b));
+        if let Some(found) = self.verdicts.get(&key) {
+            return if a < b {
+                found.clone()
+            } else {
+                found.swapped()
+            };
+        }
+        let verdict = decide(first, second);
+        let stored = if a < b {
+            verdict.clone()
+        } else {
+            verdict.swapped()
+        };
+        self.verdicts.insert(key, stored);
+        verdict
     }
 }
 
@@ -503,5 +585,137 @@ mod tests {
         let v = classify_branches(&set(&["name LIKE 'a%'"]), &set(&["name LIKE 'b%'"]));
         assert_ne!(v.relation, "equivalent");
         assert_ne!(v.relation, "subset");
+    }
+
+    fn pool() -> Vec<BTreeSet<String>> {
+        [
+            &[][..],
+            &["status = 'paid'"],
+            &["status = 'open'"],
+            &["status IN ('paid', 'open')"],
+            &["amount > 0"],
+            &["amount > 10"],
+            &["amount < 10"],
+            &["status = 'paid'", "amount > 0"],
+            &["amount > 0", "status = 'paid'", "region = 'north'"],
+            &["amount BETWEEN 0 AND 100"],
+            &["name LIKE 'a%'"],
+            &["[incremental] amount > 0"],
+        ]
+        .iter()
+        .map(|items| set(items))
+        .collect()
+    }
+
+    #[test]
+    fn swapping_a_verdict_turns_it_around() {
+        let subset = classify_branches(&set(&["status IN ('a', 'b')"]), &set(&["status = 'a'"]));
+        assert_eq!(subset.relation, "subset");
+        let turned = subset.swapped();
+        assert_eq!(turned.relation, "subset");
+        assert_eq!(turned.first_narrower, !subset.first_narrower);
+        assert_eq!(turned.first_not_second, subset.second_not_first);
+        assert_eq!(turned.second_not_first, subset.first_not_second);
+        assert_eq!(turned.swapped(), subset);
+
+        let conflicting = classify_branches(&set(&["amount > 5"]), &set(&["amount < 10"]));
+        let turned = conflicting.swapped();
+        assert!(!turned.first_narrower);
+        assert_eq!(turned.first_not_second, conflicting.second_not_first);
+        assert_eq!(turned.second_not_first, conflicting.first_not_second);
+    }
+
+    #[test]
+    fn the_memoized_verdict_is_the_one_the_prover_gives_in_either_order() {
+        let sets = pool();
+        let mut memo = DriftMemo::default();
+        for (i, a) in sets.iter().enumerate() {
+            for (j, b) in sets.iter().enumerate() {
+                // Ask in both orders, interleaved, so each pair is first seen either way round.
+                let (x, y) = if (i + j) % 2 == 0 { (a, b) } else { (b, a) };
+                assert_eq!(
+                    memo.classify(x, y),
+                    classify_branches(x, y),
+                    "{x:?} / {y:?}"
+                );
+                assert_eq!(
+                    memo.classify(y, x),
+                    classify_branches(y, x),
+                    "{y:?} / {x:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pair_is_decided_once_in_either_order() {
+        let (a, b) = (set(&["amount > 5"]), set(&["amount < 10"]));
+        let mut memo = DriftMemo::default();
+        let mut calls = 0;
+        let mut ask = |memo: &mut DriftMemo, x: &BTreeSet<String>, y: &BTreeSet<String>| {
+            memo.classify_with(x, y, |p, q| {
+                calls += 1;
+                classify_branches(p, q)
+            })
+        };
+        let first = ask(&mut memo, &a, &b);
+        let again = ask(&mut memo, &a, &b);
+        let reversed = ask(&mut memo, &b, &a);
+        assert_eq!(calls, 1);
+        assert_eq!(memo.decided(), 1);
+        assert_eq!(first, again);
+        assert_eq!(reversed, first.swapped());
+        assert_eq!(reversed, classify_branches(&b, &a));
+    }
+
+    #[test]
+    fn identical_filters_skip_the_prover_and_the_memo() {
+        let mut memo = DriftMemo::default();
+        for filters in pool() {
+            let verdict = memo.classify_with(&filters, &filters.clone(), |_, _| {
+                panic!("identical filters must not be proven")
+            });
+            assert_eq!(verdict.relation, "equivalent");
+            assert!(verdict.note.is_none());
+        }
+        assert_eq!(memo.decided(), 0);
+        assert!(memo.ids.is_empty());
+    }
+
+    #[test]
+    fn empty_and_unreadable_filters_are_remembered_like_any_other() {
+        let mut memo = DriftMemo::default();
+        let (none, some, broken) = (
+            set(&[]),
+            set(&["amount > 0"]),
+            set(&["[incremental] amount > 0"]),
+        );
+        let v = memo.classify(&none, &some);
+        assert_eq!(v.relation, "subset");
+        assert_eq!(memo.classify(&some, &none), v.swapped());
+        let v = memo.classify(&broken, &some);
+        assert_eq!(v.relation, "undecided");
+        assert!(v.note.is_some());
+        assert_eq!(memo.classify(&some, &broken), v);
+        assert_eq!(memo.decided(), 2);
+    }
+
+    #[test]
+    fn distinct_pairs_do_not_share_a_verdict() {
+        let (a, b, c) = (
+            set(&["status = 'a'"]),
+            set(&["status = 'b'"]),
+            set(&["amount > 0"]),
+        );
+        let mut memo = DriftMemo::default();
+        let mut calls = 0;
+        for (x, y) in [(&a, &b), (&a, &c), (&b, &c), (&c, &a), (&b, &a)] {
+            memo.classify_with(x, y, |p, q| {
+                calls += 1;
+                classify_branches(p, q)
+            });
+        }
+        assert_eq!(calls, 3);
+        assert_eq!(memo.decided(), 3);
     }
 }

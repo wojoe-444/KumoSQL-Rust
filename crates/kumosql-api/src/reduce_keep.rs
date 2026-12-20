@@ -32,6 +32,12 @@ pub struct ReduceKeepArgs {
     pub strict_assertions: bool,
     /// Plan only: list deletions and folds, prove nothing.
     pub preview: bool,
+    /// Moves the rewrite search must not take, by id (a `move_details` entry of an earlier
+    /// run) or by the text of the move. The search goes on without them and the result is
+    /// proved as always.
+    pub exclude_moves: Vec<String>,
+    /// Actions that stay exactly as written, with everything they read.
+    pub pin: Vec<String>,
 }
 
 fn refs_of(tables: impl IntoIterator<Item = String>, source: &str) -> Vec<UsageRef> {

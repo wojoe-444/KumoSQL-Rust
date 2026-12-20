@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 pub const CHECK_NAME: &str = "KumoSQL change report";
 pub const MARKER: &str = "<!-- kumosql-change-report -->";
 /// The platform limit is 65536; leave headroom.
-pub const MAX_COMMENT_CHARS: usize = 60_000;
+pub const MAX_COMMENT_CHARS: usize = kumosql_core::ci_output::DEFAULT_MAX_CHARS;
 pub const MAX_OVERLAP_ROWS: usize = 8;
 const LABELS: &[&str] = &[
     "proven",
@@ -152,24 +152,50 @@ fn money(cost: Option<&Value>) -> String {
     }
 }
 
+fn names(cons: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
+    cons.get(key)
+        .and_then(Value::as_array)
+        .map(|m| m.iter().map(crate::util::py_str).collect())
+        .unwrap_or_default()
+}
+
 fn consumers_text(change: &Value) -> String {
     let Some(cons) = change.get("consumers").and_then(Value::as_object) else {
         return "Unknown".into();
     };
-    let models: Vec<String> = cons
-        .get("models")
-        .and_then(Value::as_array)
-        .map(|m| m.iter().map(crate::util::py_str).collect())
-        .unwrap_or_default();
-    let text = if models.is_empty() {
+    let (models, assertions) = (names(cons, "models"), names(cons, "assertions"));
+    let mut text = if models.is_empty() && assertions.is_empty() {
         "none found".to_string()
+    } else if models.is_empty() {
+        String::new()
     } else {
         models.join(", ")
     };
+    if !assertions.is_empty() {
+        if !text.is_empty() {
+            text.push_str("; ");
+        }
+        text.push_str(&format!("assertions: {}", assertions.join(", ")));
+    }
     if cons.get("complete") == Some(&Value::Bool(true)) {
         text
     } else {
-        format!("{text} (list may be incomplete)")
+        // the reason codes, when the report gives them
+        let codes: Vec<String> = cons
+            .get("incomplete_reasons")
+            .and_then(Value::as_array)
+            .map(|r| {
+                r.iter()
+                    .filter_map(|r| r.get("code").and_then(Value::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if codes.is_empty() {
+            format!("{text} (list may be incomplete)")
+        } else {
+            format!("{text} (list may be incomplete: {})", codes.join(", "))
+        }
     }
 }
 
@@ -305,19 +331,11 @@ fn overlap_lines(shown: &[&Value]) -> Vec<String> {
 }
 
 fn cap(text: String) -> String {
-    if text.chars().count() <= MAX_COMMENT_CHARS {
-        return text;
-    }
-    let note = "\n\n_Comment shortened; see the full report artifact._\n";
-    let keep: String = text
-        .chars()
-        .take(MAX_COMMENT_CHARS - note.chars().count())
-        .collect();
-    let cut = keep
-        .rsplit_once('\n')
-        .map(|(head, _)| head.to_string())
-        .unwrap_or(keep);
-    cut + note
+    kumosql_core::ci_output::cap_at_line(
+        text,
+        MAX_COMMENT_CHARS,
+        "\n\n_Comment shortened; see the full report artifact._\n",
+    )
 }
 
 /// The markdown comment for a report (a missing report is never a pass).

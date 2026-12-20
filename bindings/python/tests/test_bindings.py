@@ -1363,6 +1363,8 @@ def test_json_schema_returns_dicts() -> None:
         "job-lineage-compare",
         "baseline-write",
         "baseline-update",
+        "verify",
+        "apply-plan",
         "config",
         "assertions",
         "usage",
