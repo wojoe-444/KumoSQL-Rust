@@ -43,9 +43,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::Read;
+use std::path::{Component as PathComponent, Path};
 
 use kumosql_pipeline::malloy_model::{MalloyJoinRecord, MalloyModel, MalloySourceRecord};
 use kumosql_pipeline::schema_file::SchemaFile;
+use kumosql_sql::ast::{Query, SelectItem, SetExpr, Statement, Visitor};
+use kumosql_sql::parser::parse_statements_strict;
+use kumosql_sql::validation::validate_readonly_query;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -59,6 +64,10 @@ pub const OUTPUT_SPEC: &str = "kumosql/output-spec/v1";
 pub const MAX_OUTPUT_SPEC_BYTES: usize = 1024 * 1024;
 /// The most outputs in one spec.
 pub const MAX_SPEC_OUTPUTS: usize = 128;
+/// The most split output files referenced by `include_outputs`.
+pub const MAX_INCLUDE_OUTPUT_FILES: usize = 64;
+/// The longest SQL expression allowed in `derived_columns`, `invariants`, or `scope`.
+pub const MAX_EXPR_CHARS: usize = 4_000;
 /// The deepest nesting of measures defined by other measures.
 const MAX_DEPTH: usize = 8;
 
@@ -70,11 +79,91 @@ const MAX_DEPTH: usize = 8;
 pub struct OutputSpec {
     /// Always [`OUTPUT_SPEC`].
     pub spec: String,
+    /// Optional product-level metadata (shared grain, declared row kinds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<ProductSpec>,
     /// Optional statistics and keys per Malloy source; a `key` overrides the source's
     /// `primary_key`.
     #[serde(default)]
     pub tables: Vec<SpecTable>,
+    #[serde(default)]
     pub outputs: Vec<SpecOutput>,
+    /// Relative paths (YAML or JSON) to split per-family output files, resolved relative to the
+    /// spec directory via [`load_output_spec`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include_outputs: Vec<String>,
+    /// Declarative product-level business invariants validated as read-only SQL predicates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<InvariantSpec>,
+    /// Explicit legacy or non-semantic column declarations at the product level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_semantic: Vec<ExclusionSpec>,
+    /// Explicit known planning gaps at the product level.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<ExclusionSpec>,
+}
+
+/// Shared product-level metadata for a multi-output spec.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProductSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Shared grain column names across outputs of this product. Outputs that omit a grain
+    /// column default it to `NULL` in emitted SQL/SQLX.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grain: Vec<String>,
+    /// Declared row kinds that outputs and invariants may reference.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub row_kinds: Vec<RowKindSpec>,
+}
+
+/// One declared row kind within a product-level output spec.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowKindSpec {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// A declarative post-aggregation column computed from an output's measures and dimensions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DerivedColumnSpec {
+    pub name: String,
+    pub expr: String,
+    /// Marks this derived column as allowed/expected to be `NULL`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nullable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// A declarative product-level business invariant validated as a read-only SQL boolean predicate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InvariantSpec {
+    pub name: String,
+    pub condition: String,
+    /// When set, scopes the invariant to rows matching this `row_kind`
+    /// (`NOT (row_kind = '<row_kind>') OR (<condition>)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// Explicit declaration of a non-semantic column or known gap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExclusionSpec {
+    pub name: String,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 /// Statistics and keys of one Malloy source's table.
@@ -118,6 +207,21 @@ pub struct SpecOutput {
     /// order. Required for `full_outer`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<String>,
+    /// Optional row kind tag; must match an entry in `product.row_kinds` when declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_kind: Option<String>,
+    /// Optional scoping predicate (validated read-only SQL expression) or Malloy filter name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Declarative post-aggregation columns computed from this output's measures and dimensions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_columns: Vec<DerivedColumnSpec>,
+    /// Explicit legacy or non-semantic column declarations for this output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_semantic: Vec<ExclusionSpec>,
+    /// Explicit known planning gaps for this output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<ExclusionSpec>,
 }
 
 /// One family of a merged output.
@@ -157,7 +261,28 @@ pub enum SpecMeasure {
 #[serde(deny_unknown_fields)]
 pub struct DefinedMeasure {
     pub name: String,
-    pub expression: String,
+    /// Malloy measure expression; omit to reference a named measure of the source (e.g. to set
+    /// `nullable: true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<String>,
+    /// Marks this measure as allowed/expected to be `NULL` (excluded from emitted `nonNull`
+    /// assertions).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nullable: bool,
+}
+
+/// An included split output file: either a bare list of outputs or `{ "outputs": [...] }`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum IncludedOutputsFile {
+    List(Vec<SpecOutput>),
+    Wrapped(WrappedOutputs),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WrappedOutputs {
+    outputs: Vec<SpecOutput>,
 }
 
 /// An unusable spec or model input. The message names fields by position, never by value.
@@ -174,6 +299,195 @@ impl std::error::Error for SemanticError {}
 
 fn bad(message: impl Into<String>) -> SemanticError {
     SemanticError(message.into())
+}
+
+fn is_row_kind_name(s: &str) -> bool {
+    let mut chars = s.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Validate a standalone SQL expression or boolean predicate as safe, read-only, single-expression
+/// SQL with no subqueries, DML/DDL, or clause escaping.
+pub fn validate_readonly_expr(expr: &str) -> bool {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_EXPR_CHARS {
+        return false;
+    }
+    let wrapped = format!("SELECT (\n{trimmed}\n) AS _check");
+    if validate_readonly_query(&wrapped).is_err() {
+        return false;
+    }
+    let Ok(statements) = parse_statements_strict(&wrapped) else {
+        return false;
+    };
+    let [Statement::Query(query)] = statements.as_slice() else {
+        return false;
+    };
+    if query.with.is_some()
+        || !query.order_by.is_empty()
+        || query.limit.is_some()
+        || !query.pipes.is_empty()
+    {
+        return false;
+    }
+    let SetExpr::Select(sel) = &query.body else {
+        return false;
+    };
+    if !sel.from.is_empty()
+        || sel.where_clause.is_some()
+        || sel.group_by.is_some()
+        || sel.having.is_some()
+        || sel.qualify.is_some()
+        || !sel.window.is_empty()
+        || sel.distinct
+        || sel.select_as.is_some()
+        || sel.projection.len() != 1
+    {
+        return false;
+    }
+    let SelectItem::Expr {
+        alias: Some(alias), ..
+    } = &sel.projection[0]
+    else {
+        return false;
+    };
+    if alias.value != "_check" {
+        return false;
+    }
+    struct QueryCounter(usize);
+    impl Visitor for QueryCounter {
+        fn visit_query(&mut self, _: &Query) {
+            self.0 += 1;
+        }
+    }
+    let mut counter = QueryCounter(0);
+    kumosql_sql::ast::walk_statement(&statements[0], &mut counter);
+    counter.0 == 1
+}
+
+/// Check that a relative `include_outputs` entry cannot escape the spec directory lexically.
+fn check_include_path(raw: &str, at: &str) -> Result<(), SemanticError> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err(bad(format!("{at}: empty or invalid path")));
+    }
+    let normalized = raw.replace('\\', "/");
+    let path = Path::new(&normalized);
+    if path.is_absolute() {
+        return Err(bad(format!("{at}: include path must be relative")));
+    }
+    for comp in path.components() {
+        match comp {
+            PathComponent::Normal(_) | PathComponent::CurDir => {}
+            PathComponent::ParentDir | PathComponent::RootDir | PathComponent::Prefix(_) => {
+                return Err(bad(format!(
+                    "{at}: include path must stay within the spec directory"
+                )));
+            }
+        }
+    }
+    let lower = normalized.to_ascii_lowercase();
+    if !(lower.ends_with(".yaml") || lower.ends_with(".yml") || lower.ends_with(".json")) {
+        return Err(bad(format!(
+            "{at}: include path must end in .yaml, .yml, or .json"
+        )));
+    }
+    Ok(())
+}
+
+/// Read and parse a `kumosql/output-spec/v1` file, resolving any `include_outputs` entries
+/// relative to the file's directory with path-traversal and symlink containment checks.
+///
+/// Local files only; nothing is executed or written.
+pub fn load_output_spec(path: &Path) -> Result<OutputSpec, SemanticError> {
+    let text = read_bounded_spec_file(path, "output spec")?;
+    let mut spec = parse_output_spec(&text)?;
+    if !spec.include_outputs.is_empty() {
+        let base_dir = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let canon_base = std::fs::canonicalize(kumosql_pipeline::fs_paths::long_path(base_dir))
+            .map_err(|_| bad("the output spec directory cannot be resolved"))?;
+        let includes = std::mem::take(&mut spec.include_outputs);
+        let mut seen = BTreeSet::new();
+        for (i, raw) in includes.iter().enumerate() {
+            let at = format!("include_outputs[{i}]");
+            check_include_path(raw, &at)?;
+            let normalized = raw.replace('\\', "/");
+            if !seen.insert(normalized.clone()) {
+                return Err(bad(format!("{at}: duplicate include path")));
+            }
+            let joined = base_dir.join(&normalized);
+            let canon_target =
+                std::fs::canonicalize(kumosql_pipeline::fs_paths::long_path(&joined))
+                    .map_err(|_| bad(format!("{at}: included output file cannot be read")))?;
+            if !canon_target.starts_with(&canon_base) {
+                return Err(bad(format!(
+                    "{at}: include path escapes the spec directory"
+                )));
+            }
+            if !canon_target.is_file() {
+                return Err(bad(format!("{at}: include path is not a regular file")));
+            }
+            let body = read_bounded_spec_file(&canon_target, &at)?;
+            let extra = parse_included_outputs(&body, &at)?;
+            if extra.is_empty() {
+                return Err(bad(format!("{at}: included file has no outputs")));
+            }
+            if spec.outputs.len().saturating_add(extra.len()) > MAX_SPEC_OUTPUTS {
+                return Err(bad(format!(
+                    "outputs: at most {MAX_SPEC_OUTPUTS} outputs are accepted"
+                )));
+            }
+            spec.outputs.extend(extra);
+        }
+    }
+    validate_spec_inner(&spec, true)?;
+    Ok(spec)
+}
+
+fn read_bounded_spec_file(path: &Path, label: &str) -> Result<String, SemanticError> {
+    let file = kumosql_pipeline::fs_paths::open_file(path)
+        .map_err(|_| bad(format!("the {label} cannot be read")))?;
+    let mut text = String::new();
+    file.take(MAX_OUTPUT_SPEC_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| bad(format!("expected a UTF-8 {label}")))?;
+    if text.len() > MAX_OUTPUT_SPEC_BYTES {
+        return Err(bad(format!(
+            "the {label} exceeds the {MAX_OUTPUT_SPEC_BYTES}-byte limit"
+        )));
+    }
+    Ok(text)
+}
+
+fn parse_included_outputs(text: &str, at: &str) -> Result<Vec<SpecOutput>, SemanticError> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let trimmed = text.trim_start();
+    let parsed: IncludedOutputsFile = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        serde_json::from_str(text).map_err(|e| {
+            bad(format!(
+                "{at}: not a valid outputs file (line {}, column {})",
+                e.line(),
+                e.column()
+            ))
+        })?
+    } else {
+        serde_yaml::from_str(text).map_err(|e| {
+            let loc = e
+                .location()
+                .map(|l| format!(" (line {}, column {})", l.line(), l.column()))
+                .unwrap_or_default();
+            bad(format!("{at}: not a valid outputs file{loc}"))
+        })?
+    };
+    Ok(match parsed {
+        IncludedOutputsFile::List(list) => list,
+        IncludedOutputsFile::Wrapped(w) => w.outputs,
+    })
 }
 
 /// Parse a JSON or YAML output spec. A syntax or shape error reports its line and column only.
@@ -201,15 +515,42 @@ pub fn parse_output_spec(text: &str) -> Result<OutputSpec, SemanticError> {
             bad(format!("not a {OUTPUT_SPEC} document{at}"))
         })?
     };
-    validate_spec(&spec)?;
+    validate_spec_inner(&spec, false)?;
     Ok(spec)
 }
 
-fn validate_spec(spec: &OutputSpec) -> Result<(), SemanticError> {
+fn validate_exclusions(items: &[ExclusionSpec], prefix: &str) -> Result<(), SemanticError> {
+    let mut names = BTreeSet::new();
+    for (i, item) in items.iter().enumerate() {
+        let at = format!("{prefix}[{i}]");
+        if item.name.trim().is_empty() || !names.insert(item.name.to_lowercase()) {
+            return Err(bad(format!("{at}.name: empty or repeated")));
+        }
+        if item.reason.trim().is_empty() {
+            return Err(bad(format!("{at}.reason: empty")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_spec_inner(spec: &OutputSpec, require_resolved: bool) -> Result<(), SemanticError> {
     if spec.spec != OUTPUT_SPEC {
         return Err(bad(format!("spec: expected {OUTPUT_SPEC}")));
     }
-    if spec.outputs.is_empty() {
+    if spec.include_outputs.len() > MAX_INCLUDE_OUTPUT_FILES {
+        return Err(bad(format!(
+            "include_outputs: at most {MAX_INCLUDE_OUTPUT_FILES} files are accepted"
+        )));
+    }
+    for (i, raw) in spec.include_outputs.iter().enumerate() {
+        check_include_path(raw, &format!("include_outputs[{i}]"))?;
+    }
+    if require_resolved && !spec.include_outputs.is_empty() {
+        return Err(bad(
+            "include_outputs: call load_output_spec to resolve included output files",
+        ));
+    }
+    if spec.outputs.is_empty() && (require_resolved || spec.include_outputs.is_empty()) {
         return Err(bad("outputs: at least one output is required"));
     }
     if spec.outputs.len() > MAX_SPEC_OUTPUTS {
@@ -217,12 +558,87 @@ fn validate_spec(spec: &OutputSpec) -> Result<(), SemanticError> {
             "outputs: at most {MAX_SPEC_OUTPUTS} outputs are accepted"
         )));
     }
+    let mut declared_row_kinds = BTreeSet::new();
+    if let Some(product) = &spec.product {
+        let mut grain_seen = BTreeSet::new();
+        for (i, col) in product.grain.iter().enumerate() {
+            if !is_name(col) || !grain_seen.insert(col.to_lowercase()) {
+                return Err(bad(format!(
+                    "product.grain[{i}]: expected a unique SQL identifier"
+                )));
+            }
+        }
+        for (i, rk) in product.row_kinds.iter().enumerate() {
+            if !is_row_kind_name(&rk.name) || !declared_row_kinds.insert(rk.name.to_lowercase()) {
+                return Err(bad(format!(
+                    "product.row_kinds[{i}].name: expected a unique identifier"
+                )));
+            }
+        }
+    }
+    let mut inv_names = BTreeSet::new();
+    for (i, inv) in spec.invariants.iter().enumerate() {
+        let at = format!("invariants[{i}]");
+        if inv.name.trim().is_empty() || !inv_names.insert(inv.name.to_lowercase()) {
+            return Err(bad(format!("{at}.name: empty or repeated")));
+        }
+        if !validate_readonly_expr(&inv.condition) {
+            return Err(bad(format!(
+                "{at}.condition: must be a valid read-only SQL predicate without subqueries"
+            )));
+        }
+        if let Some(rk) = &inv.row_kind {
+            if !is_row_kind_name(rk) {
+                return Err(bad(format!("{at}.row_kind: expected a valid identifier")));
+            }
+            if !declared_row_kinds.is_empty() && !declared_row_kinds.contains(&rk.to_lowercase()) {
+                return Err(bad(format!(
+                    "{at}.row_kind: not declared in product.row_kinds"
+                )));
+            }
+        }
+    }
+    validate_exclusions(&spec.non_semantic, "non_semantic")?;
+    validate_exclusions(&spec.gaps, "gaps")?;
     let mut ids = BTreeSet::new();
     for (i, o) in spec.outputs.iter().enumerate() {
         let at = format!("outputs[{i}]");
         if o.id.is_empty() || !ids.insert(o.id.as_str()) {
             return Err(bad(format!("{at}.id: empty or repeated")));
         }
+        if let Some(rk) = &o.row_kind {
+            if !is_row_kind_name(rk) {
+                return Err(bad(format!("{at}.row_kind: expected a valid identifier")));
+            }
+            if !declared_row_kinds.is_empty() && !declared_row_kinds.contains(&rk.to_lowercase()) {
+                return Err(bad(format!(
+                    "{at}.row_kind: not declared in product.row_kinds"
+                )));
+            }
+        }
+        if let Some(scope) = &o.scope {
+            if !validate_readonly_expr(scope) {
+                return Err(bad(format!(
+                    "{at}.scope: must be a valid read-only SQL predicate or filter name"
+                )));
+            }
+        }
+        let mut derived_names = BTreeSet::new();
+        for (d, col) in o.derived_columns.iter().enumerate() {
+            let here = format!("{at}.derived_columns[{d}]");
+            if !is_name(&col.name) || !derived_names.insert(col.name.to_lowercase()) {
+                return Err(bad(format!(
+                    "{here}.name: expected a unique SQL identifier"
+                )));
+            }
+            if !validate_readonly_expr(&col.expr) {
+                return Err(bad(format!(
+                    "{here}.expr: must be a valid read-only SQL expression without subqueries"
+                )));
+            }
+        }
+        validate_exclusions(&o.non_semantic, &format!("{at}.non_semantic"))?;
+        validate_exclusions(&o.gaps, &format!("{at}.gaps"))?;
         if o.families.is_empty() {
             if o.source.as_deref().unwrap_or("").is_empty() {
                 return Err(bad(format!("{at}.source: required without families")));
@@ -234,6 +650,9 @@ fn validate_spec(spec: &OutputSpec) -> Result<(), SemanticError> {
             }
             if o.merge.is_some() || !o.keys.is_empty() {
                 return Err(bad(format!("{at}.merge: needs families")));
+            }
+            for (m, meas) in o.measures.iter().enumerate() {
+                validate_measure(meas, &format!("{at}.measures[{m}]"))?;
             }
         } else {
             if o.source.is_some()
@@ -265,6 +684,9 @@ fn validate_spec(spec: &OutputSpec) -> Result<(), SemanticError> {
                         "{here}.measures: at least one measure is required"
                     )));
                 }
+                for (m, meas) in fam.measures.iter().enumerate() {
+                    validate_measure(meas, &format!("{here}.measures[{m}]"))?;
+                }
             }
         }
     }
@@ -284,6 +706,19 @@ fn validate_spec(spec: &OutputSpec) -> Result<(), SemanticError> {
         }
     }
     Ok(())
+}
+
+fn validate_measure(m: &SpecMeasure, at: &str) -> Result<(), SemanticError> {
+    match m {
+        SpecMeasure::Name(s) if s.is_empty() => Err(bad(format!("{at}: empty measure name"))),
+        SpecMeasure::Defined(d) if d.name.is_empty() => {
+            Err(bad(format!("{at}.name: empty measure name")))
+        }
+        SpecMeasure::Defined(d) if d.expression.as_deref().is_some_and(|e| e.trim().is_empty()) => {
+            Err(bad(format!("{at}.expression: empty expression")))
+        }
+        _ => Ok(()),
+    }
 }
 
 // ================================================================================ report
@@ -430,6 +865,26 @@ pub enum Additivity {
     Derived,
 }
 
+/// Additive product-level metadata reported for one output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutputMetaReport {
+    pub output: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Shared grain columns declared in `product.grain` that this output omits (defaulted to
+    /// `NULL` in emitted SQL/SQLX).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omitted_grain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived_columns: Vec<DerivedColumnSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_semantic: Vec<ExclusionSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<ExclusionSpec>,
+}
+
 /// The coverage of a spec: how much could be planned, and why the rest could not.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SemanticReport {
@@ -445,6 +900,22 @@ pub struct SemanticReport {
     pub join_plans: Vec<JoinPlan>,
     /// How the cubes of one output combine.
     pub merges: Vec<MergePlan>,
+    /// Optional product-level metadata (shared grain, declared row kinds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<ProductSpec>,
+    /// Per-output product metadata (row kind, scope, omitted grain columns, derived columns,
+    /// exclusions) when declared or implied by `product.grain`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_specs: Vec<OutputMetaReport>,
+    /// Validated product-level business invariants.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invariants: Vec<InvariantSpec>,
+    /// Product-level explicit non-semantic exclusions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub non_semantic: Vec<ExclusionSpec>,
+    /// Product-level explicit known gaps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gaps: Vec<ExclusionSpec>,
 }
 
 /// One measure of the spec.
@@ -457,6 +928,9 @@ pub struct MeasureCoverage {
     pub family: Option<String>,
     pub name: String,
     pub covered: bool,
+    /// True when the measure entry declares `nullable: true` (excluded from `nonNull` assertions).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nullable: bool,
     /// Present exactly when the measure is not covered.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<Reason>,
@@ -3143,20 +3617,83 @@ fn check_condition(cond: &[Tok], grain: &[String]) -> R<()> {
     Ok(())
 }
 
-/// The measure's name and expression.
-fn measure_text(m: &SpecMeasure) -> Result<(String, String), Reason> {
+/// The measure's name, expression, and nullability flag.
+fn measure_text(m: &SpecMeasure) -> Result<(String, String, bool), Reason> {
     match m {
-        SpecMeasure::Defined(d) => Ok((d.name.clone(), d.expression.clone())),
+        SpecMeasure::Defined(d) => match &d.expression {
+            Some(expr) => Ok((d.name.clone(), expr.clone(), d.nullable)),
+            None => {
+                let toks = lex(&d.name).map_err(|()| unreadable("a measure name"))?;
+                match dotted(&toks) {
+                    Some(parts) => Ok((
+                        parts.last().expect("a part").clone(),
+                        d.name.clone(),
+                        d.nullable,
+                    )),
+                    None => Err(unreadable(
+                        "a measure given by name must be a name or join.name; define an expression with a name",
+                    )),
+                }
+            }
+        },
         SpecMeasure::Name(s) => {
             let toks = lex(s).map_err(|()| unreadable("a measure name"))?;
             match dotted(&toks) {
-                Some(parts) => Ok((parts.last().expect("a part").clone(), s.clone())),
+                Some(parts) => Ok((parts.last().expect("a part").clone(), s.clone(), false)),
                 None => Err(unreadable(
                     "a measure given by name must be a name or join.name; define an expression with a name",
                 )),
             }
         }
     }
+}
+
+/// Whether `grain_col` is present in `group_by` (matching either full path or leaf column name).
+fn grain_col_present(grain_col: &str, group_by: &[String]) -> bool {
+    let target = grain_col.to_lowercase();
+    group_by.iter().any(|p| {
+        let lower = p.to_lowercase();
+        let leaf = lower.rsplit('.').next().unwrap_or(&lower);
+        lower == target || leaf == target
+    })
+}
+
+/// Compute `OutputMetaReport` for an output, returning `None` when no product-level metadata or
+/// omitted grain columns apply (preserving compact output for legacy v1 specs).
+fn build_output_meta(o: &SpecOutput, shared_grain: &[String]) -> Option<OutputMetaReport> {
+    let mut omitted_grain = Vec::new();
+    if !shared_grain.is_empty() {
+        let effective_group_by: Vec<String> = if o.families.is_empty() {
+            o.group_by.clone()
+        } else if !o.keys.is_empty() {
+            o.keys.clone()
+        } else {
+            o.families
+                .iter()
+                .flat_map(|f| f.group_by.iter().cloned())
+                .collect()
+        };
+        for col in shared_grain {
+            if !grain_col_present(col, &effective_group_by) {
+                omitted_grain.push(col.clone());
+            }
+        }
+    }
+    let has_meta = o.row_kind.is_some()
+        || o.scope.is_some()
+        || !omitted_grain.is_empty()
+        || !o.derived_columns.is_empty()
+        || !o.non_semantic.is_empty()
+        || !o.gaps.is_empty();
+    has_meta.then(|| OutputMetaReport {
+        output: o.id.clone(),
+        row_kind: o.row_kind.clone(),
+        scope: o.scope.clone(),
+        omitted_grain,
+        derived_columns: o.derived_columns.clone(),
+        non_semantic: o.non_semantic.clone(),
+        gaps: o.gaps.clone(),
+    })
 }
 
 struct Accumulator {
@@ -3188,14 +3725,15 @@ impl Engine<'_> {
     ) -> BlockResult {
         let fail_all = |acc: &mut Accumulator, reason: Reason, grain: Vec<String>| {
             for m in measures {
-                let name = measure_text(m)
-                    .map(|(n, _)| n)
-                    .unwrap_or_else(|_| "(unreadable)".to_string());
+                let (name, nullable) = measure_text(m)
+                    .map(|(n, _, null)| (n, null))
+                    .unwrap_or_else(|_| ("(unreadable)".to_string(), false));
                 acc.measures.push(MeasureCoverage {
                     output: output.to_string(),
                     family: family.map(str::to_string),
                     name,
                     covered: false,
+                    nullable,
                     reason: Some(reason.clone()),
                     base_fact: Vec::new(),
                     grain: grain.clone(),
@@ -3246,11 +3784,17 @@ impl Engine<'_> {
         let grain = base_family.group_by.clone();
         fams.insert(None, base_family);
         for m in measures {
-            let (name, text) = match measure_text(m) {
+            let (name, text, nullable) = match measure_text(m) {
                 Ok(x) => x,
                 Err(r) => {
-                    acc.measures
-                        .push(uncovered(output, family, "(unreadable)", r, grain.clone()));
+                    acc.measures.push(uncovered(
+                        output,
+                        family,
+                        "(unreadable)",
+                        false,
+                        r,
+                        grain.clone(),
+                    ));
                     continue;
                 }
             };
@@ -3259,6 +3803,7 @@ impl Engine<'_> {
                     output,
                     family,
                     &name,
+                    nullable,
                     ReasonCode::DuplicateMeasureName
                         .at(format!("{name} is already a measure of the output")),
                     grain.clone(),
@@ -3292,6 +3837,7 @@ impl Engine<'_> {
                         family: family.map(str::to_string),
                         name,
                         covered: true,
+                        nullable,
                         reason: None,
                         base_fact: c.facts,
                         grain: grain.clone(),
@@ -3304,7 +3850,7 @@ impl Engine<'_> {
                 }
                 Err(r) => {
                     acc.measures
-                        .push(uncovered(output, family, &name, r, grain.clone()));
+                        .push(uncovered(output, family, &name, nullable, r, grain.clone()));
                 }
             }
         }
@@ -3401,6 +3947,7 @@ fn uncovered(
     output: &str,
     family: Option<&str>,
     name: &str,
+    nullable: bool,
     reason: Reason,
     grain: Vec<String>,
 ) -> MeasureCoverage {
@@ -3409,6 +3956,7 @@ fn uncovered(
         family: family.map(str::to_string),
         name: name.to_string(),
         covered: false,
+        nullable,
         reason: Some(reason),
         base_fact: Vec::new(),
         grain,
@@ -3438,7 +3986,7 @@ pub fn translate_output_spec_with_schema(
     spec: &OutputSpec,
     schema: Option<&SchemaFile>,
 ) -> Result<Translation, SemanticError> {
-    validate_spec(spec)?;
+    validate_spec_inner(spec, true)?;
     let eng = Engine {
         model,
         tables: &spec.tables,
@@ -3451,7 +3999,16 @@ pub fn translate_output_spec_with_schema(
         join_plans: Vec::new(),
         merges: Vec::new(),
     };
+    let shared_grain: &[String] = spec
+        .product
+        .as_ref()
+        .map(|p| p.grain.as_slice())
+        .unwrap_or(&[]);
+    let mut output_specs = Vec::new();
     for o in &spec.outputs {
+        if let Some(meta) = build_output_meta(o, shared_grain) {
+            output_specs.push(meta);
+        }
         if o.families.is_empty() {
             let mut taken = BTreeSet::new();
             eng.block(
@@ -3474,13 +4031,14 @@ pub fn translate_output_spec_with_schema(
         if !aligned {
             for fam in &o.families {
                 for m in &fam.measures {
-                    let name = measure_text(m)
-                        .map(|(n, _)| n)
-                        .unwrap_or_else(|_| "(unreadable)".to_string());
+                    let (name, nullable) = measure_text(m)
+                        .map(|(n, _, null)| (n, null))
+                        .unwrap_or_else(|_| ("(unreadable)".to_string(), false));
                     acc.measures.push(uncovered(
                         &o.id,
                         Some(&fam.name),
                         &name,
+                        nullable,
                         ReasonCode::MergeKeysMismatch
                             .at("every family needs as many group_by paths as the output has keys"),
                         Vec::new(),
@@ -3568,6 +4126,11 @@ pub fn translate_output_spec_with_schema(
             measures: acc.measures,
             join_plans: acc.join_plans,
             merges: acc.merges,
+            product: spec.product.clone(),
+            output_specs,
+            invariants: spec.invariants.clone(),
+            non_semantic: spec.non_semantic.clone(),
+            gaps: spec.gaps.clone(),
         },
     })
 }

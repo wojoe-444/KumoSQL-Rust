@@ -194,10 +194,38 @@ fn the_output_spec_schema_is_json_and_names_every_field_the_reader_takes() {
     );
     let output = &schema["$defs"]["output"]["properties"];
     for field in [
-        "id", "source", "group_by", "where", "measures", "families", "merge", "keys",
+        "id",
+        "source",
+        "group_by",
+        "where",
+        "measures",
+        "families",
+        "merge",
+        "keys",
+        "row_kind",
+        "scope",
+        "derived_columns",
+        "non_semantic",
+        "gaps",
     ] {
         assert!(output.get(field).is_some(), "{field}");
     }
+    let root = &schema["properties"];
+    for field in [
+        "product",
+        "include_outputs",
+        "invariants",
+        "non_semantic",
+        "gaps",
+    ] {
+        assert!(root.get(field).is_some(), "{field}");
+    }
+    assert!(
+        schema["$defs"]["measure"]["oneOf"][1]["properties"]
+            .get("nullable")
+            .is_some(),
+        "measure.nullable"
+    );
     let plan: Value = serde_json::from_str(kumosql_api::Command::CubePlan.json_schema()).unwrap();
     let reasons: Vec<&str> = plan["$defs"]["semantic_reason_code"]["enum"]
         .as_array()
@@ -294,4 +322,96 @@ outputs:
         .as_deref()
         .unwrap()
         .contains("NULLIF("));
+}
+
+#[test]
+fn cube_plan_outputs_loads_split_family_files_and_rejects_traversal() {
+    let dir = std::env::temp_dir().join(format!("kumosql_product_split_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let fam_dir = dir.join("families");
+    std::fs::create_dir_all(&fam_dir).unwrap();
+    std::fs::write(
+        fam_dir.join("region.yaml"),
+        r#"
+- id: daily_region_summary
+  source: orders
+  row_kind: orders
+  group_by: [placed_on, customers.regions.region_name]
+  measures:
+    - revenue
+    - {name: avg_order, nullable: true}
+  derived_columns:
+    - name: has_revenue
+      expr: "revenue > 0"
+"#,
+    )
+    .unwrap();
+    let spec_path = dir.join("product.yaml");
+    std::fs::write(
+        &spec_path,
+        r#"
+spec: kumosql/output-spec/v1
+product:
+  name: daily_sales_summary
+  grain: [placed_on, region_name, channel]
+  row_kinds: [{name: orders}]
+include_outputs:
+  - families/region.yaml
+invariants:
+  - name: non_negative_revenue
+    row_kind: orders
+    condition: revenue >= 0
+gaps:
+  - name: net_margin
+    reason: Cost table not modeled yet
+"#,
+    )
+    .unwrap();
+
+    let output = run(
+        &Request::CubePlanOutputs {
+            request: None,
+            outputs: spec_path.clone(),
+            model: Some(docs().join("cube-plan-model")),
+            contracts: None,
+            policy: None,
+            cost: CostOptions::default(),
+            existing: Default::default(),
+        },
+        false,
+    );
+    assert_eq!(output.exit_code, 0, "{}", output.stdout);
+    let doc: Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(doc["semantic"]["measures_covered"], 2);
+    assert_eq!(
+        doc["semantic"]["output_specs"][0]["omitted_grain"],
+        serde_json::json!(["channel"])
+    );
+    assert_eq!(
+        doc["semantic"]["invariants"][0]["name"],
+        "non_negative_revenue"
+    );
+    assert_eq!(doc["semantic"]["gaps"][0]["name"], "net_margin");
+    assert_eq!(doc["semantic"]["measures"][1]["nullable"], true);
+
+    let bad_spec = dir.join("bad.yaml");
+    std::fs::write(
+        &bad_spec,
+        "spec: kumosql/output-spec/v1\ninclude_outputs: [\"../escape.yaml\"]\n",
+    )
+    .unwrap();
+    let bad_out = run(
+        &Request::CubePlanOutputs {
+            request: None,
+            outputs: bad_spec,
+            model: Some(docs().join("cube-plan-model")),
+            contracts: None,
+            policy: None,
+            cost: CostOptions::default(),
+            existing: Default::default(),
+        },
+        false,
+    );
+    assert_eq!(bad_out.exit_code, 2, "{}", bad_out.stdout);
+    let _ = std::fs::remove_dir_all(&dir);
 }

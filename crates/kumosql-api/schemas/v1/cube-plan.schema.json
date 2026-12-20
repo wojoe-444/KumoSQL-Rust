@@ -460,7 +460,82 @@
         "share_covered": {"type": "number", "minimum": 0, "maximum": 1},
         "measures": {"type": "array", "items": {"$ref": "#/$defs/semantic_measure"}},
         "join_plans": {"type": "array", "items": {"$ref": "#/$defs/semantic_join_plan"}},
-        "merges": {"type": "array", "items": {"$ref": "#/$defs/semantic_merge"}}
+        "merges": {"type": "array", "items": {"$ref": "#/$defs/semantic_merge"}},
+        "product": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "name": {"type": "string"},
+            "description": {"type": "string"},
+            "grain": {"type": "array", "items": {"type": "string"}},
+            "row_kinds": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["name"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": {"type": "string"},
+                  "description": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "output_specs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["output"],
+            "additionalProperties": false,
+            "properties": {
+              "output": {"type": "string"},
+              "row_kind": {"type": "string"},
+              "scope": {"type": "string"},
+              "omitted_grain": {"type": "array", "items": {"type": "string"}},
+              "derived_columns": {"type": "array", "items": {"$ref": "#/$defs/semantic_derived_column"}},
+              "non_semantic": {"type": "array", "items": {"$ref": "#/$defs/semantic_exclusion"}},
+              "gaps": {"type": "array", "items": {"$ref": "#/$defs/semantic_exclusion"}}
+            }
+          }
+        },
+        "invariants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "condition"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "condition": {"type": "string"},
+              "row_kind": {"type": "string"},
+              "description": {"type": "string"}
+            }
+          }
+        },
+        "non_semantic": {"type": "array", "items": {"$ref": "#/$defs/semantic_exclusion"}},
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/semantic_exclusion"}}
+      }
+    },
+    "semantic_derived_column": {
+      "type": "object",
+      "required": ["name", "expr"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "expr": {"type": "string"},
+        "nullable": {"type": "boolean"},
+        "description": {"type": "string"}
+      }
+    },
+    "semantic_exclusion": {
+      "type": "object",
+      "required": ["name", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "reason": {"type": "string"},
+        "owner": {"type": "string"}
       }
     },
     "semantic_measure": {
@@ -472,6 +547,7 @@
         "family": {"type": "string"},
         "name": {"type": "string"},
         "covered": {"type": "boolean"},
+        "nullable": {"type": "boolean"},
         "reason": {
           "type": "object",
           "required": ["code", "detail"],

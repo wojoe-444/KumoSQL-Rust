@@ -4,14 +4,88 @@
   "title": "kumosql output spec",
   "description": "The outputs a report needs, read by `kumosql cube-plan --outputs` over a Malloy model (`--model`). Each output names a Malloy source (the base), group-by paths, row filters and measures; or several families merged by `merge`. Written as YAML or JSON. Unknown fields are rejected.",
   "type": "object",
-  "required": ["spec", "outputs"],
+  "required": ["spec"],
+  "anyOf": [{"required": ["outputs"]}, {"required": ["include_outputs"]}],
   "additionalProperties": false,
   "properties": {
     "spec": {"const": "kumosql/output-spec/v1"},
+    "product": {"$ref": "#/$defs/product"},
     "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}},
-    "outputs": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/output"}}
+    "outputs": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/output"}},
+    "include_outputs": {
+      "description": "Relative YAML or JSON paths to split per-family output files, loaded relative to the spec directory with path-traversal containment checks.",
+      "type": "array",
+      "maxItems": 64,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "invariants": {"type": "array", "items": {"$ref": "#/$defs/invariant"}},
+    "non_semantic": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}},
+    "gaps": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}}
   },
   "$defs": {
+    "product": {
+      "description": "Shared product-level metadata for multi-output specs.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "grain": {
+          "description": "Shared grain column names; outputs that omit a grain column default it to NULL in emitted SQL/SQLX.",
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "row_kinds": {
+          "description": "Declared row kinds that outputs and invariants may reference.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/row_kind"}
+        }
+      }
+    },
+    "row_kind": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"}
+      }
+    },
+    "derived_column": {
+      "description": "A declarative post-aggregation column computed from an output's measures and dimensions.",
+      "type": "object",
+      "required": ["name", "expr"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "expr": {"type": "string", "minLength": 1},
+        "nullable": {"type": "boolean"},
+        "description": {"type": "string"}
+      }
+    },
+    "invariant": {
+      "description": "A declarative product-level business invariant validated as a read-only SQL boolean predicate.",
+      "type": "object",
+      "required": ["name", "condition"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "condition": {"type": "string", "minLength": 1},
+        "row_kind": {"type": "string", "minLength": 1},
+        "description": {"type": "string"}
+      }
+    },
+    "exclusion": {
+      "description": "An explicit declaration of a non-semantic column or known gap.",
+      "type": "object",
+      "required": ["name", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "owner": {"type": "string"}
+      }
+    },
     "path": {
       "description": "A dimension or column of the source, or join.join.column through join_one joins.",
       "type": "string",
@@ -40,16 +114,17 @@
       }
     },
     "measure": {
-      "description": "The name of a measure of the source (or join.measure of a joined source), or a new measure given by name and a Malloy measure expression.",
+      "description": "The name of a measure of the source (or join.measure of a joined source), or a measure object with name, optional Malloy expression, and optional nullable flag.",
       "oneOf": [
         {"type": "string", "minLength": 1},
         {
           "type": "object",
-          "required": ["name", "expression"],
+          "required": ["name"],
           "additionalProperties": false,
           "properties": {
             "name": {"type": "string", "minLength": 1},
-            "expression": {"type": "string", "minLength": 1}
+            "expression": {"type": "string", "minLength": 1},
+            "nullable": {"type": "boolean"}
           }
         }
       ]
@@ -78,7 +153,12 @@
         "measures": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/measure"}},
         "families": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/family"}},
         "merge": {"enum": ["full_outer", "stack"]},
-        "keys": {"description": "Names of the shared grain columns of a full_outer merge; each family lists their paths in group_by in the same order.", "type": "array", "items": {"type": "string", "minLength": 1}}
+        "keys": {"description": "Names of the shared grain columns of a full_outer merge; each family lists their paths in group_by in the same order.", "type": "array", "items": {"type": "string", "minLength": 1}},
+        "row_kind": {"description": "Optional row kind tag; must match product.row_kinds when declared.", "type": "string", "minLength": 1},
+        "scope": {"description": "Optional read-only scoping predicate or Malloy filter name.", "type": "string", "minLength": 1},
+        "derived_columns": {"type": "array", "items": {"$ref": "#/$defs/derived_column"}},
+        "non_semantic": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}},
+        "gaps": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}}
       },
       "oneOf": [
         {
