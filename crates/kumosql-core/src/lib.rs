@@ -1,6 +1,7 @@
 //! Foundational types, errors, table identity normalization, path safety,
 //! redaction, timing, and persistent local state for KumoSQL-Rust.
 
+pub mod ci_output;
 pub mod error;
 pub mod fs_paths;
 pub mod identity;

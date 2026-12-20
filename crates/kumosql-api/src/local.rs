@@ -149,6 +149,13 @@ pub struct SnapshotResolution {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ModelChange {
     pub model: String,
+    /// The project-relative file of the model (head, or base for a removed model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The 1-based line of `file` where head first differs from base (1 for an added model);
+    /// only when both files could be read, so never a line of compiled SQL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
     pub kind: String,
     pub verification: Verification,
     pub consumers: Value,

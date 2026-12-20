@@ -3,6 +3,7 @@
 
 mod config_args;
 mod cost_args;
+mod format_args;
 mod malloy_args;
 
 use std::io::Write;
@@ -200,6 +201,8 @@ enum Cmd {
         today: Option<String>,
         #[command(flatten)]
         cost: cost_args::CostArgs,
+        #[command(flatten)]
+        render: format_args::FormatArgs,
         #[command(flatten)]
         common: Common,
     },
@@ -1106,9 +1109,10 @@ fn request(
             suppressions,
             today,
             cost,
+            render,
             common,
         } => (
-            Request::Untangle {
+            render.apply(Request::Untangle {
                 project_dir,
                 compiled: compiled.compiled,
                 compare_dir: compare,
@@ -1133,7 +1137,7 @@ fn request(
                     cost: cost.options(),
                 },
                 schema: common.schema,
-            },
+            }),
             common.pretty,
         ),
         Cmd::Serve {

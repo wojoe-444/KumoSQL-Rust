@@ -14,6 +14,7 @@ cli = ["dep:clap"]
 [dependencies]
 # Offline crates only: kumosql-bq comes in without its HTTPS transport (default features off in
 # the workspace), so this library cannot reach a warehouse.
+kumosql-core.workspace = true
 kumosql-pipeline.workspace = true
 kumosql-analysis.workspace = true
 kumosql-checks.workspace = true

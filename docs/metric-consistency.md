@@ -514,7 +514,7 @@ The baseline is a complete list of the divergences of its run, so the gate does 
 
 ### Pull request comment and SARIF
 
-`--format markdown` prints a comment of at most 60,000 characters (GitHub's limit is 65,536): the top clusters first, then a note of how many were left out. It links the full report with `--json-link URL` (an `http://` or `https://` URL, for example the CI artifact), and without a link it says that the full report is the JSON document and how to produce it. `--format sarif` prints SARIF 2.1.0 with one result per open divergence, located at the member's definition.
+`--format markdown` prints a comment of at most 60,000 characters (GitHub's limit is 65,536): the top clusters first, then a note of how many were left out. It links the full report with `--json-link URL` (an `http://` or `https://` URL, for example the CI artifact), and without a link it says that the full report is the JSON document and how to produce it. `--format sarif` prints SARIF 2.1.0 with one result per open divergence, located at the member's definition. The renderer is shared with `change-report`, `untangle` and `project-checks` ([Markdown and SARIF for pull requests](ci-output.md)).
 
 ### In a change report
 

@@ -229,6 +229,8 @@ pub enum ParityCore {
         #[arg(long, value_name = "CHECK")]
         check: Option<String>,
         #[command(flatten)]
+        render: crate::format_args::FormatArgs,
+        #[command(flatten)]
         common: Common,
     },
     /// Column documentation extraction and coverage metrics for a Dataform project.
@@ -367,6 +369,7 @@ impl ParityCore {
     }
 
     pub fn request(self) -> Result<(Request, bool), CliError> {
+        let mut render = None;
         let (req, pretty) = match self {
             ParityCore::SqlComplexity(args) => (
                 ParityCoreRequest::SqlComplexity {
@@ -577,15 +580,19 @@ impl ParityCore {
             ParityCore::ProjectChecks {
                 project_dir,
                 check,
+                render: format,
                 common,
-            } => (
-                ParityCoreRequest::ProjectChecks {
-                    project_dir,
-                    check,
-                    schema: common.schema,
-                },
-                common.pretty,
-            ),
+            } => {
+                render = Some(format);
+                (
+                    ParityCoreRequest::ProjectChecks {
+                        project_dir,
+                        check,
+                        schema: common.schema,
+                    },
+                    common.pretty,
+                )
+            }
             ParityCore::ColumnDocs {
                 project_dir,
                 table,
@@ -640,6 +647,13 @@ impl ParityCore {
                 common.pretty,
             ),
         };
-        Ok((Request::ParityCore(req), pretty))
+        let request = Request::ParityCore(req);
+        Ok((
+            match render {
+                Some(render) => render.apply(request),
+                None => request,
+            },
+            pretty,
+        ))
     }
 }
