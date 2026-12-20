@@ -98,6 +98,9 @@ source: orders is duckdb.table('wh.orders') extend {
     kind is pick 'big' when amount > 100 else 'small'
     k is case when status = 'a' then 1 else 2 end
     m is status ~ r'^a'
+    mf is status ~ f'paid%'
+    mf_upper is status ~ F"open"
+    mf_triple is status ~ f'''closed'''
     cname is concat(customers.name, '-', status)
     nn is customer_id is not null
   measure:

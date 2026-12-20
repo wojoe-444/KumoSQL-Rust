@@ -232,7 +232,7 @@ enum Cmd {
         #[command(flatten)]
         input: TextArgs,
         /// SQL defining the named target, without a project.
-        #[arg(long, conflicts_with = "project", allow_hyphen_values = true)]
+        #[arg(long, allow_hyphen_values = true)]
         target_sql: Option<String>,
         /// The table the runs should serve: a model of --project, or a table of --schema.
         /// Defaults to `target_sql` when --target-sql is provided.
@@ -1227,6 +1227,11 @@ fn request(
             common,
         } => {
             let schema = common.schema;
+            if project.is_some() && target_sql.is_some() {
+                return Err(bad_args(
+                    "--project cannot be used with --target-sql (use --models-root to anchor imports)",
+                ));
+            }
             let target = match target {
                 Some(t) => t,
                 None if target_sql.is_some() => {

@@ -2447,8 +2447,10 @@ fn refs(tokens: &[Token]) -> Vec<String> {
         .enumerate()
         .filter(|(i, t)| {
             !(t.kind == "word"
-                && t.text == "r"
-                && tokens.get(i + 1).is_some_and(|n| n.kind == "string"))
+                && matches!(t.text.as_str(), "r" | "R" | "f" | "F")
+                && tokens
+                    .get(i + 1)
+                    .is_some_and(|n| n.kind == "string" && n.start == t.end))
         })
         .map(|(_, t)| t.clone())
         .collect();

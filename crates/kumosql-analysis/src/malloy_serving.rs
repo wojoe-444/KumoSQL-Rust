@@ -20,22 +20,30 @@
 //! is a small, honest one for the common subset:
 //!
 //! * `run: src -> { group_by: ..., aggregate: ..., where: ..., having: ..., order_by: ...,
-//!   limit: ... }`, `run: src -> view_name` (a `view:` of the source), `run: named_query`;
+//!   limit: ..., timezone: ... }`, `run: src -> view_name` (a `view:` of the source),
+//!   `run: named_query`;
 //! * dimension and measure references, expanded recursively, and join paths `alias.field` with
 //!   the `LEFT JOIN`s the source declares (`join_one: x with fk`, `join_one: x is ... on ...`);
 //! * aggregates `count()`, `count(x)` and `count(distinct x)` (both distinct counts),
 //!   `x.count()`, `sum(x)`, `x.sum()`, `avg`, `min`, `max`, filtered aggregates
-//!   `agg { where: ... }`, literals, arithmetic, comparisons, `and`/`or`/`not`, `is null`,
-//!   simple `pick ... when ... else ...`, a few scalar functions and casts to `string`, `date`,
-//!   `timestamp` and `boolean`. `!=` and `not` keep Malloy's null handling
-//!   (`COALESCE(a != b, TRUE)`); a sum keeps Malloy's 0 for no values (`COALESCE(SUM(x), 0)`);
-//!   `%` is `MOD`.
+//!   `agg { where: ... }`, literals (including `@YYYY-MM-DD` dates and `@YYYY-MM-DD HH:MM:SS`
+//!   timestamps), arithmetic, comparisons, `|` alternations (`x = 'a' | 'b'` as `IN`,
+//!   `x != 'a' | 'b'` as `COALESCE(NOT IN, TRUE)`, and boolean `a | b` as `OR`), pattern matches
+//!   `~` / `!~` (SQL `LIKE`, `r'...'` regex via `REGEXP_CONTAINS`, and `|` combinations),
+//!   `and`/`or`/`not`, `is null`, simple `pick ... when ... else ...`, a few scalar functions and
+//!   casts to `string`, `date`, `timestamp` and `boolean`. `!=`, `!~` and `not` keep Malloy's
+//!   null handling (`COALESCE(..., TRUE)`); a sum keeps Malloy's 0 for no values
+//!   (`COALESCE(SUM(x), 0)`); `%` is `MOD`.
+//! * `timezone: '...'` on sources, inline `extend {}` blocks, or queries. `UTC` matches
+//!   BigQuery's defaults. Non-UTC timezones lower naive `@YYYY-MM-DD HH:MM:SS` literals to
+//!   `TIMESTAMP(..., tz)` and typed `::date` / `::timestamp` casts to `DATE(x, tz)` /
+//!   `TIMESTAMP(x, tz)`; casts with unknown operand types are refused rather than guessed.
 //!
 //! Anything else (`nest:`, `calculate:`, `select:`, multi-stage pipelines, refinements, `?`
-//! alternations and pattern matches, time truncation `.day`, time literals, `join_many` and
-//! `join_cross`, `sum`/`avg` across a join (Malloy computes those at the joined source's grain),
-//! `rename:`, `accept:` and `except:` in the source or a joined source, definitions that refer to
-//! each other in a cycle,
+//! alternations, `f'...'` filter literals, time truncation `.day`, `now`, `join_many` and
+//! `join_cross`, `<join>.count()`, `sum`/`avg` across a join (Malloy computes those at the
+//! joined source's grain), `rename:`, `accept:` and `except:` in the source or a joined source,
+//! definitions that refer to each other in a cycle,
 //! `limit` without `order_by` (Malloy's default ordering)) makes that run `unknown` with the
 //! reason; the rest of the report is still produced. `join_one` joins are read as many-to-one on
 //! the joined source's key, as Malloy assumes; that assumption is listed in the report.
@@ -410,12 +418,14 @@ struct JoinDef {
     cond: JoinCond,
 }
 
-/// What this module reads about a source statement itself: joins with their conditions, views.
+/// What this module reads about a source statement itself: joins with their conditions, views,
+/// and timezone directive.
 #[derive(Debug, Clone, Default)]
 struct SourceExtra {
     extends: Option<String>,
     joins: Vec<JoinDef>,
     views: Vec<(String, Vec<Tok>)>,
+    timezone: Option<String>,
     /// Properties that change which names the source has, which this module does not apply.
     unread: Vec<String>,
 }
@@ -426,12 +436,28 @@ struct Src {
     name: String,
     table: Option<String>,
     primary_key: Option<String>,
+    timezone: Option<String>,
     /// Lower-case name -> (kind, expression text).
     fields: BTreeMap<String, (String, String)>,
     filters: Vec<String>,
     joins: BTreeMap<String, JoinDef>,
     views: BTreeMap<String, Vec<Tok>>,
     unknown: Vec<String>,
+}
+
+fn is_valid_timezone(tz: &str) -> bool {
+    !tz.is_empty()
+        && tz
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'/' | b'+' | b'-' | b':'))
+}
+
+fn is_utc_timezone(tz: &str) -> bool {
+    tz.eq_ignore_ascii_case("UTC")
+        || matches!(
+            tz,
+            "Z" | "z" | "+00:00" | "-00:00" | "+0000" | "+00" | "-00"
+        )
 }
 
 #[derive(Debug, Default)]
@@ -536,6 +562,14 @@ fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
                 "rename" | "accept" | "except" => extra.unread.push(format!(
                     "`{keyword}:` is not applied by the serving compiler"
                 )),
+                "timezone" => match body.as_slice() {
+                    [s] if s.kind == K::Str && is_valid_timezone(&s.text) => {
+                        extra.timezone = Some(s.text.clone());
+                    }
+                    _ => extra
+                        .unread
+                        .push("`timezone:` expects a single timezone name string".into()),
+                },
                 "view" | "query" => {
                     let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
                     let marks: Vec<usize> = (0..body.len())
@@ -715,6 +749,9 @@ fn build_model(input: &ServingInput<'_>) -> Model {
             }
         }
         for e in chain.iter().rev() {
+            if let Some(tz) = &e.timezone {
+                src.timezone = Some(tz.clone());
+            }
             for j in &e.joins {
                 src.joins.insert(j.alias.clone(), j.clone());
             }
@@ -765,17 +802,35 @@ impl AggFn {
     }
 }
 
+/// One pattern alternative on the right-hand side of Malloy `~` or `!~`.
+#[derive(Debug, Clone)]
+enum MPattern {
+    Like(MExpr),
+    Regex(String),
+}
+
 /// A Malloy expression as read.
 #[derive(Debug, Clone)]
 enum MExpr {
     Path(Vec<String>),
     Num(String),
     Str(String),
+    DateLit(String),
+    TimestampLit {
+        value: String,
+        has_offset: bool,
+    },
     Bool(bool),
     Null,
     Neg(Box<MExpr>),
     Not(Box<MExpr>),
     Bin(String, Box<MExpr>, Box<MExpr>),
+    In(Box<MExpr>, Vec<MExpr>, bool),
+    Match {
+        expr: Box<MExpr>,
+        patterns: Vec<MPattern>,
+        negated: bool,
+    },
     IsNull(Box<MExpr>, bool),
     /// `path` is the receiver of a method aggregate (`x.sum()`, `j.count()`).
     Agg {
@@ -873,6 +928,7 @@ impl<'t> Parser<'t> {
             return None;
         }
         Some(match t.text.as_str() {
+            "|" => (1, "OR"),
             "=" => (4, "="),
             "!=" => (4, "!="),
             "<>" => (4, "!="),
@@ -887,6 +943,280 @@ impl<'t> Parser<'t> {
             "%" => (6, "%"),
             _ => return None,
         })
+    }
+
+    fn is_comparison_start(&self) -> bool {
+        let Some(t) = self.peek() else {
+            return false;
+        };
+        (t.kind == K::Punct
+            && matches!(
+                t.text.as_str(),
+                "=" | "!=" | "<>" | ">" | "<" | ">=" | "<=" | "~" | "!~"
+            ))
+            || t.word_is("is")
+    }
+
+    fn parse_paren_value_alts(&mut self) -> Option<Vec<MExpr>> {
+        if !self.peek().is_some_and(|t| t.is("(")) {
+            return None;
+        }
+        let saved = self.pos;
+        let saved_depth = self.depth;
+        self.bump();
+        let mut items = Vec::new();
+        loop {
+            if self.peek().is_some_and(|t| t.word_is("not")) {
+                self.pos = saved;
+                self.depth = saved_depth;
+                return None;
+            }
+            let Ok(item) = self.expr(5) else {
+                self.pos = saved;
+                self.depth = saved_depth;
+                return None;
+            };
+            if self.is_comparison_start() {
+                self.pos = saved;
+                self.depth = saved_depth;
+                return None;
+            }
+            items.push(item);
+            if self.peek().is_some_and(|t| t.is("|")) {
+                self.bump();
+                continue;
+            }
+            break;
+        }
+        if items.len() < 2 || !self.peek().is_some_and(|t| t.is(")")) {
+            self.pos = saved;
+            self.depth = saved_depth;
+            return None;
+        }
+        self.bump();
+        // Keep normal parenthesized parsing if an arithmetic/cast operator continues it.
+        if self.peek().is_some_and(|t| {
+            t.kind == K::Punct && matches!(t.text.as_str(), "+" | "-" | "*" | "/" | "%" | "::")
+        }) {
+            self.pos = saved;
+            self.depth = saved_depth;
+            return None;
+        }
+        Some(items)
+    }
+
+    fn parse_value_alts(&mut self) -> PResult<Vec<MExpr>> {
+        let mut alts = match self.parse_paren_value_alts() {
+            Some(items) => items,
+            None => vec![self.expr(5)?],
+        };
+        while self.peek().is_some_and(|t| t.is("|")) {
+            let saved = self.pos;
+            let saved_depth = self.depth;
+            self.bump();
+            if self.peek().is_some_and(|t| t.word_is("not")) {
+                self.pos = saved;
+                self.depth = saved_depth;
+                break;
+            }
+            if let Some(items) = self.parse_paren_value_alts() {
+                alts.extend(items);
+                continue;
+            }
+            let next = self.expr(5)?;
+            if self.is_comparison_start() {
+                self.pos = saved;
+                self.depth = saved_depth;
+                break;
+            }
+            alts.push(next);
+        }
+        Ok(alts)
+    }
+
+    fn parse_one_pattern(&mut self) -> PResult<MPattern> {
+        if self.peek().is_some_and(|t| t.word_is("f"))
+            && self.peek_at(1).is_some_and(|t| t.kind == K::Str)
+        {
+            return Err("a Malloy filter literal (`f'...'`) is not compiled".into());
+        }
+        if self.peek().is_some_and(|t| t.word_is("r"))
+            && self.peek_at(1).is_some_and(|t| t.kind == K::Str)
+        {
+            self.bump();
+            let s = self.bump().ok_or("a regex literal ends early")?;
+            return Ok(MPattern::Regex(s.text.clone()));
+        }
+        Ok(MPattern::Like(self.expr(5)?))
+    }
+
+    fn parse_paren_pattern_alts(&mut self) -> Option<Vec<MPattern>> {
+        if !self.peek().is_some_and(|t| t.is("(")) {
+            return None;
+        }
+        let saved = self.pos;
+        let saved_depth = self.depth;
+        self.bump();
+        let mut items = Vec::new();
+        loop {
+            if self.peek().is_some_and(|t| t.word_is("not")) {
+                self.pos = saved;
+                self.depth = saved_depth;
+                return None;
+            }
+            let Ok(item) = self.parse_one_pattern() else {
+                self.pos = saved;
+                self.depth = saved_depth;
+                return None;
+            };
+            if self.is_comparison_start() {
+                self.pos = saved;
+                self.depth = saved_depth;
+                return None;
+            }
+            items.push(item);
+            if self.peek().is_some_and(|t| t.is("|")) {
+                self.bump();
+                continue;
+            }
+            break;
+        }
+        if items.len() < 2 || !self.peek().is_some_and(|t| t.is(")")) {
+            self.pos = saved;
+            self.depth = saved_depth;
+            return None;
+        }
+        self.bump();
+        if self.peek().is_some_and(|t| {
+            t.kind == K::Punct && matches!(t.text.as_str(), "+" | "-" | "*" | "/" | "%" | "::")
+        }) {
+            self.pos = saved;
+            self.depth = saved_depth;
+            return None;
+        }
+        Some(items)
+    }
+
+    fn parse_pattern_alts(&mut self) -> PResult<Vec<MPattern>> {
+        let mut patterns = match self.parse_paren_pattern_alts() {
+            Some(items) => items,
+            None => vec![self.parse_one_pattern()?],
+        };
+        while self.peek().is_some_and(|t| t.is("|")) {
+            let saved = self.pos;
+            let saved_depth = self.depth;
+            self.bump();
+            if self.peek().is_some_and(|t| t.word_is("not")) {
+                self.pos = saved;
+                self.depth = saved_depth;
+                break;
+            }
+            if let Some(items) = self.parse_paren_pattern_alts() {
+                patterns.extend(items);
+                continue;
+            }
+            let next = self.parse_one_pattern()?;
+            if self.is_comparison_start() {
+                self.pos = saved;
+                self.depth = saved_depth;
+                break;
+            }
+            patterns.push(next);
+        }
+        Ok(patterns)
+    }
+
+    fn parse_at_literal(&mut self, tok: &Tok) -> PResult<MExpr> {
+        let raw = tok.text.strip_prefix('@').unwrap_or(&tok.text);
+        let unsupported =
+            || Err("a Malloy time literal (`@...`) in this form is not compiled".to_string());
+        let (date_part, inline_time) = match raw.split_once('T').or_else(|| raw.split_once('t')) {
+            Some((d, t)) => (d, Some(t)),
+            None => (raw, None),
+        };
+        if !is_valid_date_str(date_part) {
+            return unsupported();
+        }
+        if let Some(time_raw) = inline_time {
+            let Some((time_str, has_offset)) = normalize_time_part(time_raw) else {
+                return unsupported();
+            };
+            return Ok(MExpr::TimestampLit {
+                value: format!("{date_part} {time_str}"),
+                has_offset,
+            });
+        }
+        // Check for space-separated time on the same line: `@2024-01-01 00:00:00[Z|±HH:MM]`.
+        if let (Some(h), Some(colon), Some(m)) = (self.peek(), self.peek_at(1), self.peek_at(2)) {
+            if h.line == tok.line
+                && h.kind == K::Num
+                && h.text.len() == 2
+                && h.text.bytes().all(|b| b.is_ascii_digit())
+                && colon.is(":")
+                && m.kind == K::Num
+                && m.text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            {
+                let saved = self.pos;
+                let hh = h.text.clone();
+                self.bump();
+                self.bump();
+                let mm_or_frac = m.text.clone();
+                self.bump();
+                let mut time_raw = format!("{hh}:{mm_or_frac}");
+                if self.peek().is_some_and(|t| t.line == tok.line && t.is(":"))
+                    && self.peek_at(1).is_some_and(|t| {
+                        t.line == tok.line
+                            && t.kind == K::Num
+                            && t.text.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                    })
+                {
+                    self.bump();
+                    let ss = self.bump().expect("checked").text.clone();
+                    time_raw.push(':');
+                    time_raw.push_str(&ss);
+                }
+                if let Some(tz_tok) = self.peek().filter(|t| t.line == tok.line) {
+                    if tz_tok.word_is("z") {
+                        time_raw.push('Z');
+                        self.bump();
+                    } else if (tz_tok.is("+") || tz_tok.is("-"))
+                        && self.peek_at(1).is_some_and(|n| {
+                            n.line == tok.line
+                                && n.kind == K::Num
+                                && n.text.len() == 2
+                                && n.text.bytes().all(|b| b.is_ascii_digit())
+                        })
+                    {
+                        let sign = self.bump().expect("checked").text.clone();
+                        let off_h = self.bump().expect("checked").text.clone();
+                        time_raw.push_str(&sign);
+                        time_raw.push_str(&off_h);
+                        if self.peek().is_some_and(|t| t.line == tok.line && t.is(":"))
+                            && self.peek_at(1).is_some_and(|n| {
+                                n.line == tok.line
+                                    && n.kind == K::Num
+                                    && n.text.len() == 2
+                                    && n.text.bytes().all(|b| b.is_ascii_digit())
+                            })
+                        {
+                            self.bump();
+                            let off_m = self.bump().expect("checked").text.clone();
+                            time_raw.push(':');
+                            time_raw.push_str(&off_m);
+                        }
+                    }
+                }
+                if let Some((time_str, has_offset)) = normalize_time_part(&time_raw) {
+                    return Ok(MExpr::TimestampLit {
+                        value: format!("{date_part} {time_str}"),
+                        has_offset,
+                    });
+                }
+                self.pos = saved;
+                return unsupported();
+            }
+        }
+        Ok(MExpr::DateLit(date_part.to_string()))
     }
 
     fn expr(&mut self, min: u8) -> PResult<MExpr> {
@@ -926,7 +1256,33 @@ impl<'t> Parser<'t> {
                 return Err("Malloy's `?` (apply or alternation) is not compiled".into());
             }
             if t.is("~") || t.is("!~") {
-                return Err("a Malloy pattern match (`~`) is not compiled".into());
+                if min > 4 {
+                    break;
+                }
+                let negated = t.is("!~");
+                self.bump();
+                let patterns = self.parse_pattern_alts()?;
+                left = MExpr::Match {
+                    expr: Box::new(left),
+                    patterns,
+                    negated,
+                };
+                continue;
+            }
+            if t.kind == K::Punct && matches!(t.text.as_str(), "=" | "!=" | "<>") {
+                if min > 4 {
+                    break;
+                }
+                let op = if t.text == "=" { "=" } else { "!=" };
+                self.bump();
+                let alts = self.parse_value_alts()?;
+                if alts.len() == 1 {
+                    let right = alts.into_iter().next().expect("checked");
+                    left = MExpr::Bin(op.into(), Box::new(left), Box::new(right));
+                } else {
+                    left = MExpr::In(Box::new(left), alts, op == "!=");
+                }
+                continue;
             }
             if t.word_is("is") && min <= 4 {
                 self.bump();
@@ -965,8 +1321,14 @@ impl<'t> Parser<'t> {
         match t.kind {
             K::Num => return Ok(MExpr::Num(t.text.clone())),
             K::Str => return Ok(MExpr::Str(t.text.clone())),
-            K::At => return Err("a Malloy time literal (`@...`) is not compiled".into()),
+            K::At => return self.parse_at_literal(t),
             _ => {}
+        }
+        if t.word_is("f") && self.peek().is_some_and(|n| n.kind == K::Str) {
+            return Err("a Malloy filter literal (`f'...'`) is not compiled".into());
+        }
+        if t.word_is("r") && self.peek().is_some_and(|n| n.kind == K::Str) {
+            return Err("a regex literal (`r'...'`) is only compiled with `~` or `!~`".into());
         }
         if t.is("(") {
             let e = self.expr(0)?;
@@ -1151,6 +1513,113 @@ impl<'t> Parser<'t> {
     }
 }
 
+fn is_valid_date_str(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return false;
+    }
+    if !(b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit))
+    {
+        return false;
+    }
+    let (Ok(y), Ok(m), Ok(d)) = (
+        s[..4].parse::<u32>(),
+        s[5..7].parse::<u32>(),
+        s[8..10].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    if y == 0 || !(1..=12).contains(&m) || d == 0 {
+        return false;
+    }
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let max_d = match m {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    d <= max_d
+}
+
+/// Validates `HH:MM[:SS[.frac]][Z|±HH[:MM]]`, returning `(normalized_time, has_offset)`.
+fn normalize_time_part(raw: &str) -> Option<(String, bool)> {
+    let (clock, tz) = if let Some(s) = raw.strip_suffix('Z').or_else(|| raw.strip_suffix('z')) {
+        (s, Some("Z"))
+    } else if let Some(idx) = raw.rfind(['+', '-']) {
+        let off = &raw[idx..];
+        let digits = &off[1..];
+        let valid_off = match digits.split_once(':') {
+            Some((oh, om)) => {
+                oh.len() == 2
+                    && om.len() == 2
+                    && oh.bytes().all(|b| b.is_ascii_digit())
+                    && om.bytes().all(|b| b.is_ascii_digit())
+                    && oh.parse::<u32>().is_ok_and(|h| h <= 23)
+                    && om.parse::<u32>().is_ok_and(|m| m <= 59)
+            }
+            None => {
+                (digits.len() == 2 || digits.len() == 4)
+                    && digits.bytes().all(|b| b.is_ascii_digit())
+                    && digits[..2].parse::<u32>().is_ok_and(|h| h <= 23)
+                    && (digits.len() == 2 || digits[2..].parse::<u32>().is_ok_and(|m| m <= 59))
+            }
+        };
+        if !valid_off {
+            return None;
+        }
+        (&raw[..idx], Some(off))
+    } else {
+        (raw, None)
+    };
+    let (hms, frac) = match clock.split_once('.') {
+        Some((h, f)) if !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()) => (h, Some(f)),
+        Some(_) => return None,
+        None => (clock, None),
+    };
+    let parts: Vec<&str> = hms.split(':').collect();
+    let (hh, mm, ss) = match parts.as_slice() {
+        [h, m] => (*h, *m, "00"),
+        [h, m, s] => (*h, *m, *s),
+        _ => return None,
+    };
+    if hh.len() != 2
+        || mm.len() != 2
+        || ss.len() != 2
+        || !hh.bytes().all(|b| b.is_ascii_digit())
+        || !mm.bytes().all(|b| b.is_ascii_digit())
+        || !ss.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let (h, m, s): (u32, u32, u32) = (hh.parse().ok()?, mm.parse().ok()?, ss.parse().ok()?);
+    if h > 23 || m > 59 || s > 59 {
+        return None;
+    }
+    let mut out = format!("{hh}:{mm}:{ss}");
+    if let Some(f) = frac {
+        out.push('.');
+        out.push_str(f);
+    }
+    if let Some(off) = tz {
+        out.push_str(off);
+        return Some((out, true));
+    }
+    Some((out, false))
+}
+
+fn sql_raw_string(s: &str) -> String {
+    let trailing_bs = s.bytes().rev().take_while(|&b| b == b'\\').count();
+    if !s.contains(['\'', '\n', '\r', '\t']) && trailing_bs % 2 == 0 {
+        format!("r'{s}'")
+    } else {
+        sql_string(s)
+    }
+}
+
 // ================================================================================ compiled SQL
 
 /// A compiled expression.
@@ -1167,6 +1636,10 @@ enum Ir {
     /// `COALESCE(NOT x, TRUE)`.
     Not(Box<Ir>),
     Bin(String, Box<Ir>, Box<Ir>),
+    /// `x IN (...)` or `COALESCE(x NOT IN (...), TRUE)`.
+    In(Box<Ir>, Vec<Ir>, bool),
+    /// `x LIKE p` or `COALESCE(x NOT LIKE p, TRUE)`.
+    Like(Box<Ir>, Box<Ir>, bool),
     IsNull(Box<Ir>, bool),
     Agg {
         func: AggFn,
@@ -1218,7 +1691,8 @@ impl Ir {
             Ir::Agg { .. } => true,
             Ir::Col { .. } | Ir::Lit(..) | Ir::Null => false,
             Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => e.has_agg(),
-            Ir::Bin(_, a, b) => a.has_agg() || b.has_agg(),
+            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => a.has_agg() || b.has_agg(),
+            Ir::In(e, items, _) => e.has_agg() || items.iter().any(Ir::has_agg),
             Ir::Func(_, args) => args.iter().any(Ir::has_agg),
             Ir::Case(arms, e) => {
                 arms.iter().any(|(a, b)| a.has_agg() || b.has_agg())
@@ -1234,9 +1708,13 @@ impl Ir {
             }
             Ir::Lit(..) | Ir::Null => {}
             Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => e.aliases(out),
-            Ir::Bin(_, a, b) => {
+            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => {
                 a.aliases(out);
                 b.aliases(out);
+            }
+            Ir::In(e, items, _) => {
+                e.aliases(out);
+                items.iter().for_each(|i| i.aliases(out));
             }
             Ir::Agg { arg, filter, .. } => {
                 if let Some(a) = arg {
@@ -1270,6 +1748,8 @@ impl Ir {
                 | Ir::Case(..)
                 | Ir::Cast(..)
                 | Ir::Not(_)
+                | Ir::In(_, _, true)
+                | Ir::Like(_, _, true)
         )
     }
 
@@ -1297,6 +1777,21 @@ impl Ir {
             // BigQuery has no `%` operator
             Ir::Bin(op, a, b) if op == "%" => format!("MOD({}, {})", a.sql(), b.sql()),
             Ir::Bin(op, a, b) => format!("{} {op} {}", wrap(a), wrap(b)),
+            Ir::In(e, items, negated) => {
+                let list = items.iter().map(Ir::sql).collect::<Vec<_>>().join(", ");
+                if *negated {
+                    format!("COALESCE({} NOT IN ({list}), TRUE)", wrap(e))
+                } else {
+                    format!("{} IN ({list})", wrap(e))
+                }
+            }
+            Ir::Like(e, p, negated) => {
+                if *negated {
+                    format!("COALESCE({} NOT LIKE {}, TRUE)", wrap(e), wrap(p))
+                } else {
+                    format!("{} LIKE {}", wrap(e), wrap(p))
+                }
+            }
             Ir::IsNull(e, negated) => {
                 format!("{} IS {}NULL", wrap(e), if *negated { "NOT " } else { "" })
             }
@@ -1350,7 +1845,7 @@ impl Ir {
             Ir::Lit(_, ty) => ty.clone(),
             Ir::Null => None,
             Ir::Neg(e) => e.ty().filter(|t| numeric(t)),
-            Ir::Not(_) | Ir::IsNull(..) => Some("BOOL".into()),
+            Ir::Not(_) | Ir::IsNull(..) | Ir::In(..) | Ir::Like(..) => Some("BOOL".into()),
             Ir::Bin(op, a, b) => match op.as_str() {
                 "AND" | "OR" | "=" | "!=" | ">" | "<" | ">=" | "<=" => Some("BOOL".into()),
                 _ => {
@@ -1381,7 +1876,9 @@ impl Ir {
                     all_strings.then(|| "STRING".into())
                 }
                 "LENGTH" => Some("INT64".into()),
-                "STARTS_WITH" | "ENDS_WITH" => Some("BOOL".into()),
+                "STARTS_WITH" | "ENDS_WITH" | "REGEXP_CONTAINS" => Some("BOOL".into()),
+                "DATE" => Some("DATE".into()),
+                "TIMESTAMP" => Some("TIMESTAMP".into()),
                 "COALESCE" | "IFNULL" | "GREATEST" | "LEAST" | "NULLIF" => {
                     let types: Vec<Option<String>> = args
                         .iter()
@@ -1476,9 +1973,13 @@ impl Ir {
             Ir::Neg(e) | Ir::Not(e) | Ir::IsNull(e, _) | Ir::Cast(e, _) => {
                 e.filter_aggregates(cond)
             }
-            Ir::Bin(_, a, b) => {
+            Ir::Bin(_, a, b) | Ir::Like(a, b, _) => {
                 a.filter_aggregates(cond);
                 b.filter_aggregates(cond);
+            }
+            Ir::In(e, items, _) => {
+                e.filter_aggregates(cond);
+                items.iter_mut().for_each(|i| i.filter_aggregates(cond));
             }
             Ir::Func(_, args) => args.iter_mut().for_each(|a| a.filter_aggregates(cond)),
             Ir::Case(arms, e) => {
@@ -1591,6 +2092,7 @@ struct Compiler<'m> {
     model: &'m Model,
     catalog: &'m Catalog<'m>,
     base: Scope,
+    timezone: Option<String>,
     joins: Vec<JoinUse>,
     state: BTreeMap<String, JoinState>,
     scopes: BTreeMap<String, Scope>,
@@ -1613,6 +2115,7 @@ impl<'m> Compiler<'m> {
         if let Some(t) = &src.table {
             tables.insert(t.clone());
         }
+        let timezone = src.timezone.clone();
         Compiler {
             model,
             catalog,
@@ -1620,6 +2123,7 @@ impl<'m> Compiler<'m> {
                 src,
                 alias: base_alias,
             },
+            timezone,
             joins: Vec::new(),
             state: BTreeMap::new(),
             scopes: BTreeMap::new(),
@@ -1629,6 +2133,10 @@ impl<'m> Compiler<'m> {
             keys: BTreeMap::new(),
             tables,
         }
+    }
+
+    fn non_utc_tz(&self) -> Option<&str> {
+        self.timezone.as_deref().filter(|tz| !is_utc_timezone(tz))
     }
 
     fn column(&self, scope: &Scope, path: &[String]) -> PResult<Ir> {
@@ -1841,6 +2349,27 @@ impl<'m> Compiler<'m> {
                 Ir::Lit(n.clone(), Some(ty.into()))
             }
             MExpr::Str(s) => Ir::Lit(sql_string(s), Some("STRING".into())),
+            MExpr::DateLit(d) => Ir::Lit(format!("DATE {}", sql_string(d)), Some("DATE".into())),
+            MExpr::TimestampLit { value, has_offset } => {
+                if !has_offset {
+                    if let Some(tz) = self.non_utc_tz() {
+                        Ir::Lit(
+                            format!("TIMESTAMP({}, {})", sql_string(value), sql_string(tz)),
+                            Some("TIMESTAMP".into()),
+                        )
+                    } else {
+                        Ir::Lit(
+                            format!("TIMESTAMP {}", sql_string(value)),
+                            Some("TIMESTAMP".into()),
+                        )
+                    }
+                } else {
+                    Ir::Lit(
+                        format!("TIMESTAMP {}", sql_string(value)),
+                        Some("TIMESTAMP".into()),
+                    )
+                }
+            }
             MExpr::Bool(b) => Ir::Lit(
                 if *b { "TRUE" } else { "FALSE" }.into(),
                 Some("BOOL".into()),
@@ -1863,6 +2392,71 @@ impl<'m> Compiler<'m> {
                     );
                 }
                 Ir::Bin(op.clone(), Box::new(l), Box::new(r))
+            }
+            MExpr::In(lhs, items, negated) => {
+                if matches!(**lhs, MExpr::Null) || items.iter().any(|i| matches!(i, MExpr::Null)) {
+                    return Err("a comparison with `null` (write `is null`) is not compiled".into());
+                }
+                let l = self.expr(scope, lhs, depth + 1)?;
+                let mut compiled = Vec::with_capacity(items.len());
+                for item in items {
+                    compiled.push(self.expr(scope, item, depth + 1)?);
+                }
+                Ir::In(Box::new(l), compiled, *negated)
+            }
+            MExpr::Match {
+                expr: lhs,
+                patterns,
+                negated,
+            } => {
+                let l = self.expr(scope, lhs, depth + 1)?;
+                if patterns.len() == 1 {
+                    match &patterns[0] {
+                        MPattern::Like(p) => {
+                            let r = self.expr(scope, p, depth + 1)?;
+                            Ir::Like(Box::new(l), Box::new(r), *negated)
+                        }
+                        MPattern::Regex(pat) => {
+                            let call = Ir::Func(
+                                "REGEXP_CONTAINS".into(),
+                                vec![l, Ir::Lit(sql_raw_string(pat), Some("STRING".into()))],
+                            );
+                            if *negated {
+                                Ir::Not(Box::new(call))
+                            } else {
+                                call
+                            }
+                        }
+                    }
+                } else {
+                    let mut atoms = Vec::with_capacity(patterns.len());
+                    for pat in patterns {
+                        let atom = match pat {
+                            MPattern::Like(p) => {
+                                let r = self.expr(scope, p, depth + 1)?;
+                                Ir::Like(Box::new(l.clone()), Box::new(r), false)
+                            }
+                            MPattern::Regex(re) => Ir::Func(
+                                "REGEXP_CONTAINS".into(),
+                                vec![
+                                    l.clone(),
+                                    Ir::Lit(sql_raw_string(re), Some("STRING".into())),
+                                ],
+                            ),
+                        };
+                        atoms.push(atom);
+                    }
+                    let mut iter = atoms.into_iter();
+                    let mut combined = iter.next().expect("non-empty patterns");
+                    for next in iter {
+                        combined = Ir::Bin("OR".into(), Box::new(combined), Box::new(next));
+                    }
+                    if *negated {
+                        Ir::Not(Box::new(combined))
+                    } else {
+                        combined
+                    }
+                }
             }
             MExpr::IsNull(x, negated) => {
                 Ir::IsNull(Box::new(self.expr(scope, x, depth + 1)?), *negated)
@@ -1959,7 +2553,45 @@ impl<'m> Compiler<'m> {
                 };
                 Ir::Case(out, e)
             }
-            MExpr::Cast(x, ty) => Ir::Cast(Box::new(self.expr(scope, x, depth + 1)?), ty.clone()),
+            MExpr::Cast(x, ty) => {
+                let inner = self.expr(scope, x, depth + 1)?;
+                if let Some(tz) = self.non_utc_tz().map(str::to_string) {
+                    match ty.as_str() {
+                        "DATE" => match inner.ty().as_deref() {
+                            Some("TIMESTAMP") => {
+                                return Ok(Ir::Func(
+                                    "DATE".into(),
+                                    vec![inner, Ir::Lit(sql_string(&tz), Some("STRING".into()))],
+                                ));
+                            }
+                            Some("DATE" | "DATETIME" | "STRING") => {}
+                            _ => {
+                                return Err(
+                                    "a cast to `date` with a non-UTC `timezone:` requires a known column type (pass `--schema`)"
+                                        .into(),
+                                );
+                            }
+                        },
+                        "TIMESTAMP" => match inner.ty().as_deref() {
+                            Some("TIMESTAMP") => {}
+                            Some("DATE" | "DATETIME" | "STRING") => {
+                                return Ok(Ir::Func(
+                                    "TIMESTAMP".into(),
+                                    vec![inner, Ir::Lit(sql_string(&tz), Some("STRING".into()))],
+                                ));
+                            }
+                            _ => {
+                                return Err(
+                                    "a cast to `timestamp` with a non-UTC `timezone:` requires a known column type (pass `--schema`)"
+                                        .into(),
+                                );
+                            }
+                        },
+                        _ => {}
+                    }
+                }
+                Ir::Cast(Box::new(inner), ty.clone())
+            }
         })
     }
 }
@@ -2073,14 +2705,13 @@ fn and_all(items: &[Ir]) -> String {
         .join(" AND ")
 }
 
-const UNSUPPORTED_PROPERTIES: [&str; 13] = [
+const UNSUPPORTED_PROPERTIES: [&str; 12] = [
     "nest",
     "calculate",
     "select",
     "project",
     "index",
     "sample",
-    "timezone",
     "extend",
     "declare",
     "partition_by",
@@ -2164,6 +2795,14 @@ fn extend_src(base: &Src, ext_tokens: &[Tok]) -> Src {
                 _ => src
                     .unknown
                     .push("`primary_key:` in inline extend could not be read".into()),
+            },
+            "timezone" => match body.as_slice() {
+                [s] if s.kind == K::Str && is_valid_timezone(&s.text) => {
+                    src.timezone = Some(s.text.clone());
+                }
+                _ => src.unknown.push(
+                    "`timezone:` in inline extend expects a single timezone name string".into(),
+                ),
             },
             "view" | "query" => {
                 let d = depths(&body).unwrap_or_else(|| vec![0; body.len()]);
@@ -2373,6 +3012,24 @@ fn compile_run(
         problems.push(format!("source {source}: {u}"));
     }
     let mut compiler = Compiler::new(model, catalog, src.clone());
+    let properties = split_properties(&body);
+    // Apply query-level `timezone:` before compiling filters and outputs, since it can appear
+    // anywhere inside `{ ... }`.
+    for (keyword, items_tokens) in &properties {
+        if keyword == "timezone" {
+            match items_tokens.as_slice() {
+                [s] if s.kind == K::Str && is_valid_timezone(&s.text) => {
+                    compiler.timezone = Some(s.text.clone());
+                }
+                _ => problems.push("`timezone:` expects a single timezone name string".into()),
+            }
+        }
+    }
+    if let Some(tz) = compiler.non_utc_tz().map(str::to_string) {
+        compiler.assumptions.insert(format!(
+            "query timezone `{tz}` is applied to supported date/timestamp literals and typed casts; other expressions are compiled without a BigQuery session timezone"
+        ));
+    }
     let base = compiler.base.clone();
     let mut outputs: Vec<Output> = Vec::new();
     let mut filters: Vec<Ir> = Vec::new();
@@ -2404,8 +3061,9 @@ fn compile_run(
             Err(e) => problems.push(format!("a filter of source {source}: {e}")),
         }
     }
-    for (keyword, items_tokens) in split_properties(&body) {
+    for (keyword, items_tokens) in properties {
         match keyword.as_str() {
+            "timezone" => {}
             "group_by" | "aggregate" => {
                 let kind = if keyword == "group_by" {
                     ColumnKind::Dimension
@@ -3523,6 +4181,19 @@ mod tests {
         assert!(t.iter().any(|t| t.is("!=")));
         assert!(t.iter().any(|t| t.kind == K::Num && t.text == "1.5"));
         assert!(lex("x is 'never").is_err());
+
+        // Raw regex literals preserve backslashes for BigQuery RE2.
+        let r = lex("name ~ r'^ord_\\d+$'").unwrap();
+        assert_eq!(r[2].text, "r");
+        assert_eq!(r[3].kind, K::Str);
+        assert_eq!(r[3].text, r"^ord_\d+$");
+
+        // `@` literals stop at `;` and `|`.
+        let at = lex("dt = @2024-01-01|@2024-01-02; aggregate: n is count()").unwrap();
+        assert_eq!(at[2].text, "@2024-01-01");
+        assert!(at[3].is("|"));
+        assert_eq!(at[4].text, "@2024-01-02");
+        assert!(at[5].is(";"));
     }
 
     #[test]
@@ -3556,6 +4227,44 @@ mod tests {
         assert!(p("state ? 'CA' | 'NY'").unwrap_err().contains("`?`"));
         assert!(p("created_at.day").unwrap_err().contains("time truncation"));
         assert!(p("count() { where: x > 1 }").is_ok());
+
+        // Alternations, pattern matches, and date/timestamp literals.
+        assert!(
+            matches!(p("status = 'A' | 'B' | 'C'").unwrap(), MExpr::In(_, v, false) if v.len() == 3)
+        );
+        assert!(
+            matches!(p("status != ('A' | 'B')").unwrap(), MExpr::In(_, v, true) if v.len() == 2)
+        );
+        assert!(
+            matches!(p("status = 'A' | country = 'US'").unwrap(), MExpr::Bin(op, _, _) if op == "OR")
+        );
+        assert!(
+            matches!(p("name ~ 'foo%' | r'^bar\\d+$'").unwrap(), MExpr::Match { patterns, negated: false, .. } if patterns.len() == 2)
+        );
+        assert!(
+            matches!(p("name !~ 'foo%'").unwrap(), MExpr::Match { patterns, negated: true, .. } if patterns.len() == 1)
+        );
+        assert!(p("name ~ f'foo%'").unwrap_err().contains("filter literal"));
+        assert!(p("f'foo'").unwrap_err().contains("filter literal"));
+        assert!(p("status = r'^a$'")
+            .unwrap_err()
+            .contains("only compiled with"));
+        assert!(matches!(p("@2024-01-15").unwrap(), MExpr::DateLit(d) if d == "2024-01-15"));
+        assert!(matches!(p("@2024-02-29").unwrap(), MExpr::DateLit(d) if d == "2024-02-29"));
+        assert!(p("@2023-02-29").unwrap_err().contains("time literal"));
+        assert!(p("@2024-13-01").unwrap_err().contains("time literal"));
+        assert!(matches!(
+            p("@2024-01-15 08:30:00").unwrap(),
+            MExpr::TimestampLit { value, has_offset: false } if value == "2024-01-15 08:30:00"
+        ));
+        assert!(matches!(
+            p("@2024-01-15T08:30:00Z").unwrap(),
+            MExpr::TimestampLit { value, has_offset: true } if value == "2024-01-15 08:30:00Z"
+        ));
+        assert!(matches!(
+            p("@2024-01-15 08:30:00+02:00").unwrap(),
+            MExpr::TimestampLit { value, has_offset: true } if value == "2024-01-15 08:30:00+02:00"
+        ));
     }
 
     #[test]
