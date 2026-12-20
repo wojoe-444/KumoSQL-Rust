@@ -27,3 +27,4 @@ mod shared_model_advice;
 mod size_cap_and_rejections;
 mod sqlx_project;
 mod stacking;
+mod static_advice;

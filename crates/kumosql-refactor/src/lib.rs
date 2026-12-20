@@ -77,6 +77,7 @@ pub mod proposal_readiness;
 pub mod query_sources;
 pub mod recommendations;
 pub mod savings;
+pub mod static_advice;
 pub mod workload;
 
 pub use scopes::{
