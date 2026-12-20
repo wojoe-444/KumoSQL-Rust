@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/baseline-write.schema.json",
+  "title": "kumosql baseline write",
+  "description": "The quality baseline that `baseline write` stored: the file's name and a summary of what it holds. The file itself is a kumosql/baseline/v1 document (see docs/baseline-gates.md).",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "file", "baseline", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/baseline-write/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "file": { "description": "The file written, by name only.", "type": "string", "minLength": 1 },
+    "baseline": { "$ref": "#/$defs/baselineSummary" },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": { "type": "object", "required": ["path", "reason"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } } }
+            }
+          }
+        }
+      }
+    },
+    "unread": { "type": "object", "required": ["file", "code", "reason"], "additionalProperties": false, "properties": { "file": { "type": "string" }, "code": { "type": "string", "minLength": 1 }, "reason": { "type": "string" } } },
+    "scores": { "description": "A weighted score per axis (complexity, duplication, depth, wrappers, filter_drift, orphans).", "type": "object", "additionalProperties": { "type": "number" } },
+    "baselineSummary": {
+      "type": "object",
+      "required": ["total_score", "axes", "group_by", "groups", "findings"],
+      "additionalProperties": false,
+      "properties": {
+        "total_score": { "type": "number" },
+        "axes": { "$ref": "#/$defs/scores" },
+        "group_by": { "type": "array", "items": { "enum": ["tag", "tag-group", "folder", "schema"] } },
+        "groups": { "description": "Groups recorded, over all groupings.", "type": "integer", "minimum": 0 },
+        "findings": { "description": "Finding fingerprints recorded.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "baselineFinding": {
+      "type": "object",
+      "required": ["fingerprint", "kind", "axis", "models"],
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "kind": { "type": "string", "minLength": 1 },
+        "axis": { "type": "string", "minLength": 1 },
+        "models": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

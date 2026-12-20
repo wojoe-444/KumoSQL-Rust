@@ -92,6 +92,7 @@ fn change_report(base: &Path, head: &Path, cost: CostOptions) -> Value {
             schema: None,
             usage: Vec::new(),
             cost,
+            gates: Default::default(),
         },
         false,
     ))
@@ -236,6 +237,7 @@ fn a_bad_stats_file_is_an_input_error_naming_the_file_only() {
                 stats: vec![bad],
                 ..CostOptions::default()
             },
+            gates: Default::default(),
         },
         false,
     );
@@ -331,6 +333,7 @@ fn cube_plan(cost: CostOptions) -> Value {
             contracts: None,
             policy: None,
             cost,
+            existing: Default::default(),
         },
         false,
     ))
@@ -412,6 +415,7 @@ fn declared_rows_are_never_overwritten_by_statistics() {
                 ],
                 ..CostOptions::default()
             },
+            existing: Default::default(),
         },
         false,
     ));

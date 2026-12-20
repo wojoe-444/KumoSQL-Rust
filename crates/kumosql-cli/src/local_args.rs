@@ -57,6 +57,8 @@ pub enum Local {
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
         #[command(flatten)]
+        gates: crate::baseline_args::ChangeGateArgs,
+        #[command(flatten)]
         render: crate::format_args::FormatArgs,
         #[command(flatten)]
         common: Common,
@@ -129,6 +131,7 @@ impl Local {
                 head_compiled,
                 usage,
                 cost,
+                gates,
                 render,
                 common,
             } => (
@@ -141,6 +144,7 @@ impl Local {
                     schema: common.schema,
                     usage,
                     cost: cost.options(),
+                    gates: gates.gates(),
                 }),
                 common.pretty,
             ),

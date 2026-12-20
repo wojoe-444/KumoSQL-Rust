@@ -83,7 +83,8 @@ pub(crate) fn run(
         return run_inner(&r.request, pretty, text);
     }
     let inner = run_inner(&r.request, false, text);
-    if inner.exit_code != EXIT_OK {
+    // A tripped gate (exit status 3) printed its report in full: render it like a clean run.
+    if inner.exit_code != EXIT_OK && inner.exit_code != crate::EXIT_GATE {
         return inner;
     }
     let Ok(doc) = serde_json::from_str::<Value>(&inner.stdout) else {

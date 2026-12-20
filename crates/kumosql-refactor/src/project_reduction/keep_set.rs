@@ -173,6 +173,37 @@ fn usage_matches(pipeline: &Pipeline, table: &str) -> Vec<String> {
         .collect()
 }
 
+/// The protected patterns (`protected.schemas` and `protected.names` of the config) that a model
+/// matches, as evidence lines; empty when it matches none. Matching ignores case. A name pattern
+/// is tried against the name, the `schema.name` form and the model key.
+pub fn protected_evidence(
+    key: &str,
+    schema: &str,
+    name: &str,
+    protect_schemas: &[String],
+    protect_names: &[String],
+) -> Vec<String> {
+    let (schema, name) = (schema.to_lowercase(), name.to_lowercase());
+    let qualified = format!("{schema}.{name}");
+    let key = key.to_lowercase();
+    let mut lines = Vec::new();
+    for original in protect_schemas {
+        if !schema.is_empty() && glob_matches(&original.to_lowercase(), &schema) {
+            lines.push(format!("matches protected schema pattern {original}"));
+        }
+    }
+    for original in protect_names {
+        let glob = original.to_lowercase();
+        if (!name.is_empty() && glob_matches(&glob, &name))
+            || glob_matches(&glob, &qualified)
+            || glob_matches(&glob, &key)
+        {
+            lines.push(format!("matches protected name pattern {original}"));
+        }
+    }
+    lines
+}
+
 fn push_all(into: &mut Vec<String>, items: impl IntoIterator<Item = String>) {
     for item in items {
         crate::util::push_unique(into, item);
@@ -270,27 +301,14 @@ pub(crate) fn derive(
             crate::util::push_unique(&mut fresh_usage, key);
         }
     }
-    let lower =
-        |globs: &[String]| -> Vec<String> { globs.iter().map(|g| g.to_lowercase()).collect() };
-    let (schemas, name_globs) = (lower(&policy.protect_schemas), lower(&policy.protect_names));
     for (key, model) in &inputs.pipeline.models {
-        let schema = model.target.schema.to_lowercase();
-        let name = model.target.name.to_lowercase();
-        let qualified = format!("{schema}.{name}");
-        let mut lines = Vec::new();
-        for (original, glob) in policy.protect_schemas.iter().zip(&schemas) {
-            if !schema.is_empty() && glob_matches(glob, &schema) {
-                lines.push(format!("matches protected schema pattern {original}"));
-            }
-        }
-        for (original, glob) in policy.protect_names.iter().zip(&name_globs) {
-            if (!name.is_empty() && glob_matches(glob, &name))
-                || glob_matches(glob, &qualified)
-                || glob_matches(glob, &key.to_lowercase())
-            {
-                lines.push(format!("matches protected name pattern {original}"));
-            }
-        }
+        let lines = protected_evidence(
+            key,
+            &model.target.schema,
+            &model.target.name,
+            &policy.protect_schemas,
+            &policy.protect_names,
+        );
         if !lines.is_empty() {
             evidence.entry(key.clone()).or_default().extend(lines);
             fresh_protected.push(key.clone());

@@ -10,6 +10,7 @@
     "schema": { "const": "kumosql/to-sqlx/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
     "files": {
       "description": "One SQLX file per Dataform action, with its project-relative path.",
       "type": "array",
@@ -23,10 +24,117 @@
         }
       }
     },
+    "project_changes": {
+      "description": "With --project: what following the project changed. Absent without it.",
+      "type": "object",
+      "required": ["reference_style", "style_evidence", "models", "undeclared_tables"],
+      "additionalProperties": false,
+      "properties": {
+        "reference_style": { "enum": ["one_part", "two_part"] },
+        "style_evidence": { "description": "Why that ref() style was chosen.", "type": "array", "items": { "type": "string" } },
+        "undeclared_tables": { "description": "Every table read that the project does not declare. They stay raw. Sorted.", "type": "array", "items": { "type": "string" } },
+        "models": {
+          "description": "One entry per generated model (not per operations file), in file order.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["path", "target", "rewritten_references", "undeclared_tables", "config", "reuse", "convention_violations"],
+            "additionalProperties": false,
+            "properties": {
+              "path": { "type": "string" },
+              "target": { "type": "string" },
+              "rewritten_references": {
+                "description": "Tables the model read raw that became a ref().",
+                "type": "array",
+                "items": { "type": "object", "required": ["from", "to"], "additionalProperties": false, "properties": { "from": { "type": "string" }, "to": { "type": "string" } } }
+              },
+              "undeclared_tables": { "description": "Tables the model reads that the project does not declare. They stay raw.", "type": "array", "items": { "type": "string" } },
+              "config": {
+                "description": "Config the project filled in, each field with where it came from. A uniqueKey entry holds one key.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["field", "values", "sources"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "field": { "enum": ["description", "tags", "uniqueKey", "nonNull"] },
+                    "values": { "type": "array", "items": { "type": "string" } },
+                    "sources": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["kind", "detail"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "kind": { "enum": ["docs_page", "proved_fact", "convention", "input_sql"] },
+                          "detail": { "type": "string" }
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "reuse": {
+                "description": "Existing models the prover shows to hold the query. Never a guess: each is a proof the default admission policy accepts.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["model", "path", "relation", "reference", "proposed_query", "verdict", "reason", "assumptions"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "model": { "type": "string" },
+                    "path": { "type": "string" },
+                    "relation": { "description": "equivalent: the query equals a projection of the model. containing: the query equals itself with a table it reads replaced by the model.", "enum": ["equivalent", "containing"] },
+                    "reference": { "type": "string" },
+                    "proposed_query": { "type": "string" },
+                    "verdict": { "const": "proven" },
+                    "reason": { "type": "string" },
+                    "assumptions": { "type": "array", "items": { "type": "string" } }
+                  }
+                }
+              },
+              "convention_violations": {
+                "type": "array",
+                "items": { "type": "object", "required": ["rule", "message"], "additionalProperties": false, "properties": { "rule": { "type": "string" }, "message": { "type": "string" } } }
+              }
+            }
+          }
+        }
+      }
+    },
     "warnings": {
       "description": "What the conversion could not carry over exactly, or chose between.",
       "type": "array",
       "items": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["path", "reason"],
+                "additionalProperties": false,
+                "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        }
+      }
     }
   }
 }

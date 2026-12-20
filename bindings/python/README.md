@@ -83,7 +83,7 @@ Paths accept `str` or any `os.PathLike` (such as `pathlib.Path`). Each function 
 | `transforms(dir, table=None, schema=None)` | `kumosql transforms` | `kumosql/transforms/v1`: per-column transform classes and the reshape-only verdict |
 | `serve(run_file, target, project=None, equivalence=False, synthetic=False, schema=None)` | `kumosql serve` | `kumosql/serve/v1`: whether a Malloy file's `run:` statements can serve a table |
 | `containment(profiles, a, b, schema=None)` | `kumosql containment` | `kumosql/containment/v1`: whether every value of column A appears in column B |
-| `to_sqlx(path=None, *, sql=None)` | `kumosql to-sqlx` | `kumosql/to-sqlx/v1`: SQL (a file, or `sql` text; exactly one) converted to SQLX files, each `{"path": "definitions/....sqlx", "contents": ...}`, plus `warnings`. Nothing is written to disk |
+| `to_sqlx(path=None, *, sql=None, project=None, conventions=None, documented_keys=())` | `kumosql to-sqlx [--project DIR]` | `kumosql/to-sqlx/v1`: SQL (a file, or `sql` text; exactly one) converted to SQLX files, each `{"path": "definitions/....sqlx", "contents": ...}`, plus `warnings`. Nothing is written to disk |
 | `containment_json(profiles, a, b, schema=None)` | `kumosql containment - A B` | The same report from profile JSON text |
 | `containment_values(a_values, b_values, *, a_complete=False, b_complete=False, a_nulls=0, schema=None)` | `kumosql containment --values` | The same report for two collections, labeled `a` and `b` |
 | `scan_tableau(path)` | `kumosql assets tableau` | Table reads in local Tableau workbooks |

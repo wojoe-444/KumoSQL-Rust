@@ -74,6 +74,16 @@
         },
         "cache": { "description": "Whether runs keep the analysis cache; absent when the file does not set it.", "type": "boolean" },
         "generated_header_lines": { "description": "How many lines at the top of a file are searched for the generated-file marker, not counting a leading config block; absent when the file does not set it.", "type": "integer", "minimum": 1, "maximum": 1000 },
+        "existing_cubes": {
+          "description": "The models cube-plan starts from as existing cubes; absent when the file sets none.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schemas": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "tags": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          }
+        },
         "max_axis_worsening": { "description": "reduce: the most a move may worsen one score axis while improving another, in weighted units; absent when the file does not set it.", "type": "number", "minimum": 0 }
       }
     },
@@ -100,6 +110,7 @@
         "cost_rates": { "$ref": "#/$defs/origin" },
         "cache": { "$ref": "#/$defs/origin" },
         "generated_header_lines": { "$ref": "#/$defs/origin" },
+        "existing_cubes": { "$ref": "#/$defs/origin" },
         "max_axis_worsening": { "$ref": "#/$defs/origin" }
       }
     }

@@ -2471,6 +2471,7 @@ impl Engine<'_> {
                 filters: fam.filters.clone(),
                 measures: fam.measures.clone(),
                 rows: None,
+                columns: std::collections::BTreeMap::new(),
             });
             acc.tables.extend(fam.tables.iter().cloned());
         }

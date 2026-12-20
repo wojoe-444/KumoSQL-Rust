@@ -80,16 +80,24 @@ mod cube_plan;
 pub use cube_plan::{
     cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
     cube_plan_outputs_text, cube_plan_outputs_with_options, cube_plan_with_contracts,
-    cube_plan_with_options, parse_cube_plan_request, plan_cube_request,
+    cube_plan_with_options, parse_cube_plan_request, plan_cube_request, plan_cube_request_against,
     plan_cube_request_with_contracts, plan_cube_request_with_cost, read_cube_plan_json,
-    ContractPolicy, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES,
-    OUTPUT_SPEC_SCHEMA,
+    ContractPolicy, ExistingCubeOptions, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA,
+    MAX_CUBE_PLAN_BYTES, OUTPUT_SPEC_SCHEMA,
 };
 mod config;
 pub use config::*;
 mod untangle_options;
 pub use kumosql_analysis::untangle_groups::GroupBy;
-pub use untangle_options::{check_score_weights, UntangleOptions};
+pub use untangle_options::{check_score_weights, UntangleGates, UntangleOptions};
+mod baseline;
+mod gates;
+pub use baseline::{
+    baseline_update, baseline_write, BaselineScoring, BaselineSummary, BaselineUpdateOutput,
+    BaselineWriteOutput,
+};
+pub use kumosql_analysis::baseline::{GateOptions, GateResult};
+pub use kumosql_analysis::untangle::FINDING_KINDS;
 mod git_input;
 pub use git_input::SnapshotSource;
 mod project_scan;
@@ -123,7 +131,9 @@ pub use capabilities::{
     InputFormat, OtherCommand, INPUT_FORMATS, OPTIONAL_FEATURES,
 };
 mod assertions;
+mod sqlx_project;
 pub use assertions::{assertions, AssertionsOutput};
+pub use sqlx_project::SqlxProjectInput;
 mod cache_clear;
 mod infer_schema;
 pub use cache_clear::{cache_clear, CacheClearOutput};
@@ -241,6 +251,8 @@ pub enum Command {
     MetricAcknowledge,
     DuplicateDrift,
     JobLineageCompare,
+    BaselineWrite,
+    BaselineUpdate,
     Verify,
     ApplyPlan,
     Config,
@@ -255,7 +267,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 76] = [
+    pub const ALL: [Command; 78] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -322,6 +334,8 @@ impl Command {
         Command::MetricAcknowledge,
         Command::DuplicateDrift,
         Command::JobLineageCompare,
+        Command::BaselineWrite,
+        Command::BaselineUpdate,
         Command::Verify,
         Command::ApplyPlan,
         Command::Config,
@@ -403,6 +417,8 @@ impl Command {
             Command::MetricAcknowledge => "metric-acknowledge",
             Command::DuplicateDrift => "duplicate-drift",
             Command::JobLineageCompare => "job-lineage-compare",
+            Command::BaselineWrite => "baseline-write",
+            Command::BaselineUpdate => "baseline-update",
             Command::Verify => "verify",
             Command::ApplyPlan => "apply-plan",
             Command::Config => "config",
@@ -490,6 +506,8 @@ impl Command {
             Command::MetricAcknowledge => "kumosql/metric-acknowledge/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
+            Command::BaselineWrite => "kumosql/baseline-write/v1",
+            Command::BaselineUpdate => "kumosql/baseline-update/v1",
             Command::Verify => "kumosql/verify/v1",
             Command::ApplyPlan => "kumosql/apply-plan/v1",
             Command::Config => "kumosql/config/v1",
@@ -588,6 +606,8 @@ impl Command {
             Command::JobLineageCompare => {
                 include_str!("../schemas/v1/job-lineage-compare.schema.json")
             }
+            Command::BaselineWrite => include_str!("../schemas/v1/baseline-write.schema.json"),
+            Command::BaselineUpdate => include_str!("../schemas/v1/baseline-update.schema.json"),
             Command::Verify => include_str!("../schemas/v1/verify.schema.json"),
             Command::ApplyPlan => include_str!("../schemas/v1/apply-plan.schema.json"),
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
@@ -715,6 +735,11 @@ pub struct UntangleOutput {
     pub snapshot: SnapshotSource,
     /// The same for `--compare`; absent without it.
     pub compare_snapshot: Option<SnapshotSource>,
+    /// The CI gates asked for (`--baseline` with `--fail-on-regression`, `--max-score-delta`
+    /// or `--fail-on new-findings`): each with its verdict. Absent without gates. A tripped
+    /// gate sets the exit status 3 and the document is printed in full.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<GateResult>,
     /// With cost inputs: the estimated bytes, slot time and money of each model of
     /// `project_dir`, by model key (the key of `models[].model`). Scores are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1117,18 +1142,24 @@ fn untangle_with_schema(
     options: &UntangleOptions,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
-    let prepared = options.prepare(generated_tags, generated_paths)?;
+    let mut prepared = options.prepare(generated_tags, generated_paths)?;
+    // The baseline is read first: a bad gate flag or file is an input error before any scoring.
+    let gate_baseline = options.gates.load()?;
+    if let Some(stored) = &gate_baseline {
+        // The groups the baseline holds are compared with the same groupings.
+        for name in &stored.group_by {
+            let by: GroupBy = name
+                .parse()
+                .map_err(|m: String| CliError::new(ErrorKind::BadInput, m))?;
+            if !prepared.config.group_by.contains(&by) {
+                prepared.config.group_by.push(by);
+            }
+        }
+    }
     let cost_context = options.cost.context()?;
     // Several usage exports are one table: their rows are added together. A consumer export
     // (`kumosql/usage/v1`) counts as the readers' views and queries.
-    let mut loaded_usage: Option<UsageTable> = None;
-    for path in usage {
-        let table = usage_input::usage_table(path)?;
-        match &mut loaded_usage {
-            Some(all) => all.rows.extend(table.rows),
-            None => loaded_usage = Some(table),
-        }
-    }
+    let loaded_usage: Option<UsageTable> = baseline::merged_usage(usage)?;
     let config = &prepared.config;
 
     let anchors = git_input::Anchors::new(
@@ -1140,6 +1171,14 @@ fn untangle_with_schema(
     let base_side = git_input::load_side(project_dir, &anchors, schema, compiled)?;
     let pipeline = base_side.pipeline;
     let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
+    let gates = match &gate_baseline {
+        Some(stored) => kumosql_analysis::baseline::evaluate(
+            stored,
+            &kumosql_analysis::baseline::Baseline::from_report(&prepared.gate_view(&report)),
+            &options.gates.gates,
+        ),
+        None => Vec::new(),
+    };
     let model_costs = cost_context.as_ref().map(|c| c.model_costs(&pipeline));
     let mut compare_model_costs = None;
     let unread = read_gaps(&pipeline);
@@ -1192,6 +1231,7 @@ fn untangle_with_schema(
             compare_resolution,
             snapshot: base_side.source,
             compare_snapshot,
+            gates,
             model_costs,
             compare_model_costs,
         },
@@ -1345,6 +1385,18 @@ pub enum SqlInput {
 /// the converter rejects is `bad_input`. The converter's message is not passed on, since it could
 /// quote the SQL.
 pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
+    to_sqlx_in(input, None)
+}
+
+/// [`to_sqlx`] for a project: the tables it declares become `${ref(...)}` calls in its style,
+/// each model gets the config the project's conventions and documentation (and proved facts)
+/// support, with the source of every field, and an existing model that provably returns the
+/// query is reported (`project` in the document). Reads the project folder, the convention file
+/// and the documentation pages; writes nothing.
+pub fn to_sqlx_in(
+    input: &SqlInput,
+    project: Option<&SqlxProjectInput>,
+) -> Result<Envelope<Conversion>, CliError> {
     let read;
     let (text, what) = match input {
         SqlInput::File(path) => {
@@ -1368,12 +1420,15 @@ pub fn to_sqlx(input: &SqlInput) -> Result<Envelope<Conversion>, CliError> {
         }
         SqlInput::Text(text) => (text.as_str(), "the SQL text".to_string()),
     };
-    let conversion = kumosql_pipeline::to_sqlx::convert(text).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadInput,
-            format!("{what} could not be converted to SQLX"),
-        )
-    })?;
+    let conversion = match project {
+        Some(project) => sqlx_project::convert_in_project(text, &what, project)?,
+        None => kumosql_pipeline::to_sqlx::convert(text).map_err(|_| {
+            CliError::new(
+                ErrorKind::BadInput,
+                format!("{what} could not be converted to SQLX"),
+            )
+        })?,
+    };
     Ok(Envelope::new(Command::ToSqlx, conversion))
 }
 
@@ -1460,6 +1515,8 @@ pub enum Request {
     },
     ToSqlx {
         input: SqlInput,
+        /// Follow this project (see [`SqlxProjectInput`]); without it the SQL is converted alone.
+        project: Option<SqlxProjectInput>,
     },
     ContainmentJson {
         profiles: String,
@@ -1547,6 +1604,8 @@ pub enum Request {
         usage: Vec<PathBuf>,
         /// Statistics, dry-run bytes and rates: each change gets a `cost_estimate`.
         cost: CostOptions,
+        /// `--fail-on behavior_change` and the protected outputs it checks.
+        gates: ChangeGates,
     },
     McpTools,
     /// Empty the analysis cache folder (`--cache-dir`, or the per-user default).
@@ -1632,6 +1691,8 @@ pub enum Request {
         /// Statistics, dry-run bytes and rates: table rows and key counts fill undeclared
         /// `tables`, and the plan gets a `cost_estimate`.
         cost: CostOptions,
+        /// Models of a project to start from as existing cubes; the plan gets a `delta`.
+        existing: ExistingCubeOptions,
     },
     /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
     CubePlanJson {
@@ -1639,6 +1700,7 @@ pub enum Request {
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
         cost: CostOptions,
+        existing: ExistingCubeOptions,
     },
     /// Plan the outputs of a `kumosql/output-spec/v1` file over a Malloy model folder, with an
     /// optional cube-plan request file whose cubes are planned together with them.
@@ -1649,6 +1711,7 @@ pub enum Request {
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
         cost: CostOptions,
+        existing: ExistingCubeOptions,
     },
     /// Check semantic information parity between legacy SQL and a replacement SQL or star spec.
     SemanticParity {
@@ -1950,6 +2013,23 @@ pub enum Request {
         examples: Option<usize>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql baseline write`: score the project and store the baseline file.
+    BaselineWrite {
+        scoring: BaselineScoring,
+        /// The file to write (default: `kumosql-baseline.json` in the project folder).
+        out: Option<PathBuf>,
+        /// Replace an existing file.
+        force: bool,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql baseline update`: score the project again and refresh the baseline file.
+    BaselineUpdate {
+        scoring: BaselineScoring,
+        baseline: PathBuf,
+        /// Record regressions too (without it a regression refuses the update, exit status 3).
+        accept_regressions: bool,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql verify`: re-prove every kept output of `head` against `base` (each a project folder
     /// or a git revision). Reads only; writes nothing.
     Verify {
@@ -2150,6 +2230,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricConsistency { schema, .. }
         | Request::MetricAcknowledge { schema, .. }
         | Request::DuplicateDrift { schema, .. }
+        | Request::BaselineWrite { schema, .. }
+        | Request::BaselineUpdate { schema, .. }
         | Request::Verify { schema, .. }
         | Request::ApplyPlan { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
@@ -2298,21 +2380,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             generated_paths,
             options,
             ..
-        } => Output::document(
-            untangle_with_schema(
-                project_dir,
-                compiled.as_deref(),
-                compare_dir.as_deref(),
-                compare_compiled.as_deref(),
-                repo.as_deref(),
-                &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
-                generated_tags,
-                generated_paths,
-                options,
-                schema,
-            ),
-            pretty,
-        ),
+        } => match untangle_with_schema(
+            project_dir,
+            compiled.as_deref(),
+            compare_dir.as_deref(),
+            compare_compiled.as_deref(),
+            repo.as_deref(),
+            &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+            generated_tags,
+            generated_paths,
+            options,
+            schema,
+        ) {
+            Ok(document) => {
+                let failed = gates::failures(&document.report.gates);
+                gates::trip(Output::document(Ok(document), pretty), &failed)
+            }
+            Err(e) => Output::error(&e, pretty),
+        },
         Request::Serve {
             run_file,
             target,
@@ -2332,7 +2417,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
-        Request::ToSqlx { input } => Output::document(to_sqlx(input), pretty),
+        Request::ToSqlx { input, project } => {
+            Output::document(to_sqlx_in(input, project.as_ref()), pretty)
+        }
         Request::Containment { profiles, a, b, .. } => {
             Output::document(containment(profiles, a, b, None), pretty)
         }
@@ -2412,20 +2499,25 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             repo,
             usage,
             cost,
+            gates,
             ..
-        } => Output::document(
-            local::change_report_with_schema(
-                base,
-                head,
-                base_compiled.as_deref(),
-                head_compiled.as_deref(),
-                repo.as_deref(),
-                schema,
-                usage,
-                cost,
-            ),
-            pretty,
-        ),
+        } => match local::change_report_with_schema(
+            base,
+            head,
+            base_compiled.as_deref(),
+            head_compiled.as_deref(),
+            repo.as_deref(),
+            schema,
+            usage,
+            cost,
+            gates,
+        ) {
+            Ok(document) => {
+                let failed = gates::failures(&document.report.gates);
+                gates::trip(Output::document(Ok(document), pretty), &failed)
+            }
+            Err(e) => Output::error(&e, pretty),
+        },
         Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
         Request::CacheClear { dir } => Output::document(cache_clear(dir.as_deref()), pretty),
         Request::Capabilities { features } => {
@@ -2497,8 +2589,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             policy,
             cost,
+            existing,
         } => Output::document(
-            cube_plan_with_options(request, contracts.as_deref(), *policy, cost),
+            cube_plan_with_options(request, contracts.as_deref(), *policy, cost, existing),
             pretty,
         ),
         Request::CubePlanJson {
@@ -2506,8 +2599,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             policy,
             cost,
+            existing,
         } => Output::document(
-            cube_plan_json_with_options(json, contracts.as_deref(), *policy, cost),
+            cube_plan_json_with_options(json, contracts.as_deref(), *policy, cost, existing),
             pretty,
         ),
         Request::CubePlanOutputs {
@@ -2517,6 +2611,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             policy,
             cost,
+            existing,
         } => Output::document(
             cube_plan_outputs_with_options(
                 request.as_deref(),
@@ -2525,6 +2620,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 contracts.as_deref(),
                 *policy,
                 cost,
+                existing,
             ),
             pretty,
         ),
@@ -3101,6 +3197,36 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::BaselineWrite {
+            scoring,
+            out,
+            force,
+            ..
+        } => Output::document(
+            baseline::baseline_write_with_schema(scoring, out.as_deref(), *force, schema),
+            pretty,
+        ),
+        Request::BaselineUpdate {
+            scoring,
+            baseline,
+            accept_regressions,
+            ..
+        } => match baseline::baseline_update_with_schema(
+            scoring,
+            baseline,
+            *accept_regressions,
+            schema,
+        ) {
+            Ok(document) => {
+                let refused = document.report.refused.clone();
+                let output = Output::document(Ok(document), pretty);
+                match refused {
+                    Some(why) => gates::trip(output, &[("baseline-update".to_string(), why)]),
+                    None => output,
+                }
+            }
+            Err(e) => Output::error(&e, pretty),
+        },
         Request::Verify {
             base, head, args, ..
         } => Output::document(stack::verify_with_schema(base, head, args, schema), pretty),

@@ -36,6 +36,7 @@ use kumosql_prover::fd_rewrite::{
 };
 use kumosql_prover::schema::{ProverSchema, TableFactsSpec, TableSchema};
 use kumosql_prover::tie_determinism::{check_tie_determinism_with, TieFacts, TieFinding};
+use kumosql_prover::UnknownReasonCode;
 use kumosql_sql::formatting::ComplexityMetrics;
 use kumosql_sql::parser::parse_statements_strict;
 use kumosql_sql::scripts::{analyse_script, split_script, Disposition};
@@ -1319,6 +1320,10 @@ impl From<AppliedRewrite> for AppliedRewriteOutput {
 pub struct DeclinedOutput {
     pub location: String,
     pub reason: String,
+    /// The typed reason (`missing_schema`, `unsupported_syntax`, ...) when the decline has one:
+    /// a wildcard that is not expanded names what its columns lack. Absent for the other declines.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
 }
 
 impl From<Declined> for DeclinedOutput {
@@ -1326,6 +1331,7 @@ impl From<Declined> for DeclinedOutput {
         Self {
             location: d.location,
             reason: d.reason,
+            code: d.code.map(UnknownReasonCode::as_str),
         }
     }
 }
@@ -1372,6 +1378,7 @@ pub(crate) fn simplify_fd_with_schema(
         representative: representative.to_prover(),
         distinct,
         partition_by,
+        expand_wildcards: true,
         ..SimplifyOptions::default()
     };
     let result = simplify_sql(sql, &prover_schema, &opts).map_err(|_| {

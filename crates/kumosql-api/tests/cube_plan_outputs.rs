@@ -19,6 +19,7 @@ fn plan(request: Option<PathBuf>) -> (Value, i32) {
             contracts: None,
             policy: None,
             cost: CostOptions::default(),
+            existing: Default::default(),
         },
         false,
     );
@@ -143,6 +144,7 @@ fn a_request_file_adds_its_cubes_and_the_spec_needs_a_model() {
             contracts: None,
             policy: None,
             cost: CostOptions::default(),
+            existing: Default::default(),
         },
         false,
     );
@@ -168,6 +170,7 @@ fn a_spec_with_nothing_plannable_is_an_empty_plan_with_reasons() {
             contracts: None,
             policy: None,
             cost: CostOptions::default(),
+            existing: Default::default(),
         },
         false,
     );

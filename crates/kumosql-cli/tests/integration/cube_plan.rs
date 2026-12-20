@@ -59,6 +59,7 @@ fn the_example_plans_the_same_everywhere_and_matches_the_schemas() {
             contracts: None,
             policy: None,
             cost: Default::default(),
+            existing: Default::default(),
         },
         false,
     );
@@ -317,6 +318,7 @@ fn distinct_count_options_match_the_schemas_and_never_claim_equivalence_for_the_
             contracts: None,
             policy: None,
             cost: Default::default(),
+            existing: Default::default(),
         },
         false,
     );
@@ -366,6 +368,7 @@ fn outputs_over_a_model_match_the_api_and_both_schemas() {
             contracts: None,
             policy: None,
             cost: Default::default(),
+            existing: Default::default(),
         },
         false,
     );

@@ -105,7 +105,14 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         .filter(|p| p.is_required_set())
         .filter_map(|p| p.get_index())
         .max();
-    let top = depth == 1;
+    // `baseline write` and `baseline update` score as `untangle` does: they read its defaults.
+    let baseline_sub = depth == 2 && (name == "write" || name == "update");
+    let top = depth == 1 || baseline_sub;
+    let name = if baseline_sub {
+        "untangle".to_string()
+    } else {
+        name
+    };
     let mut command = command.mut_args(|arg| {
         let id = arg.get_id().as_str().to_string();
         if arg.is_positional() && id == "project_dir" {
@@ -148,7 +155,33 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
+        if top && name == "cube-plan" {
+            if let Some(existing) = &settings.existing_cubes {
+                let globs = match id.as_str() {
+                    "existing_schema" => &existing.schemas,
+                    "existing_name" => &existing.names,
+                    "existing_tag" => &existing.tags,
+                    _ => &Vec::new(),
+                };
+                if !globs.is_empty() {
+                    return arg
+                        .default_values(globs.iter().map(|g| leak(g.clone())).collect::<Vec<_>>());
+                }
+                if id == "project" {
+                    if let Some(dir) = &settings.project_dir {
+                        let value = config.resolve_path(dir).to_string_lossy().into_owned();
+                        return arg.default_value(leak(value));
+                    }
+                }
+            }
+        }
         if top && name == "shared-models" && id == "conventions" {
+            if let Some(path) = &settings.conventions {
+                let value = config.resolve_path(path).to_string_lossy().into_owned();
+                return arg.default_value(leak(value));
+            }
+        }
+        if top && name == "to-sqlx" && id == "conventions" {
             if let Some(path) = &settings.conventions {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
@@ -160,22 +193,25 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.default_value(leak(value));
             }
         }
-        if top && name == "reduce" {
-            if id == "score_weights" && !settings.score_weights.is_empty() {
-                let values: Vec<&'static str> = settings
-                    .score_weights
-                    .iter()
-                    // the other axes of `untangle` do not apply to a move
-                    .filter(|(axis, _)| {
-                        matches!(axis.as_str(), "complexity" | "duplication" | "depth")
-                    })
-                    .map(|(axis, weight)| leak(format!("{axis}={weight}")))
-                    .collect();
-                return arg.default_values(values);
-            }
-            if let (Some(limit), "max_axis_worsening") = (settings.max_axis_worsening, id.as_str())
-            {
-                return arg.default_value(leak(limit.to_string()));
+        if top && (name == "reduce" || name == "change-report") {
+            if name == "reduce" {
+                if id == "score_weights" && !settings.score_weights.is_empty() {
+                    let values: Vec<&'static str> = settings
+                        .score_weights
+                        .iter()
+                        // the other axes of `untangle` do not apply to a move
+                        .filter(|(axis, _)| {
+                            matches!(axis.as_str(), "complexity" | "duplication" | "depth")
+                        })
+                        .map(|(axis, weight)| leak(format!("{axis}={weight}")))
+                        .collect();
+                    return arg.default_values(values);
+                }
+                if let (Some(limit), "max_axis_worsening") =
+                    (settings.max_axis_worsening, id.as_str())
+                {
+                    return arg.default_value(leak(limit.to_string()));
+                }
             }
             let globs = match id.as_str() {
                 "protect_schemas" => &settings.protected.schemas,
@@ -188,7 +224,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
             }
         }
         if top
-            && name == "assertions"
+            && matches!(name.as_str(), "assertions" | "to-sqlx")
             && id == "documented_keys"
             && !settings.documented_keys.is_empty()
         {
