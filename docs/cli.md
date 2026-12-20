@@ -43,7 +43,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql lineage --compiled-graph FILE [--jobs PATH] [--model X [--column C] [--depth N]] [--summary] [--format ndjson]` | Trace output columns through compiled Dataform actions and optional scheduled jobs; one node's neighborhood, counts or one record per edge: [targeted lineage](targeted-lineage.md) |
 | `kumosql assets tableau <path>` | Table reads from Tableau workbooks |
 | `kumosql assets notebook <path>` | Table reads and writes from notebook SQL cells |
-| `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision |
+| `kumosql change-report <base> <head>` | Model changes between two Dataform project states, each a local folder or a git revision. `--fail-on behavior_change` is a [CI gate](baseline-gates.md) for protected outputs |
 | `kumosql mcp tools` | Available local MCP tools and their input schemas |
 | `kumosql mcp call <project-dir> <tool> [--arguments FILE]` | One bounded answer from a local tool |
 | `kumosql facts <project-dir>` | Dataform assertions as facts and a reusable contract manifest |
@@ -98,7 +98,9 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql reconcile-sql --left LEFT --right RIGHT --key KEYS` | Read-only keyed `FULL OUTER JOIN` reconciliation SQL (never run) |
 | `kumosql fingerprint-sql` | Read-only before and after output fingerprint SQL (never run) |
 | `kumosql key-check-sql <table> --key KEYS` | Read-only key uniqueness and optional join fan-out check SQL (never run) |
-| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle; see [untangle](#untangle-groups-axes-and-noise-control) |
+| `kumosql untangle <project-dir>` | Pipeline complexity, duplication, reshape wrappers and DAG tangle; see [untangle](#untangle-groups-axes-and-noise-control). `--baseline FILE` with `--fail-on-regression`, `--tolerance X`, `--max-score-delta N` and `--fail-on new-findings[:KIND]` gate a run against a stored baseline (see [CI gates](baseline-gates.md)) |
+| `kumosql baseline write <project-dir> [--out FILE] [--force]` | Store the project's [quality baseline](baseline-gates.md#what-the-baseline-holds) (scores per axis and group, finding fingerprints) in a file to commit. Writes that one file, only where you say (default `kumosql-baseline.json` in the project folder) |
+| `kumosql baseline update <project-dir> --baseline FILE [--accept-regressions]` | Refresh the baseline file and print what improved. A regression refuses the update (exit status 3) unless `--accept-regressions` |
 | `kumosql ci-check <base> <head>` | A conservative CI conclusion comparing two local Dataform snapshots |
 | `kumosql advisor <project-dir>` | An offline materialization, incremental-fit and cost advisor |
 | `kumosql consolidate <project-dir> --table TABLE --target TARGET` | A dry-run proposal folding tables into a target (writes no files) |
@@ -285,7 +287,7 @@ kumosql untangle analytics --suppressions untangle-suppressions.yaml
 **Diamond filter drift.** A `diamond_drift` finding is one per model and shared ancestor. Its `drift` object counts the `branch_pairs` that meet there and lists each pair whose filters are not provably the same. Filters are compared by meaning with the predicate prover, not as text, so alias, spacing, case and conjunct-order differences never produce a finding. Each drifted pair has a `relation`: `subset` (one branch keeps every row the other keeps, and `narrower` names the stricter one), `disjoint` (no row passes both), `conflicting` (they overlap, but each keeps rows the other drops) or `undecided` (the prover could not settle it, so nothing is claimed). `first_only` and `second_only` list the predicates that differ. For `subset` and `conflicting`, `examples` holds a row of ancestor column values that one branch admits and the other drops (two rows for `conflicting`, one per direction). Every example is evaluated against both filters with the local evaluator before it is reported; when no row can be checked the pair is `undecided` with a `note`, and no row is made up. Where a branch passes through several models, same-named columns are treated as the same term. The finding's `impact` is the drifted pairs times the models times the readers, times one plus the model's query and view counts when `--usage` is given. All of this runs on your machine.
 
 
-**Fingerprints.** Each finding has a `fingerprint` of 16 hex characters: a digest of the finding kind, the normalized SQL it is about (the canonical form the duplicate and expression analyses use: whitespace, keyword case, comments and operand order do not matter) and the model keys. Never a line number or raw text. Reformatting a model keeps the fingerprint; changing what the duplicated code does, or the set of models, changes it. A near-duplicate finding is identified by its models only, so it stays the same while the copies drift.
+**Fingerprints.** Each finding has a `fingerprint` of 16 hex characters: a digest of the finding kind, the normalized SQL it is about (the canonical form the duplicate and expression analyses use: whitespace, keyword case, comments and operand order do not matter) and the model keys. Never a line number or raw text. Reformatting a model keeps the fingerprint; changing what the duplicated code does, or the set of models, changes it. A near-duplicate finding is identified by its models only, so it stays the same while the copies drift. [`kumosql baseline write`](baseline-gates.md) stores every fingerprint, so a gate can tell a new finding from existing debt.
 
 **Suppressions (`--suppressions FILE`).** A local YAML or JSON file (at most 1 MiB and 10,000 entries) read once, never written:
 
@@ -310,7 +312,7 @@ Each entry has exactly one of `fingerprint`, `models` or `glob`, and a `reason`.
 | Status | Meaning | stdout | stderr |
 | --- | --- | --- | --- |
 | `0` | The report was printed, even if it lists unknown entries | The report | Nothing |
-| `3` | A gate flag tripped (`metrics consistency --fail-on new-metric-divergence`): the report was printed in full | The report (or its Markdown or SARIF form) | One line, `kumosql: gate ... failed: ...` |
+| `3` | A gate flag tripped (`metrics consistency --fail-on new-metric-divergence`, the `untangle` baseline gates, `change-report --fail-on behavior_change`, or a `baseline update` that would record a regression; see [CI gates](baseline-gates.md)): the report was printed in full | The report (or its Markdown or SARIF form) | One line per tripped gate, `kumosql: gate ... failed: ...` |
 | `2` | An input error: a missing or unreadable file or folder argument, a bad `--schema` file, an unreadable profiles file, or bad arguments (including a containment selector that matches no profiled column) | A `kumosql/error/v1` document | One line, `kumosql: error: ...` |
 | `1` | An internal error, which is a bug in kumosql | A `kumosql/error/v1` document with kind `internal` | One line |
 

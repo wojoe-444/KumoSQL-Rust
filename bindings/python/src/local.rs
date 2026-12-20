@@ -69,6 +69,7 @@ fn change_report(
             schema,
             usage: usage.unwrap_or_default(),
             cost,
+            gates: Default::default(),
         },
         schema_text,
     )

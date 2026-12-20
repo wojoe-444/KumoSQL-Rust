@@ -57,6 +57,8 @@ pub enum Local {
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
         #[command(flatten)]
+        gates: crate::baseline_args::ChangeGateArgs,
+        #[command(flatten)]
         common: Common,
     },
     /// Discover or invoke a local, read-only MCP tool.
@@ -127,6 +129,7 @@ impl Local {
                 head_compiled,
                 usage,
                 cost,
+                gates,
                 common,
             } => (
                 Request::ChangeReport {
@@ -138,6 +141,7 @@ impl Local {
                     schema: common.schema,
                     usage,
                     cost: cost.options(),
+                    gates: gates.gates(),
                 },
                 common.pretty,
             ),

@@ -1361,6 +1361,8 @@ def test_json_schema_returns_dicts() -> None:
         "metric-acknowledge",
         "duplicate-drift",
         "job-lineage-compare",
+        "baseline-write",
+        "baseline-update",
         "config",
         "assertions",
         "usage",

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use kumosql_analysis::baseline::{Baseline, GateOptions};
 use kumosql_analysis::untangle::{UntangleConfig, UntangleReport, FINDING_KINDS};
 use kumosql_analysis::untangle_groups::{GroupBy, AXES};
 use kumosql_analysis::untangle_noise::{
@@ -36,6 +37,53 @@ pub struct UntangleOptions {
     /// `--stats`, `--dry-run-bytes` and the rates: add the estimated bytes, slot time and money
     /// of each model next to its score (`model_costs`). No score changes.
     pub cost: crate::CostOptions,
+    /// `--baseline` and the gates that compare the run with it.
+    pub gates: UntangleGates,
+}
+
+/// The CI gates of `untangle`: a stored baseline and what may differ from it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct UntangleGates {
+    /// `--baseline FILE`: a `kumosql/baseline/v1` file (`kumosql baseline write`).
+    pub baseline: Option<PathBuf>,
+    /// The gates asked for. Each needs the baseline.
+    pub gates: GateOptions,
+}
+
+impl UntangleGates {
+    /// Read the baseline when gates are asked for. A gate flag without `--baseline`, and
+    /// `--baseline` without a gate flag, are argument errors.
+    pub(crate) fn load(&self) -> Result<Option<Baseline>, CliError> {
+        let tolerance = self.gates.tolerance;
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return Err(bad_args(
+                "--tolerance must be a finite number, not below 0".into(),
+            ));
+        }
+        if self.gates.max_score_delta.is_some_and(|n| !n.is_finite()) {
+            return Err(bad_args("--max-score-delta must be a finite number".into()));
+        }
+        for kind in self.gates.new_findings.iter().flatten() {
+            if !FINDING_KINDS.contains(&kind.as_str()) {
+                return Err(bad_args(format!(
+                    "unknown finding kind '{kind}' in --fail-on new-findings:{kind} (use {})",
+                    FINDING_KINDS.join(", ")
+                )));
+            }
+        }
+        match (&self.baseline, self.gates.is_empty()) {
+            (None, true) => Ok(None),
+            (None, false) => Err(bad_args(
+                "a gate flag needs --baseline FILE (write one with `kumosql baseline write`)"
+                    .into(),
+            )),
+            (Some(_), true) => Err(bad_args(
+                "--baseline needs a gate: --fail-on-regression, --max-score-delta N or --fail-on new-findings"
+                    .into(),
+            )),
+            (Some(path), false) => crate::baseline::read_baseline(path).map(Some),
+        }
+    }
 }
 
 // Weights are checked finite before use, so equality is reflexive for every accepted value.
@@ -137,6 +185,23 @@ fn load_suppressions(path: &Path) -> Result<SuppressionFile, CliError> {
 }
 
 impl Prepared {
+    /// The findings a gate looks at: every finding of the scored project, whatever `--kinds`,
+    /// `--min-nodes` and `--top` hide, except the ones a live suppression covers.
+    pub fn gate_view(&self, report: &UntangleReport) -> UntangleReport {
+        let mut view = report.clone();
+        apply_noise_control(
+            &mut view,
+            &NoiseOptions {
+                top: None,
+                min_nodes: 0,
+                kinds: BTreeSet::new(),
+                suppressions: self.suppressions.as_ref(),
+                today: self.today,
+            },
+        );
+        view
+    }
+
     /// Filter, suppress and cut the findings of `report`.
     pub fn apply(&self, report: &mut UntangleReport) {
         apply_noise_control(

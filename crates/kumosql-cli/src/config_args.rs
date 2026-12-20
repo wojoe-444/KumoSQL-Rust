@@ -103,7 +103,14 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         .filter(|p| p.is_required_set())
         .filter_map(|p| p.get_index())
         .max();
-    let top = depth == 1;
+    // `baseline write` and `baseline update` score as `untangle` does: they read its defaults.
+    let baseline_sub = depth == 2 && (name == "write" || name == "update");
+    let top = depth == 1 || baseline_sub;
+    let name = if baseline_sub {
+        "untangle".to_string()
+    } else {
+        name
+    };
     let mut command = command.mut_args(|arg| {
         let id = arg.get_id().as_str().to_string();
         if arg.is_positional() && id == "project_dir" {
@@ -158,7 +165,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 return arg.default_value(leak(value));
             }
         }
-        if top && name == "reduce" {
+        if top && (name == "reduce" || name == "change-report") {
             let globs = match id.as_str() {
                 "protect_schemas" => &settings.protected.schemas,
                 "protect_names" => &settings.protected.names,

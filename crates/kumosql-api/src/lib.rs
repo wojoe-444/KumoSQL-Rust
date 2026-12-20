@@ -89,7 +89,15 @@ mod config;
 pub use config::*;
 mod untangle_options;
 pub use kumosql_analysis::untangle_groups::GroupBy;
-pub use untangle_options::{check_score_weights, UntangleOptions};
+pub use untangle_options::{check_score_weights, UntangleGates, UntangleOptions};
+mod baseline;
+mod gates;
+pub use baseline::{
+    baseline_update, baseline_write, BaselineScoring, BaselineSummary, BaselineUpdateOutput,
+    BaselineWriteOutput,
+};
+pub use kumosql_analysis::baseline::{GateOptions, GateResult};
+pub use kumosql_analysis::untangle::FINDING_KINDS;
 mod git_input;
 pub use git_input::SnapshotSource;
 mod project_scan;
@@ -234,6 +242,8 @@ pub enum Command {
     MetricAcknowledge,
     DuplicateDrift,
     JobLineageCompare,
+    BaselineWrite,
+    BaselineUpdate,
     Config,
     Assertions,
     Usage,
@@ -246,7 +256,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 74] = [
+    pub const ALL: [Command; 76] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -313,6 +323,8 @@ impl Command {
         Command::MetricAcknowledge,
         Command::DuplicateDrift,
         Command::JobLineageCompare,
+        Command::BaselineWrite,
+        Command::BaselineUpdate,
         Command::Config,
         Command::Assertions,
         Command::Usage,
@@ -392,6 +404,8 @@ impl Command {
             Command::MetricAcknowledge => "metric-acknowledge",
             Command::DuplicateDrift => "duplicate-drift",
             Command::JobLineageCompare => "job-lineage-compare",
+            Command::BaselineWrite => "baseline-write",
+            Command::BaselineUpdate => "baseline-update",
             Command::Config => "config",
             Command::Assertions => "assertions",
             Command::Usage => "usage",
@@ -477,6 +491,8 @@ impl Command {
             Command::MetricAcknowledge => "kumosql/metric-acknowledge/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
+            Command::BaselineWrite => "kumosql/baseline-write/v1",
+            Command::BaselineUpdate => "kumosql/baseline-update/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
             Command::Usage => "kumosql/usage/v1",
@@ -573,6 +589,8 @@ impl Command {
             Command::JobLineageCompare => {
                 include_str!("../schemas/v1/job-lineage-compare.schema.json")
             }
+            Command::BaselineWrite => include_str!("../schemas/v1/baseline-write.schema.json"),
+            Command::BaselineUpdate => include_str!("../schemas/v1/baseline-update.schema.json"),
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
             Command::Usage => include_str!("../schemas/v1/usage.schema.json"),
@@ -698,6 +716,11 @@ pub struct UntangleOutput {
     pub snapshot: SnapshotSource,
     /// The same for `--compare`; absent without it.
     pub compare_snapshot: Option<SnapshotSource>,
+    /// The CI gates asked for (`--baseline` with `--fail-on-regression`, `--max-score-delta`
+    /// or `--fail-on new-findings`): each with its verdict. Absent without gates. A tripped
+    /// gate sets the exit status 3 and the document is printed in full.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gates: Vec<GateResult>,
     /// With cost inputs: the estimated bytes, slot time and money of each model of
     /// `project_dir`, by model key (the key of `models[].model`). Scores are unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1100,18 +1123,24 @@ fn untangle_with_schema(
     options: &UntangleOptions,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<UntangleOutput>, CliError> {
-    let prepared = options.prepare(generated_tags, generated_paths)?;
+    let mut prepared = options.prepare(generated_tags, generated_paths)?;
+    // The baseline is read first: a bad gate flag or file is an input error before any scoring.
+    let gate_baseline = options.gates.load()?;
+    if let Some(stored) = &gate_baseline {
+        // The groups the baseline holds are compared with the same groupings.
+        for name in &stored.group_by {
+            let by: GroupBy = name
+                .parse()
+                .map_err(|m: String| CliError::new(ErrorKind::BadInput, m))?;
+            if !prepared.config.group_by.contains(&by) {
+                prepared.config.group_by.push(by);
+            }
+        }
+    }
     let cost_context = options.cost.context()?;
     // Several usage exports are one table: their rows are added together. A consumer export
     // (`kumosql/usage/v1`) counts as the readers' views and queries.
-    let mut loaded_usage: Option<UsageTable> = None;
-    for path in usage {
-        let table = usage_input::usage_table(path)?;
-        match &mut loaded_usage {
-            Some(all) => all.rows.extend(table.rows),
-            None => loaded_usage = Some(table),
-        }
-    }
+    let loaded_usage: Option<UsageTable> = baseline::merged_usage(usage)?;
     let config = &prepared.config;
 
     let anchors = git_input::Anchors::new(
@@ -1123,6 +1152,14 @@ fn untangle_with_schema(
     let base_side = git_input::load_side(project_dir, &anchors, schema, compiled)?;
     let pipeline = base_side.pipeline;
     let mut report = score_pipeline(&pipeline, config, loaded_usage.as_ref());
+    let gates = match &gate_baseline {
+        Some(stored) => kumosql_analysis::baseline::evaluate(
+            stored,
+            &kumosql_analysis::baseline::Baseline::from_report(&prepared.gate_view(&report)),
+            &options.gates.gates,
+        ),
+        None => Vec::new(),
+    };
     let model_costs = cost_context.as_ref().map(|c| c.model_costs(&pipeline));
     let mut compare_model_costs = None;
     let unread = read_gaps(&pipeline);
@@ -1175,6 +1212,7 @@ fn untangle_with_schema(
             compare_resolution,
             snapshot: base_side.source,
             compare_snapshot,
+            gates,
             model_costs,
             compare_model_costs,
         },
@@ -1523,6 +1561,8 @@ pub enum Request {
         usage: Vec<PathBuf>,
         /// Statistics, dry-run bytes and rates: each change gets a `cost_estimate`.
         cost: CostOptions,
+        /// `--fail-on behavior_change` and the protected outputs it checks.
+        gates: ChangeGates,
     },
     McpTools,
     /// Empty the analysis cache folder (`--cache-dir`, or the per-user default).
@@ -1923,6 +1963,23 @@ pub enum Request {
         examples: Option<usize>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql baseline write`: score the project and store the baseline file.
+    BaselineWrite {
+        scoring: BaselineScoring,
+        /// The file to write (default: `kumosql-baseline.json` in the project folder).
+        out: Option<PathBuf>,
+        /// Replace an existing file.
+        force: bool,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql baseline update`: score the project again and refresh the baseline file.
+    BaselineUpdate {
+        scoring: BaselineScoring,
+        baseline: PathBuf,
+        /// Record regressions too (without it a regression refuses the update, exit status 3).
+        accept_regressions: bool,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -2100,6 +2157,8 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricConsistency { schema, .. }
         | Request::MetricAcknowledge { schema, .. }
         | Request::DuplicateDrift { schema, .. }
+        | Request::BaselineWrite { schema, .. }
+        | Request::BaselineUpdate { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
@@ -2244,21 +2303,24 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             generated_paths,
             options,
             ..
-        } => Output::document(
-            untangle_with_schema(
-                project_dir,
-                compiled.as_deref(),
-                compare_dir.as_deref(),
-                compare_compiled.as_deref(),
-                repo.as_deref(),
-                &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
-                generated_tags,
-                generated_paths,
-                options,
-                schema,
-            ),
-            pretty,
-        ),
+        } => match untangle_with_schema(
+            project_dir,
+            compiled.as_deref(),
+            compare_dir.as_deref(),
+            compare_compiled.as_deref(),
+            repo.as_deref(),
+            &usage.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+            generated_tags,
+            generated_paths,
+            options,
+            schema,
+        ) {
+            Ok(document) => {
+                let failed = gates::failures(&document.report.gates);
+                gates::trip(Output::document(Ok(document), pretty), &failed)
+            }
+            Err(e) => Output::error(&e, pretty),
+        },
         Request::Serve {
             run_file,
             target,
@@ -2349,20 +2411,25 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             repo,
             usage,
             cost,
+            gates,
             ..
-        } => Output::document(
-            local::change_report_with_schema(
-                base,
-                head,
-                base_compiled.as_deref(),
-                head_compiled.as_deref(),
-                repo.as_deref(),
-                schema,
-                usage,
-                cost,
-            ),
-            pretty,
-        ),
+        } => match local::change_report_with_schema(
+            base,
+            head,
+            base_compiled.as_deref(),
+            head_compiled.as_deref(),
+            repo.as_deref(),
+            schema,
+            usage,
+            cost,
+            gates,
+        ) {
+            Ok(document) => {
+                let failed = gates::failures(&document.report.gates);
+                gates::trip(Output::document(Ok(document), pretty), &failed)
+            }
+            Err(e) => Output::error(&e, pretty),
+        },
         Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
         Request::CacheClear { dir } => Output::document(cache_clear(dir.as_deref()), pretty),
         Request::Capabilities { features } => {
@@ -3037,6 +3104,36 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             ),
             pretty,
         ),
+        Request::BaselineWrite {
+            scoring,
+            out,
+            force,
+            ..
+        } => Output::document(
+            baseline::baseline_write_with_schema(scoring, out.as_deref(), *force, schema),
+            pretty,
+        ),
+        Request::BaselineUpdate {
+            scoring,
+            baseline,
+            accept_regressions,
+            ..
+        } => match baseline::baseline_update_with_schema(
+            scoring,
+            baseline,
+            *accept_regressions,
+            schema,
+        ) {
+            Ok(document) => {
+                let refused = document.report.refused.clone();
+                let output = Output::document(Ok(document), pretty);
+                match refused {
+                    Some(why) => gates::trip(output, &[("baseline-update".to_string(), why)]),
+                    None => output,
+                }
+            }
+            Err(e) => Output::error(&e, pretty),
+        },
         Request::Config {
             config,
             overrides,

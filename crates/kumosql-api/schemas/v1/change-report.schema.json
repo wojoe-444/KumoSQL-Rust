@@ -6,6 +6,7 @@
   "required": ["schema", "kumosql_version", "changes", "diagnostics"],
   "additionalProperties": false,
   "properties": {
+    "gates": { "description": "The CI gates asked for, each with its verdict. Absent without gates.", "type": "array", "items": { "$ref": "#/$defs/gateResult" } },
     "unmatched_external_consumers": {
       "description": "Readers outside the project (from --usage) of tables that neither snapshot has. Reported so they are not lost.",
       "type": "array",
@@ -59,6 +60,35 @@
     "metric_consistency": {"description":"New members of metric clusters and members whose definition now differs from the rest of their cluster, each naming the cluster and the new kinds of difference (`metrics consistency` shows the whole cluster).","type":"object","required":["findings"],"additionalProperties":false,"properties":{"findings":{"type":"array","items":{"$ref":"#/$defs/metricChangeFinding"}}}}
   },
   "$defs": {
+    "gateResult": {
+      "description": "The verdict of one CI gate. A failed gate sets the exit status 3; the document is printed in full.",
+      "type": "object",
+      "required": ["gate", "passed", "measured", "threshold", "offenders", "message"],
+      "additionalProperties": false,
+      "properties": {
+        "gate": { "enum": ["fail-on-regression", "max-score-delta", "new-findings", "behavior_change"] },
+        "passed": { "type": "boolean" },
+        "measured": { "description": "What was measured: the largest rise of an axis or group score, the rise of the total score, the number of new findings, or the number of protected outputs that changed behavior.", "type": "number" },
+        "threshold": { "description": "What it was held to: the tolerance, N, or 0.", "type": "number" },
+        "offenders": {
+          "description": "What tripped the gate; empty when it passed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["subject", "baseline", "current", "delta"],
+            "additionalProperties": false,
+            "properties": {
+              "subject": { "description": "axis:NAME, group:BY/GROUP, total_score, finding:FINGERPRINT or model:NAME.", "type": "string", "minLength": 1 },
+              "baseline": { "type": ["number", "null"] },
+              "current": { "type": ["number", "null"] },
+              "delta": { "description": "current minus baseline, for a score.", "type": ["number", "null"] },
+              "detail": { "description": "For a finding its kind and models; for a model its class.", "type": "string" }
+            }
+          }
+        },
+        "message": { "description": "One line: which gate failed and by how much.", "type": "string", "minLength": 1 }
+      }
+    },
     "metric_id": {"oneOf":[{"type":"object","required":["kind","model","column"],"additionalProperties":false,"properties":{"kind":{"const":"column"},"model":{"type":"string"},"column":{"type":"string"}}},{"type":"object","required":["kind","asset","container","field"],"additionalProperties":false,"properties":{"kind":{"const":"external"},"asset":{"type":"string"},"container":{"type":"string"},"field":{"type":"string"}}}]},
     "metricChangeFinding": {"type":"object","required":["kind","cluster","cluster_members","cluster_existed_in_base","metric","introduced","summary"],"additionalProperties":false,"properties":{"kind":{"enum":["new_member","diverged_member"]},"cluster":{"type":"string","pattern":"^mc-[0-9a-f]+$"},"cluster_members":{"type":"array","items":{"$ref":"#/$defs/metric_id"}},"cluster_existed_in_base":{"type":"boolean"},"metric":{"$ref":"#/$defs/metric_id"},"introduced":{"type":"array","items":{"type":"object","required":["against","difference","severity","explanation"],"additionalProperties":false,"properties":{"against":{"$ref":"#/$defs/metric_id"},"difference":{"enum":["distinct_vs_rows","aggregate_function","measure_expression","row_scope_extra","row_scope_missing","row_scope_conflict","ratio_numerator","ratio_denominator","zero_denominator","scale","null_handling","grain","time_window","fanout","unresolved"]},"severity":{"enum":["low","medium","high"]},"explanation":{"type":"string"}}}},"summary":{"type":"string"}}},
     "cost_source": { "enum": ["stats", "dry_run", "estimate"] },
