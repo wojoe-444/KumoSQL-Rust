@@ -125,3 +125,76 @@ fn truncate_job_becomes_a_table_but_append_is_not_guessed() {
     assert!(result.files[0].contents.contains("name: \"out\""));
     assert!(convert(&input.replace("WRITE_TRUNCATE", "WRITE_APPEND")).is_err());
 }
+
+#[test]
+fn dash_banner_comments_are_not_separators() {
+    for banner in [
+        "-- ---------------",
+        "--------------------",
+        "-- text ---",
+        "  -- ----  ",
+        "/* --- */",
+        "----",
+    ] {
+        let input = format!("{banner}\nCREATE TABLE ds.t AS SELECT 1 AS id");
+        let result = convert(&input).unwrap_or_else(|err| panic!("{banner:?}: {err}"));
+        assert_eq!(result.files.len(), 1);
+    }
+    // The banner ending a statement line is a comment too.
+    assert!(convert("CREATE TABLE ds.t AS SELECT 1 AS id -- ---").is_ok());
+    assert!(convert("INSERT INTO ds.t VALUES (1) ---").is_ok());
+}
+
+#[test]
+fn a_bare_separator_line_is_still_rejected() {
+    for input in [
+        "CREATE TABLE ds.t AS SELECT 1;\n---\nCREATE TABLE ds.u AS SELECT 2",
+        "---\nSELECT 1",
+        "SELECT 1;\n   ---   \nSELECT 2",
+    ] {
+        let err = convert(input).unwrap_err();
+        assert!(err.contains("reserved SQLX syntax"), "{input:?}: {err}");
+    }
+}
+
+#[test]
+fn dashes_inside_strings_and_block_comments_are_accepted() {
+    for input in [
+        "CREATE TABLE ds.t AS SELECT '---' AS marker",
+        "CREATE TABLE ds.t AS SELECT \"\"\"x\n---\"\"\" AS marker",
+        "/*\n---\n*/\nCREATE TABLE ds.t AS SELECT 1 AS id",
+    ] {
+        assert!(convert(input).is_ok(), "{input:?}");
+    }
+}
+
+#[test]
+fn leading_comments_follow_the_config_block_and_stay_in_order() {
+    let result = convert(
+        "-- Header line one\n-- ------------\n/* block */\nCREATE OR REPLACE TABLE ds.t AS SELECT 1 AS id; -- trailing note\n\n-- second header\nCREATE VIEW ds.v AS SELECT id FROM ds.t",
+    )
+    .unwrap();
+    assert_eq!(result.files.len(), 2);
+    assert_eq!(
+        result.files[0].contents,
+        "config {\n  type: \"table\",\n  name: \"t\",\n  schema: \"ds\"\n}\n\n-- Header line one\n-- ------------\n/* block */\nSELECT 1 AS id\n"
+    );
+    assert!(result.files[1]
+        .contents
+        .contains("}\n\n-- trailing note\n\n-- second header\nSELECT id FROM"));
+    for file in &result.files {
+        assert!(file.contents.starts_with("config {"));
+    }
+    // Comment preservation is deterministic.
+    let again = convert(
+        "-- Header line one\n-- ------------\n/* block */\nCREATE OR REPLACE TABLE ds.t AS SELECT 1 AS id; -- trailing note\n\n-- second header\nCREATE VIEW ds.v AS SELECT id FROM ds.t",
+    )
+    .unwrap();
+    assert_eq!(result, again);
+}
+
+#[test]
+fn statements_without_header_comments_are_unchanged() {
+    let result = convert("CREATE TABLE ds.t AS SELECT 1 AS id").unwrap();
+    assert!(result.files[0].contents.contains("}\n\nSELECT 1 AS id\n"));
+}

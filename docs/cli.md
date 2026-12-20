@@ -505,6 +505,7 @@ echo '{"cells":["CREATE TABLE ds.t AS SELECT 1 AS id", "INSERT INTO ds.t VALUES 
 - Actions depend on the preceding action. Direct qualified `FROM` and `JOIN` references to earlier models can become `ref` calls. Other names, including DML targets, remain literal: review project overrides, prefixes and suffixes before running.
 - Standalone queries without a destination, DML and calls use `operations`. Script state, unsupported DDL and self-reads can require preserving the original SQL as operations. No incremental strategy is inferred.
 - A named query destination requires an explicit supported `WRITE_TRUNCATE` job. Ambiguous writes, conflicting models and reserved SQLX input syntax fail the conversion rather than returning a partial project.
+- Comments before a statement stay with it. For a `CREATE ... AS` model they are written right after the `config` block, above the query, so every file still opens with `config {`. Dash banners (`-- -----`, `--------`) are ordinary comments. Only a line holding just `---` is rejected as an SQLX separator, and `---` inside a string literal or a block comment is plain text.
 
 In Rust, `kumosql::pipeline::to_sqlx::convert(input)` returns the files and warnings without the CLI envelope.
 
@@ -575,7 +576,7 @@ Empties the [analysis cache](analysis-cache.md) folder (`--cache-dir`, else the 
 The resolved settings of `kumosql.yaml` after flags are applied, as `kumosql/config/v1`; `--explain` adds each setting's origin (`file`, `flag` or `default`). See [config.md](config.md).
 
 ### `kumosql assertions <project-dir> [--documented-keys PATH]... [--contracts FILE]`
-
+ When documents were scanned but none holds a `keys:` block, the report adds a `hints` entry (`no_documented_keys`, with the number of files scanned and the expected block shape); with at least one block it has no `hints`.
 Reads the Dataform project and reports what became of each assertion it declares, whether the table keys written in documentation have assertions, and how the checks KumoSQL would generate compare with the declared ones. `--documented-keys` names Markdown files (with YAML front matter) or YAML files holding a `keys` mapping, or folders of them, and may repeat; without it the `documented_keys` list of `kumosql.yaml` is used. `--contracts` adds the enabled unique, not-null and row-predicate facts of a contract manifest as expected checks. Only local files are read and nothing is written. See [assertion audit](assertion-audit.md) for the formats, the reason codes and what `weaker` means.
 
 ### `kumosql usage <file>...`
