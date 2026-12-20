@@ -146,6 +146,26 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
+        if top && name == "cube-plan" {
+            if let Some(existing) = &settings.existing_cubes {
+                let globs = match id.as_str() {
+                    "existing_schema" => &existing.schemas,
+                    "existing_name" => &existing.names,
+                    "existing_tag" => &existing.tags,
+                    _ => &Vec::new(),
+                };
+                if !globs.is_empty() {
+                    return arg
+                        .default_values(globs.iter().map(|g| leak(g.clone())).collect::<Vec<_>>());
+                }
+                if id == "project" {
+                    if let Some(dir) = &settings.project_dir {
+                        let value = config.resolve_path(dir).to_string_lossy().into_owned();
+                        return arg.default_value(leak(value));
+                    }
+                }
+            }
+        }
         if top && name == "shared-models" && id == "conventions" {
             if let Some(path) = &settings.conventions {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();

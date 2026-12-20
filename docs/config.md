@@ -19,6 +19,7 @@ documented_keys: [docs/tables]
 metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_threshold: 0.6, acknowledgement_max_age_days: 180 }
 conventions: docs/model_conventions.yaml
 cost_rates: { slot_ms_per_gb: 1500, usd_per_tb: 6.25, usd_per_slot_hour: 0.04 }
+existing_cubes: { schemas: ["agg_*"], names: ["fct_*"], tags: [shared_cube] }
 ```
 
 Every key is optional. An empty file is valid.
@@ -60,6 +61,7 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `metrics` | `{abbreviations: {word: expansion}, candidate_threshold: 0..1, split_threshold: 0..1, acknowledgement_max_age_days: integer}` | `metric-candidates` (`--abbreviation`, `--candidate-threshold`, `--split-threshold`; see [candidate discovery](metric-consistency.md#candidate-discovery)) and `metrics consistency`, which also reads `acknowledgement_max_age_days` (`--max-age-days`; an acknowledgement older than that is stale and no longer suppresses, see [acknowledging a known difference](metric-consistency.md#acknowledging-a-known-difference)). An abbreviation is one word that expands to words; `split_threshold` is not below `candidate_threshold`. |
 | `conventions` | path | `shared-models --conventions`, when the flag is absent: the flag wins. A local YAML file of rules a new model must follow (see [convention file](refactor.md#convention-file)). |
 | `cost_rates` | `{slot_ms_per_gb, usd_per_tb, usd_per_slot_hour}`, each a number not below 0 | `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` of `change-report`, `untangle` and `cube-plan`; a flag wins rate by rate. With a rate set, those commands add cost fields even without `--stats`: each names the statistics it is missing (see [cost estimates](cost-estimates.md)). `kumosql config` prints the key only when the file sets it. |
+| `existing_cubes` | `{schemas: [globs], names: [globs], tags: [tags]}`, at least one non-empty | `cube-plan --existing-schema`, `--existing-name` and `--existing-tag`, when the flags are absent: the models of the project whose schema or name matches a glob (case-insensitive, `*` and `?`) or that carry a tag are the existing cubes the plan starts from, and the plan reports itself as reuse, extend and new (see [existing cubes](cube-plan.md#existing-cubes-as-the-baseline)). `project_dir` also fills `--project` of `cube-plan` when this key is set. A flag replaces the whole list. `kumosql config` prints the key only when the file sets it. |
 
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
 

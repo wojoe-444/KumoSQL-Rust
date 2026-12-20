@@ -3,6 +3,7 @@
 
 mod config_args;
 mod cost_args;
+mod existing_args;
 mod malloy_args;
 
 use std::io::Write;
@@ -431,6 +432,8 @@ enum Cmd {
         policy: Option<kumosql_cli::ContractPolicy>,
         #[command(flatten)]
         cost: cost_args::CostArgs,
+        #[command(flatten)]
+        existing: existing_args::ExistingArgs,
         #[command(flatten)]
         output: SqlOutput,
     },
@@ -1388,6 +1391,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             policy,
             cost,
+            existing,
             output,
         } => (
             Request::CubePlanOutputs {
@@ -1397,6 +1401,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                 contracts,
                 policy,
                 cost: cost.options(),
+                existing: existing.options(),
             },
             output.pretty,
         ),
@@ -1407,6 +1412,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             contracts,
             policy,
             cost,
+            existing,
             output,
         } => {
             let request = request.unwrap_or_else(|| PathBuf::from("-"));
@@ -1416,6 +1422,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     contracts,
                     policy,
                     cost: cost.clone().options(),
+                    existing: existing.options(),
                 }
             } else {
                 Request::CubePlan {
@@ -1423,6 +1430,7 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
                     contracts,
                     policy,
                     cost: cost.options(),
+                    existing: existing.options(),
                 }
             };
             (request, output.pretty)

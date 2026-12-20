@@ -6,6 +6,7 @@ mod assertion_facts;
 mod audit_columns;
 mod column_agreement;
 mod crosswalk;
+mod cube_delta;
 mod cube_plan;
 mod cube_semantic;
 mod data_profile;

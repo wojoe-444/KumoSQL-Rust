@@ -71,6 +71,16 @@
             "usd_per_tb": { "type": "number", "minimum": 0 },
             "usd_per_slot_hour": { "type": "number", "minimum": 0 }
           }
+        },
+        "existing_cubes": {
+          "description": "The models cube-plan starts from as existing cubes; absent when the file sets none.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "schemas": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "names": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "tags": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          }
         }
       }
     },
@@ -94,7 +104,8 @@
         "documented_keys": { "$ref": "#/$defs/origin" },
         "metrics": { "$ref": "#/$defs/origin" },
         "conventions": { "$ref": "#/$defs/origin" },
-        "cost_rates": { "$ref": "#/$defs/origin" }
+        "cost_rates": { "$ref": "#/$defs/origin" },
+        "existing_cubes": { "$ref": "#/$defs/origin" }
       }
     }
   },

@@ -57,6 +57,14 @@ use serde_json::Value;
 use crate::cost::{
     day_range, sum_bytes, CostContext, CostEstimate, DayRange, Field, QueryRead, Source,
 };
+use crate::cube_existing::{ExistingCube, UnreadCube};
+
+mod delta;
+
+pub use delta::{
+    Additions, Considered, CubeDelta, Extend, ExtendImpact, ExtendProof, NewOutput, ReaderImpact,
+    Reuse,
+};
 
 /// The `request` value of every v1 request.
 pub const CUBE_PLAN_REQUEST: &str = "kumosql/cube-plan-request/v1";
@@ -211,6 +219,12 @@ pub struct CubeSpec {
     /// Estimated rows of the cube; estimated when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<f64>,
+    /// For an `existing` cube only: the physical column name of each column the planner reads,
+    /// by the name the planner gives it (`TABLE__COLUMN` for a grain column, the measure's name
+    /// for a measure). A column left out is read under the planner's name. Proof SQL reads the
+    /// cube through a subquery that renames them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub columns: BTreeMap<String, String>,
 }
 
 /// A join from the fact table to a dimension table.
@@ -435,6 +449,12 @@ pub struct CubePlan {
     /// approximate sketch, each sized (omitted when no output counts distinct values).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub distinct_options: Vec<DistinctCountOption>,
+    /// The plan as a delta over the existing cubes: which outputs move to an existing cube
+    /// (`reuse`), which existing cubes should gain a measure or grain column (`extend`) and
+    /// which outputs need new cubes (`new`). Present when the request or the project names
+    /// existing cubes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<CubeDelta>,
 }
 
 impl CubePlan {
@@ -460,6 +480,7 @@ impl CubePlan {
             cost_estimate: None,
             semantic: None,
             distinct_options: Vec::new(),
+            delta: None,
         }
     }
 }
@@ -580,6 +601,67 @@ pub fn plan_cubes_with_shortcuts(
     request: &CubePlanRequest,
     shortcuts: &[JoinShortcut],
 ) -> Result<CubePlan, CubePlanError> {
+    plan_impl(request, shortcuts, None)
+}
+
+/// Plan the request against existing cubes read from a project (see [`crate::cube_existing`])
+/// as well as the request's own `existing` cubes, and report the plan as a delta
+/// ([`CubePlan::delta`]): the outputs an existing cube answers (an output with a proven roll-up
+/// from an existing cube reads it, whatever the cost model says), the cubes that should gain
+/// a measure or grain column, and the outputs that need new cubes. A project cube whose id or
+/// table the request already uses is left out and listed as unread. `unread` are the selected
+/// models that could not be read as cubes. The delta is present when there are existing cubes
+/// or unread models, or when `always_delta` says the caller asked for existing cubes (then an
+/// empty baseline makes every output new).
+pub fn plan_cubes_against(
+    request: &CubePlanRequest,
+    cubes: &[ExistingCube],
+    unread: &[UnreadCube],
+    shortcuts: &[JoinShortcut],
+    always_delta: bool,
+) -> Result<CubePlan, CubePlanError> {
+    let mut merged = request.clone();
+    let mut all: Vec<ExistingCube> = request
+        .existing
+        .iter()
+        .map(ExistingCube::declared)
+        .collect();
+    let mut unread = unread.to_vec();
+    let mut used_ids: BTreeSet<&str> = BTreeSet::new();
+    let mut used_tables: BTreeSet<&str> = BTreeSet::new();
+    for spec in request
+        .outputs
+        .iter()
+        .chain(&request.pinned)
+        .chain(&request.existing)
+    {
+        used_ids.insert(spec.id.as_str());
+        used_tables.insert(spec.table.as_deref().unwrap_or(&spec.id));
+    }
+    for cube in cubes {
+        let table = cube.spec.table.as_deref().unwrap_or(&cube.spec.id);
+        if used_ids.contains(cube.spec.id.as_str()) || used_tables.contains(table) {
+            unread.push(UnreadCube {
+                model: cube.spec.id.clone(),
+                code: "name_collision",
+                detail: "the request already has a cube with this id or table".into(),
+            });
+            continue;
+        }
+        used_ids.insert(cube.spec.id.as_str());
+        used_tables.insert(table);
+        merged.existing.push(cube.spec.clone());
+        all.push(cube.clone());
+    }
+    unread.sort_by(|a, b| a.model.cmp(&b.model).then(a.code.cmp(b.code)));
+    plan_impl(&merged, shortcuts, Some((all, unread, always_delta)))
+}
+
+fn plan_impl(
+    request: &CubePlanRequest,
+    shortcuts: &[JoinShortcut],
+    against: Option<(Vec<ExistingCube>, Vec<UnreadCube>, bool)>,
+) -> Result<CubePlan, CubePlanError> {
     validate(request)?;
     for (i, sc) in shortcuts.iter().enumerate() {
         validate_shortcut(sc, &format!("shortcuts[{i}]"))?;
@@ -592,14 +674,24 @@ pub fn plan_cubes_with_shortcuts(
     let options = distinct_options(request);
     let mut planner = Planner::new(&request.tables, &request.cost, combined, has_shortcuts);
     let mut forced = Vec::new();
+    let mut outputs = Vec::new();
     for spec in &request.outputs {
-        forced.push(planner.add_spec(spec, Kind::Output));
+        let ni = planner.add_spec(spec, Kind::Output);
+        outputs.push(ni);
+        forced.push(ni);
     }
     for spec in &request.pinned {
         forced.push(planner.add_spec(spec, Kind::Pinned));
     }
+    let mut existing = Vec::new();
     for spec in &request.existing {
-        planner.add_spec(spec, Kind::Existing);
+        existing.push(planner.add_spec(spec, Kind::Existing));
+    }
+    if let Some((cubes, unread, always)) = against {
+        if always || !cubes.is_empty() || !unread.is_empty() {
+            planner.prefer_existing = true;
+            planner.plan_delta(&outputs, &existing, cubes, unread);
+        }
     }
     let considered = planner.propose(&forced);
     let mut plan = planner.solve(considered);
@@ -950,6 +1042,18 @@ fn validate(request: &CubePlanRequest) -> Result<(), CubePlanError> {
         for (i, spec) in specs.iter().enumerate() {
             let at = format!("{section}[{i}]");
             validate_spec(spec, &at).map_err(CubePlanError)?;
+            if section != "existing" && !spec.columns.is_empty() {
+                return Err(err(format!(
+                    "{at}.columns: only an existing cube names physical columns"
+                )));
+            }
+            if spec
+                .columns
+                .iter()
+                .any(|(planner, physical)| planner.is_empty() || physical.is_empty())
+            {
+                return Err(err(format!("{at}.columns: expected non-empty names")));
+            }
             if !ids.insert(spec.id.as_str()) {
                 return Err(err(format!("{at}.id: repeated")));
             }
@@ -1132,6 +1236,12 @@ struct Node {
     measures: Vec<(String, Def)>,
     rows: f64,
     unshortcutted_base: f64,
+    /// Physical column names of an existing cube, by planner name.
+    columns: BTreeMap<String, String>,
+    /// Columns an extension would add (planner names), read under that name.
+    added: BTreeSet<String>,
+    /// An existing cube as it would be after an extension: nothing of it is materialized yet.
+    hypothetical: bool,
 }
 
 impl Node {
@@ -1183,7 +1293,7 @@ fn sanitize(s: &str) -> String {
 }
 
 /// The column name of `TABLE.COLUMN` inside a cube.
-fn cube_col(col: &str) -> String {
+pub(crate) fn cube_col(col: &str) -> String {
     match split_col(col) {
         Some((t, c)) => format!("{}__{}", sanitize(t), sanitize(c)),
         None => sanitize(col),
@@ -1301,6 +1411,10 @@ struct Planner {
     distinct_hints: BTreeMap<(String, String), f64>,
     shortcuts_applied: Vec<AppliedJoinShortcut>,
     shortcuts_skipped: Vec<SkippedJoinShortcut>,
+    /// Delta mode: an output with a proven roll-up from an existing cube reads it, whatever the
+    /// cost model says.
+    prefer_existing: bool,
+    delta: Option<delta::DeltaDraft>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1331,6 +1445,8 @@ impl Planner {
             distinct_hints: BTreeMap::new(),
             shortcuts_applied: Vec::new(),
             shortcuts_skipped: Vec::new(),
+            prefer_existing: false,
+            delta: None,
         }
     }
 
@@ -1693,6 +1809,13 @@ impl Planner {
             measures,
             rows: 0.0,
             unshortcutted_base,
+            columns: if kind == Kind::Existing {
+                effective.columns.clone()
+            } else {
+                BTreeMap::new()
+            },
+            added: BTreeSet::new(),
+            hypothetical: false,
         };
         node.rows = effective.rows.unwrap_or_else(|| self.estimate_rows(&node));
         self.nodes.push(node);
@@ -2080,6 +2203,40 @@ impl Planner {
         sql
     }
 
+    /// How SQL reads the cube `s`: its table, or a subquery giving the columns the planner's names
+    /// when the cube's physical columns are named differently.
+    fn source_ref(&self, s: &Node) -> String {
+        if s.columns.is_empty() && s.added.is_empty() {
+            return table_ref(&s.table);
+        }
+        // every column the cube has, so a column left out of `columns` keeps its planner name
+        let planner_names = s
+            .grain
+            .iter()
+            .map(|c| cube_col(c))
+            .chain(s.measures.iter().map(|(name, _)| name.clone()))
+            .chain(s.added.iter().cloned());
+        let mut names: Vec<(String, String)> = planner_names
+            .map(|planner| {
+                let physical = s.columns.get(&planner).unwrap_or(&planner).clone();
+                (planner, physical)
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        let list: Vec<String> = names
+            .iter()
+            .map(|(planner, physical)| {
+                if planner == physical {
+                    ident(physical)
+                } else {
+                    format!("{} AS {}", ident(physical), ident(planner))
+                }
+            })
+            .collect();
+        format!("(SELECT {} FROM {})", list.join(", "), table_ref(&s.table))
+    }
+
     fn derived_sql(&self, ti: usize, si: usize, d: &Derivation) -> String {
         let t = &self.nodes[ti];
         let s = &self.nodes[si];
@@ -2096,7 +2253,7 @@ impl Planner {
         let mut sql = format!(
             "SELECT {}\nFROM {} AS a",
             select.join(", "),
-            table_ref(&s.table)
+            self.source_ref(s)
         );
         for dim in &d.late {
             let join = &t.joins[dim];
@@ -2296,8 +2453,11 @@ impl Planner {
             grain,
             filters: common,
             measures,
-            rows: 0.0,
+            columns: BTreeMap::new(),
+            added: BTreeSet::new(),
+            hypothetical: false,
             unshortcutted_base: 0.0,
+            rows: 0.0,
         };
         node.rows = self.estimate_rows(&node);
         Some(node)
@@ -2476,13 +2636,29 @@ impl Planner {
                     source: None,
                     cost: base[i],
                 };
-                for &s in existing.iter().chain(&built) {
-                    if let Some(c) = derive[i][s] {
-                        if c < best.cost {
-                            best = Choice {
-                                source: Some(s),
-                                cost: c,
-                            };
+                let mut preferred = false;
+                if self.prefer_existing && self.nodes[i].kind == Kind::Output {
+                    for &s in &existing {
+                        if let Some(c) = derive[i][s] {
+                            if !preferred || c < best.cost {
+                                best = Choice {
+                                    source: Some(s),
+                                    cost: c,
+                                };
+                                preferred = true;
+                            }
+                        }
+                    }
+                }
+                if !preferred {
+                    for &s in existing.iter().chain(&built) {
+                        if let Some(c) = derive[i][s] {
+                            if c < best.cost {
+                                best = Choice {
+                                    source: Some(s),
+                                    cost: c,
+                                };
+                            }
                         }
                     }
                 }
@@ -2647,6 +2823,7 @@ impl Planner {
         let in_plan: Vec<usize> = existing
             .iter()
             .copied()
+            .filter(|&e| !self.nodes[e].hypothetical)
             .chain(order.iter().copied().filter(|i| choices.contains_key(i)))
             .collect();
         for i in 0..self.nodes.len() {
@@ -2689,8 +2866,16 @@ impl Planner {
                 serves: serves.get(&i).cloned().unwrap_or_default(),
             });
         }
+        let delta = self.delta.take().map(|draft| {
+            let sources: BTreeMap<String, String> = outputs
+                .iter()
+                .map(|o: &PlannedOutput| (o.id.clone(), o.source.clone()))
+                .collect();
+            draft.finish(&sources)
+        });
         let existing = existing
             .iter()
+            .filter(|&&e| !self.nodes[e].hypothetical)
             .map(|&e| ExistingUse {
                 id: self.nodes[e].id.clone(),
                 serves: serves.get(&e).cloned().unwrap_or_default(),
@@ -2716,6 +2901,7 @@ impl Planner {
             cost_estimate: None,
             semantic: None,
             distinct_options: Vec::new(),
+            delta,
         }
     }
 
@@ -2741,6 +2927,7 @@ impl Planner {
                 })
                 .collect(),
             rows: Some(node.rows),
+            columns: BTreeMap::new(),
         }
     }
 }

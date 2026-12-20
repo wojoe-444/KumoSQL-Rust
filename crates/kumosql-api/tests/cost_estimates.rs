@@ -331,6 +331,7 @@ fn cube_plan(cost: CostOptions) -> Value {
             contracts: None,
             policy: None,
             cost,
+            existing: Default::default(),
         },
         false,
     ))
@@ -412,6 +413,7 @@ fn declared_rows_are_never_overwritten_by_statistics() {
                 ],
                 ..CostOptions::default()
             },
+            existing: Default::default(),
         },
         false,
     ));

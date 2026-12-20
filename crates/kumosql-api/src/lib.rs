@@ -79,10 +79,10 @@ mod cube_plan;
 pub use cube_plan::{
     cube_plan, cube_plan_json, cube_plan_json_with_contracts, cube_plan_json_with_options,
     cube_plan_outputs_text, cube_plan_outputs_with_options, cube_plan_with_contracts,
-    cube_plan_with_options, parse_cube_plan_request, plan_cube_request,
+    cube_plan_with_options, parse_cube_plan_request, plan_cube_request, plan_cube_request_against,
     plan_cube_request_with_contracts, plan_cube_request_with_cost, read_cube_plan_json,
-    ContractPolicy, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA, MAX_CUBE_PLAN_BYTES,
-    OUTPUT_SPEC_SCHEMA,
+    ContractPolicy, ExistingCubeOptions, CUBE_PLAN_REQUEST, CUBE_PLAN_REQUEST_SCHEMA,
+    MAX_CUBE_PLAN_BYTES, OUTPUT_SPEC_SCHEMA,
 };
 mod config;
 pub use config::*;
@@ -1596,6 +1596,8 @@ pub enum Request {
         /// Statistics, dry-run bytes and rates: table rows and key counts fill undeclared
         /// `tables`, and the plan gets a `cost_estimate`.
         cost: CostOptions,
+        /// Models of a project to start from as existing cubes; the plan gets a `delta`.
+        existing: ExistingCubeOptions,
     },
     /// Plan shared intermediate cubes for a v1 cube-plan request given as JSON text.
     CubePlanJson {
@@ -1603,6 +1605,7 @@ pub enum Request {
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
         cost: CostOptions,
+        existing: ExistingCubeOptions,
     },
     /// Plan the outputs of a `kumosql/output-spec/v1` file over a Malloy model folder, with an
     /// optional cube-plan request file whose cubes are planned together with them.
@@ -1613,6 +1616,7 @@ pub enum Request {
         contracts: Option<PathBuf>,
         policy: Option<ContractPolicy>,
         cost: CostOptions,
+        existing: ExistingCubeOptions,
     },
     /// Check semantic information parity between legacy SQL and a replacement SQL or star spec.
     SemanticParity {
@@ -2419,8 +2423,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             policy,
             cost,
+            existing,
         } => Output::document(
-            cube_plan_with_options(request, contracts.as_deref(), *policy, cost),
+            cube_plan_with_options(request, contracts.as_deref(), *policy, cost, existing),
             pretty,
         ),
         Request::CubePlanJson {
@@ -2428,8 +2433,9 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             policy,
             cost,
+            existing,
         } => Output::document(
-            cube_plan_json_with_options(json, contracts.as_deref(), *policy, cost),
+            cube_plan_json_with_options(json, contracts.as_deref(), *policy, cost, existing),
             pretty,
         ),
         Request::CubePlanOutputs {
@@ -2439,6 +2445,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             contracts,
             policy,
             cost,
+            existing,
         } => Output::document(
             cube_plan_outputs_with_options(
                 request.as_deref(),
@@ -2447,6 +2454,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 contracts.as_deref(),
                 *policy,
                 cost,
+                existing,
             ),
             pretty,
         ),
