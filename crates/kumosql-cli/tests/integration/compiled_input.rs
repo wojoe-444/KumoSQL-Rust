@@ -195,3 +195,124 @@ fn a_bad_graph_is_an_input_error_without_its_content() {
         assert_eq!(doc["schema"], "kumosql/error/v1");
     }
 }
+
+/// A project and graph pair for a change to `weekly`, with an assertion over it and an operation
+/// whose text cannot be parsed. `deps` are the operation's graph dependencies.
+fn changing_project(name: &str, filter: &str, deps: &str) -> Dir {
+    let dir = project(name);
+    dir.write(
+        "definitions/weekly.sqlx",
+        &format!(
+            "config {{ type: \"table\" }}\nSELECT id, ${{calendar.today()}} AS d\nFROM ${{ref(\"orders\")}}\n{filter}\n"
+        ),
+    );
+    dir.write(
+        "definitions/weekly_ok.sqlx",
+        "config { type: \"assertion\" }\nSELECT * FROM ${ref(\"weekly\")} WHERE id < 0\n",
+    );
+    dir.write(
+        "definitions/cleanup.sqlx",
+        "config { type: \"operations\" }\nFOO BAR ??? BAZ\n",
+    );
+    dir.write("schema.sql", "CREATE TABLE `acme.raw.orders` (id INT64);\n");
+    dir.write(
+        "graph.json",
+        &format!(
+            r#"{{
+  "tables": [{{
+    "type": "table",
+    "target": {{"database": "acme", "schema": "core", "name": "weekly"}},
+    "fileName": "definitions/weekly.sqlx",
+    "query": "SELECT id, CURRENT_DATE() AS d FROM `acme.raw.orders` {filter}",
+    "dependencyTargets": [{{"database": "acme", "schema": "raw", "name": "orders"}}]
+  }}],
+  "assertions": [{{
+    "target": {{"database": "acme", "schema": "dataform_assertions", "name": "weekly_ok"}},
+    "fileName": "definitions/weekly_ok.sqlx",
+    "query": "SELECT * FROM `acme.core.weekly` WHERE id < 0",
+    "dependencyTargets": [{{"database": "acme", "schema": "core", "name": "weekly"}}]
+  }}],
+  "operations": [{{
+    "target": {{"database": "acme", "schema": "core", "name": "cleanup"}},
+    "fileName": "definitions/cleanup.sqlx",
+    "queries": ["FOO BAR ??? BAZ"],
+    "dependencyTargets": [{deps}]
+  }}],
+  "declarations": [{{"target": {{"database": "acme", "schema": "raw", "name": "orders"}}, "fileName": "definitions/orders.sqlx"}}]
+}}"#
+        ),
+    );
+    dir
+}
+
+fn change_report_of(base: &Dir, head: &Dir) -> Value {
+    checked(
+        &[
+            "change-report",
+            &base.path(""),
+            &head.path(""),
+            "--base-compiled",
+            &base.path("graph.json"),
+            "--compiled",
+            &head.path("graph.json"),
+            "--schema",
+            &head.path("schema.sql"),
+        ],
+        "change-report",
+    )
+}
+
+#[test]
+fn change_report_verifies_compiled_sql_and_lists_readers_apart() {
+    let dep = r#"{"database": "acme", "schema": "core", "name": "weekly"}"#;
+    let base = changing_project("report-base", "WHERE 1 = 1", dep);
+    let head = changing_project("report-head", "", dep);
+    let doc = change_report_of(&base, &head);
+    let weekly = doc["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["model"] == "core.weekly")
+        .expect("weekly changed");
+    // the template in the raw file is never read: the graph's SQL is compared
+    assert_ne!(
+        weekly["verification"]["unknown_reason"]["code"], "masked_template",
+        "{weekly}"
+    );
+    let consumers = &weekly["consumers"];
+    assert_eq!(consumers["models"], serde_json::json!(["core.cleanup"]));
+    assert_eq!(
+        consumers["assertions"],
+        serde_json::json!(["dataform_assertions.weekly_ok"])
+    );
+    // the operation has no parsable text, but the graph declares what it reads
+    assert_eq!(consumers["complete"], true, "{consumers}");
+    assert_eq!(consumers["incomplete_reasons"], serde_json::json!([]));
+    assert_eq!(
+        doc["resolution"]["head"]["assertions"]["from_compiled_graph"],
+        1
+    );
+    assert_eq!(doc["resolution"]["head"]["assertions"]["from_sqlx"], 0);
+}
+
+#[test]
+fn change_report_says_why_the_readers_may_be_incomplete() {
+    let base = changing_project("gap-base", "WHERE 1 = 1", "");
+    let head = changing_project("gap-head", "", "");
+    let doc = change_report_of(&base, &head);
+    let weekly = doc["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["model"] == "core.weekly")
+        .expect("weekly changed");
+    let consumers = &weekly["consumers"];
+    assert_eq!(consumers["complete"], false, "{consumers}");
+    assert_eq!(
+        consumers["incomplete_reasons"],
+        serde_json::json!([
+            {"code": "parse_error", "affected": ["core.cleanup"]},
+            {"code": "unknown_reads", "affected": ["core.cleanup"]}
+        ])
+    );
+}
