@@ -356,6 +356,19 @@ where
 
 // ------------------------------------------------------------------ public API
 
+/// Profile one model of `pipeline` and only the upstream models it depends on.
+pub fn profile_model(
+    pipeline: &Pipeline,
+    key: &str,
+    declared: &DeclaredGrains,
+) -> Option<TableProfile> {
+    if !pipeline.models.contains_key(key) {
+        return None;
+    }
+    let mut profiler = Profiler::new(pipeline, declared);
+    Some(profiler.profile(key, None))
+}
+
 /// Profile every model of `pipeline`, keyed by model key. Never panics on odd input.
 ///
 /// `declared` maps a model (or source table) key to the columns somebody declares unique.

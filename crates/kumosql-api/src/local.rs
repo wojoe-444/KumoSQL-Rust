@@ -426,9 +426,13 @@ impl ToolArguments {
                 let bytes = kumosql_pipeline::fs_paths::read(path).map_err(|_| {
                     CliError::new(ErrorKind::NotReadable, "cannot read the arguments file")
                 })?;
-                serde_json::from_slice(&bytes)
+                let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+                serde_json::from_slice(bytes)
             }
-            Self::Json(text) => serde_json::from_str(text),
+            Self::Json(text) => {
+                let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+                serde_json::from_str(text)
+            }
         }
         .map_err(|_| CliError::new(ErrorKind::BadInput, "invalid JSON in tool arguments"))?;
         if !value.is_object() {
@@ -441,8 +445,9 @@ impl ToolArguments {
     }
 }
 
-// A closed list shared by discovery and calls. Even some closed-world server
-// tools accept file paths, start a subprocess or consult a local store.
+// A closed list shared by discovery and calls. Every tool here is closed-world and runs strictly
+// in memory on the loaded project or inline request arguments without reading external files,
+// starting a subprocess or consulting a local store.
 fn local_tools() -> impl Iterator<Item = Tool> {
     kumosql_mcp::tools::all().into_iter().filter(|tool| {
         !tool.open_world
@@ -453,10 +458,143 @@ fn local_tools() -> impl Iterator<Item = Tool> {
                     | "impact"
                     | "find_existing"
                     | "find_tables"
+                    | "compare_queries"
                     | "list_tables"
+                    | "clean_query"
+                    | "rewrite_query"
+                    | "fix_query"
+                    | "format_query"
+                    | "convert_to_sqlx"
+                    | "project_checks"
                     | "rows_filtered"
+                    | "deployed_status"
+                    | "check_malloy"
+                    | "metric_consistency"
             )
     })
+}
+
+fn allowed_arg_names(tool: &Tool) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = tool.properties.iter().map(|(n, _)| *n).collect();
+    names.extend(["max_bytes", "offset", "cursor"]);
+    names
+}
+
+/// Map a [`kumosql_mcp::ToolError`] from argument checking into a safe structural message that
+/// never echoes caller-supplied keys, SQL or identifiers.
+fn sanitize_check_error(tool: &Tool, err: &kumosql_mcp::ToolError) -> String {
+    let msg = err.message.as_str();
+    if msg == "arguments must be an object" {
+        return "tool arguments must be a JSON object".into();
+    }
+    if msg == "pass cursor or offset, not both"
+        || msg.starts_with("cursor is not one that ")
+        || msg.starts_with("inline input exceeds ")
+    {
+        return msg.to_string();
+    }
+    if msg.starts_with("unknown argument ") {
+        let names = allowed_arg_names(tool);
+        return format!(
+            "unknown argument; allowed arguments for {}: {}",
+            tool.name,
+            names.join(", ")
+        );
+    }
+    if let Some(rest) = msg.strip_prefix("missing argument ") {
+        let unquoted = rest.trim_matches('"');
+        if let Some(name) = tool.required.iter().copied().find(|n| *n == unquoted) {
+            return format!("missing required argument: {name}");
+        }
+        return "missing required argument (see the tool's inputSchema)".into();
+    }
+    if let Some(rest) = msg.strip_prefix("argument \"") {
+        if let Some((name, _)) = rest.split_once("\" ") {
+            if allowed_arg_names(tool).contains(&name) {
+                return msg.to_string();
+            }
+        }
+    }
+    "invalid tool arguments (see the tool's inputSchema)".into()
+}
+
+/// Map a [`kumosql_mcp::ToolError`] from tool execution into a safe structural message that never
+/// echoes private SQL, table names, column names, predicates or file paths.
+fn sanitize_run_error(err: &kumosql_mcp::ToolError) -> String {
+    let msg = err.message.as_str();
+    if msg.starts_with("no single table matches ") {
+        let multiple = err
+            .extra
+            .get("candidates")
+            .and_then(kumosql_mcp::J::as_array)
+            .is_some_and(|a| a.len() > 1);
+        return if multiple {
+            "ambiguous table name; pass dataset.table or the full table key".into()
+        } else {
+            "no single table matches the requested name; pass dataset.table or the full table key"
+                .into()
+        };
+    }
+    if msg.starts_with("no table named ") {
+        return "table not found in this project".into();
+    }
+    if msg.starts_with("the columns of ") && msg.ends_with(" are not known") {
+        return "the requested table's columns are not known (pass --schema if it is a source)"
+            .into();
+    }
+    if msg.contains(" has no column ") {
+        return "column not found on the requested table".into();
+    }
+    if msg.starts_with("no table of kind ") {
+        return "no table of the requested kind in this project".into();
+    }
+    if msg == "missing argument 'need'" {
+        return "missing required argument: need (or pass has_columns)".into();
+    }
+    if msg.starts_with("has_columns takes two to ") {
+        return msg.to_string();
+    }
+    if msg.starts_with("term must be one column name") {
+        return "term must be a single column name".into();
+    }
+    if msg == "no Malloy model to check" {
+        return "no Malloy source to check; pass text=...".into();
+    }
+    if msg.contains("time_limit") {
+        return "time_limit is out of range".into();
+    }
+    if matches!(
+        msg,
+        "the need is too long (500 characters at most)"
+            | "the need has no searchable words"
+            | "has_columns is not combined with need or column"
+            | "give exactly one of table, sql, expression and term"
+            | "pass a column or a predicate"
+            | "the predicate is not valid SQL"
+            | "the predicate must be one simple condition"
+            | "the predicate depends on the time it runs"
+            | "the predicate names no column"
+            | "the predicate cannot name a field inside a STRUCT column"
+            | "pass exactly one of sql and table"
+            | "supply SQL to fix"
+            | "supply SQL to format"
+            | "supply SQL to convert"
+            | "supply a SELECT query body"
+            | "the query is too long"
+            | "the facts are too long"
+            | "the SQL is too long (100,000 bytes at most)"
+            | "invalid unique keys"
+            | "facts must be a JSON object mapping table names to {unique_keys, not_null, functional_dependencies}"
+            | "pass a nonempty list of distinct rewrite rules"
+            | "this project's files are not available to read"
+            | "file paths are not available in offline mode"
+            | "cannot read the SQLX blocks"
+            | "cannot read SQLX interpolation"
+            | "could not finish fixing the query"
+    ) {
+        return msg.to_string();
+    }
+    "the tool could not resolve the request in this project".into()
 }
 
 #[derive(Debug, Serialize)]
@@ -513,22 +651,27 @@ fn mcp_call_inner<'a>(
             "unsupported local tool (see kumosql mcp tools)",
         )
     })?;
-    let args = tool.check(Some(&arguments.parse()?)).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadArguments,
-            "invalid tool arguments (see the tool's inputSchema)",
-        )
-    })?;
+    let args = tool
+        .check(Some(&arguments.parse()?))
+        .map_err(|err| CliError::new(ErrorKind::BadArguments, sanitize_check_error(&tool, &err)))?;
     let schema = schema()?;
     let pipeline = load_project(project_dir, schema.as_deref())?;
     let project = Project::without_saved_profiles_and_equivalences(pipeline);
-    let answer = (tool.run)(&project, &args).map_err(|_| {
-        CliError::new(
-            ErrorKind::BadArguments,
-            "the tool could not resolve the request in this project",
-        )
-    })?;
-    let result = kumosql_mcp::render(&answer, args.max_bytes());
+    let result = match kumosql_mcp::registry::run_bounded(&tool, &project, &args) {
+        Ok(body) => body,
+        Err(Ok(err)) => {
+            return Err(CliError::new(
+                ErrorKind::BadArguments,
+                sanitize_run_error(&err),
+            ))
+        }
+        Err(Err(place)) => {
+            return Err(CliError::new(
+                ErrorKind::Internal,
+                format!("tool failed unexpectedly ({place})"),
+            ))
+        }
+    };
     Ok(Envelope::new(
         Command::McpCall,
         McpCall {

@@ -43,7 +43,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         return Ok(answer);
     }
     let model = &p.pipeline.models[&key];
-    let profile = p.profiles().get(&key);
+    let profile = p.profile_of(&key);
     let reads = p.reads(&key);
     let outputs = p.pipeline.output_columns(&key);
     let offset = args.offset();
@@ -52,13 +52,14 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let mut unknown_columns: Vec<(String, String)> = Vec::new();
     let names: Vec<String> = if outputs.is_empty() {
         profile
+            .as_ref()
             .map(|pr| pr.attributes.iter().map(|a| a.column.clone()).collect())
             .unwrap_or_default()
     } else {
         outputs.clone()
     };
     for name in &names {
-        let attribute = profile.and_then(|pr| pr.attribute(name));
+        let attribute = profile.as_ref().and_then(|pr| pr.attribute(name));
         match attribute.filter(|a| a.is_known()) {
             Some(a) => columns.push(clip(
                 &format!(
@@ -77,7 +78,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         }
     }
     let (own_filters, filters_unknown) = own_filters(p, &key, &outputs);
-    let unused = p.dead_columns().get(&key).cloned().unwrap_or_default();
+    let unused = p.dead_columns_of(&key);
 
     let mut answer = Answer::new("");
     answer.field("table", key.as_str());
@@ -88,13 +89,16 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if !model.tags.is_empty() {
         answer.field("tags", model.tags.clone());
     }
-    if let Some(role) = p.roles().get(&key).filter(|r| r.role != "unknown") {
+    if let Some(role) = p.role_of(&key).filter(|r| r.role != "unknown") {
         answer.field(
             "role",
             format!("{} ({} confidence)", role.role, role.confidence),
         );
     }
-    let grain = profile.map(|pr| pr.grain.clone()).unwrap_or_default();
+    let grain = profile
+        .as_ref()
+        .map(|pr| pr.grain.clone())
+        .unwrap_or_default();
     if grain.known() && grain.keys.is_empty() {
         answer.field("grain", "single row");
     } else if grain.known() {
@@ -108,7 +112,10 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     }
     answer.field(
         "rows_comparable",
-        profile.map(|pr| pr.row_scope.comparable).unwrap_or(false),
+        profile
+            .as_ref()
+            .map(|pr| pr.row_scope.comparable)
+            .unwrap_or(false),
     );
     let saved = p.saved_profile(&key);
     match &saved {
@@ -133,7 +140,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
             ),
         );
     }
-    if let Some(note) = definition_note(p, &key) {
+    if let Some(note) = definition_note_for(p, &key, &names) {
         // columns another model defines differently
         answer.field("definition_conflicts", note);
     }
@@ -191,7 +198,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     if !unknown_columns.is_empty() {
         group_unknown(&mut answer, &unknown_columns, "column meaning");
     }
-    if let Some(pr) = profile.filter(|pr| !pr.row_scope.comparable) {
+    if let Some(pr) = profile.as_ref().filter(|pr| !pr.row_scope.comparable) {
         answer.unknown(
             "rows kept",
             explain(pr.row_scope.reason.as_deref().unwrap_or("unknown")),
@@ -204,10 +211,12 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         );
     }
     if saved.is_none() {
-        answer.unknown(
-            "value statistics",
-            "no saved data profile; profile_table table=... project=... run=true reads the table to make one",
-        );
+        let note = if p.load_saved_profiles_and_equivalences {
+            "no saved data profile; profile_table table=... project=... run=true reads the table to make one"
+        } else {
+            "no saved data profile is loaded in offline mode"
+        };
+        answer.unknown("value statistics", note);
     }
     answer.summary = summary(
         &key,
@@ -294,8 +303,13 @@ fn own_filters(p: &Project, key: &str, outputs: &[String]) -> (Vec<String>, bool
 /// One short line naming the columns of `key` that other tables define differently
 /// ([`crate::context::definition_report`]), or `None`.
 pub fn definition_note(p: &Project, key: &str) -> Option<String> {
+    let outputs = p.pipeline.output_columns(key);
+    definition_note_for(p, key, &outputs)
+}
+
+fn definition_note_for(p: &Project, key: &str, outputs: &[String]) -> Option<String> {
     const LIMIT: usize = 4;
-    let report = crate::context::definition_report(p);
+    let report = crate::context::definition_report_for(p, outputs);
     let found: Vec<_> = report
         .conflicts()
         .into_iter()
@@ -478,16 +492,20 @@ fn describe_source(p: &Project, key: &str, readers: &[String], offset: usize) ->
         );
     }
     if columns.is_empty() {
-        answer.unknown(
-            "columns",
-            "no source schema was given (--source-schema) and no schema snapshot lists it",
-        );
+        let note = if p.load_saved_profiles_and_equivalences {
+            "no source schema was given (--source-schema) and no schema snapshot lists it"
+        } else {
+            "no source schema was given (--schema)"
+        };
+        answer.unknown("columns", note);
     }
     if !readers.is_empty() {
         answer.next(format!(
             "impact table={key} lists what a change to it breaks."
         ));
     }
-    answer.next(format!("profile_table table={key} plans a profile of its values (nothing is sent without project=...)."));
+    if p.load_saved_profiles_and_equivalences {
+        answer.next(format!("profile_table table={key} plans a profile of its values (nothing is sent without project=...)."));
+    }
     answer
 }

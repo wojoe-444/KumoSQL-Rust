@@ -49,8 +49,8 @@ pub fn tool() -> Tool {
         name: "rows_filtered",
         title: "Where are rows dropped",
         description: "Why don't my example rows show up? Lists, from the table upstream towards the sources, the conditions that can remove rows \
-on the way to a column: WHERE, QUALIFY, HAVING, inner joins and EXISTS / IN (subquery), each with its model, clause, kind and whether \
-it is on the column itself or on a column joined to it. With a predicate (status = 'cancelled') it says which conditions can_remove the \
+on the way to a table or column: WHERE, QUALIFY, HAVING, inner joins and EXISTS / IN (subquery), each with its model, clause, kind and whether \
+it is on the column itself or on a column joined to it. Omit both column and predicate for a table-level summary across its output columns. With a predicate (status = 'cancelled') it says which conditions can_remove the \
 rows that satisfy it (proven), which may_remove them (cannot tell) and which could not be checked, with the reason. Reads only the loaded project.",
         properties: vec![
             ("table", string(TABLE_ARG)),
@@ -617,21 +617,18 @@ fn entries(p: &Project, g: &Gathered) -> (Vec<Entry>, Vec<(&'static str, usize)>
 fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
     let key = p.need_table(args.str("table").unwrap_or_default())?;
     let (column, text) = (args.str("column"), args.str("predicate"));
-    if column.is_none() && text.is_none() {
-        return Err(ToolError::new("pass a column or a predicate").with_next(format!(
-            "rows_filtered table={key} column=<a column> lists the conditions that reach it; predicate=\"status = 'cancelled'\" checks rows you expect."
-        )));
-    }
     if !p.is_model(&key) {
         let mut answer = Answer::new(format!(
             "{} is a source: the project does not build it, so no condition of the project sits upstream of it.",
             tail(&key, 2)
         ));
         answer.field("table", key.as_str());
-        answer.unknown(
-            "which rows the source holds",
-            "the project does not define it; profile_table shows the values it holds",
-        );
+        let why = if p.load_saved_profiles_and_equivalences {
+            "the project does not define it; profile_table shows the values it holds"
+        } else {
+            "the project does not define it; its data values are not visible offline"
+        };
+        answer.unknown("which rows the source holds", why);
         answer.next(format!("impact table={key} lists the models that read it, then ask rows_filtered of one of them."));
         return Ok(answer);
     }
@@ -643,6 +640,10 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         } else {
             ColumnRef::with_path(key.as_str(), name.as_str(), path)
         });
+    } else if text.is_none() {
+        for name in p.pipeline.output_columns(&key) {
+            refs.push(ColumnRef::new(key.as_str(), name));
+        }
     }
     let mut compare = None;
     if let Some(t) = text {
@@ -681,6 +682,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         p,
         &key,
         &label,
+        column.is_some(),
         text,
         &refs,
         &gathered,
@@ -696,6 +698,7 @@ fn answer(
     p: &Project,
     key: &str,
     label: &str,
+    has_column: bool,
     text: Option<&str>,
     refs: &[ColumnRef],
     g: &Gathered,
@@ -726,8 +729,12 @@ fn answer(
     let model_text = format!("{} model{}", models.len(), plural(models.len()));
     let mut summary = match text {
         None if n == 0 => format!("{label}: no condition that removes rows was found upstream (in the models that could be analysed)."),
-        None => format!(
+        None if has_column => format!(
             "{label}: {n} condition{} in {model_text} can remove rows ({on_column} on the column itself, {joined} on a joined column).",
+            plural(n)
+        ),
+        None => format!(
+            "{label}: {n} condition{} in {model_text} can remove rows ({on_column} on its output columns, {joined} on joined columns).",
             plural(n)
         ),
         Some(t) => format!(
@@ -869,17 +876,29 @@ fn answer(
             .map(|s| &s.table)
             .collect::<BTreeSet<_>>()
             .len();
+        let why = if p.load_saved_profiles_and_equivalences {
+            "the project does not build them, so what they hold is not visible; profile_table shows their values"
+        } else {
+            "the project does not build them, so what they hold is not visible offline"
+        };
         answer.unknown(
             format!("rows held by {count} source table{}", plural(count)),
-            "the project does not build them, so what they hold is not visible; profile_table shows their values",
+            why,
         );
     }
     // next steps
-    let column = refs.first().filter(|r| r.table == key).map(|r| r.dotted());
+    let column = has_column
+        .then(|| refs.first().filter(|r| r.table == key).map(|r| r.dotted()))
+        .flatten();
     if compare.is_none() && !entries.is_empty() {
         if let Some(c) = &column {
             answer.next(format!(
                 "rows_filtered table={} column={c} predicate=\"<the rows you expect>\" says which of them remove those rows.",
+                tail(key, 2)
+            ));
+        } else {
+            answer.next(format!(
+                "rows_filtered table={} predicate=\"<the rows you expect>\" says which of them remove those rows.",
                 tail(key, 2)
             ));
         }
@@ -915,7 +934,12 @@ fn answer(
         None => {}
     }
     if entries.is_empty() {
-        answer.next("If rows are still missing, the cause is in the data: profile_table shows what a table holds.");
+        let next = if p.load_saved_profiles_and_equivalences {
+            "If rows are still missing, the cause is in the data: profile_table shows what a table holds."
+        } else {
+            "If rows are still missing, the cause may be in the source data (not visible offline)."
+        };
+        answer.next(next);
     }
     answer
 }

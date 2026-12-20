@@ -148,6 +148,17 @@ pub struct RoleOptions {
     pub declared: BTreeMap<String, String>,
 }
 
+/// The role of one model or declared source, inspecting only its direct readers.
+pub fn infer_role_of(pipeline: &Pipeline, key: &str, options: &RoleOptions) -> Option<TableRole> {
+    if !pipeline.models.contains_key(key) && !pipeline.sources.contains_key(key) {
+        return None;
+    }
+    let facts = collect_for(pipeline, key);
+    let counts = clean_counts(pipeline, &options.row_counts);
+    let declared = clean_declared(pipeline, &options.declared);
+    Some(infer_one(pipeline, &facts, key, &counts, &declared))
+}
+
 /// A role for every model and declared source.
 pub fn infer_roles(pipeline: &Pipeline, options: &RoleOptions) -> BTreeMap<String, TableRole> {
     let tables: BTreeSet<String> = pipeline
@@ -235,6 +246,37 @@ struct Facts {
     usage: BTreeMap<String, Usage>,
     readers: BTreeMap<String, BTreeSet<String>>,
     parsed: BTreeSet<String>,
+}
+
+fn collect_for(pipeline: &Pipeline, key: &str) -> Facts {
+    let mut facts = Facts::default();
+    let downstream = pipeline.downstream();
+    let Some(raw_readers) = downstream.get(key) else {
+        return facts;
+    };
+    let readers: BTreeSet<String> = raw_readers
+        .iter()
+        .filter(|r| r.as_str() != key)
+        .cloned()
+        .collect();
+    for reader in raw_readers {
+        if let Some(query) = pipeline.model_query(reader) {
+            facts.parsed.insert(reader.clone());
+            for site in sqlutil::select_sites(query) {
+                scan_select(
+                    pipeline,
+                    &mut facts,
+                    reader,
+                    site.select,
+                    &site.visible_ctes,
+                );
+            }
+        }
+    }
+    if !readers.is_empty() {
+        facts.readers.insert(key.to_string(), readers);
+    }
+    facts
 }
 
 fn collect(pipeline: &Pipeline) -> Facts {

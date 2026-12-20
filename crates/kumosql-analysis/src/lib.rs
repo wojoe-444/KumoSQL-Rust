@@ -99,7 +99,7 @@ pub use duplicates::{
 pub use overlap::{find_overlaps, find_overlaps_sql, OverlapResult};
 pub use rollups::{find_rollups, find_rollups_sql, RollupResult};
 pub use table_profile::{
-    profile_pipeline, profile_query, profile_sql, AttributeMeaning, DeclaredGrain, DeclaredGrains,
-    Grain, GrainStatus, RowScope, TableProfile,
+    profile_model, profile_pipeline, profile_query, profile_sql, AttributeMeaning, DeclaredGrain,
+    DeclaredGrains, Grain, GrainStatus, RowScope, TableProfile,
 };
-pub use table_roles::{infer_roles, infer_roles_sql, TableRole};
+pub use table_roles::{infer_role_of, infer_roles, infer_roles_sql, TableRole};

@@ -580,7 +580,7 @@ fn term_answer(p: &Project, text: &str, args: &Args) -> Result<Answer, ToolError
     if !valid {
         return Err(
             ToolError::new("term must be one column name, such as revenue")
-                .with_next("find_tables query=... searches table and column names by words."),
+                .with_next("find_tables need=... searches table and column names by words."),
         );
     }
     let found = crate::context::definitions(p);
@@ -605,7 +605,7 @@ fn term_answer(p: &Project, text: &str, args: &Args) -> Result<Answer, ToolError
         };
         answer.summary = format!("No model{malloy} outputs a column named {raw}.");
         answer.next(format!(
-            "find_tables query={raw} searches names and descriptions for close words."
+            "find_tables need={raw} searches names and descriptions for close words."
         ));
         return Ok(answer);
     };
