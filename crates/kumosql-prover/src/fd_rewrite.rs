@@ -33,7 +33,11 @@
 //! * `ROLLUP`, `CUBE` and `GROUPING SETS`, `QUALIFY`, window functions next to a `GROUP BY` and
 //!   subqueries in the projection are left alone.
 //! * Unexpanded projection stars and unresolved SELECT aliases in `GROUP BY`, `HAVING` or
-//!   `ORDER BY` prevent rewrites, including comparison-only aggregate normalization.
+//!   `ORDER BY` prevent rewrites, including comparison-only aggregate normalization. With
+//!   [`SimplifyOptions::expand_wildcards`] a star is first expanded from the schema (see
+//!   [`crate::wildcard`]): a select a rewrite changed keeps the expanded column list, one no rewrite
+//!   changed keeps its text, and a star whose columns are not known is declined with a typed
+//!   [`Declined::code`].
 //! * A dependent of type `FLOAT64`, `INTERVAL` or a non-binary collation is left alone: values that
 //!   group together (`0.0` and `-0.0`, `'A'` and `'a'`) can still be told apart. When a column's
 //!   type is unknown the proof assumes they cannot, and says so. Keys and declared dependencies
@@ -52,6 +56,7 @@
 //! same sets of rows, and `MAX`/`ANY_VALUE` of values that are all equal (or all `NULL`) is that
 //! value (or `NULL`).
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use kumosql_sql::ast::*;
@@ -60,7 +65,12 @@ use kumosql_sql::printer::query_to_sql_compact;
 use crate::fd::{self, FdSet, SourceFacts};
 use crate::schema::{key_comparison, KeyComparison, ProverSchema, TableSchema};
 use crate::util::{contains_aggregate, contains_subquery, contains_window};
+use crate::verdict_reason::UnknownReasonCode;
 use crate::volatile::is_aggregate_call;
+use crate::wildcard::{
+    declared_table_columns, expand_select_wildcards, select_output_columns, wildcard_scope,
+    SourceColumns, SourceKind, WildcardError,
+};
 
 /// Which aggregate stands for a dependent column that left the `GROUP BY`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -91,6 +101,13 @@ pub struct SimplifyOptions {
     /// The rewritten query is only compared, never run: skip the assumption that `MAX` is defined
     /// for columns of unknown type.
     pub comparison_only: bool,
+    /// Expand `SELECT *`, `t.*` and `* EXCEPT/REPLACE` into the explicit columns of their source
+    /// before the analysis, so the rewrite can proceed (see [`crate::wildcard`]). A source is a
+    /// table the schema declares, a CTE, or a derived table whose output columns are known. A
+    /// SELECT is written out in full only when a rewrite changed it; otherwise its text is kept.
+    /// Off by default, and off for [`for_comparison`](Self::for_comparison): a proof compares
+    /// stars as written. A wildcard whose columns are not known declines with a typed reason.
+    pub expand_wildcards: bool,
 }
 
 impl Default for SimplifyOptions {
@@ -101,6 +118,7 @@ impl Default for SimplifyOptions {
             partition_by: true,
             canonical_aggregates: false,
             comparison_only: false,
+            expand_wildcards: false,
         }
     }
 }
@@ -112,6 +130,7 @@ impl SimplifyOptions {
             representative: Representative::Max,
             canonical_aggregates: true,
             comparison_only: true,
+            expand_wildcards: false,
             ..SimplifyOptions::default()
         }
     }
@@ -152,6 +171,10 @@ pub struct Declined {
     pub location: String,
     /// Why nothing was done.
     pub reason: String,
+    /// The typed reason, when the cause is one a caller can act on: `missing_schema` for a
+    /// wildcard over a table or CTE whose columns are not known, `unsupported_syntax` for a
+    /// wildcard that is not expanded. `None` for the other declines.
+    pub code: Option<UnknownReasonCode>,
 }
 
 /// The result of [`simplify_query`].
@@ -204,6 +227,7 @@ pub fn simplify_sql(
             declined: vec![Declined {
                 location: "query".into(),
                 reason: crate::sqlx::DYNAMIC.into(),
+                code: None,
             }],
             assumptions: vec![],
         });
@@ -231,7 +255,7 @@ pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) 
         ctes: Vec::new(),
     };
     let mut out = q.clone();
-    ctx.query(&mut out, "query");
+    let _ = ctx.query(&mut out, "query");
     Simplification {
         sqlx: None,
         query: out,
@@ -241,14 +265,31 @@ pub fn simplify_query(q: &Query, schema: &ProverSchema, opts: &SimplifyOptions) 
     }
 }
 
+/// The output columns of a query and the declared tables an expansion inside it relied on.
+struct Known {
+    names: Vec<String>,
+    tables: Vec<String>,
+}
+
+/// The output columns of a query, or why they are not known.
+type Columns = Result<Known, WildcardError>;
+
+fn not_a_wildcard_source() -> WildcardError {
+    WildcardError::unsupported(
+        "wildcard over a source",
+        "a wildcard over UNNEST, a table function, PIVOT or another non-table source is not expanded; list the columns",
+    )
+}
+
 struct Ctx<'a> {
     schema: &'a ProverSchema,
     opts: &'a SimplifyOptions,
     applied: Vec<AppliedRewrite>,
     declined: Vec<Declined>,
     assumptions: Vec<String>,
-    /// Visible CTE names (lower-case): they shadow schema tables.
-    ctes: Vec<String>,
+    /// Visible CTEs (names lower-case, with their output columns when known): they shadow schema
+    /// tables.
+    ctes: Vec<(String, Columns)>,
 }
 
 /// One select's sources and dependencies.
@@ -320,33 +361,50 @@ const ORDERABLE: &[&str] = &[
 ];
 
 impl Ctx<'_> {
-    fn query(&mut self, q: &mut Query, label: &str) {
+    /// Simplify `q` and report its output columns (as far as they are known and wildcard
+    /// expansion is on). A wildcard expanded inside it counts: the columns are those of the
+    /// expanded select, even when its text was restored afterwards.
+    fn query(&mut self, q: &mut Query, label: &str) -> Columns {
         let before = self.ctes.len();
         if let Some(with) = &mut q.with {
             for cte in &mut with.ctes {
                 let name = cte.name.value.to_lowercase();
-                self.query(&mut cte.query, &format!("WITH {}", cte.name.value));
-                self.ctes.push(name);
+                let columns = self.query(&mut cte.query, &format!("WITH {}", cte.name.value));
+                self.ctes.push((name, columns));
             }
         }
         let order = q.order_by.clone();
-        self.set_expr(&mut q.body, &order, label);
+        let columns = self.set_expr(&mut q.body, &order, label);
         self.ctes.truncate(before);
+        if q.pipes.is_empty() {
+            columns
+        } else {
+            Err(WildcardError::unsupported(
+                label,
+                "pipe operators change the output columns",
+            ))
+        }
     }
 
-    fn set_expr(&mut self, body: &mut SetExpr, order: &[OrderByExpr], label: &str) {
+    fn set_expr(&mut self, body: &mut SetExpr, order: &[OrderByExpr], label: &str) -> Columns {
         match body {
             SetExpr::Select(s) => self.select(s, order, label),
             SetExpr::Query(q) => self.query(q, label),
             SetExpr::SetOperation { left, right, .. } => {
-                self.set_expr(left, &[], label);
-                self.set_expr(right, &[], label);
+                // The columns of a set operation are its left side's.
+                let columns = self.set_expr(left, &[], label);
+                let _ = self.set_expr(right, &[], label);
+                columns
             }
-            SetExpr::From(_) => {}
+            SetExpr::From(_) => Err(WildcardError::unsupported(
+                label,
+                "a FROM query has no known output columns",
+            )),
         }
     }
 
-    fn factor(&mut self, f: &mut TableFactor) {
+    /// Simplify the subqueries of a source. The columns are those of a derived table.
+    fn factor(&mut self, f: &mut TableFactor) -> Columns {
         match f {
             TableFactor::Derived {
                 subquery, alias, ..
@@ -355,15 +413,16 @@ impl Ctx<'_> {
                     Some(a) => format!("subquery {}", a.value),
                     None => "subquery".to_string(),
                 };
-                self.query(subquery, &label);
+                self.query(subquery, &label)
             }
             TableFactor::NestedJoin { table, .. } => {
-                self.factor(&mut table.relation);
+                let _ = self.factor(&mut table.relation);
                 for j in &mut table.joins {
-                    self.factor(&mut j.relation);
+                    let _ = self.factor(&mut j.relation);
                 }
+                Err(not_a_wildcard_source())
             }
-            _ => {}
+            _ => Err(not_a_wildcard_source()),
         }
     }
 
@@ -371,7 +430,87 @@ impl Ctx<'_> {
         self.declined.push(Declined {
             location: location.to_string(),
             reason: reason.into(),
+            code: None,
         });
+    }
+
+    /// The columns a wildcard over source `index` of a select stands for, and the tables whose
+    /// declared columns it reads (recorded in `tables`).
+    fn source_columns(
+        &self,
+        index: usize,
+        factor: &TableFactor,
+        derived: &[Columns],
+        tables: &RefCell<Vec<String>>,
+    ) -> Result<SourceColumns, WildcardError> {
+        match factor {
+            TableFactor::Table {
+                name, system_time, ..
+            } => {
+                let parts = name.parts();
+                if parts.len() == 1 {
+                    let key = parts[0].to_lowercase();
+                    if let Some((_, columns)) = self.ctes.iter().rev().find(|(n, _)| *n == key) {
+                        let label = parts[0].to_string();
+                        return match columns {
+                            Ok(known) => {
+                                tables.borrow_mut().extend(known.tables.iter().cloned());
+                                Ok(SourceColumns {
+                                    kind: SourceKind::Cte,
+                                    label,
+                                    columns: known.names.clone(),
+                                })
+                            }
+                            Err(e) => Err(e.because_of(
+                                &wildcard_scope(SourceKind::Cte, &label),
+                                &format!("the columns of CTE '{label}' are not known"),
+                            )),
+                        };
+                    }
+                }
+                let table = name.dotted();
+                if system_time.is_some() {
+                    return Err(WildcardError::unsupported(
+                        &wildcard_scope(SourceKind::Table, &table),
+                        format!("a wildcard over a FOR SYSTEM_TIME AS OF read of table '{table}' is not expanded: the table may have had other columns then"),
+                    ));
+                }
+                let found =
+                    declared_table_columns(Some(self.schema), name).or_else(|e| {
+                        match self.schema.table(&table) {
+                            Some(t) if !t.columns.is_empty() => Ok(SourceColumns {
+                                kind: SourceKind::Table,
+                                label: table.clone(),
+                                columns: t.columns.clone(),
+                            }),
+                            _ => Err(e),
+                        }
+                    })?;
+                tables.borrow_mut().push(found.label.clone());
+                Ok(found)
+            }
+            TableFactor::Derived { alias, .. } => {
+                let label = alias
+                    .as_ref()
+                    .map_or_else(|| "subquery".to_string(), |a| a.value.clone());
+                match derived.get(index) {
+                    Some(Ok(known)) => {
+                        tables.borrow_mut().extend(known.tables.iter().cloned());
+                        Ok(SourceColumns {
+                            kind: SourceKind::Subquery,
+                            label,
+                            columns: known.names.clone(),
+                        })
+                    }
+                    Some(Err(e)) => Err(e.because_of(
+                        &wildcard_scope(SourceKind::Subquery, &label),
+                        &format!("the columns of subquery '{label}' are not known"),
+                    )),
+                    None => Err(not_a_wildcard_source()),
+                }
+            }
+            _ => Err(not_a_wildcard_source()),
+        }
     }
 
     fn sources(&self, f: &TableFactor, out: &mut Vec<(SourceFacts, Option<TableSchema>)>) {
@@ -387,7 +526,8 @@ impl Ctx<'_> {
                     .map(|a| a.value.to_lowercase())
                     .unwrap_or_else(|| name.base_name().to_lowercase());
                 let parts = name.parts();
-                let shadowed = parts.len() == 1 && self.ctes.contains(&parts[0].to_lowercase());
+                let shadowed = parts.len() == 1
+                    && self.ctes.iter().any(|(n, _)| *n == parts[0].to_lowercase());
                 // A snapshot need not meet the declarations about the current table.
                 let table = if shadowed || system_time.is_some() {
                     None
@@ -480,15 +620,76 @@ impl Ctx<'_> {
         }
     }
 
-    fn select(&mut self, s: &mut Select, order: &[OrderByExpr], label: &str) {
+    fn select(&mut self, s: &mut Select, order: &[OrderByExpr], label: &str) -> Columns {
+        let mut derived: Vec<Columns> = Vec::new();
         for t in &mut s.from {
-            self.factor(&mut t.relation);
+            derived.push(self.factor(&mut t.relation));
             for j in &mut t.joins {
-                self.factor(&mut j.relation);
+                derived.push(self.factor(&mut j.relation));
             }
         }
+        // Expand the wildcards first, so the analysis sees explicit columns. A select that no
+        // rewrite then changes gets its own projection back.
+        let original = self.opts.expand_wildcards.then(|| s.projection.clone());
+        let tables = RefCell::new(Vec::new());
+        let mut expanded = false;
+        let mut unexpanded: Option<WildcardError> = None;
+        if original.is_some() {
+            match expand_select_wildcards(s, &|i, f| self.source_columns(i, f, &derived, &tables)) {
+                Ok(done) => expanded = done,
+                Err(e) => unexpanded = Some(e),
+            }
+        }
+        let tables = crate::util::dedup(tables.into_inner());
+        let columns = match (&original, &unexpanded) {
+            (None, _) => Err(WildcardError::unsupported(
+                label,
+                "wildcard expansion is off",
+            )),
+            (Some(_), Some(e)) => Err(e.clone()),
+            (Some(_), None) => select_output_columns(s, label).map(|names| Known {
+                names,
+                tables: tables.clone(),
+            }),
+        };
+        let before = self.applied.len();
+        self.select_passes(s, order, label, unexpanded.as_ref());
+        if let Some(original) = original {
+            if expanded {
+                if self.applied.len() == before {
+                    s.projection = original;
+                } else {
+                    for table in tables {
+                        self.assumptions.push(format!(
+                            "SELECT * over table {table} stands for the columns the schema declares for it, in that order: the schema lists every column of {table}"
+                        ));
+                    }
+                }
+            }
+        }
+        columns
+    }
+
+    fn select_passes(
+        &mut self,
+        s: &mut Select,
+        order: &[OrderByExpr],
+        label: &str,
+        unexpanded: Option<&WildcardError>,
+    ) {
         let env = self.env(s);
         if env.fds.is_empty() {
+            return;
+        }
+        if let Some(error) = unexpanded {
+            self.declined.push(Declined {
+                location: label.to_string(),
+                reason: format!(
+                    "the projection contains a wildcard that is not expanded: {}",
+                    error.text
+                ),
+                code: Some(error.reason.code),
+            });
             return;
         }
         if let Some(why) = Self::binding_blocker(s, order) {
@@ -1730,5 +1931,175 @@ mod tests {
                 && proof.contains("t.a NOT NULL by filter")
                 && proof.contains("table FD #1")
         );
+    }
+
+    fn expanding(sql: &str) -> Simplification {
+        simplify_sql(
+            sql,
+            &schema(),
+            &SimplifyOptions {
+                expand_wildcards: true,
+                ..SimplifyOptions::default()
+            },
+        )
+        .unwrap()
+    }
+
+    const STAR_ASSUMPTION_U: &str = "SELECT * over table u stands for the columns the schema declares for it, in that order: the schema lists every column of u";
+
+    #[test]
+    fn star_over_a_declared_table_is_expanded_when_a_rewrite_needs_it() {
+        let r = expanding("SELECT DISTINCT * FROM u");
+        assert_eq!(r.sql(), "SELECT id, x, y FROM u");
+        assert_eq!(r.applied[0].kind, RewriteKind::DistinctRemovedByKey);
+        assert!(r.assumptions.contains(&STAR_ASSUMPTION_U.to_string()));
+
+        let r = expanding("SELECT DISTINCT * FROM t");
+        assert_eq!(
+            r.sql(),
+            "SELECT a, ANY_VALUE(b) AS b, c FROM t GROUP BY a, c"
+        );
+        assert_eq!(r.applied[0].kind, RewriteKind::DistinctToGroupBy);
+    }
+
+    #[test]
+    fn qualified_star_and_except_expand_in_schema_order() {
+        let r = expanding("SELECT DISTINCT x.* EXCEPT (c) FROM t AS x");
+        assert_eq!(
+            r.sql(),
+            "SELECT x.a, ANY_VALUE(x.b) AS b FROM t AS x GROUP BY x.a"
+        );
+        let r = expanding("SELECT DISTINCT * EXCEPT (y) FROM u");
+        assert_eq!(r.sql(), "SELECT id, x FROM u");
+    }
+
+    #[test]
+    fn a_window_over_a_star_select_keeps_the_expanded_list() {
+        let r = expanding("SELECT t.*, SUM(c) OVER (PARTITION BY a, b) AS s FROM t");
+        assert_eq!(
+            r.sql(),
+            "SELECT t.a, t.b, t.c, SUM(c) OVER (PARTITION BY a) AS s FROM t"
+        );
+        assert_eq!(r.applied[0].kind, RewriteKind::PartitionByDependentsRemoved);
+    }
+
+    #[test]
+    fn a_select_no_rewrite_touched_keeps_its_star() {
+        // The inner select is rewritten and written out; the outer one only reads it.
+        let r = expanding("SELECT * FROM (SELECT DISTINCT * FROM t) AS d");
+        assert_eq!(
+            r.sql(),
+            "SELECT * FROM (SELECT a, ANY_VALUE(b) AS b, c FROM t GROUP BY a, c) AS d"
+        );
+        // Nothing to rewrite: the text is the input's.
+        for sql in [
+            "SELECT * FROM t",
+            "SELECT t.* EXCEPT (c) FROM t",
+            "SELECT DISTINCT * FROM t, u",
+        ] {
+            let r = expanding(sql);
+            assert!(!r.changed(), "{sql}");
+            assert_eq!(
+                r.sql(),
+                kumosql_sql::printer::query_to_sql_compact(&kumosql_sql::parse_query(sql).unwrap())
+            );
+            assert!(r.assumptions.is_empty(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn a_star_over_a_cte_or_a_subquery_uses_its_known_columns() {
+        for sql in [
+            "WITH w AS (SELECT id AS wid, y FROM u) SELECT DISTINCT t.a, t.b, w.* FROM t JOIN w ON t.a = w.wid",
+            "WITH w AS (SELECT * FROM u) SELECT DISTINCT t.a, t.b, w.* FROM t JOIN w ON t.a = w.id",
+            "SELECT DISTINCT t.a, t.b, s.* FROM t JOIN (SELECT * FROM u) AS s ON t.a = s.id",
+        ] {
+            let r = expanding(sql);
+            assert_eq!(r.applied.len(), 1, "{sql}: {:?}", r.declined);
+            assert_eq!(r.applied[0].kind, RewriteKind::DistinctToGroupBy);
+            assert!(!r.sql().contains(".*"), "{}", r.sql());
+        }
+        // The columns come from the declared table behind the subquery, and say so.
+        let r = expanding(
+            "SELECT DISTINCT t.a, t.b, s.* FROM t JOIN (SELECT * FROM u) AS s ON t.a = s.id",
+        );
+        assert!(r.assumptions.contains(&STAR_ASSUMPTION_U.to_string()));
+        assert!(
+            r.sql().contains("JOIN (SELECT * FROM u) AS s"),
+            "{}",
+            r.sql()
+        );
+    }
+
+    #[test]
+    fn an_unknown_source_declines_with_a_typed_reason() {
+        let r = expanding("SELECT DISTINCT t.a, t.b, n.* FROM t JOIN nope AS n ON t.a = n.k");
+        assert!(!r.changed());
+        assert_eq!(r.declined.len(), 1);
+        assert_eq!(r.declined[0].code, Some(UnknownReasonCode::MissingSchema));
+        assert!(
+            r.declined[0]
+                .reason
+                .contains("the schema does not declare table 'nope'"),
+            "{}",
+            r.declined[0].reason
+        );
+
+        let r = expanding("WITH w AS (SELECT * FROM nope) SELECT DISTINCT t.a, t.b, w.* FROM t JOIN w ON t.a = w.id");
+        assert_eq!(r.declined[0].code, Some(UnknownReasonCode::MissingSchema));
+        assert!(
+            r.declined[0].reason.contains("CTE 'w'") && r.declined[0].reason.contains("'nope'"),
+            "{}",
+            r.declined[0].reason
+        );
+
+        let r = expanding(
+            "SELECT DISTINCT t.a, t.b, s.* FROM t JOIN (SELECT a + 1 FROM t) AS s ON t.a = s.k",
+        );
+        assert_eq!(
+            r.declined[0].code,
+            Some(UnknownReasonCode::UnsupportedSyntax)
+        );
+        assert!(r.declined[0].reason.contains("output column 1 has no name"));
+
+        let r = expanding("SELECT DISTINCT * FROM t, u");
+        assert_eq!(
+            r.declined[0].code,
+            Some(UnknownReasonCode::UnsupportedSyntax)
+        );
+    }
+
+    #[test]
+    fn without_the_option_a_star_keeps_the_untyped_decline() {
+        let r = simplify("SELECT DISTINCT t.a, t.b, n.* FROM t JOIN nope AS n ON t.a = n.k");
+        assert!(!r.changed());
+        assert_eq!(r.declined[0].code, None);
+        assert_eq!(
+            r.declined[0].reason,
+            "the projection contains an unexpanded wildcard"
+        );
+        // A proof compares stars as written.
+        let r = simplify_sql(
+            "SELECT DISTINCT * FROM u",
+            &schema(),
+            &SimplifyOptions::for_comparison(),
+        )
+        .unwrap();
+        assert!(!r.changed());
+    }
+
+    #[test]
+    fn queries_without_a_wildcard_are_unchanged_by_the_option() {
+        for sql in [
+            "SELECT a, b, COUNT(*) AS n FROM t GROUP BY a, b",
+            "SELECT DISTINCT id, x FROM u",
+            "WITH w AS (SELECT a, b FROM t GROUP BY a, b) SELECT a FROM w",
+        ] {
+            let plain = simplify(sql);
+            let expanding = expanding(sql);
+            assert_eq!(plain.sql(), expanding.sql(), "{sql}");
+            assert_eq!(plain.applied, expanding.applied, "{sql}");
+            assert_eq!(plain.assumptions, expanding.assumptions, "{sql}");
+        }
     }
 }

@@ -306,6 +306,40 @@ fn facts_propagate_contracts_admit_simplify_fd_and_ties() {
     assert_eq!(doc["changed"], true);
     assert!(!doc["applied"].as_array().unwrap().is_empty());
 
+    // simplify-fd expands a wildcard from the schema, and declines it with a typed reason
+    // without one
+    let (out, _, code) = cli(
+        &[
+            "simplify-fd",
+            "SELECT DISTINCT * FROM t",
+            "--fds-json",
+            fds,
+            "--schema",
+            schema.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SimplifyFd, &out);
+    assert_eq!(doc["changed"], true, "{doc:#}");
+    let sql = doc["sql"].as_str().unwrap();
+    assert!(sql.contains("GROUP BY a") && !sql.contains('*'), "{sql}");
+    assert!(doc["assumptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|a| a.as_str().unwrap().contains("SELECT * over table t")));
+
+    let (out, _, code) = cli(
+        &["simplify-fd", "SELECT DISTINCT * FROM t", "--fds-json", fds],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SimplifyFd, &out);
+    assert_eq!(doc["changed"], false, "{doc:#}");
+    assert_eq!(doc["sql"], "SELECT DISTINCT * FROM t");
+    assert_eq!(doc["declined"][0]["code"], "missing_schema", "{doc:#}");
+
     // ties
     let tied = "SELECT id, ROW_NUMBER() OVER (ORDER BY score) AS rn FROM orders";
     let (out, _, code) = cli(&["ties", tied], b"");

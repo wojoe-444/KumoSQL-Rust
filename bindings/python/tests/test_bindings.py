@@ -329,6 +329,35 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ],
     ),
     (
+        "simplify-fd-wildcard",
+        lambda: kumosql.simplify_fd(
+            "SELECT DISTINCT * FROM t",
+            fds={"t": {"functional_dependencies": [{"determinant": ["a"], "dependent": ["b"]}]}},
+            schema=PROOFS / "schema.json",
+        ),
+        [
+            "simplify-fd",
+            "SELECT DISTINCT * FROM t",
+            "--fds-json",
+            '{"t":{"functional_dependencies":[{"determinant":["a"],"dependent":["b"]}]}}',
+            "--schema",
+            PROOFS / "schema.json",
+        ],
+    ),
+    (
+        "simplify-fd-wildcard-no-schema",
+        lambda: kumosql.simplify_fd(
+            "SELECT DISTINCT * FROM t",
+            fds={"t": {"functional_dependencies": [{"determinant": ["a"], "dependent": ["b"]}]}},
+        ),
+        [
+            "simplify-fd",
+            "SELECT DISTINCT * FROM t",
+            "--fds-json",
+            '{"t":{"functional_dependencies":[{"determinant":["a"],"dependent":["b"]}]}}',
+        ],
+    ),
+    (
         "ties",
         lambda: kumosql.ties(TIED),
         ["ties", TIED],

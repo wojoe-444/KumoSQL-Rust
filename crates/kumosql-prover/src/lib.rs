@@ -110,6 +110,7 @@ pub mod util;
 pub mod value;
 pub mod verdict_reason;
 pub mod volatile;
+pub mod wildcard;
 pub mod work;
 pub mod z3;
 
