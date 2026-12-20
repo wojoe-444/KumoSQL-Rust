@@ -28,7 +28,7 @@ use serde::Serialize;
 
 use crate::graph::tarjan;
 use crate::pipeline::Pipeline;
-use crate::types::{Model, ModelKind};
+use crate::types::{Model, ModelKind, Target};
 
 /// Cycles listed for one strongly connected component.
 pub const MAX_CYCLES_PER_COMPONENT: usize = 8;
@@ -218,6 +218,9 @@ struct Scan {
 struct Patterns {
     calls: Regex,
     literal: Regex,
+    /// A `key: "value"` entry of an object-form `ref({...})` argument (the value is missing when
+    /// it is computed, which makes the call unreadable).
+    entry: Regex,
     self_call: Regex,
 }
 
@@ -226,6 +229,10 @@ impl Patterns {
         Patterns {
             calls: Regex::new(r"\b(ref|resolve)\s*\(([^)]*)\)").expect("valid regex"),
             literal: Regex::new(r#""([^"]*)"|'([^']*)'"#).expect("valid regex"),
+            entry: Regex::new(
+                r#"\b(name|schema|dataset|database|project)\s*:\s*(?:"([^"]*)"|'([^']*)')?"#,
+            )
+            .expect("valid regex"),
             self_call: Regex::new(r"\bself\s*\(\s*\)").expect("valid regex"),
         }
     }
@@ -299,6 +306,14 @@ fn scan(text: &str) -> Scan {
     Scan { lines }
 }
 
+/// The table a `ref()` call names, as written.
+#[derive(Default)]
+struct CallTarget {
+    name: String,
+    schema: Option<String>,
+    database: Option<String>,
+}
+
 struct Finder<'a> {
     pipeline: &'a Pipeline,
     patterns: Patterns,
@@ -326,43 +341,125 @@ impl<'a> Finder<'a> {
             .unwrap_or_else(|| key.rsplit('.').next().unwrap_or(key).to_string())
     }
 
+    /// The table a `ref()` or `resolve()` call names, as written: its bare name and the schema
+    /// and database it states, if any. `None` when the arguments name no table by literal.
+    fn call_target(&self, args: &str) -> Option<CallTarget> {
+        let text = args.trim();
+        if text.starts_with('{') {
+            let mut call = CallTarget::default();
+            for entry in self.patterns.entry.captures_iter(text) {
+                let value = entry
+                    .get(2)
+                    .or_else(|| entry.get(3))
+                    .map(|m| m.as_str().to_string())?;
+                match &entry[1] {
+                    "name" => call.name = value,
+                    "schema" | "dataset" => call.schema = Some(value),
+                    _ => call.database = Some(value),
+                }
+            }
+            return (!call.name.is_empty()).then_some(call);
+        }
+        let mut literals = self.patterns.literal.captures_iter(text).map(|c| {
+            c.get(1)
+                .or_else(|| c.get(2))
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_default()
+        });
+        let first = literals.next()?;
+        let mut parts = vec![first];
+        parts.extend(literals);
+        let mut parts = parts.into_iter().rev();
+        let name = parts.next()?;
+        Some(CallTarget {
+            name,
+            schema: parts.next(),
+            database: parts.next(),
+        })
+    }
+
+    /// The identity of a model or declared source.
+    fn target_of(&self, key: &str) -> Option<&'a Target> {
+        self.model(key)
+            .map(|m| &m.target)
+            .or_else(|| self.pipeline.sources.get(key))
+    }
+
+    /// Whether a call with these arguments names `target`. A call that states a schema or a
+    /// database names only the table with those parts: its bare name never matches a table
+    /// elsewhere. Only an unqualified call matches by bare name, and only when no other table
+    /// (model or declaration) has that name.
     fn call_names(&self, args: &str, target: &str, name: &str) -> bool {
-        let literals: Vec<String> = self
-            .patterns
-            .literal
-            .captures_iter(args)
-            .map(|c| {
-                c.get(1)
-                    .or_else(|| c.get(2))
-                    .map(|m| m.as_str().to_string())
-                    .unwrap_or_default()
-            })
-            .collect();
-        if literals.is_empty() {
+        let Some(call) = self.call_target(args) else {
             return false;
+        };
+        if call.schema.is_some() || call.database.is_some() {
+            return self.qualified_names(&call, target);
         }
         if self
             .pipeline
-            .resolve(&literals.join("."))
+            .resolve(&call.name)
             .is_some_and(|k| k.eq_ignore_ascii_case(target))
         {
             return true;
         }
-        literals
-            .last()
-            .is_some_and(|l| l.eq_ignore_ascii_case(name) && !self.other_table_named(l, target))
+        call.name.eq_ignore_ascii_case(name) && !self.other_table_named(&call.name, target)
     }
 
-    /// Whether the bare name `name` also names a model other than `target`, in which case a
-    /// literal match alone cannot say which one is meant.
+    /// Whether the schema and database a call states are those of `target`.
+    fn qualified_names(&self, call: &CallTarget, target: &str) -> bool {
+        let mut parts: Vec<&str> = Vec::new();
+        parts.extend(call.database.as_deref());
+        parts.extend(call.schema.as_deref());
+        parts.push(&call.name);
+        // An object with a database but no schema has no dotted spelling to resolve.
+        let dotted = call.schema.is_some() || call.database.is_none();
+        if dotted
+            && self
+                .pipeline
+                .resolve(&parts.join("."))
+                .is_some_and(|k| k.eq_ignore_ascii_case(target))
+        {
+            return true;
+        }
+        let Some(table) = self.target_of(target) else {
+            return false;
+        };
+        let part = |written: &Option<String>, own: &str, default: &str| {
+            written
+                .as_deref()
+                .is_none_or(|w| w.eq_ignore_ascii_case(if own.is_empty() { default } else { own }))
+        };
+        table.name.eq_ignore_ascii_case(&call.name)
+            && part(&call.schema, &table.schema, &self.pipeline.default_dataset)
+            && part(
+                &call.database,
+                &table.database,
+                &self.pipeline.default_project,
+            )
+    }
+
+    /// Whether the bare name `name` also names a model or a declaration other than `target`, in
+    /// which case a bare name alone cannot say which one is meant.
     fn other_table_named(&self, name: &str, target: &str) -> bool {
         self.pipeline.models.iter().any(|(k, m)| {
             !k.eq_ignore_ascii_case(target) && m.target.name.eq_ignore_ascii_case(name)
-        })
+        }) || self
+            .pipeline
+            .sources
+            .iter()
+            .any(|(k, t)| !k.eq_ignore_ascii_case(target) && t.name.eq_ignore_ascii_case(name))
     }
 
-    /// Every origin of the edge `child` -> `parent` that the source text shows.
+    /// Every origin of the edge `child` -> `parent` that the source text shows, or what the
+    /// model's own fields show when the text shows none.
     fn origins(&mut self, child: &str, parent: &str) -> Vec<EdgeOrigin> {
+        self.origins_with(child, parent, true)
+    }
+
+    /// Like [`Self::origins`]; without `fallback`, only what the source text shows (possibly
+    /// nothing).
+    fn origins_with(&mut self, child: &str, parent: &str, fallback: bool) -> Vec<EdgeOrigin> {
         let Some(model) = self.model(child) else {
             return vec![EdgeOrigin {
                 kind: OriginKind::SqlRead,
@@ -450,7 +547,7 @@ impl<'a> Finder<'a> {
                 }
             }
         }
-        if found.is_empty() {
+        if found.is_empty() && fallback {
             // No source text to read (a compiled graph, a job statement, inline SQL): say what
             // the model's own fields show, without a line.
             let mentions = |texts: &[String]| {
@@ -703,7 +800,7 @@ pub(crate) fn build(
                 .raw_text
                 .contains(&format!("\"{}\"", model.target.name)))
             && {
-                let origins = finder.origins(key, key);
+                let origins = finder.origins_with(key, key, false);
                 origins.iter().any(|o| {
                     matches!(
                         o.kind,

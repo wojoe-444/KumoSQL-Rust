@@ -702,3 +702,34 @@ fn untangle_reports_cycles_and_matches_schema() {
     assert!(doc["cycles"]["benign"].as_array().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn untangle_reports_no_cycle_for_a_view_over_a_same_named_declaration() {
+    let dir = make_temp_dir("untangle-cross-schema");
+    let write = |relative: &str, text: &str| {
+        let path = dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(
+        "workflow_settings.yaml",
+        "defaultProject: shop\ndefaultDataset: core\ndefaultLocation: US\n",
+    );
+    write(
+        "definitions/raw_foo.sqlx",
+        "config {type: \"declaration\", schema: \"RAW\", name: \"FOO\"}",
+    );
+    write(
+        "definitions/src_foo.sqlx",
+        "config {type: \"view\", schema: \"SRC\", name: \"FOO\"}\nSELECT id FROM ${ref(\"RAW\", \"FOO\")}\n",
+    );
+    write(
+        "definitions/reader.sqlx",
+        "config {type: \"table\", name: \"READER\"}\nSELECT id FROM ${ref(\"SRC\", \"FOO\")}\n",
+    );
+    let (out, _, code) = cli(&["untangle", dir.to_str().unwrap()], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::Untangle, &out);
+    assert!(doc.get("cycles").is_none(), "{}", doc["cycles"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -30,7 +30,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use kumosql_pipeline::{ModelKind, Pipeline};
+use kumosql_pipeline::{ModelKind, Pipeline, Target};
 use kumosql_sql::ast::*;
 use kumosql_sql::split_sqlx_sections;
 use kumosql_sql::sqlx::SqlxSectionKind;
@@ -457,10 +457,44 @@ fn words_of(text: &str) -> BTreeSet<String> {
         .collect()
 }
 
-fn ref_target(args: &str, pipeline: &Pipeline) -> Option<String> {
+/// The table a `ref()` call names, as written: its name and the schema and database it states.
+struct RefParts {
+    name: String,
+    schema: Option<String>,
+    database: Option<String>,
+}
+
+/// The parts of a `ref()` call's arguments: one to three string literals (name; schema, name;
+/// database, schema, name), or an object with `name` and optionally `schema` (`dataset`) and
+/// `database` (`project`), in any order and any combination. `None` when the arguments do not
+/// name a table by literal.
+fn ref_parts(args: &str) -> Option<RefParts> {
     static ARG: OnceLock<Regex> = OnceLock::new();
+    static ENTRY: OnceLock<Regex> = OnceLock::new();
+    let text = args.trim();
+    if text.starts_with('{') {
+        let entry = re(
+            &ENTRY,
+            r#"\b(name|schema|dataset|database|project)\s*:\s*(?:"([^"\\]*)"|'([^'\\]*)')?"#,
+        );
+        let mut parts = RefParts {
+            name: String::new(),
+            schema: None,
+            database: None,
+        };
+        // a key whose value is not a literal (computed) makes the whole call unreadable
+        for caps in entry.captures_iter(text) {
+            let value = caps.get(2).or(caps.get(3))?.as_str().to_string();
+            match &caps[1] {
+                "name" => parts.name = value,
+                "schema" | "dataset" => parts.schema = Some(value),
+                _ => parts.database = Some(value),
+            }
+        }
+        return (!parts.name.is_empty()).then_some(parts);
+    }
     let strings: Vec<String> = re(&ARG, r#""([^"\\]*)"|'([^'\\]*)'"#)
-        .captures_iter(args)
+        .captures_iter(text)
         .map(|c| {
             c.get(1)
                 .or(c.get(2))
@@ -468,31 +502,50 @@ fn ref_target(args: &str, pipeline: &Pipeline) -> Option<String> {
                 .unwrap_or_default()
         })
         .collect();
-    let (schema, name) = match strings.as_slice() {
-        [name] => (None, name.clone()),
-        [schema, name] => (Some(schema.clone()), name.clone()),
-        [_, schema, name] => (Some(schema.clone()), name.clone()),
-        _ => return None,
+    match strings.as_slice() {
+        [name] => Some(RefParts {
+            name: name.clone(),
+            schema: None,
+            database: None,
+        }),
+        [schema, name] => Some(RefParts {
+            name: name.clone(),
+            schema: Some(schema.clone()),
+            database: None,
+        }),
+        [database, schema, name] => Some(RefParts {
+            name: name.clone(),
+            schema: Some(schema.clone()),
+            database: Some(database.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// The model or declaration a `ref()` call names: the one table whose name matches and whose
+/// schema and database match the ones written. `None` when it names none or several (as Dataform
+/// rejects an ambiguous reference, nothing is guessed).
+fn ref_target(args: &str, pipeline: &Pipeline) -> Option<String> {
+    let parts = ref_parts(args)?;
+    let effective = |own: &str, default: &str| -> String {
+        if own.is_empty() { default } else { own }.to_string()
     };
-    let candidates: Vec<String> = pipeline
+    let matching: Vec<(String, Target)> = pipeline
         .models
         .iter()
         .map(|(k, m)| (k.clone(), m.target.clone()))
         .chain(pipeline.sources.iter().map(|(k, t)| (k.clone(), t.clone())))
         .filter(|(_, t)| {
-            t.name.eq_ignore_ascii_case(&name)
-                && schema.as_ref().is_none_or(|s| {
-                    let effective = if t.schema.is_empty() {
-                        &pipeline.default_dataset
-                    } else {
-                        &t.schema
-                    };
-                    effective.eq_ignore_ascii_case(s)
+            t.name.eq_ignore_ascii_case(&parts.name)
+                && parts.schema.as_ref().is_none_or(|s| {
+                    effective(&t.schema, &pipeline.default_dataset).eq_ignore_ascii_case(s)
+                })
+                && parts.database.as_ref().is_none_or(|d| {
+                    effective(&t.database, &pipeline.default_project).eq_ignore_ascii_case(d)
                 })
         })
-        .map(|(k, _)| k)
         .collect();
-    (candidates.len() == 1).then(|| candidates[0].clone())
+    (matching.len() == 1).then(|| matching[0].0.clone())
 }
 
 fn init_project_models(
@@ -1165,13 +1218,27 @@ fn ref_for(
     }
     let parts: Vec<&str> = key.split('.').collect();
     let name = parts.last().copied().unwrap_or(key);
-    if names.get(&name.to_lowercase()).map_or(0, Vec::len) <= 1 || parts.len() < 2 {
-        Some(format!("${{ref(\"{name}\")}}"))
-    } else {
+    let same_name: &[String] = names
+        .get(&name.to_lowercase())
+        .map_or(&[], |keys| keys.as_slice());
+    if same_name.len() <= 1 || parts.len() < 2 {
+        return Some(format!("${{ref(\"{name}\")}}"));
+    }
+    let schema = parts[parts.len() - 2];
+    // Another table with this schema and name (in another project) is told apart by the project.
+    let shares_schema = same_name.iter().any(|other| {
+        let other_parts: Vec<&str> = other.split('.').collect();
+        !other.eq_ignore_ascii_case(key)
+            && other_parts.len() >= 2
+            && other_parts[other_parts.len() - 2].eq_ignore_ascii_case(schema)
+    });
+    if shares_schema && parts.len() >= 3 {
         Some(format!(
-            "${{ref(\"{}\", \"{name}\")}}",
-            parts[parts.len() - 2]
+            "${{ref(\"{}\", \"{schema}\", \"{name}\")}}",
+            parts[parts.len() - 3]
         ))
+    } else {
+        Some(format!("${{ref(\"{schema}\", \"{name}\")}}"))
     }
 }
 
@@ -2840,6 +2907,169 @@ mod tests {
         assert_eq!(
             with_body(text, "SELECT 2 AS x"),
             "config { type: \"view\" }\n-- note\nSELECT 2 AS x\n"
+        );
+    }
+
+    fn parts(args: &str) -> Option<(String, Option<String>, Option<String>)> {
+        ref_parts(args).map(|p| (p.name, p.schema, p.database))
+    }
+
+    fn some(
+        name: &str,
+        schema: Option<&str>,
+        database: Option<&str>,
+    ) -> Option<(String, Option<String>, Option<String>)> {
+        Some((
+            name.to_string(),
+            schema.map(str::to_string),
+            database.map(str::to_string),
+        ))
+    }
+
+    #[test]
+    fn ref_parts_keeps_every_qualifier_in_every_spelling() {
+        assert_eq!(parts(r#""FOO""#), some("FOO", None, None));
+        assert_eq!(parts(r#""RAW", "FOO""#), some("FOO", Some("RAW"), None));
+        assert_eq!(
+            parts(r#"'db', 'RAW', 'FOO'"#),
+            some("FOO", Some("RAW"), Some("db"))
+        );
+        assert_eq!(parts(r#"{name: "FOO"}"#), some("FOO", None, None));
+        assert_eq!(
+            parts(r#"{schema: "RAW", name: "FOO"}"#),
+            some("FOO", Some("RAW"), None)
+        );
+        assert_eq!(
+            parts(r#"{name: "FOO", database: "db"}"#),
+            some("FOO", None, Some("db"))
+        );
+        assert_eq!(
+            parts(r#"{ name: 'FOO', dataset: 'RAW', project: 'db' }"#),
+            some("FOO", Some("RAW"), Some("db"))
+        );
+        assert_eq!(
+            parts(r#"{database: "db", schema: "RAW", name: "FOO"}"#),
+            some("FOO", Some("RAW"), Some("db"))
+        );
+        // a computed part is not a table named by literal
+        assert_eq!(
+            parts(r#"{schema: dataform.projectConfig.defaultSchema, name: "FOO"}"#),
+            None
+        );
+        assert_eq!(parts(r#"{schema: "RAW"}"#), None);
+        assert_eq!(parts(""), None);
+    }
+
+    fn pipeline() -> Pipeline {
+        let files: BTreeMap<String, String> = [
+            ("workflow_settings.yaml", "defaultProject: shop\ndefaultDataset: core\n"),
+            (
+                "definitions/raw_foo.sqlx",
+                "config { type: \"declaration\", schema: \"RAW\", name: \"FOO\" }",
+            ),
+            (
+                "definitions/other_foo.sqlx",
+                "config { type: \"declaration\", database: \"other\", schema: \"SRC\", name: \"FOO\" }",
+            ),
+            (
+                "definitions/src_foo.sqlx",
+                "config { type: \"view\", schema: \"SRC\", name: \"FOO\" }\nSELECT id FROM ${ref(\"other\", \"SRC\", \"FOO\")}",
+            ),
+            (
+                "definitions/orders.sqlx",
+                "config { type: \"table\" }\nSELECT 1 AS id",
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        kumosql_pipeline::loader::load_from_files_with(&files, &Default::default()).unwrap()
+    }
+
+    #[test]
+    fn ref_target_matches_the_written_schema_and_database() {
+        let p = pipeline();
+        let target = |args: &str| ref_target(args, &p);
+        // unqualified: only a name nobody else shares
+        assert_eq!(target(r#""orders""#).as_deref(), Some("shop.core.orders"));
+        assert_eq!(target(r#""FOO""#), None);
+        // schema and name
+        assert_eq!(target(r#""RAW", "FOO""#).as_deref(), Some("shop.RAW.FOO"));
+        assert_eq!(
+            target(r#"{schema: "RAW", name: "FOO"}"#).as_deref(),
+            Some("shop.RAW.FOO")
+        );
+        assert_eq!(
+            target(r#"{name: "FOO", schema: "RAW"}"#).as_deref(),
+            Some("shop.RAW.FOO")
+        );
+        // the same schema and name in two projects: only the project tells them apart
+        assert_eq!(target(r#""SRC", "FOO""#), None);
+        assert_eq!(
+            target(r#""shop", "SRC", "FOO""#).as_deref(),
+            Some("shop.SRC.FOO")
+        );
+        assert_eq!(
+            target(r#""other", "SRC", "FOO""#).as_deref(),
+            Some("other.SRC.FOO")
+        );
+        assert_eq!(
+            target(r#"{database: "other", schema: "SRC", name: "FOO"}"#).as_deref(),
+            Some("other.SRC.FOO")
+        );
+        assert_eq!(
+            target(r#"{name: "FOO", database: "shop", schema: "SRC"}"#).as_deref(),
+            Some("shop.SRC.FOO")
+        );
+        // a database alone settles a name that two projects share only when it is unique there
+        assert_eq!(
+            target(r#"{name: "FOO", database: "other"}"#).as_deref(),
+            Some("other.SRC.FOO")
+        );
+        assert_eq!(target(r#"{name: "FOO", database: "nowhere"}"#), None);
+    }
+
+    #[test]
+    fn written_refs_keep_the_qualifiers_that_tell_same_named_tables_apart() {
+        let p = pipeline();
+        let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for key in p.models.keys().chain(p.sources.keys()) {
+            names
+                .entry(key.rsplit('.').next().unwrap_or(key).to_lowercase())
+                .or_default()
+                .push(key.clone());
+        }
+        let project = Project {
+            files: [("definitions/a.sqlx".to_string(), String::new())].into(),
+            pipeline: p,
+            texts: BTreeMap::new(),
+            sql: BTreeMap::new(),
+            tokens: BTreeMap::new(),
+            movable: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            ref_text: BTreeMap::new(),
+            declarations: BTreeMap::new(),
+            js_words: BTreeSet::new(),
+            include_words: BTreeSet::new(),
+        };
+        let written = |key: &str| ref_for(&project, key, &names, &BTreeSet::new());
+        assert_eq!(
+            written("shop.core.orders").as_deref(),
+            Some(r#"${ref("orders")}"#)
+        );
+        // another schema shares the name
+        assert_eq!(
+            written("shop.RAW.FOO").as_deref(),
+            Some(r#"${ref("RAW", "FOO")}"#)
+        );
+        // another project shares the schema and the name: the project is written too
+        assert_eq!(
+            written("shop.SRC.FOO").as_deref(),
+            Some(r#"${ref("shop", "SRC", "FOO")}"#)
+        );
+        assert_eq!(
+            written("other.SRC.FOO").as_deref(),
+            Some(r#"${ref("other", "SRC", "FOO")}"#)
         );
     }
 }

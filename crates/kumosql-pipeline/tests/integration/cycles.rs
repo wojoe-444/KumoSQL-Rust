@@ -240,3 +240,134 @@ fn a_busy_component_lists_a_bounded_number_of_cycles_and_says_so() {
     assert!(report.cycles.iter().any(|c| c.edge_count == 2));
     assert_eq!(report, p.cycle_report());
 }
+
+// ---- a model never reads itself through a same-named table elsewhere
+
+fn same_name(kind: &str, view_ref: &str, reader_ref: &str) -> Pipeline {
+    project(&[
+        (
+            "definitions/raw_foo.sqlx",
+            "config {type: \"declaration\", schema: \"RAW\", name: \"FOO\"}",
+        ),
+        (
+            "definitions/src_foo.sqlx",
+            &format!(
+                "config {{type: \"{kind}\", schema: \"SRC\", name: \"FOO\"}}\nSELECT id FROM ${{{view_ref}}}\n"
+            ),
+        ),
+        (
+            "definitions/reader.sqlx",
+            &format!(
+                "config {{type: \"table\", name: \"READER\"}}\nSELECT id FROM ${{{reader_ref}}}\n"
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn a_view_over_a_same_named_declaration_in_another_schema_is_not_a_cycle() {
+    let spellings = [
+        r#"ref("RAW", "FOO")"#,
+        r#"ref("p", "RAW", "FOO")"#,
+        r#"ref({schema: "RAW", name: "FOO"})"#,
+        r#"ref({name: "FOO", schema: "RAW"})"#,
+        r#"ref({database: "p", schema: "RAW", name: "FOO"})"#,
+        r#"ref({database: "p", name: "FOO", schema: "RAW"})"#,
+    ];
+    for spelling in spellings {
+        for kind in ["view", "table", "incremental"] {
+            for reader in [
+                r#"ref("SRC", "FOO")"#,
+                r#"ref({schema: "SRC", name: "FOO"})"#,
+            ] {
+                let p = same_name(kind, spelling, reader);
+                let report = p.cycle_report();
+                assert!(report.is_empty(), "{kind} {spelling} {reader}: {report:#?}");
+                assert!(cycle_codes(&p).is_empty(), "{kind} {spelling}");
+                assert!(
+                    p.upstream()["p.SRC.FOO"].contains("p.RAW.FOO"),
+                    "{kind} {spelling}: {:?}",
+                    p.upstream()
+                );
+                assert!(
+                    p.upstream()["p.d.READER"].contains("p.SRC.FOO"),
+                    "{kind} {spelling} {reader}: {:?}",
+                    p.upstream()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_bare_ref_to_a_name_two_tables_share_is_not_a_cycle_either() {
+    let p = same_name("view", r#"ref("RAW", "FOO")"#, r#"ref("FOO")"#);
+    assert!(p.cycle_report().is_empty(), "{:#?}", p.cycle_report());
+    assert!(cycle_codes(&p).is_empty());
+}
+
+#[test]
+fn a_qualified_reference_to_the_model_itself_is_still_a_cycle() {
+    let spellings = [
+        r#"ref("SRC", "FOO")"#,
+        r#"ref("p", "SRC", "FOO")"#,
+        r#"ref({schema: "SRC", name: "FOO"})"#,
+        r#"ref({name: "FOO", database: "p", schema: "SRC"})"#,
+    ];
+    for spelling in spellings {
+        let p = same_name("view", spelling, r#"ref("SRC", "FOO")"#);
+        let report = p.cycle_report();
+        let cycle = only(&report.cycles);
+        assert_eq!(cycle.class, CycleClass::TrueCycle, "{spelling}");
+        assert_eq!(cycle.models, ["p.SRC.FOO"], "{spelling}");
+        assert_eq!(
+            cycle.edges[0].origins[0].kind,
+            OriginKind::Ref,
+            "{spelling}"
+        );
+        assert_eq!(cycle.edges[0].origins[0].line, Some(2), "{spelling}");
+    }
+}
+
+#[test]
+fn an_unqualified_reference_to_the_models_own_unique_name_is_still_a_cycle() {
+    let p = project(&[(
+        "definitions/loop.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${ref(\"loop\")}\n",
+    )]);
+    let report = p.cycle_report();
+    let cycle = only(&report.cycles);
+    assert_eq!(cycle.models, ["p.d.loop"]);
+    assert_eq!(cycle.edges[0].origins[0].kind, OriginKind::Ref);
+}
+
+#[test]
+fn a_same_named_declaration_in_another_project_is_not_the_model_itself() {
+    let p = project(&[
+        (
+            "definitions/other_foo.sqlx",
+            "config {type: \"declaration\", database: \"other\", schema: \"SRC\", name: \"FOO\"}",
+        ),
+        (
+            "definitions/src_foo.sqlx",
+            "config {type: \"view\", schema: \"SRC\", name: \"FOO\"}\nSELECT id FROM ${ref(\"other\", \"SRC\", \"FOO\")}\n",
+        ),
+    ]);
+    assert!(p.cycle_report().is_empty(), "{:#?}", p.cycle_report());
+    assert!(p.upstream()["p.SRC.FOO"].contains("other.SRC.FOO"));
+}
+
+#[test]
+fn a_computed_part_of_a_ref_never_makes_a_bare_name_match() {
+    let p = project(&[
+        (
+            "definitions/raw_foo.sqlx",
+            "config {type: \"declaration\", schema: \"RAW\", name: \"FOO\"}",
+        ),
+        (
+            "definitions/src_foo.sqlx",
+            "config {type: \"view\", schema: \"SRC\", name: \"FOO\"}\nSELECT id FROM ${ref({schema: vars.raw, name: \"FOO\"})}\n",
+        ),
+    ]);
+    assert!(p.cycle_report().is_empty(), "{:#?}", p.cycle_report());
+}
