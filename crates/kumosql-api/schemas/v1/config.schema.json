@@ -27,6 +27,18 @@
         "project_dir": { "type": ["string", "null"] },
         "ignore": { "type": "array", "items": { "type": "string" } },
         "malloy_ignore": { "description": "Globs excluded from Malloy directory discovery and check-malloy; absent when empty.", "type": "array", "items": { "type": "string" } },
+        "semantic": {
+          "description": "Semantic layer paths and Malloy ignore globs; absent when the file sets none.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "models": { "type": ["string", "null"], "minLength": 1 },
+            "output_specs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "contracts": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+            "catalog": { "type": ["string", "null"], "minLength": 1 },
+            "ignore": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+          }
+        },
         "compiled": { "type": ["string", "null"] },
         "schema": { "type": ["string", "null"] },
         "usage": { "type": "array", "items": { "type": "string" } },
@@ -103,6 +115,7 @@
         "project_dir": { "$ref": "#/$defs/origin" },
         "ignore": { "$ref": "#/$defs/origin" },
         "malloy_ignore": { "$ref": "#/$defs/origin" },
+        "semantic": { "$ref": "#/$defs/origin" },
         "compiled": { "$ref": "#/$defs/origin" },
         "schema": { "$ref": "#/$defs/origin" },
         "usage": { "$ref": "#/$defs/origin" },

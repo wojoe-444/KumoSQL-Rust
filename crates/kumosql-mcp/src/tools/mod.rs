@@ -33,6 +33,7 @@ pub mod profile;
 pub mod project_checks;
 pub mod reconcile;
 pub mod rows;
+pub mod semantic_contracts;
 pub mod to_sqlx;
 pub mod trace;
 
@@ -65,6 +66,7 @@ pub fn all() -> Vec<Tool> {
     tools.push(malloy::tool());
     tools.extend(reconcile::tools());
     tools.push(metric_consistency::tool());
+    tools.extend(semantic_contracts::tools());
     tools
 }
 

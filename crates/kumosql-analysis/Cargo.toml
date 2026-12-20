@@ -14,6 +14,8 @@ kumosql-pipeline.workspace = true
 kumosql-prover.workspace = true
 # The shared fact model the assertion miner fills (data only: no project loading, no I/O).
 kumosql-facts.workspace = true
+# Typed FD and stand-in contract hooks (tie checks, prover schema bridge, compliance checks).
+kumosql-contracts.workspace = true
 kumosql-eval.workspace = true
 # The one contained DuckDB backend (the optional duckdb command-line program; no C build).
 kumosql-duckdb.workspace = true

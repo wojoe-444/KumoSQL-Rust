@@ -23,6 +23,7 @@ mod definition;
 mod derive;
 mod diff;
 mod locate;
+mod malloy_metrics;
 mod predicate;
 mod rational;
 
@@ -30,6 +31,7 @@ pub use candidates::*;
 pub use consistency::*;
 pub use definition::*;
 pub use diff::*;
+pub use malloy_metrics::*;
 
 use kumosql_pipeline::table_profile::DeclaredGrains;
 use kumosql_pipeline::Pipeline;

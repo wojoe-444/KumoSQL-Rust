@@ -78,6 +78,8 @@ pub mod reconcile;
 pub mod reconcile_rules;
 pub mod repeated_work;
 pub mod rollups;
+pub mod semantic_contracts;
+pub mod semantic_coverage;
 pub mod semantic_parity;
 pub mod shared_logic;
 pub mod source_grain;

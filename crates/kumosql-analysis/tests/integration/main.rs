@@ -36,5 +36,6 @@ mod reconcile;
 mod repeated_and_shared;
 mod reuse_admission;
 mod roles_and_grain;
+mod semantic_wiring;
 mod table_profile;
 mod value_containment;
