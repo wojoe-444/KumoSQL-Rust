@@ -442,6 +442,11 @@ pub enum ParityAnalysis {
         /// tags, description and schema rules (default: `conventions` of `kumosql.yaml`).
         #[arg(long, value_name = "FILE")]
         conventions: Option<PathBuf>,
+        /// Place every group in a tier: proved, conditional (ranked after the proved ones, each
+        /// with the unlockers that would settle it), unknown or refuted. Checks the patch of each
+        /// extractable group, so it costs a proof per group (the first 25).
+        #[arg(long)]
+        tiers: bool,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -1311,6 +1316,7 @@ impl ParityAnalysis {
                 kind,
                 min_nodes,
                 conventions,
+                tiers,
                 compiled,
                 common,
             } => (
@@ -1322,6 +1328,7 @@ impl ParityAnalysis {
                     kind,
                     min_nodes,
                     conventions,
+                    tiers,
                     schema: common.schema,
                 },
                 common.pretty,

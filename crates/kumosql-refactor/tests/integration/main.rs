@@ -21,6 +21,7 @@ mod long_paths;
 mod metric_proof;
 mod move_ranking;
 mod project_admission;
+mod proof_tiers;
 mod refactors;
 mod schema_casing;
 mod scopes_and_catalogs;

@@ -13,12 +13,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use kumosql_pipeline::{ModelKind, Pipeline};
-use kumosql_prover::ProverSchema;
+use kumosql_prover::{ProverSchema, Resolution, ResolutionKind, UnknownReasonCode, VerdictReason};
 use kumosql_sql::ast::*;
 use serde_json::{json, Value};
 
 use crate::pipeline_equivalence::{
     opaque, resolve_model, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Authority,
+};
+use crate::proof_tiers::{
+    self, normalize_unlockers, ProvedBy, Tier, Unlocker, FLAG_STABLE_SELECTION,
 };
 use crate::refactor::{check_observable_admitting, Reads};
 use crate::sqltools::{cte_names, print, query_or_error, replace_in_query};
@@ -78,6 +81,17 @@ pub struct ConsolidationResult {
     /// Whether the fold may be applied: permitted only with `equivalent`; refused with the
     /// reasons when the proof was found but not admitted, or nothing was proved.
     pub admission: Admission,
+    /// Where the fold stands: `proved` (proved and admitted), `conditional` (provable only under
+    /// the [`unlockers`](Self::unlockers), or proved but not admitted) or `unknown`. A
+    /// conditional fold is never applied: its `admission` stays refused.
+    pub tier: Tier,
+    /// The route that proved the fold (`None` when it is not proved).
+    pub proved_by: Option<ProvedBy>,
+    /// Why the fold is not proved, in the prover's vocabulary (`None` when proved, or when a proof
+    /// was found but its admission refused it).
+    pub unknown_reason: Option<VerdictReason>,
+    /// For a conditional fold: everything that would settle it, cheapest first. All are needed.
+    pub unlockers: Vec<Unlocker>,
 }
 
 impl ConsolidationResult {
@@ -89,10 +103,19 @@ impl ConsolidationResult {
         let mut out = json!({
             "status": self.status, "reason": self.reason, "target": self.target, "folded": self.folded,
             "sql": self.sql, "original_sql": self.original_sql, "assumptions": self.assumptions,
-            "notes": self.notes, "admission": self.admission,
+            "notes": self.notes, "admission": self.admission, "tier": self.tier,
         });
         if self.timed_out {
             out["timed_out"] = json!(true);
+        }
+        if let Some(route) = self.proved_by {
+            out["proved_by"] = json!(route);
+        }
+        if let Some(reason) = &self.unknown_reason {
+            out["unknown_reason"] = json!(reason);
+        }
+        if !self.unlockers.is_empty() {
+            out["unlockers"] = json!(self.unlockers);
         }
         out
     }
@@ -371,6 +394,28 @@ pub fn consolidate_tables(
             ));
         }
     }
+    // the cheap route: the same query once the tables are inlined and aliases renamed
+    if congruent_fold(pipeline, &members, &target_key, &sql) {
+        return Ok(ConsolidationResult {
+            status: "equivalent".into(),
+            reason: "the folded target is the same query as the original once its tables are inlined and aliases are renamed (congruence)".into(),
+            target: target_key,
+            folded: members,
+            sql,
+            original_sql: original,
+            assumptions: Vec::new(),
+            notes,
+            timed_out: false,
+            admission: Admission::permit(AdmissionReason::new(
+                AdmissionCode::Proven,
+                "the same query once aliases are renamed: nothing is assumed",
+            )),
+            tier: Tier::Proved,
+            proved_by: Some(ProvedBy::Congruence),
+            unknown_reason: None,
+            unlockers: Vec::new(),
+        });
+    }
     let mut candidate: BTreeMap<String, String> = pipeline
         .models
         .iter()
@@ -391,11 +436,16 @@ pub fn consolidate_tables(
         Authority {
             policy: options.admission,
             stable_selection: options.stable_selection,
+            conditional: true,
             ..Authority::default()
         },
     );
-    let (ok, assumptions, why, admission) =
-        (check.ok, check.assumptions, check.why, check.admission);
+    let (ok, assumptions, why, admission) = (
+        check.ok,
+        check.assumptions,
+        check.why,
+        check.admission.clone(),
+    );
     if ok {
         let unstable: Vec<&String> = assumptions
             .iter()
@@ -419,6 +469,10 @@ pub fn consolidate_tables(
                         AdmissionCode::ExternalPremise,
                         first.to_string(),
                     )),
+                    tier: Tier::Conditional,
+                    proved_by: Some(ProvedBy::Prover),
+                    unknown_reason: None,
+                    unlockers: vec![Unlocker::flag(FLAG_STABLE_SELECTION)],
                 });
             }
             notes.push("accepted on your stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table".into());
@@ -433,6 +487,10 @@ pub fn consolidate_tables(
             assumptions,
             notes,
             timed_out: false,
+            tier: Tier::Proved,
+            proved_by: Some(ProvedBy::Prover),
+            unknown_reason: None,
+            unlockers: Vec::new(),
             admission,
         });
     }
@@ -465,6 +523,57 @@ pub fn consolidate_tables(
             hidden.join(", ")
         );
     }
+    // what would settle it: the options and premises behind each proof the prover found or
+    // nearly found, the facts a conditional proof holds under, the inputs a typed reason names
+    let mut unlockers = proof_tiers::unlockers_from_decisions(&check.proofs);
+    unlockers.extend(proof_tiers::unlockers_from_condition_values(
+        &check.conditions,
+    ));
+    if tie_refused {
+        unlockers.push(Unlocker::flag(FLAG_STABLE_SELECTION));
+    }
+    if !hidden.is_empty() {
+        unlockers.push(Unlocker::missing(proof_tiers::MissingInput::Schema));
+    }
+    let found = check.proofs.iter().any(|d| {
+        matches!(
+            d.outcome,
+            kumosql_prover::admission::ProofOutcome::Unconditional
+                | kumosql_prover::admission::ProofOutcome::Scoped
+                | kumosql_prover::admission::ProofOutcome::Conditional
+        ) && d.unresolved.is_none()
+    });
+    let unknown_reason = (!found).then(|| {
+        if timed_out {
+            VerdictReason::new(
+                UnknownReasonCode::Timeout,
+                "fold",
+                Resolution {
+                    kind: ResolutionKind::RaiseLimit,
+                    detail: "raise the time limit of each proof (--timeout-seconds)".into(),
+                    rule_family: None,
+                },
+            )
+        } else if !check.conditions.is_empty() {
+            VerdictReason::new(
+                UnknownReasonCode::MissingDeclaration,
+                "fold",
+                Resolution {
+                    kind: ResolutionKind::Declaration,
+                    detail: "declare, or confirm with the generated checks, the facts the fold holds under".into(),
+                    rule_family: None,
+                },
+            )
+        } else {
+            proof_tiers::unknown_reason_of(&why, "fold")
+        }
+    });
+    if check.conditions.is_empty() && !found {
+        if let Some(reason) = &unknown_reason {
+            unlockers.extend(proof_tiers::unlockers_from_reason(reason));
+        }
+    }
+    let unlockers = normalize_unlockers(unlockers);
     Ok(ConsolidationResult {
         status: "unknown".into(),
         reason: why,
@@ -476,7 +585,44 @@ pub fn consolidate_tables(
         notes,
         timed_out,
         admission,
+        tier: if unlockers.is_empty() {
+            Tier::Unknown
+        } else {
+            Tier::Conditional
+        },
+        proved_by: None,
+        unknown_reason,
+        unlockers,
     })
+}
+
+/// The congruence route of a fold: the original target and the folded one, each with every table
+/// it reads inlined, are the same query once aliases are renamed (see [`proof_tiers::congruent`]).
+fn congruent_fold(pipeline: &Pipeline, members: &[String], target: &str, folded_sql: &str) -> bool {
+    use crate::pipeline_equivalence::inlined;
+    let Some((left, _)) = inlined(pipeline, target, &[]) else {
+        return false;
+    };
+    let mut folded = pipeline.clone();
+    for member in members {
+        folded.models.remove(member);
+    }
+    let Some(model) = folded.models.get_mut(target) else {
+        return false;
+    };
+    model.sql = folded_sql.to_string();
+    model.raw_text = folded_sql.to_string();
+    folded.invalidate();
+    let Some((right, _)) = inlined(&folded, target, &[]) else {
+        return false;
+    };
+    match (
+        crate::sqltools::single_query(&left),
+        crate::sqltools::single_query(&right),
+    ) {
+        (Some(l), Some(r)) => proof_tiers::congruent(&l, &r),
+        _ => false,
+    }
 }
 
 /// Tables read by a `SELECT *` in the given models whose columns the prover does not know.

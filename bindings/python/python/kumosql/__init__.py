@@ -1656,8 +1656,14 @@ def shared_models(
     schema: Schema | None = None,
     schema_text: str | None = None,
     compiled: StrPath | None = None,
+    tiers: bool = False,
 ) -> dict[str, Any]:
-    """Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files)."""
+    """Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files).
+
+    With ``tiers=True`` every group is also placed in a tier (``proved``, ``conditional`` ranked
+    after the proved ones with the ``unlockers`` that would settle each, ``unknown`` or
+    ``refuted``). Placing an extractable group checks its patch, so it costs a proof per group.
+    """
     return _document(
         _native.shared_models(
             project_dir,
@@ -1668,6 +1674,7 @@ def shared_models(
             conventions,
             *_schema_args(schema, schema_text),
             compiled,
+            bool(tiers),
         )
     )
 

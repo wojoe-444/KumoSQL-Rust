@@ -83,6 +83,10 @@ pub struct Authority {
     /// tie-dependent clause does not block the proof. The proof then rests on a premise no policy
     /// authorizes, so the edit is reported as proved and refused.
     pub shared_choice: bool,
+    /// Also report the facts a pair that stays unproven would hold under
+    /// ([`PipelineResult::conditions`], status `conditional`). It never changes a verdict that is
+    /// proved, and a `conditional` verdict is never admitted. Off by default.
+    pub conditional: bool,
 }
 
 impl From<AdmissionPolicy> for Authority {
@@ -92,6 +96,7 @@ impl From<AdmissionPolicy> for Authority {
             stable_selection: false,
             congruence: false,
             shared_choice: false,
+            conditional: false,
         }
     }
 }
@@ -425,6 +430,7 @@ impl ProveModelsOptions {
             stable_selection: self.stable_selection,
             congruence: self.congruence,
             shared_choice: self.shared_choice,
+            conditional: self.conditional,
         }
     }
 }

@@ -1593,6 +1593,9 @@ pub enum Request {
         min_nodes: usize,
         /// A YAML convention file ([`kumosql_pipeline::conventions`]) the new model must follow.
         conventions: Option<PathBuf>,
+        /// Place every group in a tier (proved, conditional with ranked unlockers, unknown,
+        /// refuted); each extractable group costs a patch check.
+        tiers: bool,
         schema: Option<PathBuf>,
     },
     Minimize {
@@ -2701,6 +2704,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             kind,
             min_nodes,
             conventions,
+            tiers,
             ..
         } => Output::document(
             parity_analysis::shared_models_with_schema(
@@ -2711,6 +2715,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 kind.as_deref(),
                 *min_nodes,
                 conventions.as_deref(),
+                *tiers,
                 schema,
             ),
             pretty,

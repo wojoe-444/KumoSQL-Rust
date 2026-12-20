@@ -66,6 +66,7 @@ use kumosql_pipeline::{
     SchemaFile,
 };
 use kumosql_prover::admission::AdmissionPolicy;
+use kumosql_prover::VerdictReason;
 use kumosql_refactor::advisor::{advise, load_sizes, AdviseOptions as MaterializationOptions};
 use kumosql_refactor::change_report::{build_change_report, ReportOptions};
 use kumosql_refactor::ci_check;
@@ -80,8 +81,10 @@ use kumosql_refactor::incremental_fit::{
 };
 use kumosql_refactor::pipeline_equivalence::prover_schema;
 use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
+use kumosql_refactor::proof_tiers::{ProvedBy, Tier, Unlocker};
 use kumosql_refactor::shared_models::{
-    extract_shared_model, read_project_files, repeated_ctes, ExtractOptions, RepeatedCte,
+    candidate_tiers, extract_shared_model, read_project_files, repeated_ctes, ExtractOptions,
+    RepeatedCte,
 };
 use kumosql_refactor::static_advice::{advise_static, StaticOptions};
 use kumosql_refactor::table_minimizer::{
@@ -1965,6 +1968,18 @@ pub struct ConsolidateOutput {
     pub assumptions: Vec<String>,
     pub notes: Vec<String>,
     pub admission: Value,
+    /// `proved`, `conditional` or `unknown`. A conditional fold is never applied: its
+    /// `admission` stays refused.
+    pub tier: Tier,
+    /// The route that proved the fold: `congruence` or `prover`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proved_by: Option<ProvedBy>,
+    /// Why the fold is not proved, in the same vocabulary as `rewrite`'s `unknown_reason`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<VerdictReason>,
+    /// For a conditional fold: what would settle it, cheapest first. All are needed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unlockers: Vec<Unlocker>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
     pub unread: Vec<ActionUnknown>,
@@ -2056,6 +2071,10 @@ pub(crate) fn consolidate_with_schema(
             assumptions: result.assumptions,
             notes: result.notes,
             admission,
+            tier: result.tier,
+            proved_by: result.proved_by,
+            unknown_reason: result.unknown_reason,
+            unlockers: result.unlockers,
             timed_out: result.timed_out.then_some(true),
             unread: read_gaps(&pipeline),
             record,
@@ -2093,6 +2112,10 @@ pub struct SharedModelsOutput {
     pub files_available: bool,
     pub groups: Vec<Value>,
     pub patch: Option<Value>,
+    /// With `tiers`: how many groups are in each tier, and the extractable groups left unchecked
+    /// (beyond [`kumosql_refactor::shared_models::MAX_TIERED_GROUPS`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tiers: Option<Value>,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files. A patch over a compiled model is proved on the graph's SQL.
@@ -2109,6 +2132,33 @@ pub fn shared_models(
     conventions: Option<&Path>,
     schema: Option<&Path>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
+    shared_models_with_tiers(
+        project_dir,
+        group_id,
+        name,
+        kind,
+        min_nodes,
+        conventions,
+        false,
+        schema,
+    )
+}
+
+/// [`shared_models`], and with `tiers` also place every group: proved, conditional (ranked, with
+/// the unlockers that would settle each), unknown or refuted. Placing an extractable group
+/// checks its patch, so it costs a proof per group (the first
+/// [`kumosql_refactor::shared_models::MAX_TIERED_GROUPS`]).
+#[allow(clippy::too_many_arguments)]
+pub fn shared_models_with_tiers(
+    project_dir: &Path,
+    group_id: Option<&str>,
+    name: Option<&str>,
+    kind: Option<&str>,
+    min_nodes: usize,
+    conventions: Option<&Path>,
+    tiers: bool,
+    schema: Option<&Path>,
+) -> Result<Envelope<SharedModelsOutput>, CliError> {
     shared_models_with_schema(
         project_dir,
         None,
@@ -2117,6 +2167,7 @@ pub fn shared_models(
         kind,
         min_nodes,
         conventions,
+        tiers,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -2130,6 +2181,7 @@ pub(crate) fn shared_models_with_schema(
     kind: Option<&str>,
     min_nodes: usize,
     conventions: Option<&Path>,
+    tiers: bool,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<SharedModelsOutput>, CliError> {
     if min_nodes < 1 {
@@ -2151,31 +2203,71 @@ pub(crate) fn shared_models_with_schema(
             .then(b.node_count.cmp(&a.node_count))
             .then(a.id.cmp(&b.id))
     });
+    let options = ExtractOptions {
+        name: name.map(str::to_string),
+        kind: kind.map(str::to_string),
+        pipeline: Some(&pipeline),
+        prove: None,
+        min_nodes: Some(min_nodes),
+        admission: AdmissionPolicy::default(),
+        conventions: conventions.as_ref(),
+        schedules: None,
+    };
     let patch = match group_id {
         Some(id) => {
-            let options = ExtractOptions {
-                name: name.map(str::to_string),
-                kind: kind.map(str::to_string),
-                pipeline: Some(&pipeline),
-                prove: None,
-                min_nodes: Some(min_nodes),
-                admission: AdmissionPolicy::default(),
-                conventions: conventions.as_ref(),
-                schedules: None,
-            };
             let extracted = extract_shared_model(&files, id, &options)
                 .map_err(|_| bad_input("could not build a shared-model patch for that group"))?;
             Some(extracted.to_json())
         }
         None => None,
     };
+    let mut group_values: Vec<Value> = groups.iter().map(RepeatedCte::to_json).collect();
+    let mut tier_summary = None;
+    if tiers {
+        let report = candidate_tiers(&files, &groups, &options);
+        let mut by_id: BTreeMap<String, Value> = group_values
+            .drain(..)
+            .filter_map(|v| Some((v.get("id")?.as_str()?.to_string(), v)))
+            .collect();
+        let mut ordered = Vec::new();
+        for candidate in &report.candidates {
+            if let Some(mut group) = by_id.remove(&candidate.group) {
+                if let (Some(object), Value::Object(extra)) =
+                    (group.as_object_mut(), candidate.to_json())
+                {
+                    for (key, value) in extra {
+                        if key != "group" {
+                            object.insert(key, value);
+                        }
+                    }
+                    // a group that is not conditional keeps no stale unlockers
+                    if candidate.unlockers.is_empty() {
+                        object.remove("unlockers");
+                    }
+                }
+                ordered.push(group);
+            }
+        }
+        // groups whose patch was not checked keep their place after the placed ones
+        ordered.extend(groups.iter().filter_map(|g| by_id.remove(&g.id)));
+        group_values = ordered;
+        let count = |tier: Tier| report.candidates.iter().filter(|c| c.tier == tier).count();
+        tier_summary = Some(json!({
+            "proved": count(Tier::Proved),
+            "conditional": count(Tier::Conditional),
+            "unknown": count(Tier::Unknown),
+            "refuted": count(Tier::Refuted),
+            "unchecked": report.unchecked,
+        }));
+    }
     Ok(Envelope::new(
         Command::SharedModels,
         SharedModelsOutput {
             applied: false,
             files_available: !files.is_empty(),
-            groups: groups.iter().map(RepeatedCte::to_json).collect(),
+            groups: group_values,
             patch,
+            tiers: tier_summary,
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),
         },
