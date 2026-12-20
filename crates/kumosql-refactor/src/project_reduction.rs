@@ -2306,6 +2306,12 @@ fn plan(
             }
         }
     }
+    // Pin any models that participate in a genuine dependency cycle (e.g. incremental self-reads
+    // or mutual cycles) so the minimizer treats them as fixed leaves and still reduces the
+    // acyclic remainder of the project instead of aborting the whole run.
+    for key in cyclic_models(&needed, &fixed_why, project) {
+        fixed_why.insert(key, "part of a dependency cycle; stays as written".into());
+    }
     let mut tables = Vec::new();
     let mut fixed: BTreeMap<String, Option<Vec<String>>> = BTreeMap::new();
     let mut checked = Vec::new();
@@ -2361,6 +2367,119 @@ fn plan(
         keep_policy: options.keep_policy.clone(),
         pinned: pinned_keys,
     })
+}
+
+/// Every non-fixed model in `needed` that participates in a dependency cycle (either a self-loop
+/// or a mutual cycle). Pinning these models lets `minimize_tables` reduce the acyclic remainder of
+/// the project instead of aborting the whole run.
+fn cyclic_models(
+    needed: &BTreeSet<String>,
+    fixed_why: &BTreeMap<String, String>,
+    project: &Project,
+) -> Vec<String> {
+    let active: BTreeSet<String> = needed
+        .iter()
+        .filter(|k| !fixed_why.contains_key(*k))
+        .cloned()
+        .collect();
+    if active.is_empty() {
+        return Vec::new();
+    }
+    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for key in &active {
+        let entry = adj.entry(key.clone()).or_default();
+        if let Some(reads) = project.reads.get(key) {
+            for r in reads {
+                if active.contains(r) {
+                    entry.insert(r.clone());
+                }
+            }
+        }
+        if let Some(sql) = project.sql.get(key) {
+            if let Some(q) = crate::sqltools::single_query(sql) {
+                for table in crate::sqltools::physical_reads(&q) {
+                    if active.contains(&table) {
+                        entry.insert(table);
+                    }
+                }
+            }
+        }
+    }
+    // Tarjan's strongly connected components.
+    struct Tarjan<'a> {
+        adj: &'a BTreeMap<String, BTreeSet<String>>,
+        index: usize,
+        indices: BTreeMap<String, usize>,
+        lowlink: BTreeMap<String, usize>,
+        stack: Vec<String>,
+        on_stack: BTreeSet<String>,
+        cyclic: BTreeSet<String>,
+    }
+    impl<'a> Tarjan<'a> {
+        fn visit(&mut self, v: &str) {
+            let idx = self.index;
+            self.index += 1;
+            self.indices.insert(v.to_string(), idx);
+            self.lowlink.insert(v.to_string(), idx);
+            self.stack.push(v.to_string());
+            self.on_stack.insert(v.to_string());
+            let neighbors: Vec<String> = self
+                .adj
+                .get(v)
+                .map(|s| s.iter().cloned().collect())
+                .unwrap_or_default();
+            for w in neighbors {
+                if !self.indices.contains_key(&w) {
+                    self.visit(&w);
+                    let low_w = self.lowlink[&w];
+                    let low_v = self.lowlink.get_mut(v).expect("visited");
+                    if low_w < *low_v {
+                        *low_v = low_w;
+                    }
+                } else if self.on_stack.contains(&w) {
+                    let idx_w = self.indices[&w];
+                    let low_v = self.lowlink.get_mut(v).expect("visited");
+                    if idx_w < *low_v {
+                        *low_v = idx_w;
+                    }
+                }
+            }
+            if self.lowlink[v] == self.indices[v] {
+                let mut component = Vec::new();
+                while let Some(w) = self.stack.pop() {
+                    self.on_stack.remove(&w);
+                    let done = w == v;
+                    component.push(w);
+                    if done {
+                        break;
+                    }
+                }
+                let self_loop = component.len() == 1
+                    && self
+                        .adj
+                        .get(&component[0])
+                        .is_some_and(|n| n.contains(&component[0]));
+                if component.len() > 1 || self_loop {
+                    self.cyclic.extend(component);
+                }
+            }
+        }
+    }
+    let mut t = Tarjan {
+        adj: &adj,
+        index: 0,
+        indices: BTreeMap::new(),
+        lowlink: BTreeMap::new(),
+        stack: Vec::new(),
+        on_stack: BTreeSet::new(),
+        cyclic: BTreeSet::new(),
+    };
+    for v in &active {
+        if !t.indices.contains_key(v) {
+            t.visit(v);
+        }
+    }
+    t.cyclic.into_iter().collect()
 }
 
 fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {
@@ -3194,6 +3313,49 @@ mod tests {
         assert_eq!(
             written("other.SRC.FOO").as_deref(),
             Some(r#"${ref("other", "SRC", "FOO")}"#)
+        );
+    }
+
+    #[test]
+    fn reduce_pins_cyclic_models_and_reduces_acyclic_remainder() {
+        let mut schema = kumosql_pipeline::SourceSchema::new();
+        schema.insert(
+            "raw_orders".into(),
+            [("id".to_string(), "INT64".to_string())]
+                .into_iter()
+                .collect(),
+        );
+        let result = reduce_queries(
+            [
+                ("self_loop", "SELECT id FROM self_loop"),
+                ("stage", "SELECT id FROM raw_orders"),
+                ("mart", "SELECT id FROM stage"),
+            ],
+            &["self_loop".into(), "mart".into()],
+            Some(schema),
+            &ReduceOptions::default(),
+        )
+        .expect("reduction succeeds despite cyclic model");
+        assert!(
+            result.fixed.iter().any(|f| f["model"] == "self_loop"
+                && f["why"].as_str().is_some_and(|w| w.contains("cycle"))),
+            "expected self_loop pinned for cycle, got fixed={:?}, notes={:?}",
+            result.fixed,
+            result.notes
+        );
+        assert!(
+            result
+                .notes
+                .iter()
+                .all(|n| !n.contains("queries were not rewritten")),
+            "expected acyclic remainder to be rewritten, got notes={:?}",
+            result.notes
+        );
+        assert!(
+            result.removed.iter().any(|r| r["model"] == "stage"),
+            "expected acyclic pass-through `stage` to fold into `mart`, got moves={:?}, removed={:?}",
+            result.moves,
+            result.removed
         );
     }
 }
