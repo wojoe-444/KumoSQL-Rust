@@ -30,6 +30,7 @@ mod metric_consistency;
 mod metric_diff;
 mod metrics;
 mod model_reuse;
+mod model_reuse_shapes;
 mod overlap_rollups;
 mod reconcile;
 mod repeated_and_shared;

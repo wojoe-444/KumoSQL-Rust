@@ -625,6 +625,40 @@ Finds work that repeats across the models of a Dataform project: identical logic
 
 Lists the CTEs repeated across models and, with `--group-id`, a dry-run patch that moves one into a new model (nothing is written). The patch's config follows the project: schema, tags, description, `uniqueKey` and `nonNull` from the consumers and the query, and two-part `ref()` when the project writes them. `--conventions FILE` (or `conventions` in `kumosql.yaml`) names a YAML file of rules (name prefix and pattern, required tags, required description, schema per prefix) the new model is linted against. The patch also reports an existing model that already holds the query (`reuse`, with every consumer proved against it) and a view-or-table recommendation with its evidence (`materialization`). See [shared models](refactor.md#shared-models-conventions-reuse-and-materialization).
 
+### `kumosql model-reuse <query> <model> [--schema FILE] [--unique-keys JSON] [--not-null JSON]`
+
+Looks for a replacement of `query` that reads `model` (named `mv0`, or `--model-name`) and returns it only when the prover proves that it equals the query with the model's own SQL substituted for its name. Every candidate goes through that proof, so a shape the reader now accepts only widens what is proposed: a candidate the prover cannot prove stays `no_rewrite`, and a proof that rests on a declared key or on both queries succeeding is reported as `proven_not_admitted` under the default admission policy, with its `assumptions`.
+
+The reader accepts these shapes, in the query and in the model:
+
+| Shape | How it is read |
+| --- | --- |
+| Non-recursive `WITH` | Each CTE that is a plain select-project-join (inner, cross and `LEFT` joins over base tables, a filter, no grouping, `DISTINCT`, window, `LIMIT` or subquery) is spliced into the select that reads it, once per reference, under fresh table aliases. Two references are two independent copies, which is what reading the CTE twice means. A CTE read on the nullable side of a `LEFT JOIN` must be one table read through plain columns, and its filter becomes part of the join's `ON`. Queries that differ only in how they use a CTE are read as the same block. |
+| `LEFT JOIN` spine | A query and a model that join the same tables on the same keys (aliases and the order of an `=` do not matter) read as one spine. A lookup the query adds over the model is joined over the model on its own keys. A lookup the model carries and the query does not is dropped only when its `ON` pins every column of a key declared in `--unique-keys`: such a lookup matches at most one row, so it neither adds nor removes rows. The prover discharges that with the declared key and the declared types of the join columns, so `--schema` should give the types; without them the proof stays `unknown`. An inner join written after a `LEFT JOIN` of the same chain is not read. |
+| `QUALIFY` | A query's `QUALIFY` is carried onto the replacement, over the model's columns. A model's `QUALIFY` is used only for a query with the identical `QUALIFY` (same predicate, same window specification) over the identical rows. A deduplicating window must order by a declared unique key to be proven, as ties are otherwise broken arbitrarily. |
+
+What is still refused says why in `reason_code`, a stable code next to the `reason` text (the text names no SQL). The status is `unsupported` when the query or model was not read and `no_rewrite` when both were read and the model cannot answer.
+
+| `reason_code` | Meaning |
+| --- | --- |
+| `recursive_cte` | `WITH RECURSIVE` |
+| `cte_not_inlinable` | A CTE that aggregates, deduplicates, uses a window, a set operation, `LIMIT`, a derived table or its own `WITH`, or that is `LEFT JOIN`ed other than as one table through plain columns |
+| `cte_nondeterministic` | A CTE that calls a nondeterministic function and is read more than once |
+| `left_join_not_unique` | The model carries a lookup the query lacks, on a key not declared unique |
+| `left_join_unmatched` | The model filters, groups or deduplicates on a lookup the query does not read |
+| `left_join_over_aggregate` | The query adds a lookup the aggregating model lacks |
+| `left_join_order` | An inner join after a `LEFT JOIN` in one chain |
+| `unsupported_join` | `RIGHT`, `FULL` or `NATURAL` join, or a `LEFT JOIN` without `ON` |
+| `using_join` | A `USING` join |
+| `qualify_differs` | Different `QUALIFY` predicates or window specifications |
+| `qualify_missing_in_query` | The model has a `QUALIFY` the query lacks |
+| `qualify_filter_conflict` | The query filters or joins rows the model's `QUALIFY` already chose among |
+| `qualify_over_aggregate` | `QUALIFY` together with `GROUP BY` or an aggregate |
+| `limit_or_offset`, `unsupported_query_form`, `derived_table`, `star_projection`, `unsupported_grouping`, `unsupported_expression`, `named_window` | Other shapes the reader does not accept |
+| `parse_error`, `not_a_query`, `name_clash`, `unresolved_column` | Input problems |
+
+The field is absent when a candidate was simply not proven. The output is deterministic, the command makes no connection, and `kumosql view-candidates` mines the inner-join part of queries that also `LEFT JOIN`, so a workload that shares a spine yields a view over its inner join. See [proof admission](project-proof-admission.md) for the default policy.
+
 ### `kumosql infer-schema <project-dir> [--schema FILE]`
 
 Reads a Dataform project (or a folder of SQL) and, for every table the models read that no model writes and no schema lists, derives the columns the project reads from it (select lists, filters, joins, grouping). Each source carries `column_source: "inferred_from_usage"`, `complete: false`, a `confidence` (`high` when every reading names its columns and every column resolved, `low` when a `*` or an unresolved column makes the list partial), the models that read it, and `existence_check_sql`: a read-only query over the dataset's `INFORMATION_SCHEMA.COLUMNS` that returns the expected columns the table lacks (an empty result means all exist). Run it yourself, where you choose; the command runs nothing and contacts no warehouse. `inferred_schema` repeats the lists in the `--schema` shape, marked `inferred_from_usage`, so a later run reads them back as partial. `--schema` names tables already known (a declaration or a snapshot); they are not inferred. See [column lists](pipeline-analysis.md#column-lists-from-a-snapshot-or-from-usage).

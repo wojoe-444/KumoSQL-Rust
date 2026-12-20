@@ -12,6 +12,7 @@
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
     "status": { "enum": ["rewritten", "proven_not_admitted", "no_rewrite", "unsupported", "error"] },
     "reason": { "type": "string" },
+    "reason_code": { "enum": ["parse_error", "not_a_query", "name_clash", "unresolved_column", "unsupported_query_form", "limit_or_offset", "derived_table", "star_projection", "unsupported_grouping", "unsupported_expression", "named_window", "unsupported_join", "using_join", "recursive_cte", "cte_not_inlinable", "cte_nondeterministic", "left_join_order", "left_join_not_unique", "left_join_unmatched", "left_join_over_aggregate", "qualify_differs", "qualify_missing_in_query", "qualify_filter_conflict", "qualify_over_aggregate"] },
     "sql": { "type": ["string", "null"] },
     "strategy": { "type": ["string", "null"] },
     "assumptions": { "type": "array", "items": { "type": "string" } },
