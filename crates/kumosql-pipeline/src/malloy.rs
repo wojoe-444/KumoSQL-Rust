@@ -254,13 +254,13 @@ impl MalloyToken {
 }
 
 const PUNCT2: [&str; 8] = ["->", "::", "!=", ">=", "<=", "!~", "=>", "<>"];
-const CONTINUES_AFTER: [&str; 22] = [
-    ",", "=", "!=", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "(", "and", "or", "not", "is",
-    "when", "else", "pick", "?", "::",
+const CONTINUES_AFTER: [&str; 25] = [
+    ",", "=", "!=", "~", "!~", "|", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "(", "and",
+    "or", "not", "is", "when", "else", "pick", "?", "::",
 ];
-const CONTINUES_BEFORE: [&str; 20] = [
-    "=", "!=", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "and", "or", "when", "else", "pick",
-    "?", "::", "{", ".",
+const CONTINUES_BEFORE: [&str; 23] = [
+    "=", "!=", "~", "!~", "|", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "and", "or", "when",
+    "else", "pick", "?", "::", "{", ".",
 ];
 
 /// Tokenize Malloy source text char-by-char, preserving strings (unescaped), backticked names,
@@ -354,6 +354,56 @@ pub fn lex_malloy(text: &str) -> Result<Vec<MalloyToken>, String> {
                 line,
             });
             i = j + 1;
+        } else if matches!(c, 'r' | 'R') && matches!(next, Some('\'' | '"')) {
+            let start = line;
+            out.push(MalloyToken {
+                kind: MalloyTokenKind::Word,
+                text: c.to_string(),
+                line: start,
+            });
+            i += 1;
+            let quote = chars[i];
+            let triple = chars.get(i + 1) == Some(&quote) && chars.get(i + 2) == Some(&quote);
+            let mut value = String::new();
+            i += if triple { 3 } else { 1 };
+            loop {
+                if i >= chars.len() || (!triple && chars[i] == '\n') {
+                    return Err(format!("a string opened on line {start} never closes"));
+                }
+                let ch = chars[i];
+                if triple {
+                    if ch == quote
+                        && chars.get(i + 1) == Some(&quote)
+                        && chars.get(i + 2) == Some(&quote)
+                    {
+                        i += 3;
+                        break;
+                    }
+                } else if ch == quote {
+                    i += 1;
+                    break;
+                }
+                if ch == '\\' && i + 1 < chars.len() {
+                    let e = chars[i + 1];
+                    if e == '\n' {
+                        line += 1;
+                    }
+                    value.push('\\');
+                    value.push(e);
+                    i += 2;
+                    continue;
+                }
+                if ch == '\n' {
+                    line += 1;
+                }
+                value.push(ch);
+                i += 1;
+            }
+            out.push(MalloyToken {
+                kind: MalloyTokenKind::Str,
+                text: value,
+                line: start,
+            });
         } else if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
             while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
@@ -397,7 +447,7 @@ pub fn lex_malloy(text: &str) -> Result<Vec<MalloyToken>, String> {
             i += 1;
             while i < chars.len()
                 && !chars[i].is_whitespace()
-                && !matches!(chars[i], ')' | ',' | '}' | ']' | '(' | '{')
+                && !matches!(chars[i], ')' | ',' | ';' | '|' | '}' | ']' | '(' | '{')
             {
                 i += 1;
             }

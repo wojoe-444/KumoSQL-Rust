@@ -966,3 +966,248 @@ fn a_path_through_a_repeated_record_is_unknown() {
         r.runs[1].reason
     );
 }
+
+#[test]
+fn alternation_pattern_match_and_time_literals_compile() {
+    let text = r#"
+source: events is bigquery.table('proj.ds.events') extend {
+  primary_key: event_id
+}
+run: events -> {
+  group_by: status
+  aggregate: n is count()
+  where:
+    status = 'open' | 'pending' | 'review'
+    and event_date >= @2024-01-01
+}
+run: events -> {
+  group_by: status
+  aggregate: n is count()
+  where:
+    status != 'cancelled' | 'spam'
+    and (region = 'US' | region = 'CA')
+}
+run: events -> {
+  group_by: status
+  aggregate: n is count()
+  where:
+    event_name ~ 'order_%' | 'refund_%'
+    and code !~ r'^test_\d+$'
+}
+run: events -> {
+  group_by: status
+  aggregate: n is count()
+  where:
+    code ~ r'^live_\d+$'
+    and event_name !~ 'tmp_%' | 'dev_%'
+}
+run: events -> {
+  group_by: status
+  aggregate: n is count()
+  where:
+    status = ('open' | 'closed')
+    and created_at >= @2024-01-01 00:00:00Z
+}
+run: events -> {
+  group_by: status
+  aggregate: n is count()
+  where: event_name ~ f'order%'
+}
+run: events -> {
+  group_by: status
+  aggregate: n is count()
+  where: status = 'open' | null
+}
+"#;
+    let r = check_alone(text);
+    for (i, run) in r.runs.iter().enumerate().take(5) {
+        assert_eq!(run.status, RunStatus::Compiled, "run {i}: {:?}", run.reason);
+    }
+    let s0 = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(
+        s0.contains("base.status IN ('open', 'pending', 'review')"),
+        "{s0}"
+    );
+    assert!(s0.contains("base.event_date >= DATE '2024-01-01'"), "{s0}");
+
+    let s1 = r.runs[1].compiled_sql.as_deref().unwrap();
+    assert!(
+        s1.contains("COALESCE(base.status NOT IN ('cancelled', 'spam'), TRUE)"),
+        "{s1}"
+    );
+    assert!(
+        s1.contains("(base.region = 'US') OR (base.region = 'CA')"),
+        "{s1}"
+    );
+
+    let s2 = r.runs[2].compiled_sql.as_deref().unwrap();
+    assert!(
+        s2.contains("((base.event_name LIKE 'order_%') OR (base.event_name LIKE 'refund_%'))"),
+        "{s2}"
+    );
+    assert!(
+        s2.contains("COALESCE(NOT REGEXP_CONTAINS(base.code, r'^test_\\d+$'), TRUE)"),
+        "{s2}"
+    );
+
+    let s3 = r.runs[3].compiled_sql.as_deref().unwrap();
+    assert!(
+        s3.contains("REGEXP_CONTAINS(base.code, r'^live_\\d+$')"),
+        "{s3}"
+    );
+    assert!(
+        s3.contains("COALESCE(NOT ((base.event_name LIKE 'tmp_%') OR (base.event_name LIKE 'dev_%')), TRUE)"),
+        "{s3}"
+    );
+
+    let s4 = r.runs[4].compiled_sql.as_deref().unwrap();
+    assert!(s4.contains("base.status IN ('open', 'closed')"), "{s4}");
+    assert!(
+        s4.contains("base.created_at >= TIMESTAMP '2024-01-01 00:00:00Z'"),
+        "{s4}"
+    );
+
+    assert_eq!(r.runs[5].status, RunStatus::Unknown);
+    assert!(
+        r.runs[5]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("filter literal"),
+        "{:?}",
+        r.runs[5].reason
+    );
+    assert_eq!(r.runs[6].status, RunStatus::Unknown);
+    assert!(
+        r.runs[6].reason.as_deref().unwrap().contains("is null"),
+        "{:?}",
+        r.runs[6].reason
+    );
+}
+
+#[test]
+fn timezone_directive_compiles_soundly_and_refuses_ambiguous_casts() {
+    let schema = SchemaFile::from_tables([(
+        "proj.ds.events".to_string(),
+        vec![
+            field("event_id", "INT64"),
+            field("status", "STRING"),
+            field("created_at", "TIMESTAMP"),
+            field("event_date", "DATE"),
+        ],
+    )]);
+    let text = r#"
+source: events is bigquery.table('proj.ds.events') extend {
+  primary_key: event_id
+  timezone: 'America/New_York'
+}
+run: events -> {
+  group_by: d is created_at::date
+  aggregate: n is count()
+  where: created_at >= @2024-01-01 00:00:00
+}
+run: events -> {
+  timezone: 'UTC'
+  group_by: d is created_at::date
+  aggregate: n is count()
+  where: created_at >= @2024-01-01 00:00:00
+}
+run: events extend {
+  timezone: 'Europe/London'
+} -> {
+  group_by: ts is event_date::timestamp
+  aggregate: n is count()
+}
+run: events -> {
+  timezone: 'America/Chicago'
+  group_by: status
+  aggregate: n is count()
+}
+run: events -> {
+  timezone: ''
+  group_by: status
+  aggregate: n is count()
+}
+"#;
+    let mut input = ServingInput::new("tz.malloy", text, "t");
+    input.schema = Some(&schema);
+    let r = check_serving(&input);
+
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let s0 = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(
+        s0.contains("DATE(base.created_at, 'America/New_York') AS d"),
+        "{s0}"
+    );
+    assert!(
+        s0.contains("TIMESTAMP('2024-01-01 00:00:00', 'America/New_York')"),
+        "{s0}"
+    );
+    assert!(
+        r.assumptions.iter().any(|a| a.contains("America/New_York")),
+        "{:?}",
+        r.assumptions
+    );
+
+    assert_eq!(
+        r.runs[1].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[1].reason
+    );
+    let s1 = r.runs[1].compiled_sql.as_deref().unwrap();
+    assert!(s1.contains("CAST(base.created_at AS DATE) AS d"), "{s1}");
+    assert!(s1.contains("TIMESTAMP '2024-01-01 00:00:00'"), "{s1}");
+
+    assert_eq!(
+        r.runs[2].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[2].reason
+    );
+    let s2 = r.runs[2].compiled_sql.as_deref().unwrap();
+    assert!(
+        s2.contains("TIMESTAMP(base.event_date, 'Europe/London') AS ts"),
+        "{s2}"
+    );
+
+    assert_eq!(
+        r.runs[3].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[3].reason
+    );
+    assert_eq!(r.runs[4].status, RunStatus::Unknown);
+    assert!(
+        r.runs[4].reason.as_deref().unwrap().contains("timezone:"),
+        "{:?}",
+        r.runs[4].reason
+    );
+
+    // Without a schema, a cast to `date` under a non-UTC timezone is refused rather than guessed.
+    let no_schema = check_alone(
+        r#"
+source: events is bigquery.table('proj.ds.events') extend { primary_key: event_id }
+run: events -> {
+  timezone: 'America/New_York'
+  group_by: d is created_at::date
+  aggregate: n is count()
+}
+"#,
+    );
+    assert_eq!(no_schema.runs[0].status, RunStatus::Unknown);
+    assert!(
+        no_schema.runs[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("known column type"),
+        "{:?}",
+        no_schema.runs[0].reason
+    );
+}

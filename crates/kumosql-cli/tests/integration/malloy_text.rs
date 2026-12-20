@@ -266,6 +266,25 @@ run: orders extend {
     );
     assert_eq!(err["error"]["kind"], "bad_input");
 
+    // --project and --target-sql together return a clear sanitized conflict error without echoing SQL.
+    let conflict = run(
+        &[
+            "serve",
+            run_file.to_str().unwrap(),
+            "--project",
+            root.to_str().unwrap(),
+            "--target-sql",
+            "SELECT secret_col FROM private_table",
+        ],
+        &[],
+        2,
+    );
+    assert_eq!(conflict["error"]["kind"], "bad_arguments");
+    let msg = conflict["error"]["message"].as_str().unwrap_or("");
+    assert!(msg.contains("--project"), "{msg}");
+    assert!(msg.contains("--target-sql"), "{msg}");
+    assert!(!msg.contains("secret_col"), "{msg}");
+
     // --project enclosing run_file also anchors parent imports.
     std::fs::write(
         root.join("workflow_settings.yaml"),
