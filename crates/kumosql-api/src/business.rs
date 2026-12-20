@@ -340,23 +340,31 @@ fn at(index: usize, message: impl fmt::Display) -> CliError {
 // ================================================================================ reading
 
 fn bounded(text: &str) -> Result<(), CliError> {
-    if text.len() > MAX_BUSINESS_CHECKS_BYTES {
-        return Err(bad_input(format!(
-            "the business checks request exceeds the {MAX_BUSINESS_CHECKS_BYTES}-byte limit"
-        )));
-    }
-    Ok(())
+    crate::input::check_byte_limit(
+        text.len() as u64,
+        MAX_BUSINESS_CHECKS_BYTES as u64,
+        ErrorKind::BadInput,
+        || {
+            format!(
+                "the business checks request exceeds the {MAX_BUSINESS_CHECKS_BYTES}-byte limit"
+            )
+        },
+    )
 }
 
 /// Read a request from a stream, at most one byte beyond the limit.
 pub fn read_business_checks_json(reader: impl Read) -> Result<String, CliError> {
-    let mut text = String::new();
-    reader
-        .take(MAX_BUSINESS_CHECKS_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| bad_input("expected a UTF-8 business checks request"))?;
-    bounded(&text)?;
-    Ok(text)
+    crate::input::read_bounded_utf8(
+        reader,
+        MAX_BUSINESS_CHECKS_BYTES as u64,
+        ErrorKind::BadInput,
+        || "expected a UTF-8 business checks request".to_string(),
+        || {
+            format!(
+                "the business checks request exceeds the {MAX_BUSINESS_CHECKS_BYTES}-byte limit"
+            )
+        },
+    )
 }
 
 /// Accepts any JSON value and fails on a repeated key in any object.
