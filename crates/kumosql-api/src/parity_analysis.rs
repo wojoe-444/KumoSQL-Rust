@@ -52,7 +52,7 @@ use kumosql_analysis::rollups::{find_rollups, GrainMapping, RollupOptions, Rollu
 use kumosql_analysis::source_grain::{self, GrainClaim};
 use kumosql_analysis::table_profile::{profile_pipeline, profile_sql, DeclaredGrains};
 use kumosql_analysis::table_roles::{infer_roles, RoleOptions};
-use kumosql_analysis::view_candidates::{mine as mine_views, select as select_views};
+use kumosql_analysis::view_candidates::{mine_report as mine_views, select as select_views};
 use kumosql_assets::bi_metrics::{
     bi_metrics, read_bi_assets, BiAssetSummary, BiField, BiMetrics, UnparsedField,
 };
@@ -83,6 +83,7 @@ use kumosql_refactor::project_reduction::{reduce_project, ReduceOptions};
 use kumosql_refactor::shared_models::{
     extract_shared_model, read_project_files, repeated_ctes, ExtractOptions, RepeatedCte,
 };
+use kumosql_refactor::static_advice::{advise_static, StaticOptions};
 use kumosql_refactor::table_minimizer::{
     effective_max_sql_bytes, minimize_tables, MinimizeOptions, Rejections, MAX_SQL_BYTES_CEILING,
 };
@@ -680,12 +681,23 @@ pub struct OverlapOutput {
     pub resolution: InputResolution,
 }
 
+/// `--min-coverage` as a share between 0 and 1.
+fn check_min_coverage(value: Option<FloatArg>) -> Result<Option<f64>, CliError> {
+    match value.map(FloatArg::get) {
+        Some(v) if !(0.0..=1.0).contains(&v) => {
+            Err(bad_args("--min-coverage must be between 0 and 1"))
+        }
+        other => Ok(other),
+    }
+}
+
 /// Check overlap between a model or SQL query and models in a Dataform project.
 pub fn overlap(
     project_dir: &Path,
     model: Option<&str>,
     sql: Option<&str>,
     assume_grain: &[String],
+    min_coverage: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<OverlapOutput>, CliError> {
     overlap_with_schema(
@@ -694,6 +706,7 @@ pub fn overlap(
         model,
         sql,
         assume_grain,
+        min_coverage.map(FloatArg::from_f64).transpose()?,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -704,8 +717,10 @@ pub(crate) fn overlap_with_schema(
     model: Option<&str>,
     sql: Option<&str>,
     assume_grain: &[String],
+    min_coverage: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<OverlapOutput>, CliError> {
+    let min_coverage = check_min_coverage(min_coverage)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let target = match (model, sql) {
@@ -721,6 +736,7 @@ pub(crate) fn overlap_with_schema(
         target,
         &OverlapOptions {
             declared_grain: Some(&declared),
+            min_coverage,
             ..OverlapOptions::default()
         },
     )
@@ -767,6 +783,7 @@ pub fn rollups(
     sql: Option<&str>,
     mappings: &[String],
     assume_grain: &[String],
+    min_coverage: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<RollupsOutput>, CliError> {
     rollups_with_schema(
@@ -776,6 +793,7 @@ pub fn rollups(
         sql,
         mappings,
         assume_grain,
+        min_coverage.map(FloatArg::from_f64).transpose()?,
         load_schema(schema)?.as_ref(),
     )
 }
@@ -787,8 +805,10 @@ pub(crate) fn rollups_with_schema(
     sql: Option<&str>,
     mappings: &[String],
     assume_grain: &[String],
+    min_coverage: Option<FloatArg>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<RollupsOutput>, CliError> {
+    let min_coverage = check_min_coverage(min_coverage)?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let (_, declared) = collect_project_grains(project_dir, &pipeline, assume_grain)?;
     let parsed_mappings = parse_grain_mappings(mappings)?;
@@ -805,6 +825,7 @@ pub(crate) fn rollups_with_schema(
         target,
         &RollupOptions {
             declared_grain: Some(&declared),
+            min_coverage,
             mappings: parsed_mappings,
             ..RollupOptions::default()
         },
@@ -895,6 +916,8 @@ pub struct ViewCandidateEntry {
     pub columns: Vec<BTreeSet<String>>,
     pub queries: BTreeSet<String>,
     pub size: usize,
+    /// Features of a query that keep a rewrite over this view from being proven (empty for most).
+    pub rewrite_limits: BTreeMap<String, BTreeSet<String>>,
     pub sql: String,
 }
 
@@ -906,10 +929,18 @@ impl From<kumosql_analysis::view_candidates::Candidate> for ViewCandidateEntry {
             shape: c.shape,
             columns: c.columns,
             queries: c.queries,
+            rewrite_limits: c.rewrite_limits,
             size,
             sql,
         }
     }
+}
+
+/// A query the miner could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ViewSkip {
+    pub query: String,
+    pub code: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -921,6 +952,12 @@ pub struct ViewCandidatesOutput {
     /// files; absent for a `--workload`, which has no project.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resolution: Option<InputResolution>,
+    /// Queries looked at.
+    pub queries: usize,
+    /// Queries that could not be read, with a typed code and no SQL, sorted by query.
+    pub skip_reasons: Vec<ViewSkip>,
+    /// The skipped queries counted by code.
+    pub skipped_by_code: BTreeMap<String, usize>,
 }
 
 fn parse_workload_json(text: &str) -> Result<BTreeMap<String, String>, CliError> {
@@ -1049,7 +1086,18 @@ pub(crate) fn view_candidates_with_schema(
         (None, None, Some(text)) => (parse_workload_json(text)?, Vec::new(), None),
         _ => return Err(bad_args("give exactly one of project_dir and --workload")),
     };
-    let found = mine_views(&queries, &col_schema, min_support, max_tables);
+    let mined = mine_views(&queries, &col_schema, min_support, max_tables);
+    let skipped_by_code = mined.skipped_by_code();
+    let skip_reasons: Vec<ViewSkip> = mined
+        .skips
+        .iter()
+        .map(|s| ViewSkip {
+            query: s.query.clone(),
+            code: s.code.clone(),
+        })
+        .collect();
+    let query_count = mined.queries;
+    let found = mined.candidates;
     let chosen = budget.map(|b| select_views(&found, b)).unwrap_or_default();
     Ok(Envelope::new(
         Command::ViewCandidates,
@@ -1058,6 +1106,9 @@ pub(crate) fn view_candidates_with_schema(
             selected: chosen.into_iter().map(ViewCandidateEntry::from).collect(),
             unread,
             resolution,
+            queries: query_count,
+            skip_reasons,
+            skipped_by_code,
         },
     ))
 }
@@ -2677,6 +2728,9 @@ pub(crate) fn reduce_with_schema(
 pub struct AdvisorOutput {
     pub materialization: Value,
     pub incremental_fit: Value,
+    /// Advice from the project alone (evidence basis `static`): present with or without job
+    /// history, never from telemetry.
+    pub static_advice: Value,
     pub jobs_loaded: usize,
     pub unread: Vec<ActionUnknown>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
@@ -2781,11 +2835,13 @@ pub(crate) fn advisor_with_schema(
         ..IncrementalFitOptions::default()
     };
     let fit_advice = advise_incremental_fit(&pipeline, &fit_options);
+    let static_advice = advise_static(&pipeline, &StaticOptions::default());
     Ok(Envelope::new(
         Command::Advisor,
         AdvisorOutput {
             materialization: mat_advice.to_json(),
             incremental_fit: incremental_fit_report_json(&fit_advice),
+            static_advice: static_advice.to_json(),
             jobs_loaded: loaded_jobs.len(),
             unread: read_gaps(&pipeline),
             resolution: pipeline.input_resolution(),

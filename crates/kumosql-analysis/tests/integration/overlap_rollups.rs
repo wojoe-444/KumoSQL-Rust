@@ -600,12 +600,10 @@ fn partial_coverage_matches_sort_between_contains_and_partial_deterministically(
 
 #[test]
 fn rollups_report_coverage_for_partly_unknown_targets() {
-    let target = format!(
-        "SELECT c.state_id, SUM(s.amount) AS v, MAX(s.mystery) AS extra FROM proj.raw.sales s JOIN proj.raw.cities c ON s.city_id = c.city_id GROUP BY c.state_id"
-    );
+    let target = "SELECT c.state_id, SUM(s.amount) AS v, MAX(s.mystery) AS extra FROM proj.raw.sales s JOIN proj.raw.cities c ON s.city_id = c.city_id GROUP BY c.state_id";
     let (result, found) = rollups(
         &[("city_totals", BY_CITY), ("city_map", CITY_MAP_SQL)],
-        &target,
+        target,
     );
     let item = &found[&key("city_totals")];
     assert_eq!(item.derivability, "derivable_exact", "{item:#?}");

@@ -640,6 +640,22 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         ["rollups", DATAFORM, "--model", "summary", "--schema", SCHEMA],
     ),
     (
+        "overlap-min-coverage",
+        lambda: kumosql.overlap(DATAFORM, model="summary", min_coverage=0.9, schema=SCHEMA),
+        [
+            "overlap", DATAFORM, "--model", "summary", "--min-coverage", "0.9",
+            "--schema", SCHEMA,
+        ],
+    ),
+    (
+        "rollups-min-coverage",
+        lambda: kumosql.rollups(DATAFORM, model="summary", min_coverage=0.25, schema=SCHEMA),
+        [
+            "rollups", DATAFORM, "--model", "summary", "--min-coverage", "0.25",
+            "--schema", SCHEMA,
+        ],
+    ),
+    (
         "model-reuse",
         lambda: kumosql.model_reuse(
             "SELECT id, amount FROM orders WHERE amount > 10",

@@ -222,7 +222,7 @@ fn run(p: &Project, args: &Args) -> Result<Answer, ToolError> {
         );
         answer.field("verdict", "none_found");
     }
-    for kind in ["same_meaning", "contains", "partial"] {
+    for kind in ["same_meaning", "contains", "known_columns_match", "partial"] {
         let n = found.iter().filter(|m| m.kind == kind).count();
         if n > 0 {
             answer.count(kind, n);

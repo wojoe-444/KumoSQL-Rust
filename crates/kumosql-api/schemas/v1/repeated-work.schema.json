@@ -80,7 +80,7 @@
       "additionalProperties": false,
       "properties": {
         "id": { "type": "string", "minLength": 1 },
-        "kind": { "enum": ["identical_logic", "similar_logic", "repeated_scan"] },
+        "kind": { "enum": ["identical_logic", "similar_logic", "repeated_scan", "repeated_join"] },
         "certainty": { "enum": ["identical_text", "similar", "same_source"] },
         "scope": { "enum": ["within_query", "across_assets", "both"] },
         "title": { "type": "string" },
@@ -88,6 +88,7 @@
         "models": { "type": "array", "items": { "type": "string" } },
         "tables": { "type": "array", "items": { "type": "string" } },
         "repeats": { "type": "array", "items": { "$ref": "#/$defs/repeat" } },
+        "join_keys": { "description": "repeated_join only: the normalized join predicates (table.column = table.column, sorted); with the sorted table set they form the cluster key.", "type": "array", "items": { "type": "string" } },
         "sql": { "type": "string" }
       }
     }

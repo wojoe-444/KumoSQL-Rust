@@ -1333,6 +1333,7 @@ def overlap(
     model: str | None = None,
     sql: str | None = None,
     assume_grain: Sequence[str] = (),
+    min_coverage: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
     compiled: StrPath | None = None,
@@ -1346,6 +1347,7 @@ def overlap(
             model,
             sql,
             list(assume_grain),
+            min_coverage,
             *_schema_args(schema, schema_text),
             compiled,
         )
@@ -1359,6 +1361,7 @@ def rollups(
     sql: str | None = None,
     mappings: Sequence[str] = (),
     assume_grain: Sequence[str] = (),
+    min_coverage: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
     compiled: StrPath | None = None,
@@ -1373,6 +1376,7 @@ def rollups(
             sql,
             list(mappings),
             list(assume_grain),
+            min_coverage,
             *_schema_args(schema, schema_text),
             compiled,
         )

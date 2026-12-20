@@ -138,9 +138,25 @@
         "confidence": { "type": "string" }
       }
     },
+    "coverage": {
+      "description": "How much of the target could be compared with this table: known_columns of total_columns (a roll-up counts non-key columns). A ratio below 1 means the verdict holds for the known columns only. null when the table was not compared.",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": ["known_columns", "total_columns", "ratio"],
+          "additionalProperties": false,
+          "properties": {
+            "known_columns": { "type": "integer", "minimum": 0 },
+            "total_columns": { "type": "integer", "minimum": 0 },
+            "ratio": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        { "type": "null" }
+      ]
+    },
     "rollup": {
       "type": "object",
-      "required": ["table", "attribute", "derivability", "aggregate", "columns", "conditions", "missing", "checks", "role", "reason"],
+      "required": ["table", "attribute", "derivability", "aggregate", "columns", "conditions", "missing", "checks", "role", "reason", "coverage", "unknown_columns"],
       "additionalProperties": false,
       "properties": {
         "table": { "type": "string" },
@@ -152,7 +168,9 @@
         "missing": { "$ref": "#/$defs/strings" },
         "checks": { "type": "array", "items": { "$ref": "#/$defs/check" } },
         "role": { "anyOf": [{ "$ref": "#/$defs/match_role" }, { "type": "null" }] },
-        "reason": { "type": "string" }
+        "reason": { "type": "string" },
+        "coverage": { "$ref": "#/$defs/coverage" },
+        "unknown_columns": { "description": "Non-key target columns that could not be compared (names only), sorted.", "type": "array", "items": { "type": "string" } }
       }
     }
   }
