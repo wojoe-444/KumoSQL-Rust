@@ -18,6 +18,13 @@
 //!
 //! A table that holds the attribute at the same grain is an overlap, not a roll-up, and a coarser
 //! table cannot produce a finer result; both are ruled out.
+//!
+//! A column whose lineage is unknown does not hide the whole comparison. Each roll-up carries
+//! `coverage` (`known_columns` of `total_columns` non-key target columns, and their `ratio`) and
+//! the names of the `unknown_columns`: target columns with unknown lineage, and, when the finer
+//! table has columns of unknown lineage, the measures those columns might hold. A table is
+//! skipped as `incomplete_lineage` only when no column could be compared, or when the ratio is
+//! below [`RollupOptions::min_coverage`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
@@ -27,7 +34,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::overlap::{coverage_summary, Check, MatchRole, OverlapError};
+use crate::overlap::{clamp_coverage, coverage_summary, Check, Coverage, MatchRole, OverlapError};
 use crate::table_profile::{
     meaning_columns, profile_pipeline, profile_query, AttributeMeaning, DeclaredGrains,
     TableProfile,
@@ -93,6 +100,11 @@ pub struct Rollup {
     pub checks: Vec<Check>,
     pub role: Option<MatchRole>,
     pub reason: String,
+    /// How much of the target's non-key columns could be compared with this table; `None` when
+    /// the whole table is undecided.
+    pub coverage: Option<Coverage>,
+    /// Target columns that could not be compared (names only), sorted.
+    pub unknown_columns: Vec<String>,
 }
 
 impl Rollup {
@@ -108,6 +120,8 @@ impl Rollup {
             "checks": self.checks.iter().map(Check::to_json).collect::<Vec<_>>(),
             "role": self.role.as_ref().map(MatchRole::to_json),
             "reason": self.reason,
+            "coverage": self.coverage.as_ref().map(Coverage::to_json),
+            "unknown_columns": self.unknown_columns,
         })
     }
 }
@@ -137,6 +151,19 @@ impl RollupResult {
                 .filter_map(|n| counts.get(n).map(|c| format!("{n} {c}")))
                 .collect();
             text.push_str(&format!(". Finer-grain sources: {}", parts.join(", ")));
+            let partial: BTreeSet<&str> = self
+                .rollups
+                .iter()
+                .filter(|r| r.coverage.as_ref().is_some_and(|c| !c.complete()))
+                .map(|r| r.table.as_str())
+                .collect();
+            if !partial.is_empty() {
+                text.push_str(&format!(
+                    "; {} table{} compared on the known columns only (see coverage)",
+                    partial.len(),
+                    if partial.len() == 1 { "" } else { "s" }
+                ));
+            }
         }
         text
     }
@@ -168,7 +195,14 @@ pub struct RollupOptions<'a> {
     pub declared_grain: Option<&'a DeclaredGrains>,
     /// Many-to-one relationships the pipeline cannot show.
     pub mappings: Vec<GrainMapping>,
+    /// Smallest share (`0..=1`) of the target's non-key columns that must be comparable with a
+    /// table. The default is [`DEFAULT_ROLLUP_MIN_COVERAGE`]: roll-ups are decided per attribute, so a
+    /// target with few known columns still gets exact results for those columns.
+    pub min_coverage: Option<f64>,
 }
+
+/// The default [`RollupOptions::min_coverage`]: any comparable column is enough.
+pub const DEFAULT_ROLLUP_MIN_COVERAGE: f64 = 0.0;
 
 /// Find existing tables among `(name, sql)` pairs that hold the aggregated attributes of
 /// `target` at a finer grain.
@@ -210,6 +244,7 @@ pub fn find_rollups(
             &inferred
         }
     };
+    let min_coverage = clamp_coverage(options.min_coverage, DEFAULT_ROLLUP_MIN_COVERAGE);
     let known = mappings(&profiles, &options.mappings);
     let mut joins = JoinCache::new(pipeline);
     let mut results = Vec::new();
@@ -226,7 +261,14 @@ pub fn find_rollups(
             }
         }
         in_scope += 1;
-        let found = compare(&target_profile, &profiles[key], key, &known, &mut joins);
+        let found = compare(
+            &target_profile,
+            &profiles[key],
+            key,
+            &known,
+            &mut joins,
+            min_coverage,
+        );
         let role = roles.get(key).map(|r| MatchRole {
             role: r.role.clone(),
             confidence: r.confidence.clone(),
@@ -426,6 +468,8 @@ fn unknown(key: &str, reason: &str) -> Vec<Rollup> {
         ],
         role: None,
         reason: reason.into(),
+        coverage: None,
+        unknown_columns: Vec::new(),
     }]
 }
 
@@ -435,6 +479,7 @@ fn compare(
     key: &str,
     known_mappings: &[GrainMapping],
     joins: &mut JoinCache<'_>,
+    min_coverage: f64,
 ) -> Vec<Rollup> {
     if !target.grain.known() {
         return unknown(key, "grain_unknown: the target's grain is unknown");
@@ -466,8 +511,26 @@ fn compare(
                 && !m.starts_with("window:")
         })
         .collect();
+    let non_key: Vec<&AttributeMeaning> = target
+        .attributes
+        .iter()
+        .filter(|a| !target.grain.keys.contains(&a.column))
+        .collect();
+    let target_unknown: BTreeSet<String> = non_key
+        .iter()
+        .filter(|a| !a.is_known())
+        .map(|a| a.column.clone())
+        .collect();
     if measures.is_empty() {
-        return Vec::new();
+        // Nothing to roll up. When no non-key column has known lineage, nothing was compared.
+        return if !non_key.is_empty() && target_unknown.len() == non_key.len() {
+            unknown(
+                key,
+                "incomplete_lineage: no non-key target column has known lineage",
+            )
+        } else {
+            Vec::new()
+        };
     }
     let known_attrs: Vec<&AttributeMeaning> = candidate
         .attributes
@@ -521,7 +584,7 @@ fn compare(
         held: &held,
         mappings: &all_mappings,
     };
-    let out: Vec<Rollup> = measures
+    let mut out: Vec<Rollup> = measures
         .iter()
         .filter_map(|a| one_attribute(&ctx, a, joins))
         .collect();
@@ -534,6 +597,34 @@ fn compare(
     }
     if !candidate.grain.known() && out.iter().any(|r| r.checks[1].detail != "raw rows") {
         return unknown(key, "grain_unknown: the table's grain is unknown");
+    }
+    // A measure the table's hidden columns might hold cannot be ruled in or out.
+    let mut unknown_columns = target_unknown;
+    if hidden {
+        let decided: BTreeSet<&str> = out.iter().filter_map(|r| r.attribute.as_deref()).collect();
+        unknown_columns.extend(
+            measures
+                .iter()
+                .filter(|m| !decided.contains(m.column.as_str()))
+                .map(|m| m.column.clone()),
+        );
+    }
+    let coverage = Coverage::new(non_key.len() - unknown_columns.len(), non_key.len());
+    if coverage.ratio < min_coverage {
+        return unknown(
+            key,
+            &format!(
+                "incomplete_lineage: only {} of {} target columns could be compared (minimum {}%)",
+                coverage.known_columns,
+                non_key.len(),
+                (min_coverage * 100.0).round()
+            ),
+        );
+    }
+    let unknown_columns: Vec<String> = unknown_columns.into_iter().collect();
+    for r in &mut out {
+        r.coverage = Some(coverage.clone());
+        r.unknown_columns = unknown_columns.clone();
     }
     out
 }
@@ -810,6 +901,8 @@ fn one_attribute(
         checks: checks.clone(),
         role: None,
         reason,
+        coverage: None,
+        unknown_columns: Vec::new(),
     };
     let unresolved: Vec<String> = grain_missing
         .iter()

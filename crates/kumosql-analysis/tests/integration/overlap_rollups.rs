@@ -464,3 +464,201 @@ fn given_mapping_that_changes_over_time_is_a_condition() {
     assert_eq!(item.derivability, "derivable_with_conditions", "{item:#?}");
     assert!(item.reason.contains("changes over time"));
 }
+
+// --------------------------------------------------- partial coverage and fallbacks
+
+const WITH_UNKNOWN: &str = "SELECT region_id, SUM(amount) AS total, MAX(mystery) AS extra FROM proj.raw.orders GROUP BY region_id";
+
+#[test]
+fn one_unknown_target_column_is_compared_with_partial_coverage() {
+    let p = orders(&[("state_totals", BY_REGION)]);
+    let result = overlaps(&p, WITH_UNKNOWN);
+    let m = &by_table(&result)["state_totals"];
+    // Before, a single unknown column skipped every candidate.
+    assert_eq!(m.kind, "known_columns_match", "{m:#?}");
+    assert_eq!(m.confidence, "low");
+    let coverage = m.coverage.as_ref().expect("coverage");
+    assert_eq!(
+        (coverage.known_columns, coverage.total_columns),
+        (2, 3),
+        "{coverage:?}"
+    );
+    assert!(coverage.ratio > 0.66 && coverage.ratio < 0.67);
+    assert!(!coverage.complete());
+    assert_eq!(m.unknown_columns, vec!["extra".to_string()]);
+    assert!(m.reason.contains("not a full match"));
+    assert_eq!(outcomes(m)["row_scope"], "matched");
+    assert!(m.checks[0].detail.contains("could not be compared: extra"));
+    assert_eq!(result.compared, 1);
+    assert!(result.skipped.is_empty());
+    assert!(result.summary().contains("1 on the known columns only"));
+    let json = m.to_json();
+    assert_eq!(json["coverage"]["known_columns"], 2);
+    assert_eq!(json["unknown_columns"][0], "extra");
+    // The same query without the unknown column is a full match with full coverage.
+    let full = overlaps(&p, BY_REGION);
+    let m = &by_table(&full)["state_totals"];
+    assert_eq!(m.kind, "same_meaning");
+    assert!(m.coverage.as_ref().unwrap().complete());
+    assert!(m.unknown_columns.is_empty());
+}
+
+#[test]
+fn contained_known_columns_are_also_not_a_full_match() {
+    let all = "SELECT region_id, status, SUM(amount) AS total FROM proj.raw.orders GROUP BY region_id, status";
+    let p = orders(&[("all_rows", all)]);
+    let target = "SELECT region_id, status, SUM(amount) AS total, MAX(mystery) AS extra FROM proj.raw.orders WHERE status = 'paid' GROUP BY region_id, status";
+    let m = &by_table(&overlaps(&p, target))["all_rows"];
+    assert_eq!(m.kind, "known_columns_match", "{m:#?}");
+    assert_eq!(outcomes(m)["row_scope"], "differs");
+    assert!(m.reason.contains("wider row scope"));
+}
+
+#[test]
+fn too_few_known_columns_skip_the_table() {
+    let p = orders(&[("state_totals", BY_REGION)]);
+    let two_unknown = "SELECT region_id, MAX(mystery) AS a, MAX(secret) AS b FROM proj.raw.orders GROUP BY region_id";
+    let result = overlaps(&p, two_unknown);
+    let m = &by_table(&result)["state_totals"];
+    assert_eq!(m.kind, "unknown");
+    assert!(m.reason.starts_with("incomplete_lineage"));
+    assert!(m.reason.contains("1 of 3"), "{}", m.reason);
+    assert!(m.coverage.is_none());
+    assert_eq!(
+        result.skipped,
+        BTreeMap::from([("incomplete_lineage".to_string(), 1)])
+    );
+    // A lower minimum accepts the comparison; a higher one refuses a partly known target.
+    let allowed = find_overlaps(
+        &p,
+        OverlapTarget::Sql(two_unknown),
+        &OverlapOptions {
+            min_coverage: Some(0.0),
+            ..OverlapOptions::default()
+        },
+    )
+    .unwrap();
+    let m = &by_table(&allowed)["state_totals"];
+    assert_eq!(m.kind, "known_columns_match", "{m:#?}");
+    assert_eq!(m.unknown_columns, vec!["a".to_string(), "b".to_string()]);
+    let strict = find_overlaps(
+        &p,
+        OverlapTarget::Sql(WITH_UNKNOWN),
+        &OverlapOptions {
+            min_coverage: Some(0.9),
+            ..OverlapOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(by_table(&strict)["state_totals"].kind, "unknown");
+}
+
+#[test]
+fn a_table_with_hidden_columns_is_compared_on_what_is_known() {
+    let hidden = "SELECT region_id, SUM(amount) AS total, MAX(mystery) AS extra FROM proj.raw.orders GROUP BY region_id";
+    let p = orders(&[("opaque_totals", hidden)]);
+    let target = "SELECT region_id, SUM(amount) AS total, COUNT(*) AS n FROM proj.raw.orders GROUP BY region_id";
+    let result = overlaps(&p, target);
+    let m = &by_table(&result)["opaque_totals"];
+    // `n` could be one of the table's hidden columns: it is neither matched nor ruled out.
+    assert_eq!(m.kind, "partial", "{m:#?}");
+    assert_eq!(m.unknown_columns, vec!["n".to_string()]);
+    assert_eq!(m.coverage.as_ref().unwrap().known_columns, 2);
+    assert_eq!(m.attributes.len(), 2);
+    // When every target column is matched the hidden columns do not matter.
+    let m = &by_table(&overlaps(&p, BY_REGION))["opaque_totals"];
+    assert_eq!(m.kind, "same_meaning");
+    assert!(m.unknown_columns.is_empty());
+}
+
+#[test]
+fn partial_coverage_matches_sort_between_contains_and_partial_deterministically() {
+    let p = orders(&[
+        (
+            "a_partial",
+            "SELECT region_id FROM proj.raw.orders GROUP BY region_id",
+        ),
+        ("b_known", BY_REGION),
+        ("c_known", BY_REGION),
+    ]);
+    let first = overlaps(&p, WITH_UNKNOWN);
+    let kinds: Vec<(&str, &str)> = first
+        .matches
+        .iter()
+        .map(|m| (m.kind.as_str(), m.table.rsplit('.').next().unwrap()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            ("known_columns_match", "b_known"),
+            ("known_columns_match", "c_known"),
+            ("partial", "a_partial"),
+        ]
+    );
+    assert_eq!(first, overlaps(&p, WITH_UNKNOWN));
+}
+
+#[test]
+fn rollups_report_coverage_for_partly_unknown_targets() {
+    let target = format!(
+        "SELECT c.state_id, SUM(s.amount) AS v, MAX(s.mystery) AS extra FROM proj.raw.sales s JOIN proj.raw.cities c ON s.city_id = c.city_id GROUP BY c.state_id"
+    );
+    let (result, found) = rollups(
+        &[("city_totals", BY_CITY), ("city_map", CITY_MAP_SQL)],
+        &target,
+    );
+    let item = &found[&key("city_totals")];
+    assert_eq!(item.derivability, "derivable_exact", "{item:#?}");
+    let coverage = item.coverage.as_ref().expect("coverage");
+    assert_eq!((coverage.known_columns, coverage.total_columns), (1, 2));
+    assert_eq!(item.unknown_columns, vec!["extra".to_string()]);
+    assert!(result
+        .summary()
+        .contains("compared on the known columns only"));
+    assert_eq!(item.to_json()["coverage"]["ratio"], 0.5);
+    // A fully known target reports complete coverage.
+    let (_, found) = rollups(
+        &[("city_totals", BY_CITY), ("city_map", CITY_MAP_SQL)],
+        &state_query("SUM(s.amount)"),
+    );
+    let item = &found[&key("city_totals")];
+    assert!(item.coverage.as_ref().unwrap().complete());
+    assert!(item.unknown_columns.is_empty());
+}
+
+#[test]
+fn rollups_minimum_coverage_and_hidden_measures() {
+    let p = build(
+        &[("city_totals", BY_CITY), ("city_map", CITY_MAP_SQL)],
+        &[],
+        sales_schema(),
+        &["sales", "cities"],
+    );
+    let target = "SELECT c.state_id, SUM(s.amount) AS v, MAX(s.mystery) AS extra FROM proj.raw.sales s JOIN proj.raw.cities c ON s.city_id = c.city_id GROUP BY c.state_id";
+    let declared = assumed_grains([("proj.core.city_map", vec!["city_id"])]);
+    let strict = find_rollups(
+        &p,
+        RollupTarget::Sql(target),
+        &RollupOptions {
+            declared_grain: Some(&declared),
+            min_coverage: Some(0.75),
+            ..RollupOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(strict.rollups.iter().all(|r| r.attribute.is_none()));
+    assert!(strict.skipped.contains_key("incomplete_lineage"));
+    // A target with no known non-key column compared nothing.
+    let nothing = "SELECT c.state_id, MAX(s.mystery) AS extra FROM proj.raw.sales s JOIN proj.raw.cities c ON s.city_id = c.city_id GROUP BY c.state_id";
+    let none = find_rollups(
+        &p,
+        RollupTarget::Sql(nothing),
+        &RollupOptions {
+            declared_grain: Some(&declared),
+            ..RollupOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(none.compared, 0);
+    assert!(none.skipped.contains_key("incomplete_lineage"));
+}
