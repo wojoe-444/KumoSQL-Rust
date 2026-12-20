@@ -22,7 +22,7 @@ def check():
         report = work / "report.json"
         env = dict(os.environ, KUMOSQL_GROUP_DISTINCT_REPORT=str(report), LEAN_PATH=str(work))
         subprocess.run(["cargo", "test", "--locked", "--offline", "-j1", "-p", "kumosql",
-                        "--test", "four_mode_harness", "independent_proof_path_coverage_of_proven_verdicts",
+                        "--test", "integration", "four_mode_harness::independent_proof_path_coverage_of_proven_verdicts",
                         "--", "--exact"], cwd=HERE.parents[2], env=env, check=True)
         if not report.is_file() or not report.stat().st_size:
             raise RuntimeError("Harness did not emit a fresh grouping report")

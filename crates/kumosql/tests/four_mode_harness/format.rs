@@ -15,7 +15,7 @@ use kumosql::prover::schema::{base_type, normalize_table_key};
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use crate::shape::{physical_names, table_key};
+use super::shape::{physical_names, table_key};
 
 /// The model names the two sides of a case take inside the project adapter. A case's own models
 /// may not use them.

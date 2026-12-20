@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use kumosql_googlesql_fixtures::value::RowSet;
 use regex::Regex;
 
-use crate::bench::Label;
+use super::bench::Label;
 
 /// Every tag, in report order.
 pub const ALL: [&str; 9] = [

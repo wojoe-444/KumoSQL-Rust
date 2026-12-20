@@ -14,8 +14,8 @@ use kumosql::prover::{evaluate_sql, Database, Value};
 use rust_decimal::Decimal;
 use serde_json::Value as Json;
 
-use crate::facts::{build_database, check_models, contract_check, ContractCheck, ModelCheck};
-use crate::format::{canonical_bag, Case, Expected, Mode, Witness as FixtureWitness};
+use super::facts::{build_database, check_models, contract_check, ContractCheck, ModelCheck};
+use super::format::{canonical_bag, Case, Expected, Mode, Witness as FixtureWitness};
 
 pub enum Check {
     Absent,
@@ -108,7 +108,7 @@ fn value(json: &Json, ty: Option<&str>) -> Result<Value, Unbuilt> {
 fn database(case: &Case, witness: &FixtureWitness) -> Result<Database, Unbuilt> {
     let mut tables = Vec::new();
     for (name, rows) in &witness.tables {
-        let key = crate::shape::table_key(name, case.schema.keys())?;
+        let key = super::shape::table_key(name, case.schema.keys())?;
         let schema = case.schema.get(&key);
         let columns: Vec<String> = match schema {
             Some(s) => s.keys().cloned().collect(),

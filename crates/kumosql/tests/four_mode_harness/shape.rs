@@ -13,7 +13,7 @@ use kumosql::prover::{evaluate_sql, Database};
 use kumosql::sql::parser::parse_query;
 use kumosql::sql::{Query, TableFactor};
 
-use crate::score::Witness;
+use super::score::Witness;
 
 /// How the output labels of two queries compare, from their text alone.
 #[derive(Debug, Clone, PartialEq, Eq)]

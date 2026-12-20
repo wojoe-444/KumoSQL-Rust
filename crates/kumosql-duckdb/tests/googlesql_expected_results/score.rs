@@ -12,9 +12,9 @@ use kumosql_googlesql_fixtures::value::{Expected, RowSet};
 use kumosql_googlesql_fixtures::{Case, FixtureFile, Scheme, Split};
 use serde_json::{json, Value as Json};
 
-use crate::compare::{compare, compare_rows, Mode, Verdict};
-use crate::diag;
-use crate::load;
+use super::compare::{compare, compare_rows, Mode, Verdict};
+use super::diag;
+use super::load;
 
 /// The scheme this check reports under (the archived expected-results scorer's split).
 pub const SCHEME: Scheme = Scheme::ExpectedResults;

@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 
 use kumosql::prover::ProverSchema;
 
-use crate::execute::{compare, run, Observation, Side};
-use crate::generate::{Rows, Shape};
-use crate::premises::{self, Premise, State};
+use super::execute::{compare, run, Observation, Side};
+use super::generate::{Rows, Shape};
+use super::premises::{self, Premise, State};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DbClass {

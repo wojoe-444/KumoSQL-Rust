@@ -15,6 +15,7 @@
 //!
 //! See `docs/googlesql-conformance.md` for the rules, the baseline and the environment variables.
 
+#[path = "../conformance/mod.rs"]
 mod conformance;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -833,7 +834,7 @@ fn replay() {
 
 // --- minimized regressions ---------------------------------------------------------------------
 
-#[path = "conformance/regressions.rs"]
+#[path = "../conformance/regressions.rs"]
 mod regressions;
 
 /// Parses a single synthetic compliance block, for the minimized regressions.

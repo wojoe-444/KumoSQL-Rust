@@ -7,12 +7,14 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+#[path = "../lineage/mod.rs"]
 mod lineage;
+#[path = "../proofs/mod.rs"]
 mod proofs;
 
 const BIN: &str = env!("CARGO_BIN_EXE_kumosql");
 
-#[path = "commands/local.rs"]
+#[path = "../commands/local.rs"]
 mod local;
 
 fn fixtures() -> PathBuf {
@@ -480,7 +482,7 @@ fn serve_checks_runs_against_a_project_target() {
         .any(|a| a.as_str().unwrap().contains("aggregation order")));
 
     // Keep both the input amount and the declared target revenue exact.
-    let mut schema: Value = serde_json::from_str(include_str!("fixtures/schema.json")).unwrap();
+    let mut schema: Value = serde_json::from_str(include_str!("../fixtures/schema.json")).unwrap();
     for (table, name) in [
         ("proj.raw.orders", "amount"),
         ("proj.core.summary", "revenue"),
@@ -565,7 +567,7 @@ fn containment_reads_profiles() {
 #[test]
 fn inline_schema_matches_files_and_preserves_unresolved_paths() {
     let project = fixture("dataform");
-    let ddl = include_str!("fixtures/orders.sql");
+    let ddl = include_str!("../fixtures/orders.sql");
     let file = kumosql(&["transforms", &project, "--schema", &fixture("orders.sql")]);
     let inline = with_stdin(&["transforms", &project, "--schema", "-"], ddl.as_bytes());
     compact(&inline);
@@ -580,7 +582,7 @@ fn inline_schema_matches_files_and_preserves_unresolved_paths() {
     let args = [
         "malloy", "resolve", &models, "orders", path, "--schema", "-",
     ];
-    let inline = with_stdin(&args, include_bytes!("fixtures/schema.json"));
+    let inline = with_stdin(&args, include_bytes!("../fixtures/schema.json"));
     let file = kumosql(&[
         "malloy",
         "resolve",
@@ -634,7 +636,7 @@ fn inline_schema_reaches_lineage_and_proofs() {
     let file = kumosql(&[&lineage[..], &[&fixture("schema.json")]].concat());
     let inline = with_stdin(
         &[&lineage[..], &["-"]].concat(),
-        include_bytes!("fixtures/schema.json"),
+        include_bytes!("../fixtures/schema.json"),
     );
     compact(&inline);
     assert_eq!(file.stdout, inline.stdout);
@@ -643,7 +645,7 @@ fn inline_schema_reaches_lineage_and_proofs() {
     assert!(!bad.stdout.contains("private_marker") && !bad.stderr.contains("private_marker"));
 
     let query = "SELECT id FROM demo.ds.orders";
-    let ddl = include_bytes!("fixtures/orders.sql");
+    let ddl = include_bytes!("../fixtures/orders.sql");
     let file = kumosql(&["prove", query, query, "--schema", &fixture("orders.sql")]);
     let inline = with_stdin(&["prove", query, query, "--schema", "-"], ddl);
     compact(&inline);
@@ -658,7 +660,7 @@ fn containment_stdin(args: &[&str], input: &[u8]) -> Run {
 
 #[test]
 fn containment_profile_stdin_matches_files_and_rejects_bad_versions() {
-    let profiles = include_str!("fixtures/profiles.json");
+    let profiles = include_str!("../fixtures/profiles.json");
     let a = "sales.region_code";
     let b = "regions.code";
     let file = kumosql(&["containment", &fixture("profiles.json"), a, b]);

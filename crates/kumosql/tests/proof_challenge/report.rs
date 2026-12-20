@@ -7,10 +7,10 @@ use std::fmt::Write as _;
 
 use serde_json::{json, Value as Json};
 
-use crate::challenge::Challenge;
-use crate::classify::DbClass;
-use crate::generate::Bounds;
-use crate::premises::Check;
+use super::challenge::Challenge;
+use super::classify::DbClass;
+use super::generate::Bounds;
+use super::premises::Check;
 
 pub const FORMAT: &str = "kumosql-proof-challenge-report-1";
 
@@ -75,7 +75,7 @@ pub fn entry(c: &Challenge) -> Json {
         "first": examples,
         "verdict": c.verdict.name(),
         "verdict_reason": match &c.verdict {
-            crate::classify::Verdict::UnsafeAdmission(why) => Json::String(why.clone()),
+            super::classify::Verdict::UnsafeAdmission(why) => Json::String(why.clone()),
             _ => Json::Null,
         },
         "generator_unsupported": c.unsupported,
@@ -187,7 +187,7 @@ pub fn text(challenges: &[Challenge], bounds: Bounds) -> String {
     }
     for c in challenges
         .iter()
-        .filter(|c| !matches!(c.verdict, crate::classify::Verdict::FiniteAgreement))
+        .filter(|c| !matches!(c.verdict, super::classify::Verdict::FiniteAgreement))
     {
         let _ = writeln!(
             s,

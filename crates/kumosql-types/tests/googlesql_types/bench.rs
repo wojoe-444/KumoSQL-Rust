@@ -16,7 +16,7 @@ use kumosql_googlesql_fixtures::{Case, FixtureFile, FixtureType, Scheme, Split};
 use kumosql_types::{infer_query, GType, StructField, TypeCatalog};
 use serde::Serialize;
 
-use crate::tags;
+use super::tags;
 
 /// Bump when a scoring rule changes; a baseline from another version is refused.
 pub const SCORER_VERSION: u32 = 1;

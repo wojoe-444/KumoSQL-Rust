@@ -18,13 +18,13 @@ use kumosql::prover::{
 };
 use serde_json::{json, Value as Json};
 
-use crate::evidence::{classify, Basis, Credit, EvidenceMode};
-use crate::facts::{build_database, contract_check, ContractCheck};
-use crate::format::{self, Case, Mode};
-use crate::modes::{self, run, ModeInput, Prover};
-use crate::report;
-use crate::score::{attribute, classify as score_classify, recheck, Outcome, Record, Witness};
-use crate::witness::{self, Check};
+use super::evidence::{classify, Basis, Credit, EvidenceMode};
+use super::facts::{build_database, contract_check, ContractCheck};
+use super::format::{self, Case, Mode};
+use super::modes::{self, run, ModeInput, Prover};
+use super::report;
+use super::score::{attribute, classify as score_classify, recheck, Outcome, Record, Witness};
+use super::witness::{self, Check};
 
 // ---------------------------------------------------------------------------------- helpers
 

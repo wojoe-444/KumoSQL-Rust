@@ -9,10 +9,10 @@ use kumosql_sql::{
 use std::path::Path;
 use std::process::Command;
 
-#[path = "lean_behavior/decimals.rs"]
+#[path = "../lean_behavior/decimals.rs"]
 mod decimals;
 
-#[path = "lean_behavior/windows.rs"]
+#[path = "../lean_behavior/windows.rs"]
 mod windows;
 
 fn observe(file: usize, sql: &str, load_operation: bool) -> [usize; 5] {
