@@ -23,6 +23,7 @@ fn opt_float_arg(value: Option<f64>) -> Result<Option<FloatArg>, (i32, String)> 
 
 #[pyfunction]
 #[pyo3(signature = (project_dir=None, sql=None, assume_grain=vec![], role_declared=vec![], schema=None, schema_text=None, compiled=None))]
+#[allow(clippy::too_many_arguments)]
 fn table_profile(
     py: Python<'_>,
     project_dir: Option<PathBuf>,
@@ -75,6 +76,7 @@ fn duplicates(
 
 #[pyfunction]
 #[pyo3(signature = (project_dir, model=None, sql=None, assume_grain=vec![], schema=None, schema_text=None, compiled=None))]
+#[allow(clippy::too_many_arguments)]
 fn overlap(
     py: Python<'_>,
     project_dir: PathBuf,
@@ -641,6 +643,7 @@ fn metric_definition(
 
 #[pyfunction]
 #[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), schema=None, schema_text=None, compiled=None))]
+#[allow(clippy::too_many_arguments)]
 fn metric_diff(
     py: Python<'_>,
     project_dir: PathBuf,

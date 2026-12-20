@@ -26,6 +26,7 @@ fn usage(py: Python<'_>, files: Vec<PathBuf>) -> (i32, String) {
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (project_dir, min_nodes=12, similarity=0.7, min_readers=3, schema=None, schema_text=None, compiled=None))]
 fn repeated_work(
     py: Python<'_>,
