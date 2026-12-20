@@ -156,15 +156,9 @@ fn visit_function_exprs_mut_cf<'a, B>(
     ControlFlow::Continue(())
 }
 
-impl Expr {
-    /// Visit every direct child expression at the same query level (never entering subqueries),
-    /// including `ORDER BY ... COLLATE` and `WindowFrame` bounds, with early exit via
-    /// [`ControlFlow`].
-    pub fn visit_children_cf<'a, B>(
-        &'a self,
-        f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
-    ) -> ControlFlow<B> {
-        match self {
+macro_rules! visit_expr_children_body {
+    ($self:expr, $f:expr, $visit_fn:ident, $($mut_kw:tt)?) => {
+        match $self {
             Expr::Identifier(_)
             | Expr::CompoundIdentifier(_)
             | Expr::Parameter(_)
@@ -172,51 +166,51 @@ impl Expr {
             | Expr::Subquery(_)
             | Expr::Exists(_)
             | Expr::ArraySubquery(_) => ControlFlow::Continue(()),
-            Expr::Literal(Literal::Interval(i)) => f(&i.value),
+            Expr::Literal(Literal::Interval(i)) => $f(& $($mut_kw)? i.value),
             Expr::Literal(_) => ControlFlow::Continue(()),
             Expr::UnaryOp { expr, .. }
             | Expr::IsNull { expr, .. }
             | Expr::IsBool { expr, .. }
             | Expr::Nested(expr)
             | Expr::FieldAccess { expr, .. }
-            | Expr::InSubquery { expr, .. } => f(expr),
-            Expr::NamedArg { value, .. } => f(value),
+            | Expr::InSubquery { expr, .. } => $f(expr),
+            Expr::NamedArg { value, .. } => $f(value),
             Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-                f(left)?;
-                f(right)
+                $f(left)?;
+                $f(right)
             }
             Expr::InList { expr, list, .. } => {
-                f(expr)?;
+                $f(expr)?;
                 for item in list {
-                    f(item)?;
+                    $f(item)?;
                 }
                 ControlFlow::Continue(())
             }
             Expr::InUnnest { expr, array, .. } => {
-                f(expr)?;
-                f(array)
+                $f(expr)?;
+                $f(array)
             }
             Expr::Between {
                 expr, low, high, ..
             } => {
-                f(expr)?;
-                f(low)?;
-                f(high)
+                $f(expr)?;
+                $f(low)?;
+                $f(high)
             }
             Expr::Like { expr, pattern, .. } => {
-                f(expr)?;
-                f(pattern)
+                $f(expr)?;
+                $f(pattern)
             }
             Expr::LikeQuantified { expr, patterns, .. } => {
-                f(expr)?;
+                $f(expr)?;
                 match patterns {
                     LikePatterns::List(list) => {
                         for item in list {
-                            f(item)?;
+                            $f(item)?;
                         }
                         ControlFlow::Continue(())
                     }
-                    LikePatterns::Unnest(e) => f(e),
+                    LikePatterns::Unnest(e) => $f(e),
                     LikePatterns::Subquery(_) => ControlFlow::Continue(()),
                 }
             }
@@ -226,14 +220,14 @@ impl Expr {
                 else_result,
             } => {
                 if let Some(e) = operand {
-                    f(e)?;
+                    $f(e)?;
                 }
                 for b in branches {
-                    f(&b.condition)?;
-                    f(&b.result)?;
+                    $f(& $($mut_kw)? b.condition)?;
+                    $f(& $($mut_kw)? b.result)?;
                 }
                 if let Some(e) = else_result {
-                    f(e)?;
+                    $f(e)?;
                 }
                 ControlFlow::Continue(())
             }
@@ -243,12 +237,12 @@ impl Expr {
                 time_zone,
                 ..
             } => {
-                f(expr)?;
+                $f(expr)?;
                 if let Some(e) = format {
-                    f(e)?;
+                    $f(e)?;
                 }
                 if let Some(e) = time_zone {
-                    f(e)?;
+                    $f(e)?;
                 }
                 ControlFlow::Continue(())
             }
@@ -257,16 +251,16 @@ impl Expr {
                 expr,
                 time_zone,
             } => {
-                f(part)?;
-                f(expr)?;
+                $f(part)?;
+                $f(expr)?;
                 if let Some(e) = time_zone {
-                    f(e)?;
+                    $f(e)?;
                 }
                 ControlFlow::Continue(())
             }
             Expr::Struct { fields, .. } => {
                 for field in fields {
-                    f(&field.expr)?;
+                    $f(& $($mut_kw)? field.expr)?;
                 }
                 ControlFlow::Continue(())
             }
@@ -275,23 +269,35 @@ impl Expr {
                 elements: items, ..
             } => {
                 for item in items {
-                    f(item)?;
+                    $f(item)?;
                 }
                 ControlFlow::Continue(())
             }
             Expr::Subscript { expr, index, .. } => {
-                f(expr)?;
-                f(index)
+                $f(expr)?;
+                $f(index)
             }
-            Expr::Function(func) => visit_function_exprs_cf(func, f),
+            Expr::Function(func) => $visit_fn(func, $f),
             Expr::ScalarWith { bindings, body } => {
                 for (_, e) in bindings {
-                    f(e)?;
+                    $f(e)?;
                 }
-                f(body)
+                $f(body)
             }
-            Expr::Lambda { body, .. } => f(body),
+            Expr::Lambda { body, .. } => $f(body),
         }
+    };
+}
+
+impl Expr {
+    /// Visit every direct child expression at the same query level (never entering subqueries),
+    /// including `ORDER BY ... COLLATE` and `WindowFrame` bounds, with early exit via
+    /// [`ControlFlow`].
+    pub fn visit_children_cf<'a, B>(
+        &'a self,
+        f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        visit_expr_children_body!(self, f, visit_function_exprs_cf,)
     }
 
     /// Mutable counterpart to [`Expr::visit_children_cf`]: visits every direct child expression
@@ -301,134 +307,7 @@ impl Expr {
         &'a mut self,
         f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
-        match self {
-            Expr::Identifier(_)
-            | Expr::CompoundIdentifier(_)
-            | Expr::Parameter(_)
-            | Expr::Default
-            | Expr::Subquery(_)
-            | Expr::Exists(_)
-            | Expr::ArraySubquery(_) => ControlFlow::Continue(()),
-            Expr::Literal(Literal::Interval(i)) => f(&mut i.value),
-            Expr::Literal(_) => ControlFlow::Continue(()),
-            Expr::UnaryOp { expr, .. }
-            | Expr::IsNull { expr, .. }
-            | Expr::IsBool { expr, .. }
-            | Expr::Nested(expr)
-            | Expr::FieldAccess { expr, .. }
-            | Expr::InSubquery { expr, .. } => f(expr),
-            Expr::NamedArg { value, .. } => f(value),
-            Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-                f(left)?;
-                f(right)
-            }
-            Expr::InList { expr, list, .. } => {
-                f(expr)?;
-                for item in list {
-                    f(item)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::InUnnest { expr, array, .. } => {
-                f(expr)?;
-                f(array)
-            }
-            Expr::Between {
-                expr, low, high, ..
-            } => {
-                f(expr)?;
-                f(low)?;
-                f(high)
-            }
-            Expr::Like { expr, pattern, .. } => {
-                f(expr)?;
-                f(pattern)
-            }
-            Expr::LikeQuantified { expr, patterns, .. } => {
-                f(expr)?;
-                match patterns {
-                    LikePatterns::List(list) => {
-                        for item in list {
-                            f(item)?;
-                        }
-                        ControlFlow::Continue(())
-                    }
-                    LikePatterns::Unnest(e) => f(e),
-                    LikePatterns::Subquery(_) => ControlFlow::Continue(()),
-                }
-            }
-            Expr::Case {
-                operand,
-                branches,
-                else_result,
-            } => {
-                if let Some(e) = operand {
-                    f(e)?;
-                }
-                for b in branches {
-                    f(&mut b.condition)?;
-                    f(&mut b.result)?;
-                }
-                if let Some(e) = else_result {
-                    f(e)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Cast {
-                expr,
-                format,
-                time_zone,
-                ..
-            } => {
-                f(expr)?;
-                if let Some(e) = format {
-                    f(e)?;
-                }
-                if let Some(e) = time_zone {
-                    f(e)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Extract {
-                part,
-                expr,
-                time_zone,
-            } => {
-                f(part)?;
-                f(expr)?;
-                if let Some(e) = time_zone {
-                    f(e)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Struct { fields, .. } => {
-                for field in fields {
-                    f(&mut field.expr)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Tuple(items)
-            | Expr::Array {
-                elements: items, ..
-            } => {
-                for item in items {
-                    f(item)?;
-                }
-                ControlFlow::Continue(())
-            }
-            Expr::Subscript { expr, index, .. } => {
-                f(expr)?;
-                f(index)
-            }
-            Expr::Function(func) => visit_function_exprs_mut_cf(func, f),
-            Expr::ScalarWith { bindings, body } => {
-                for (_, e) in bindings {
-                    f(e)?;
-                }
-                f(body)
-            }
-            Expr::Lambda { body, .. } => f(body),
-        }
+        visit_expr_children_body!(self, f, visit_function_exprs_mut_cf, mut)
     }
 
     /// Collect references to every direct same-query-level child expression
