@@ -11,15 +11,16 @@
 //!   `HAVING`/`QUALIFY` differ), neither query keeps rows by position (`LIMIT`/`OFFSET`, pipe
 //!   `LIMIT`) or by chance (volatile calls), every differing filter of `narrow` implies the one
 //!   of `broad` (via the three-valued predicate procedure, plus sound equality-to-`IN`-list
-//!   implication over uniform non-`NULL` literals, and literal `IN`-subset to `IN`-superset
-//!   implication), and every other filter keeps the same rows;
+//!   implication over uniform non-`NULL` literals, literal `IN`-subset to `IN`-superset
+//!   implication, and `NOT IN`-superset to `NOT IN`-subset implication over verbatim items), and
+//!   every other filter keeps the same rows;
 //! * **distinct within bag**: under bag semantics, `SELECT DISTINCT ...` (with no `LIMIT` or
 //!   trailing pipe) is within its un-deduplicated query;
 //! * **limit within unlimited**: a query with `LIMIT` and no `OFFSET` (or trailing pipe) is within
 //!   its unlimited base query in both bag and set semantics;
-//! * **limit bound**: `LIMIT k1` is within `LIMIT k2` (`k1 <= k2`, no `OFFSET` or trailing pipe)
-//!   when the base queries are equivalent and share an identical deterministic `ORDER BY` (or
-//!   `k1 = 0`);
+//! * **limit bound**: `LIMIT k1` is within `LIMIT k2` (`k1 <= k2`, the same literal `OFFSET` or
+//!   none, no trailing pipe) when the base queries are equivalent and share an identical
+//!   deterministic `ORDER BY` (or `k1 = 0`);
 //! * **set operations**: `A EXCEPT DISTINCT B` is within `A`, `A INTERSECT B` within `A` and `B`,
 //!   a query within one branch of a `UNION ALL` (or, for sets, a `UNION`) is within the union;
 //!   only for a set operation that nothing wraps (no `WITH`, `ORDER BY`, `LIMIT` or pipe);
@@ -532,14 +533,17 @@ fn prove_contained(
     None
 }
 
-fn limit_count(limit: &Limit) -> Option<u64> {
-    if limit.offset.is_some() {
-        return None;
-    }
-    match limit.count.unnested() {
+/// A literal `LIMIT` count and its literal `OFFSET` (0 when absent).
+fn limit_count(limit: &Limit) -> Option<(u64, u64)> {
+    let literal = |e: &Expr| match e.unnested() {
         Expr::Literal(Literal::Int(s)) => s.parse::<u64>().ok(),
         _ => None,
-    }
+    };
+    let offset = match &limit.offset {
+        Some(o) => literal(o)?,
+        None => 0,
+    };
+    Some((literal(&limit.count)?, offset))
 }
 
 fn order_by_matches(left: &[OrderByExpr], right: &[OrderByExpr]) -> bool {
@@ -563,9 +567,10 @@ fn limit_within_limit(
     if !n.pipes.is_empty() || !b.pipes.is_empty() {
         return None;
     }
-    let k1 = limit_count(n.limit.as_ref()?)?;
-    let k2 = limit_count(b.limit.as_ref()?)?;
-    if k1 >= k2 {
+    let (k1, o1) = limit_count(n.limit.as_ref()?)?;
+    let (k2, o2) = limit_count(b.limit.as_ref()?)?;
+    // the same window start: the first k1 rows after it are among the first k2
+    if k1 >= k2 || (k1 > 0 && o1 != o2) {
         return None;
     }
     let mut n_unlim = n.clone();
@@ -778,6 +783,14 @@ fn conjunct_implied(narrow: &Expr, n_parts: &[Expr], bc: &Expr, facts: &Predicat
         return conjunct_implied(narrow, n_parts, left, facts)
             || conjunct_implied(narrow, n_parts, right, facts);
     }
+    if let Expr::InList {
+        expr: b_lhs,
+        list: b_list,
+        negated: true,
+    } = bc.unnested()
+    {
+        return not_in_superset(n_parts, b_lhs, b_list);
+    }
     let Expr::InList {
         expr: b_lhs,
         list,
@@ -849,6 +862,32 @@ fn conjunct_implied(narrow: &Expr, n_parts: &[Expr], bc: &Expr, facts: &Predicat
             let item = item.unnested();
             matches!(item, Expr::Literal(Literal::Null)) || uniform_literal_kind(item) == Some(kind)
         }) && list.iter().any(|item| item.unnested() == lit)
+    })
+}
+
+/// `x NOT IN (L1)` implies `x NOT IN (L2)` when every item of `L2` is, verbatim, an item of `L1`:
+/// each comparison `x <> v` of the broad list is one of the narrow list, so where the narrow
+/// conjunction is TRUE, so is the broad one. A `NULL` item makes a `NOT IN` never TRUE, so a
+/// `NULL` of the broad list must be in the narrow one too (it then never holds either), and the
+/// argument needs no literal types: the same comparison gives the same value.
+fn not_in_superset(n_parts: &[Expr], b_lhs: &Expr, b_list: &[Expr]) -> bool {
+    if b_list.is_empty() {
+        return false;
+    }
+    let b_lhs = b_lhs.unnested();
+    n_parts.iter().any(|nc| {
+        let Expr::InList {
+            expr: n_lhs,
+            list: n_list,
+            negated: true,
+        } = nc.unnested()
+        else {
+            return false;
+        };
+        n_lhs.unnested() == b_lhs
+            && b_list
+                .iter()
+                .all(|bi| n_list.iter().any(|ni| ni.unnested() == bi.unnested()))
     })
 }
 

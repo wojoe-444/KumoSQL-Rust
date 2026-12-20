@@ -46,7 +46,9 @@ use serde::{Deserialize, Serialize};
 use crate::sqlutil::{self, Vars};
 
 mod ctes;
+mod shared_ctes;
 use ctes::inline_ctes;
+pub use shared_ctes::{SHARED_CTE_ASSUMPTION, SHARED_PREFIX};
 
 /// The assumption added when the query orders its rows.
 pub const ORDER_ASSUMPTION: &str =
@@ -1561,88 +1563,98 @@ fn candidates_for(
         }
     }
     let no_group = query.group.is_empty();
-    for (_, residuals) in &residual_options {
-        let query_group_keys: BTreeSet<String> = query.group.iter().map(key).collect();
-        let union: BTreeSet<String> = query_group_keys.union(&fixed).cloned().collect();
-        let same_grain = extras.is_empty()
-            && (query_group_keys == model_group_keys
-                || (!query.group.is_empty()
-                    && query_group_keys.is_subset(&model_group_keys)
-                    && model_group_keys.is_subset(&union)));
-        let mut query_having = conjunct_keys(query.having.as_ref());
-        if !model_having.is_empty() {
-            let mine: BTreeSet<String> = query_having.iter().map(key).collect();
-            if !same_grain || !model_having.iter().all(|h| mine.contains(h)) {
-                continue;
-            }
-            query_having.retain(|h| !model_having.contains(&key(h)));
-        }
-        let regroup = std::cell::RefCell::new(Vec::new());
-        let agg = AggRewriter {
-            rewriter: &rewriter,
-            model_aggs: &model_aggs,
-            same_grain,
-            alias: model_name,
-            no_group,
-            regroup: &regroup,
+    let query_group_keys: BTreeSet<String> = query.group.iter().map(key).collect();
+    let union: BTreeSet<String> = query_group_keys.union(&fixed).cloned().collect();
+    let same = extras.is_empty()
+        && (query_group_keys == model_group_keys
+            || (!query.group.is_empty()
+                && query_group_keys.is_subset(&model_group_keys)
+                && model_group_keys.is_subset(&union)));
+    // a model key pinned by an equality makes the grains equal; re-aggregating over the model
+    // is proposed as well, since it is what the prover can merge
+    let grains: Vec<bool> =
+        if same && query_group_keys != model_group_keys && model_having.is_empty() {
+            vec![true, false]
+        } else {
+            vec![same]
         };
-        let mut outputs = Vec::new();
-        let mut ok = true;
-        for (expr, alias) in &query.outputs {
-            match agg.visit(expr) {
-                Some(n) => outputs.push(item(n, alias.clone())),
-                None => {
-                    ok = false;
-                    break;
+    for (_, residuals) in &residual_options {
+        for &same_grain in &grains {
+            let mut query_having = conjunct_keys(query.having.as_ref());
+            if !model_having.is_empty() {
+                let mine: BTreeSet<String> = query_having.iter().map(key).collect();
+                if !same_grain || !model_having.iter().all(|h| mine.contains(h)) {
+                    continue;
+                }
+                query_having.retain(|h| !model_having.contains(&key(h)));
+            }
+            let regroup = std::cell::RefCell::new(Vec::new());
+            let agg = AggRewriter {
+                rewriter: &rewriter,
+                model_aggs: &model_aggs,
+                same_grain,
+                alias: model_name,
+                no_group,
+                regroup: &regroup,
+            };
+            let mut outputs = Vec::new();
+            let mut ok = true;
+            for (expr, alias) in &query.outputs {
+                match agg.visit(expr) {
+                    Some(n) => outputs.push(item(n, alias.clone())),
+                    None => {
+                        ok = false;
+                        break;
+                    }
                 }
             }
-        }
-        if !ok {
-            continue;
-        }
-        let mut select = Select::new(outputs);
-        select.distinct = query.distinct;
-        build_from(&mut select);
-        if !with_filters(&mut select, residuals) {
-            continue;
-        }
-        if !same_grain && !query.group.is_empty() {
-            let groups: Option<Vec<Expr>> =
-                query.group.iter().map(|g| rewriter.rewrite(g)).collect();
-            let Some(groups) = groups else { continue };
-            select.group_by = Some(GroupBy::Items(
-                groups.into_iter().map(GroupByItem::Expr).collect(),
-            ));
-        }
-        if !query_having.is_empty() {
-            let parts: Option<Vec<Expr>> = query_having.iter().map(|h| agg.visit(h)).collect();
-            let Some(parts) = parts else { continue };
-            let having = combine(parts);
-            if same_grain {
-                let mut all: Vec<Expr> = select.where_clause.take().into_iter().collect();
-                all.extend(having);
-                select.where_clause = combine(all);
-            } else {
-                select.having = having;
+            if !ok {
+                continue;
             }
-        }
-        let Some(order) = ordered(&|e| agg.visit(e)) else {
-            continue;
-        };
-        if !regroup.borrow().is_empty()
-            && !regroup_by_model_keys(&mut select, &renamed_group, &rewriter)
-        {
-            continue;
-        }
-        out.push(Candidate {
-            sql: finish(select, order),
-            strategy: if same_grain {
-                "aggregate-same-grain"
-            } else {
-                "aggregate-rollup"
+            let mut select = Select::new(outputs);
+            select.distinct = query.distinct;
+            build_from(&mut select);
+            if !with_filters(&mut select, residuals) {
+                continue;
             }
-            .into(),
-        });
+            if !same_grain && !query.group.is_empty() {
+                let groups: Option<Vec<Expr>> =
+                    query.group.iter().map(|g| rewriter.rewrite(g)).collect();
+                let Some(groups) = groups else { continue };
+                select.group_by = Some(GroupBy::Items(
+                    groups.into_iter().map(GroupByItem::Expr).collect(),
+                ));
+            }
+            if !query_having.is_empty() {
+                let parts: Option<Vec<Expr>> = query_having.iter().map(|h| agg.visit(h)).collect();
+                let Some(parts) = parts else { continue };
+                let having = combine(parts);
+                if same_grain {
+                    let mut all: Vec<Expr> = select.where_clause.take().into_iter().collect();
+                    all.extend(having);
+                    select.where_clause = combine(all);
+                } else {
+                    select.having = having;
+                }
+            }
+            let Some(order) = ordered(&|e| agg.visit(e)) else {
+                continue;
+            };
+            if !regroup.borrow().is_empty()
+                && !regroup_by_model_keys(&mut select, &renamed_group, &rewriter)
+            {
+                continue;
+            }
+            out.push(Candidate {
+                sql: finish(select, order),
+                strategy: if same_grain {
+                    "aggregate-same-grain"
+                } else {
+                    "aggregate-rollup"
+                }
+                .into(),
+            });
+        }
     }
     out
 }
@@ -1771,7 +1783,7 @@ impl AggRewriter<'_> {
         }
         let direct = direct?;
         match name.as_str() {
-            "COUNT" => {
+            "COUNT" | "COUNTIF" => {
                 let total = call("SUM", direct);
                 Some(if self.no_group {
                     Expr::function("COALESCE", vec![total, Expr::Literal(Literal::int(0))])
@@ -2228,7 +2240,58 @@ fn merge_derived(q: &Query) -> Option<Query> {
 }
 
 /// A verified replacement for `query_sql` that reads the model, or why not.
+///
+/// When the query or the model has a CTE the splicer cannot read (`cte_not_inlinable`), a CTE of
+/// the query that is proven equivalent to one of the model's is read on both sides as one opaque
+/// relation, and the pair is tried again (see `shared_ctes`).
 pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptions) -> ModelReuse {
+    let direct = rewrite_with(query_sql, model_sql, options, &[]);
+    if direct.rewritten()
+        || direct.status == "proven_not_admitted"
+        || direct.reason_code.as_deref() != Some(ReasonCode::CteNotInlinable.as_str())
+    {
+        return direct;
+    }
+    match shared_ctes::share(query_sql, model_sql, options) {
+        Ok(shared) => {
+            let mut reuse = rewrite_with(
+                &shared.query_sql,
+                &shared.model_sql,
+                &shared.options,
+                &shared.relations,
+            );
+            if !matches!(reuse.status.as_str(), "rewritten" | "proven_not_admitted") {
+                return ModelReuse {
+                    reason: format!(
+                        "{}; reading the CTEs shared with the model as one relation did not prove a replacement either",
+                        direct.reason
+                    ),
+                    candidates_tried: direct.candidates_tried + reuse.candidates_tried,
+                    ..direct
+                };
+            }
+            shared.apply(&mut reuse, options);
+            reuse
+        }
+        Err(shared_ctes::NotShared::NotEquivalent) => ModelReuse {
+            reason: format!(
+                "{}; no CTE of the query was proven equivalent to a CTE of the model, so none is read as a shared relation",
+                direct.reason
+            ),
+            ..direct
+        },
+        Err(shared_ctes::NotShared::NoOpaqueCte) => direct,
+    }
+}
+
+/// [`rewrite_over_model`] without CTE sharing. A candidate that reads one of `opaque_relations`
+/// directly is not tried.
+fn rewrite_with(
+    query_sql: &str,
+    model_sql: &str,
+    options: &ReuseOptions,
+    opaque_relations: &[String],
+) -> ModelReuse {
     let model_name = options.model_name.to_lowercase();
     match name_clash(&[query_sql, model_sql], options) {
         Err(e) => return ModelReuse::rejected("unsupported", &e),
@@ -2339,6 +2402,14 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
         let Ok(replacement) = parse_one(&candidate.sql) else {
             continue;
         };
+        if !opaque_relations.is_empty()
+            && replacement
+                .referenced_tables()
+                .iter()
+                .any(|t| opaque_relations.contains(&t.name.to_lowercase()))
+        {
+            continue;
+        }
         tried += 1;
         if captures_model_reads(&replacement, &named_model) {
             continue;

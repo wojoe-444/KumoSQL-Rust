@@ -103,7 +103,7 @@ impl Canon<'_> {
     /// How a grouping key compares: the premise to record, or `None` when grouping may merge
     /// distinct values (`FLOAT64`, a non-binary collation) or the key is an expression of
     /// unknown type.
-    fn key_premise(&self, key: &Expr) -> Option<String> {
+    pub(super) fn key_premise(&self, key: &Expr) -> Option<String> {
         let key = key.unnested();
         if let Some(parts) = column_parts(key).filter(|p| p.len() == 2) {
             if let Some((table_key, table)) = self.table_of(&parts[0]) {

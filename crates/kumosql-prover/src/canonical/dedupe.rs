@@ -150,6 +150,48 @@ impl Canon<'_> {
         if !ranking_call(&window) {
             return Ok(false);
         }
+        // `* EXCEPT (rn)` (or `d.* EXCEPT (rn)`) lists the derived table's other columns
+        let mut s_expanded = s.clone();
+        let mut expanded = Vec::new();
+        for item in std::mem::take(&mut s_expanded.projection) {
+            let options = match &item {
+                SelectItem::Wildcard(o) => o,
+                SelectItem::QualifiedWildcard {
+                    qualifier: Expr::Identifier(q),
+                    options,
+                } if q.value.eq_ignore_ascii_case(&alias) => options,
+                _ => {
+                    expanded.push(item);
+                    continue;
+                }
+            };
+            let excluded = |n: &str| {
+                options
+                    .except
+                    .iter()
+                    .any(|e| e.value.eq_ignore_ascii_case(n))
+            };
+            if !options.replace.is_empty()
+                || !excluded(&counter)
+                || options.except.iter().any(|e| {
+                    !columns
+                        .iter()
+                        .any(|(n, _)| n.eq_ignore_ascii_case(&e.value))
+                })
+            {
+                return Ok(false);
+            }
+            for (name, _) in columns.iter().filter(|(n, _)| !excluded(n)) {
+                expanded.push(SelectItem::Expr {
+                    expr: Expr::CompoundIdentifier(vec![
+                        Ident::new(alias.clone()),
+                        Ident::new(name.clone()),
+                    ]),
+                    alias: Some(Ident::new(name.clone())),
+                });
+            }
+        }
+        s_expanded.projection = expanded;
         // grouping and `HAVING` may name select aliases or positions: keep the projection whole
         if inner.group_by.is_some() || inner.having.is_some() {
             let ordinal = |e: &Expr| matches!(e.unnested(), Expr::Literal(Literal::Int(_)));
@@ -160,7 +202,7 @@ impl Canon<'_> {
                 _ => false,
             };
             let mut read: Vec<String> = Vec::new();
-            for item in &s.projection {
+            for item in &s_expanded.projection {
                 if let SelectItem::Expr {
                     expr: Expr::CompoundIdentifier(parts),
                     ..
@@ -178,7 +220,7 @@ impl Canon<'_> {
             }
         }
         // the outer projection: plain columns of the derived table, never the counter
-        let mut candidate = s.clone();
+        let mut candidate = s_expanded.clone();
         candidate.where_clause = None;
         for item in &mut candidate.projection {
             let SelectItem::Expr { expr, alias: out } = item else {

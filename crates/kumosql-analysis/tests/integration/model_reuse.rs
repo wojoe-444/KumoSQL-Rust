@@ -109,6 +109,11 @@ fn a_rollup_is_only_returned_when_proven() {
             assert_eq!(reuse.strategy.as_deref(), Some("aggregate-rollup"));
             assert!(reuse.sql.unwrap().contains("SUM(mv0.total)"));
         }
+        // the roll-up is proven, but rests on the undeclared column types
+        "proven_not_admitted" => {
+            assert_eq!(reuse.strategy.as_deref(), Some("aggregate-rollup"));
+            assert!(reuse.sql.is_none(), "{reuse:#?}");
+        }
         other => assert_eq!(other, "no_rewrite", "{reuse:#?}"),
     }
     // A wrong roll-up (MAX of partial sums) is never accepted.
