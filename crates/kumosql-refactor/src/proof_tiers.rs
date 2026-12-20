@@ -320,7 +320,13 @@ pub fn group_reason(problem: &str, scope: &str) -> VerdictReason {
 // ------------------------------------------------------------------------------------ routes
 
 fn canon(query: &Query) -> Option<Query> {
-    let canonical = canonicalize_query(query, &CanonOptions::default()).ok()?;
+    // keep the output column names: readers of the model read them, so a rewrite that renames or
+    // swaps outputs is not the same query even when the bags of values match
+    let options = CanonOptions {
+        compare_names: true,
+        ..CanonOptions::default()
+    };
+    let canonical = canonicalize_query(query, &options).ok()?;
     (canonical.assumptions.is_empty() && canonical.unresolved.is_empty()).then_some(canonical.query)
 }
 
@@ -471,5 +477,36 @@ pub fn extraction_congruent(before: &Query, after: &Query, ctes: &[String]) -> b
     match unwrap_site_ctes(after, ctes) {
         Some(collapsed) => congruent(before, &collapsed),
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqltools::single_query;
+
+    fn q(sql: &str) -> Query {
+        single_query(sql).expect("parses")
+    }
+
+    #[test]
+    fn congruence_renames_table_aliases_only() {
+        assert!(congruent(
+            &q("SELECT p.x AS a, p.y AS b FROM d.t AS p"),
+            &q("SELECT r.x AS a, r.y AS b FROM d.t AS r"),
+        ));
+    }
+
+    #[test]
+    fn congruence_keeps_output_names() {
+        // the same values under swapped names: readers of `a` would get `y`
+        assert!(!congruent(
+            &q("SELECT x AS a, y AS b FROM d.t"),
+            &q("SELECT x AS b, y AS a FROM d.t"),
+        ));
+        assert!(!congruent(
+            &q("SELECT x AS a FROM d.t"),
+            &q("SELECT x AS c FROM d.t"),
+        ));
     }
 }
