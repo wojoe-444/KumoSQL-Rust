@@ -414,3 +414,124 @@ fn outputs_and_model_go_together_and_a_missing_spec_is_refused() {
         "{out}"
     );
 }
+
+#[test]
+fn product_level_output_spec_validates_schema_and_emits_sqlx_row_conditions() {
+    let base = std::env::temp_dir().join(format!("kumosql_cli_product_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let proj = base.join("project");
+    std::fs::create_dir_all(proj.join("definitions/sources")).unwrap();
+    std::fs::create_dir_all(proj.join("definitions/marts")).unwrap();
+    std::fs::write(
+        proj.join("workflow_settings.yaml"),
+        "defaultProject: acme\ndefaultDataset: analytics\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("definitions/sources/orders.sqlx"),
+        "config { type: \"declaration\", schema: \"shop\", name: \"orders\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("definitions/sources/customers.sqlx"),
+        "config { type: \"declaration\", schema: \"shop\", name: \"customers\" }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        proj.join("definitions/sources/regions.sqlx"),
+        "config { type: \"declaration\", schema: \"shop\", name: \"regions\" }\n",
+    )
+    .unwrap();
+
+    let fam_dir = base.join("families");
+    std::fs::create_dir_all(&fam_dir).unwrap();
+    std::fs::write(
+        fam_dir.join("summary.yaml"),
+        r#"
+- id: sales_by_region
+  source: orders
+  row_kind: orders
+  group_by: [placed_on, customers.regions.region_name]
+  measures:
+    - revenue
+    - {name: avg_order, nullable: true}
+- id: sales_by_segment
+  source: orders
+  row_kind: orders
+  group_by: [customers.segment]
+  measures:
+    - revenue
+"#,
+    )
+    .unwrap();
+    let spec_path = base.join("product.yaml");
+    std::fs::write(
+        &spec_path,
+        r#"
+spec: kumosql/output-spec/v1
+product:
+  name: daily_sales_summary
+  grain: [placed_on, region_name, segment, channel]
+  row_kinds: [{name: orders}]
+tables:
+  - {source: orders, rows: 5000000}
+include_outputs:
+  - families/summary.yaml
+invariants:
+  - name: non_negative_revenue
+    condition: revenue >= 0
+  - name: region_scoped_orders
+    row_kind: orders
+    condition: revenue >= 0
+non_semantic:
+  - name: legacy_note
+    reason: UI-only note column
+gaps:
+  - name: gross_margin
+    reason: Pending cost feed
+"#,
+    )
+    .unwrap();
+
+    // Schema validates the resolved spec JSON.
+    let loaded = kumosql_analysis::cube_semantic::load_output_spec(&spec_path).unwrap();
+    let spec_json = serde_json::to_value(&loaded).unwrap();
+    let spec_errors: Vec<String> = validator(kumosql_cli::OUTPUT_SPEC_SCHEMA)
+        .iter_errors(&spec_json)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(spec_errors.is_empty(), "{spec_errors:?}");
+
+    let model = docs_path("cube-plan-model");
+    let (out, code) = cli(
+        &[
+            "cube-plan",
+            "--outputs",
+            spec_path.to_str().unwrap(),
+            "--model",
+            model.to_str().unwrap(),
+            "--project",
+            proj.to_str().unwrap(),
+            "--emit-sqlx",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let plan_errors: Vec<String> = validator(Command::CubePlan.json_schema())
+        .iter_errors(&doc)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(plan_errors.is_empty(), "{plan_errors:?}");
+    let files = doc["sqlx"]["patch"]["files"].as_array().unwrap();
+    assert!(!files.is_empty(), "{doc:#}");
+    let sqlx_text = files[0]["contents"].as_str().unwrap();
+    assert!(sqlx_text.contains("rowConditions:"), "{sqlx_text}");
+    assert!(sqlx_text.contains("revenue >= 0"), "{sqlx_text}");
+    assert!(
+        sqlx_text.contains("NOT (row_kind = 'orders') OR (revenue >= 0)"),
+        "{sqlx_text}"
+    );
+    assert!(sqlx_text.contains("NULL AS channel"), "{sqlx_text}");
+    let _ = std::fs::remove_dir_all(&base);
+}

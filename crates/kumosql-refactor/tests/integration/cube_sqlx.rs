@@ -628,3 +628,158 @@ fn a_cube_asserts_its_grain_is_unique_and_the_columns_its_filter_keeps_are_not_n
     assert!(text.starts_with("config {\n  type: \"table\","), "{text}");
     assert!(!text.contains("incremental"), "{text}");
 }
+
+#[test]
+fn product_invariants_nullable_measures_omitted_grain_and_derived_columns_emit_valid_sqlx() {
+    use kumosql_analysis::cube_plan::Agg;
+    use kumosql_analysis::cube_semantic::{
+        Component, DerivedColumnSpec, ExclusionSpec, InvariantSpec, MeasureCoverage,
+        OutputMetaReport, ProductSpec, RowKindSpec, SemanticReport, OUTPUT_SPEC,
+    };
+    use kumosql_sql::sqlx::parse_sqlx_config;
+
+    let mut cube = pinned_cube();
+    cube["filters"] = json!([{"column": "shop.sales.channel", "op": "=", "value": "web"}]);
+    cube["measures"] = json!([
+        sum("net_sales"),
+        {"name": "orders", "agg": "count"},
+        {"name": "refund_rate", "agg": "avg", "column": "shop.sales.amount"}
+    ]);
+    let req = request(vec![by_region("left", false)], vec![cube], true);
+    let files = project(&[]);
+    let pipeline = load_from_files(&files, None).unwrap();
+    let mut plan = plan_cubes(&req).unwrap();
+
+    let report = SemanticReport {
+        spec: OUTPUT_SPEC.into(),
+        measures_total: 1,
+        measures_covered: 1,
+        share_covered: 1.0,
+        measures: vec![MeasureCoverage {
+            output: "daily_cube".into(),
+            family: None,
+            name: "refund_rate".into(),
+            covered: true,
+            nullable: true,
+            reason: None,
+            base_fact: vec!["shop.sales".into()],
+            grain: vec![
+                "shop.sales.store_id".into(),
+                "shop.sales.channel".into(),
+                "shop.sales.sold_on".into(),
+            ],
+            additivity: None,
+            formula: None,
+            components: vec![Component {
+                name: "refund_rate".into(),
+                cube: "daily_cube".into(),
+                agg: Agg::Avg,
+                column: Some("shop.sales.amount".into()),
+            }],
+            numerator: vec![],
+            denominator: vec![],
+        }],
+        join_plans: vec![],
+        merges: vec![],
+        product: Some(ProductSpec {
+            name: Some("daily_sales_summary".into()),
+            description: None,
+            grain: vec![
+                "store_id".into(),
+                "channel".into(),
+                "sold_on".into(),
+                "category".into(),
+            ],
+            row_kinds: vec![RowKindSpec {
+                name: "orders".into(),
+                description: None,
+            }],
+        }),
+        output_specs: vec![OutputMetaReport {
+            output: "daily_cube".into(),
+            row_kind: Some("orders".into()),
+            scope: None,
+            omitted_grain: vec!["category".into()],
+            derived_columns: vec![DerivedColumnSpec {
+                name: "avg_order_value".into(),
+                expr: "SAFE_DIVIDE(net_sales, NULLIF(orders, 0))".into(),
+                nullable: true,
+                description: None,
+            }],
+            non_semantic: vec![ExclusionSpec {
+                name: "legacy_flag".into(),
+                reason: "Display only".into(),
+                owner: None,
+            }],
+            gaps: vec![],
+        }],
+        invariants: vec![
+            InvariantSpec {
+                name: "non_negative_sales".into(),
+                condition: "net_sales >= 0".into(),
+                row_kind: None,
+                description: None,
+            },
+            InvariantSpec {
+                name: "positive_orders".into(),
+                condition: "orders > 0".into(),
+                row_kind: Some("orders".into()),
+                description: None,
+            },
+        ],
+        non_semantic: vec![],
+        gaps: vec![],
+    };
+    plan.semantic = Some(report);
+
+    let sqlx = emit_sqlx(&EmitInput {
+        request: &req,
+        plan: &plan,
+        pipeline: &pipeline,
+        conventions: None,
+        docs: Documentation::default(),
+        schedules: &BTreeMap::new(),
+    });
+    let doc = serde_json::to_value(&sqlx).unwrap();
+    let text = doc["patch"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == "definitions/marts/daily_cube.sqlx")
+        .unwrap()["contents"]
+        .as_str()
+        .unwrap();
+
+    // rowConditions are properly emitted and scoped to row_kind
+    assert!(text.contains("rowConditions:"), "{text}");
+    assert!(text.contains("\"net_sales >= 0\""), "{text}");
+    assert!(
+        text.contains("\"NOT (row_kind = 'orders') OR (orders > 0)\""),
+        "{text}"
+    );
+    // omitted grain defaults to NULL, row_kind and derived column are projected
+    assert!(text.contains("'orders' AS row_kind"), "{text}");
+    assert!(text.contains("NULL AS category"), "{text}");
+    assert!(
+        text.contains("(SAFE_DIVIDE(net_sales, NULLIF(orders, 0))) AS avg_order_value"),
+        "{text}"
+    );
+
+    // Config parses cleanly as valid Dataform SQLX config
+    let (config_part, body_part) = text.split_once("\n\n").unwrap();
+    let cfg = parse_sqlx_config(config_part).expect("emitted SQLX config must parse");
+    assert_eq!(cfg.assertions.row_conditions.len(), 2);
+    assert!(!cfg
+        .assertions
+        .non_null
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("refund_rate")
+            || c.eq_ignore_ascii_case("category")
+            || c.eq_ignore_ascii_case("avg_order_value")));
+
+    // SQL body parses cleanly as one BigQuery query after resolving ${ref(...)}
+    let plain_sql = body_part
+        .replace("${ref(\"shop\", \"sales\")}", "`shop.sales`")
+        .replace("${ref(\"shop\", \"stores\")}", "`shop.stores`");
+    kumosql_sql::parse_query(&plain_sql).expect("emitted SQLX query must parse");
+}

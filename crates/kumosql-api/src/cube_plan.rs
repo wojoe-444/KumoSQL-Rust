@@ -24,7 +24,7 @@ use kumosql_analysis::cube_plan::{
     JoinKey, JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
 };
 use kumosql_analysis::cube_semantic::{
-    parse_output_spec, translate_output_spec_with_schema, MAX_OUTPUT_SPEC_BYTES,
+    load_output_spec, parse_output_spec, translate_output_spec_with_schema, OutputSpec,
 };
 use kumosql_contracts::{ContractSet, ProverBridge, ProverFact, Support};
 use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind};
@@ -566,6 +566,16 @@ pub fn plan_cube_request_against(
     policy: Option<ContractPolicy>,
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
+    plan_cube_request_against_with_semantic(request, contracts, policy, existing, None)
+}
+
+fn plan_cube_request_against_with_semantic(
+    request: &CubePlanRequest,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    existing: &ExistingCubeOptions,
+    semantic: Option<&kumosql_analysis::cube_semantic::SemanticReport>,
+) -> Result<Envelope<CubePlan>, CliError> {
     let (cubes, unread) = existing.read(request)?;
     let asked = existing.project.is_some() && !existing.selector().is_empty();
     let eff_policy = policy.unwrap_or_default();
@@ -592,6 +602,9 @@ pub fn plan_cube_request_against(
     }
     if contracts.is_some() && plan.shortcut_savings.is_none() {
         plan.shortcut_savings = Some(0.0);
+    }
+    if let Some(sem) = semantic {
+        plan.semantic = Some(sem.clone());
     }
     if let Some(emit) = &existing.emit_sqlx {
         plan.sqlx = Some(emit_sqlx_for(request, &plan, existing, emit)?);
@@ -688,11 +701,25 @@ pub fn plan_cube_request_with_cost(
     cost: Option<&CostContext>,
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
+    plan_cube_request_with_cost_and_semantic(request, contracts, policy, cost, existing, None)
+}
+
+fn plan_cube_request_with_cost_and_semantic(
+    request: &CubePlanRequest,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: Option<&CostContext>,
+    existing: &ExistingCubeOptions,
+    semantic: Option<&kumosql_analysis::cube_semantic::SemanticReport>,
+) -> Result<Envelope<CubePlan>, CliError> {
     let Some(ctx) = cost else {
-        return plan_cube_request_against(request, contracts, policy, existing);
+        return plan_cube_request_against_with_semantic(
+            request, contracts, policy, existing, semantic,
+        );
     };
     let (filled, applied) = apply_stats(request, ctx);
-    let mut envelope = plan_cube_request_against(&filled, contracts, policy, existing)?;
+    let mut envelope =
+        plan_cube_request_against_with_semantic(&filled, contracts, policy, existing, semantic)?;
     envelope.report.stats_applied = applied;
     envelope.report.cost_estimate = Some(estimate_plan_cost(&filled, &envelope.report, ctx));
     Ok(envelope)
@@ -769,16 +796,7 @@ pub fn cube_plan_outputs_with_options(
     };
     require_file(outputs, "output spec file")?;
     require_dir(model_dir, "models folder")?;
-    let file = kumosql_pipeline::fs_paths::open_file(outputs).map_err(|_| {
-        CliError::new(
-            ErrorKind::NotReadable,
-            format!("the output spec {} cannot be read", display_name(outputs)),
-        )
-    })?;
-    let mut text = String::new();
-    file.take(MAX_OUTPUT_SPEC_BYTES as u64 + 1)
-        .read_to_string(&mut text)
-        .map_err(|_| bad_input("expected a UTF-8 output spec"))?;
+    let spec = load_output_spec(outputs).map_err(|e| bad_input(e.0))?;
     let base = match request {
         Some(path) => {
             require_file(path, "request file")?;
@@ -801,8 +819,8 @@ pub fn cube_plan_outputs_with_options(
         Some(path) => crate::load_schema(Some(path))?,
         None => None,
     };
-    cube_plan_outputs_text_with_schema(
-        &text,
+    plan_parsed_output_spec_with_schema(
+        &spec,
         &model,
         schema.as_ref(),
         base,
@@ -840,8 +858,24 @@ pub fn cube_plan_outputs_text_with_schema(
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let spec = parse_output_spec(spec).map_err(|e| bad_input(e.0))?;
+    plan_parsed_output_spec_with_schema(
+        &spec, model, schema, base, contracts, policy, cost, existing,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_parsed_output_spec_with_schema(
+    spec: &OutputSpec,
+    model: &kumosql_pipeline::malloy_model::MalloyModel,
+    schema: Option<&kumosql_pipeline::schema_file::SchemaFile>,
+    base: Option<CubePlanRequest>,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
     let translation =
-        translate_output_spec_with_schema(model, &spec, schema).map_err(|e| bad_input(e.0))?;
+        translate_output_spec_with_schema(model, spec, schema).map_err(|e| bad_input(e.0))?;
     let mut request = match base {
         Some(r) => r,
         None => serde_json::from_value(serde_json::json!({
@@ -858,17 +892,19 @@ pub fn cube_plan_outputs_text_with_schema(
             .filter(|t| !known.contains(&t.name)),
     );
     request.outputs.extend(translation.outputs);
-    let mut envelope = if request.outputs.is_empty() {
-        Envelope::new(Command::CubePlan, CubePlan::empty(request.cost.clone()))
+    let envelope = if request.outputs.is_empty() {
+        let mut env = Envelope::new(Command::CubePlan, CubePlan::empty(request.cost.clone()));
+        env.report.semantic = Some(translation.report);
+        env
     } else {
-        plan_cube_request_with_cost(
+        plan_cube_request_with_cost_and_semantic(
             &request,
             contracts,
             policy,
             cost.context()?.as_ref(),
             existing,
+            Some(&translation.report),
         )?
     };
-    envelope.report.semantic = Some(translation.report);
     Ok(envelope)
 }

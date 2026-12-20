@@ -33,6 +33,7 @@ use kumosql_analysis::cube_plan::{
     CubePlanRequest, CubeSpec, CubeSqlx, CubeStorage, EmittedCube, LateJoin, PatchFile,
     PlannedCube, Reason, SourceColumn, SqlxPatch, StorageConfig,
 };
+use kumosql_analysis::cube_semantic::{InvariantSpec, OutputMetaReport, SemanticReport};
 use kumosql_pipeline::conventions::Conventions;
 use kumosql_pipeline::to_sqlx::{ConfigField, FieldSource, ModelDraft, Project};
 use kumosql_pipeline::{Model, Pipeline};
@@ -415,6 +416,11 @@ impl<'a, 'i> Emitter<'a, 'i> {
                 .filter(|line| !line.starts_with("tags:")),
         );
         fields.extend(enrichment.fields.into_iter().filter(|f| f.field != "tags"));
+        if let Some(semantic) = &self.input.plan.semantic {
+            let excluded = excluded_non_null_columns(cube, semantic);
+            filter_non_null_assertions(&mut config, &mut fields, &excluded);
+            merge_row_conditions(&mut config, &mut fields, &semantic.invariants);
+        }
         let mut bigquery: Vec<String> = Vec::new();
         if let Some(p) = &report.storage.partition_by {
             bigquery.push(format!("partitionBy: {}", js(&p.expression)));
@@ -461,7 +467,7 @@ impl<'a, 'i> Emitter<'a, 'i> {
         for warning in enrichment.warnings {
             self.notes.push(warning);
         }
-        let query = match self
+        let mut query = match self
             .project
             .written_query(&cube.sql, &self.cube_refs(), &self.real)
         {
@@ -474,6 +480,9 @@ impl<'a, 'i> Emitter<'a, 'i> {
                 return (report, None);
             }
         };
+        if let Some(semantic) = &self.input.plan.semantic {
+            query = apply_product_projection(&cube.sql, &query, cube, semantic);
+        }
         let text = format!(
             "config {{\n  {}\n}}\n\n{}\n",
             config.join(",\n  "),
@@ -916,6 +925,255 @@ struct Outcome {
 
 fn js(value: &str) -> String {
     crate::shared_model_advice::js_string(value)
+}
+
+fn sql_string_literal(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out.push('\'');
+    out
+}
+
+fn matching_output_metas<'a>(
+    cube: &PlannedCube,
+    semantic: &'a SemanticReport,
+) -> Vec<&'a OutputMetaReport> {
+    if let Some(direct) = semantic
+        .output_specs
+        .iter()
+        .find(|m| m.output == cube.spec.id)
+    {
+        return vec![direct];
+    }
+    semantic
+        .output_specs
+        .iter()
+        .filter(|m| cube.serves.contains(&m.output))
+        .collect()
+}
+
+fn excluded_non_null_columns(cube: &PlannedCube, semantic: &SemanticReport) -> BTreeSet<String> {
+    let mut excluded = BTreeSet::new();
+    for m in &semantic.measures {
+        if !m.nullable {
+            continue;
+        }
+        let applies = m.output == cube.spec.id
+            || cube.serves.contains(&m.output)
+            || m.components
+                .iter()
+                .any(|c| c.cube == cube.spec.id || cube.serves.contains(&c.cube));
+        if applies {
+            excluded.insert(m.name.to_lowercase());
+            for c in &m.components {
+                if c.cube == cube.spec.id || cube.serves.contains(&c.cube) {
+                    excluded.insert(c.name.to_lowercase());
+                }
+            }
+        }
+    }
+    for meta in matching_output_metas(cube, semantic) {
+        for col in &meta.omitted_grain {
+            excluded.insert(col.to_lowercase());
+        }
+        for d in &meta.derived_columns {
+            if d.nullable {
+                excluded.insert(d.name.to_lowercase());
+            }
+        }
+    }
+    excluded
+}
+
+fn filter_non_null_assertions(
+    config: &mut Vec<String>,
+    fields: &mut Vec<ConfigField>,
+    excluded: &BTreeSet<String>,
+) {
+    if excluded.is_empty() {
+        return;
+    }
+    fields.retain(|f| {
+        if f.field != "nonNull" {
+            return true;
+        }
+        !f.values
+            .iter()
+            .any(|v| excluded.contains(&v.to_lowercase()))
+    });
+    let Some(pos) = config
+        .iter()
+        .position(|line| line.starts_with("assertions: {"))
+    else {
+        return;
+    };
+    let block = &config[pos];
+    let Some(open) = block.find('{') else { return };
+    let Some(close) = block.rfind('}') else {
+        return;
+    };
+    let inner = &block[open + 1..close];
+    let mut kept: Vec<String> = Vec::new();
+    for raw in inner.split('\n') {
+        let trimmed = raw.trim().trim_end_matches(',');
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("nonNull:") {
+            let list_text = rest.trim();
+            if let Ok(cols) = serde_json::from_str::<Vec<String>>(list_text) {
+                let remaining: Vec<String> = cols
+                    .into_iter()
+                    .filter(|c| !excluded.contains(&c.to_lowercase()))
+                    .collect();
+                if !remaining.is_empty() {
+                    let encoded: Vec<String> = remaining.iter().map(|c| js(c)).collect();
+                    kept.push(format!("    nonNull: [{}]", encoded.join(", ")));
+                }
+                continue;
+            }
+        }
+        kept.push(format!("    {trimmed}"));
+    }
+    if kept.is_empty() {
+        config.remove(pos);
+    } else {
+        config[pos] = format!("assertions: {{\n{}\n  }}", kept.join(",\n"));
+    }
+}
+
+fn format_invariant_condition(inv: &InvariantSpec) -> String {
+    match &inv.row_kind {
+        Some(rk) => format!(
+            "NOT (row_kind = {}) OR ({})",
+            sql_string_literal(rk),
+            inv.condition.trim()
+        ),
+        None => inv.condition.trim().to_string(),
+    }
+}
+
+fn merge_row_conditions(
+    config: &mut Vec<String>,
+    fields: &mut Vec<ConfigField>,
+    invariants: &[InvariantSpec],
+) {
+    if invariants.is_empty() {
+        return;
+    }
+    let raw_conditions: Vec<String> = invariants.iter().map(format_invariant_condition).collect();
+    let encoded: Vec<String> = raw_conditions.iter().map(|c| js(c)).collect();
+    let row_cond_line = format!("    rowConditions: [{}]", encoded.join(", "));
+    if let Some(pos) = config
+        .iter()
+        .position(|line| line.starts_with("assertions: {"))
+    {
+        let block = &config[pos];
+        if let (Some(open), Some(close)) = (block.find('{'), block.rfind('}')) {
+            let inner = &block[open + 1..close];
+            let mut lines: Vec<String> = inner
+                .split('\n')
+                .map(|raw| raw.trim().trim_end_matches(','))
+                .filter(|t| !t.is_empty())
+                .map(|t| format!("    {t}"))
+                .collect();
+            lines.push(row_cond_line);
+            config[pos] = format!("assertions: {{\n{}\n  }}", lines.join(",\n"));
+        }
+    } else {
+        config.push(format!("assertions: {{\n{row_cond_line}\n  }}"));
+    }
+    let sources: Vec<FieldSource> = invariants
+        .iter()
+        .map(|inv| FieldSource {
+            kind: "output_spec".into(),
+            detail: match &inv.row_kind {
+                Some(rk) => format!("invariant {} (row_kind: {rk})", inv.name),
+                None => format!("invariant {}", inv.name),
+            },
+        })
+        .collect();
+    fields.push(ConfigField {
+        field: "rowConditions".into(),
+        values: raw_conditions,
+        sources,
+    });
+}
+
+fn apply_product_projection(
+    plain_sql: &str,
+    written_sql: &str,
+    cube: &PlannedCube,
+    semantic: &SemanticReport,
+) -> String {
+    let metas = matching_output_metas(cube, semantic);
+    if metas.is_empty() {
+        return written_sql.to_string();
+    }
+    let existing: Vec<String> = select_names(plain_sql)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.to_lowercase())
+        .collect();
+    let is_selected = |col: &str| {
+        let target = col.to_lowercase();
+        existing
+            .iter()
+            .any(|c| c == &target || c.ends_with(&format!("__{target}")))
+    };
+    let mut seen = BTreeSet::new();
+    let mut extras: Vec<String> = Vec::new();
+    let mut push_extra = |name: &str, expr: String| {
+        if !is_selected(name) && seen.insert(name.to_lowercase()) {
+            extras.push(expr);
+        }
+    };
+    if metas.len() == 1 {
+        let meta = metas[0];
+        if let Some(rk) = &meta.row_kind {
+            push_extra(
+                "row_kind",
+                format!("{} AS row_kind", sql_string_literal(rk)),
+            );
+        }
+        for col in &meta.omitted_grain {
+            push_extra(col, format!("NULL AS {col}"));
+        }
+        for d in &meta.derived_columns {
+            push_extra(&d.name, format!("({}) AS {}", d.expr.trim(), d.name));
+        }
+    } else if let Some(product) = &semantic.product {
+        // For shared cubes serving multiple outputs, default only grain columns omitted by all.
+        for col in &product.grain {
+            let omitted_by_all = metas
+                .iter()
+                .all(|m| m.omitted_grain.iter().any(|o| o.eq_ignore_ascii_case(col)));
+            if omitted_by_all {
+                push_extra(col, format!("NULL AS {col}"));
+            }
+        }
+    }
+    if extras.is_empty() {
+        return written_sql.to_string();
+    }
+    format!(
+        "SELECT\n  _cube.*,\n{}\nFROM (\n{}\n) AS _cube",
+        extras
+            .iter()
+            .map(|e| format!("  {e}"))
+            .collect::<Vec<_>>()
+            .join(",\n"),
+        indent(written_sql)
+    )
 }
 
 fn cte_name(id: &str) -> String {

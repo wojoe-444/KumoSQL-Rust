@@ -1344,3 +1344,291 @@ outputs:
 
     plan_cubes(&request(&t)).unwrap();
 }
+
+#[test]
+fn product_level_output_spec_tracks_grain_defaults_nullable_derived_invariants_and_exclusions() {
+    use kumosql_analysis::cube_semantic::validate_readonly_expr;
+
+    let spec = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+product:
+  name: daily_sales_summary
+  description: Consolidated daily order and refund metrics
+  grain: [placed_on, region_name, channel]
+  row_kinds:
+    - name: orders
+      description: Completed order aggregates
+    - name: returns
+      description: Refund aggregates
+invariants:
+  - name: non_negative_revenue
+    condition: revenue >= 0
+  - name: positive_order_count
+    row_kind: orders
+    condition: order_count > 0
+non_semantic:
+  - name: legacy_export_flag
+    reason: Presentation-only flag kept outside semantic layer
+gaps:
+  - name: net_margin
+    reason: Cost of goods table not yet modeled
+    owner: analytics-eng
+outputs:
+  - id: orders_by_region
+    source: orders
+    row_kind: orders
+    scope: "status = 'paid'"
+    group_by: [placed_on, customers.regions.region_name]
+    measures:
+      - revenue
+      - {name: order_count}
+      - {name: avg_order, expression: "revenue / nullif(order_count, 0)", nullable: true}
+    derived_columns:
+      - name: revenue_per_order
+        expr: "SAFE_DIVIDE(revenue, NULLIF(order_count, 0))"
+        nullable: true
+        description: Post-aggregation average order value
+    non_semantic:
+      - name: audit_note
+        reason: Free-text annotation
+    gaps:
+      - name: discount_amount
+        reason: Pending promotion attribution source
+"#,
+    )
+    .unwrap();
+    let t = translate_output_spec(&model(), &spec).unwrap();
+    assert_eq!(t.report.measures_total, 3);
+    assert_eq!(t.report.measures_covered, 3);
+    assert!(find(&t, "orders_by_region", "avg_order").nullable);
+    assert!(!find(&t, "orders_by_region", "revenue").nullable);
+    assert!(!find(&t, "orders_by_region", "order_count").nullable);
+
+    let meta = &t.report.output_specs[0];
+    assert_eq!(meta.output, "orders_by_region");
+    assert_eq!(meta.row_kind.as_deref(), Some("orders"));
+    assert_eq!(meta.scope.as_deref(), Some("status = 'paid'"));
+    assert_eq!(meta.omitted_grain, vec!["channel"]);
+    assert_eq!(meta.derived_columns.len(), 1);
+    assert_eq!(meta.derived_columns[0].name, "revenue_per_order");
+    assert!(meta.derived_columns[0].nullable);
+    assert_eq!(meta.non_semantic.len(), 1);
+    assert_eq!(meta.gaps.len(), 1);
+    assert_eq!(t.report.invariants.len(), 2);
+    assert_eq!(t.report.non_semantic.len(), 1);
+    assert_eq!(t.report.gaps.len(), 1);
+
+    // Valid read-only expressions pass; unsafe ones are rejected without echoing values.
+    assert!(validate_readonly_expr("revenue >= 0"));
+    assert!(validate_readonly_expr(
+        "CASE WHEN order_count > 0 THEN revenue / order_count ELSE NULL END"
+    ));
+    assert!(validate_readonly_expr("status = 'paid' AND amount > 0"));
+    assert!(validate_readonly_expr("refund_rate BETWEEN 0 AND 1"));
+    assert!(validate_readonly_expr("revenue >= 0 -- trailing comment"));
+
+    for bad_expr in [
+        "",
+        "   ",
+        "DELETE FROM shop.orders",
+        "DROP TABLE shop.orders",
+        "INSERT INTO shop.orders VALUES (1)",
+        "UPDATE shop.orders SET amount = 0",
+        "1); DROP TABLE shop.orders; --",
+        "1) UNION ALL SELECT 1 --",
+        "1) AS _a, (2",
+        "EXISTS (SELECT 1 FROM shop.orders)",
+        "revenue >=",
+    ] {
+        assert!(
+            !validate_readonly_expr(bad_expr),
+            "should reject {bad_expr:?}"
+        );
+        let err = parse_output_spec(&format!(
+            r#"
+spec: kumosql/output-spec/v1
+invariants:
+  - name: bad_inv
+    condition: {}
+outputs:
+  - id: o
+    source: orders
+    measures: [revenue]
+"#,
+            serde_json::to_string(bad_expr).unwrap()
+        ))
+        .unwrap_err();
+        assert!(err.0.contains("invariants[0].condition"), "{err}");
+        if !bad_expr.trim().is_empty() {
+            assert!(!err.0.contains(bad_expr), "error leaked expression: {err}");
+        }
+    }
+
+    // Undeclared row_kind rejected on both output and invariant.
+    let err = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+product:
+  row_kinds: [{name: orders}]
+outputs:
+  - id: o
+    source: orders
+    row_kind: unknown_kind
+    measures: [revenue]
+"#,
+    )
+    .unwrap_err();
+    assert!(err.0.contains("row_kind"), "{err}");
+
+    let err = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+product:
+  row_kinds: [{name: orders}]
+invariants:
+  - name: bad_rk
+    row_kind: unknown_kind
+    condition: revenue >= 0
+outputs:
+  - id: o
+    source: orders
+    measures: [revenue]
+"#,
+    )
+    .unwrap_err();
+    assert!(err.0.contains("invariants[0].row_kind"), "{err}");
+
+    // Bad SQL in derived_columns and scope rejected.
+    let err = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: o
+    source: orders
+    measures: [revenue]
+    derived_columns:
+      - {name: bad_col, expr: "1); DROP TABLE shop.orders; --"}
+"#,
+    )
+    .unwrap_err();
+    assert!(err.0.contains("derived_columns[0].expr"), "{err}");
+
+    let err = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: o
+    source: orders
+    scope: "DROP TABLE shop.orders"
+    measures: [revenue]
+"#,
+    )
+    .unwrap_err();
+    assert!(err.0.contains("outputs[0].scope"), "{err}");
+
+    // Legacy v1 specs omit all empty additive fields when serialized.
+    let legacy = parse_output_spec(
+        "spec: kumosql/output-spec/v1\noutputs:\n  - id: a\n    source: orders\n    measures: [revenue]\n",
+    )
+    .unwrap();
+    let legacy_t = translate_output_spec(&model(), &legacy).unwrap();
+    let report_json = serde_json::to_value(&legacy_t.report).unwrap();
+    for key in [
+        "product",
+        "output_specs",
+        "invariants",
+        "non_semantic",
+        "gaps",
+    ] {
+        assert!(report_json.get(key).is_none(), "unexpected key {key}");
+    }
+    assert!(report_json["measures"][0].get("nullable").is_none());
+}
+
+#[test]
+fn load_output_spec_resolves_split_family_files_and_blocks_path_traversal() {
+    use kumosql_analysis::cube_semantic::load_output_spec;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let fam_dir = tmp.path().join("families");
+    std::fs::create_dir_all(&fam_dir).unwrap();
+    std::fs::write(
+        fam_dir.join("orders.yaml"),
+        r#"
+- id: orders_summary
+  source: orders
+  row_kind: orders
+  group_by: [placed_on]
+  measures: [revenue, order_count]
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        fam_dir.join("regions.json"),
+        r#"{
+  "outputs": [
+    {
+      "id": "orders_by_region",
+      "source": "orders",
+      "row_kind": "orders",
+      "group_by": ["placed_on", "customers.regions.region_name"],
+      "measures": ["revenue"]
+    }
+  ]
+}"#,
+    )
+    .unwrap();
+    let root = tmp.path().join("product.yaml");
+    std::fs::write(
+        &root,
+        r#"
+spec: kumosql/output-spec/v1
+product:
+  name: daily_sales_summary
+  grain: [placed_on, region_name]
+  row_kinds: [{name: orders}]
+include_outputs:
+  - families/orders.yaml
+  - families/regions.json
+"#,
+    )
+    .unwrap();
+
+    // parse_output_spec alone succeeds, but translate_output_spec requires load_output_spec.
+    let raw = parse_output_spec(&std::fs::read_to_string(&root).unwrap()).unwrap();
+    assert!(raw.outputs.is_empty());
+    let unresolved = translate_output_spec(&model(), &raw).unwrap_err();
+    assert!(unresolved.0.contains("include_outputs"), "{unresolved}");
+
+    let loaded = load_output_spec(&root).unwrap();
+    assert!(loaded.include_outputs.is_empty());
+    assert_eq!(loaded.outputs.len(), 2);
+    let t = translate_output_spec(&model(), &loaded).unwrap();
+    assert_eq!(t.report.measures_covered, 3);
+    assert_eq!(t.report.output_specs[0].omitted_grain, vec!["region_name"]);
+    assert!(t.report.output_specs[1].omitted_grain.is_empty());
+
+    // Traversal and absolute paths are refused.
+    let outside = tmp.path().parent().unwrap().join("outside_spec.yaml");
+    for bad_path in [
+        "../outside_spec.yaml",
+        "..\\outside_spec.yaml",
+        "families/../../outside_spec.yaml",
+        outside.to_str().unwrap(),
+        "families/not_a_spec.txt",
+        "",
+    ] {
+        let bad_root = tmp.path().join("bad.yaml");
+        std::fs::write(
+            &bad_root,
+            format!(
+                "spec: kumosql/output-spec/v1\ninclude_outputs: [{}]\n",
+                serde_json::to_string(bad_path).unwrap()
+            ),
+        )
+        .unwrap();
+        let err = load_output_spec(&bad_root).unwrap_err();
+        assert!(err.0.contains("include_outputs[0]"), "{bad_path}: {err}");
+    }
+}
