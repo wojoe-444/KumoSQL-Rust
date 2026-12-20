@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/warehouse-lineage-records.schema.json",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/records/warehouse-lineage-records.schema.json",
   "title": "kumosql warehouse-lineage records",
   "description": "One line of the JSON-lines form of kumosql warehouse-lineage (--format jsonl). The first line is the header, then inputs, summary, one table record per table row, one column record per column row and one chain_step record per shared chain step. The record shapes are those of the kumosql/warehouse-lineage/v1 document with a record field added.",
   "oneOf": [

@@ -274,7 +274,7 @@ A job history of hundreds of thousands of jobs is mostly repeats of a few thousa
 
 The default document is unchanged, apart from the job ids in a table's `detail` being capped. A few targets with `--compact` give a small output however large the history is.
 
-**JSON-lines records.** `LineageTable::write_records` (CLI `--format jsonl`, Python `format="jsonl"`, which returns a list of dicts) writes one JSON object per line, in a fixed order: a `header` (`schema` `kumosql/warehouse-lineage-records/v1`, `kumosql_version`), `inputs`, `summary`, one `table` record per table row, one `column` record per column row, then one `chain_step` record per shared chain step. Each record is `{"record": <kind>, ...}` with the fields of the row in the document. The same inputs give the same bytes. The shapes are in `schemas/v1/warehouse-lineage-records.schema.json`. `--pretty` does not apply.
+**JSON-lines records.** `LineageTable::write_records` (CLI `--format jsonl`, Python `format="jsonl"`, which returns a list of dicts) writes one JSON object per line, in a fixed order: a `header` (`schema` `kumosql/warehouse-lineage-records/v1`, `kumosql_version`), `inputs`, `summary`, one `table` record per table row, one `column` record per column row, then one `chain_step` record per shared chain step. Each record is `{"record": <kind>, ...}` with the fields of the row in the document. The same inputs give the same bytes. The shapes are in `schemas/v1/records/warehouse-lineage-records.schema.json`. `--pretty` does not apply.
 
 ```text
 kumosql warehouse-lineage --jobs jobs.jsonl --root 'my-project.raw.*' \

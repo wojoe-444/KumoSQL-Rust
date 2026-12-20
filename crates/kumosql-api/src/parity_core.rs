@@ -296,7 +296,7 @@ pub struct WarehouseOutputOptions {
 /// The schema of one record of the JSON-lines form of `warehouse-lineage`
 /// (`kumosql/warehouse-lineage-records/v1`).
 pub const WAREHOUSE_LINEAGE_RECORDS_SCHEMA: &str =
-    include_str!("../schemas/v1/warehouse-lineage-records.schema.json");
+    include_str!("../schemas/v1/records/warehouse-lineage-records.schema.json");
 
 /// The `schema` of the header record of the JSON-lines form of `warehouse-lineage`.
 pub const WAREHOUSE_LINEAGE_RECORDS_SCHEMA_ID: &str = "kumosql/warehouse-lineage-records/v1";
