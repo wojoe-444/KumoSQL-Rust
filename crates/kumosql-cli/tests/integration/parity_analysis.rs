@@ -133,6 +133,7 @@ fn analysis_commands_validate_and_match_api() {
     let api = kumosql_cli::run(
         &Request::TableProfile {
             project_dir: Some(project.clone()),
+            compiled: None,
             sql: None,
             assume_grain: Vec::new(),
             role_declared: Vec::new(),

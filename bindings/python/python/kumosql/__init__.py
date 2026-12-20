@@ -1294,6 +1294,7 @@ def table_profile(
     role: Sequence[str] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Profile a Dataform project or single SQL query with roles and source grains."""
     if isinstance(assume_grain, str) or isinstance(role, str):
@@ -1305,6 +1306,7 @@ def table_profile(
             list(assume_grain),
             list(role),
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1333,13 +1335,19 @@ def overlap(
     assume_grain: Sequence[str] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Check overlap between a model or SQL query and models in a Dataform project."""
     if isinstance(assume_grain, str):
         raise TypeError("assume_grain must be a sequence of strings")
     return _document(
         _native.overlap(
-            project_dir, model, sql, list(assume_grain), *_schema_args(schema, schema_text)
+            project_dir,
+            model,
+            sql,
+            list(assume_grain),
+            *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1353,6 +1361,7 @@ def rollups(
     assume_grain: Sequence[str] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Find finer-grain source tables and derivability for a target model or SQL query."""
     if isinstance(mappings, str) or isinstance(assume_grain, str):
@@ -1365,6 +1374,7 @@ def rollups(
             list(mappings),
             list(assume_grain),
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1403,6 +1413,7 @@ def view_candidates(
     budget: int | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Mine shared join shapes across a Dataform project or a SQL workload."""
     wl_path: StrPath | None = None
@@ -1420,6 +1431,7 @@ def view_candidates(
             max_tables,
             budget,
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1561,6 +1573,7 @@ def incremental(
     change_kinds: Sequence[str] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Analyze incremental models in a Dataform project or a single SQLX model offline."""
     if isinstance(change_kinds, str):
@@ -1574,6 +1587,7 @@ def incremental(
             seed,
             list(change_kinds),
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1602,6 +1616,7 @@ def consolidate(
     schema: Schema | None = None,
     schema_text: str | None = None,
     include_generated: bool = False,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Dry-run consolidation proposal folding ``tables`` into ``target`` (never writes files)."""
     if isinstance(tables, str):
@@ -1615,6 +1630,7 @@ def consolidate(
             timeout_seconds,
             *_schema_args(schema, schema_text),
             bool(include_generated),
+            compiled,
         )
     )
 
@@ -1629,6 +1645,7 @@ def shared_models(
     conventions: StrPath | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Dry-run repeated-CTE detection and shared-model extraction proposals (never writes files)."""
     return _document(
@@ -1640,6 +1657,7 @@ def shared_models(
             min_nodes,
             conventions,
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1790,6 +1808,7 @@ def advisor(
     limit: int | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Offline materialization, incremental-fit, and cost advisor over a Dataform project."""
     return _document(
@@ -1802,6 +1821,7 @@ def advisor(
             budget_bytes,
             limit,
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1837,6 +1857,7 @@ def metric_diff(
     assume_grain: Sequence[str] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """How two output columns (``"model.column"``) differ as metrics: typed differences with severity, fragments and locations on both sides.
 
@@ -1851,6 +1872,7 @@ def metric_diff(
             right,
             list(assume_grain),
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -1869,6 +1891,7 @@ def metric_candidates(
     assets: Sequence[StrPath] = (),
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Clusters of output columns that are probably the same metric, with each pair's signal breakdown.
 
@@ -1903,6 +1926,7 @@ def metric_candidates(
             list(assume_grain),
             [str(path) for path in assets],
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -2057,6 +2081,7 @@ def duplicate_drift(
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """How the definitions of each table defined by more than one file compare.
 
@@ -2069,6 +2094,7 @@ def duplicate_drift(
             project_dir,
             timeout_seconds,
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 
@@ -2213,6 +2239,7 @@ def repeated_work(
     min_readers: int = 3,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Find repeated logic and repeated table scans across a Dataform project."""
     return _document(
@@ -2222,6 +2249,7 @@ def repeated_work(
             similarity,
             min_readers,
             *_schema_args(schema, schema_text),
+            compiled,
         )
     )
 

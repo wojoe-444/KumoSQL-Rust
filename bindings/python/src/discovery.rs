@@ -26,7 +26,8 @@ fn usage(py: Python<'_>, files: Vec<PathBuf>) -> (i32, String) {
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, min_nodes=12, similarity=0.7, min_readers=3, schema=None, schema_text=None))]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (project_dir, min_nodes=12, similarity=0.7, min_readers=3, schema=None, schema_text=None, compiled=None))]
 fn repeated_work(
     py: Python<'_>,
     project_dir: PathBuf,
@@ -35,6 +36,7 @@ fn repeated_work(
     min_readers: usize,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let similarity = match FloatArg::from_f64(similarity) {
         Ok(value) => value,
@@ -44,6 +46,7 @@ fn repeated_work(
         py,
         Request::RepeatedWork {
             project_dir,
+            compiled,
             min_nodes,
             similarity,
             min_readers,

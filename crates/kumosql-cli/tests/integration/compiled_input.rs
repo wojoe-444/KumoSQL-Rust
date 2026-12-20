@@ -183,6 +183,42 @@ fn project_commands_accept_the_graph_and_count_actions() {
 }
 
 #[test]
+fn every_project_command_accepts_the_graph_and_counts_actions() {
+    let dir = project("everywhere");
+    let root = dir.path("");
+    let graph = dir.path("graph.json");
+    let commands: [(&str, &[&str]); 11] = [
+        ("shared-models", &[]),
+        ("overlap", &["--model", "weekly"]),
+        ("rollups", &["--model", "weekly"]),
+        ("view-candidates", &[]),
+        ("repeated-work", &[]),
+        ("advisor", &[]),
+        ("table-profile", &[]),
+        ("duplicate-drift", &[]),
+        ("metric-candidates", &[]),
+        (
+            "metric-diff",
+            &["--left", "weekly.d", "--right", "weekly.n"],
+        ),
+        ("incremental", &[]),
+    ];
+    for (command, extra) in commands {
+        for flag in ["--compiled", "--compiled-graph"] {
+            let mut args = vec![command, root.as_str(), flag, graph.as_str()];
+            args.extend_from_slice(extra);
+            let doc = checked(&args, command);
+            assert_eq!(doc["resolution"]["from_compiled_graph"], 2, "{command}");
+            assert_eq!(doc["resolution"]["from_sqlx"], 0, "{command}");
+        }
+    }
+    // without the graph every action counts under from_sqlx
+    let plain = checked(&["advisor", &root], "advisor");
+    assert_eq!(plain["resolution"]["from_compiled_graph"], 0);
+    assert_eq!(plain["resolution"]["from_sqlx"], 2);
+}
+
+#[test]
 fn a_bad_graph_is_an_input_error_without_its_content() {
     let dir = project("bad");
     dir.write("not_a_graph.json", "{\"secret_marker\": 1}");

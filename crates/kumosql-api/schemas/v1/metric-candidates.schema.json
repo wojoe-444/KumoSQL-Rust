@@ -4,9 +4,20 @@
   "title": "kumosql metric-candidates",
   "description": "Clusters of output columns that are probably trying to be the same metric, found from names, descriptions, metric definitions and readers. A candidate is not a claim of equal values or equal definitions. Each pair lists the contribution and the evidence of every signal. Pass-through copies are not compared; they are listed with their origin.",
   "type": "object",
-  "required": ["schema", "kumosql_version", "settings", "clusters", "weak_pairs", "excluded_passthroughs", "stats", "unread"],
+  "required": ["schema", "kumosql_version", "settings", "clusters", "weak_pairs", "excluded_passthroughs", "stats", "unread", "resolution"],
   "additionalProperties": false,
   "properties": {
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": ["from_compiled_graph", "from_sqlx", "assertions"],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
+        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 },
+        "assertions": { "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": { "from_compiled_graph": { "type": "integer", "minimum": 0 }, "from_sqlx": { "type": "integer", "minimum": 0 } } }
+      }
+    },
     "schema": { "const": "kumosql/metric-candidates/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },

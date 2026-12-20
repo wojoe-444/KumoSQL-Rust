@@ -406,6 +406,74 @@ fn project_commands_read_the_compiled_graph_from_the_file() {
     assert_eq!(explained["origins"]["compiled"], "file");
 }
 
+/// Every project command that takes a compiled graph reads the file's `compiled` key; a flag
+/// beats it and `--no-config` ignores it.
+#[test]
+fn every_project_command_reads_the_compiled_graph_from_the_file() {
+    let repo = Repo::new("compiled-key-all");
+    repo.write(
+        "build/compiled.json",
+        r#"{"tables":[{"type":"table","target":{"database":"p","schema":"d","name":"sales"},
+"fileName":"definitions/sales.sqlx",
+"query":"SELECT customer_id, SUM(amount) AS revenue FROM `p.raw.orders` GROUP BY customer_id",
+"dependencyTargets":[{"database":"p","schema":"raw","name":"orders"}]}],
+"declarations":[{"target":{"database":"p","schema":"raw","name":"orders"},"fileName":"definitions/orders.sqlx"}]}"#,
+    );
+    repo.write("empty.json", r#"{"tables":[],"declarations":[]}"#);
+    repo.write(
+        "kumosql.yaml",
+        "project_dir: proj\ncompiled: build/compiled.json\n",
+    );
+    // `table-profile`, `view-candidates` and `incremental` take the folder as an alternative to a
+    // query, so the file's `project_dir` does not fill it: they get it on the command line.
+    let commands: [(&str, bool, &[&str]); 11] = [
+        ("shared-models", false, &[]),
+        ("overlap", false, &["--model", "sales"]),
+        ("rollups", false, &["--model", "sales"]),
+        ("view-candidates", true, &[]),
+        ("repeated-work", false, &[]),
+        ("advisor", false, &[]),
+        ("table-profile", true, &[]),
+        ("duplicate-drift", false, &[]),
+        ("metric-candidates", false, &[]),
+        (
+            "metric-diff",
+            false,
+            &["--left", "sales.revenue", "--right", "sales.customer_id"],
+        ),
+        ("incremental", true, &[]),
+    ];
+    for (command, folder_given, extra) in commands {
+        let folder: &[&str] = if folder_given { &["proj"] } else { &[] };
+        let mut args = vec![command];
+        args.extend_from_slice(folder);
+        args.extend_from_slice(extra);
+        let doc = valid(&repo.run(".", &args), command);
+        assert_eq!(doc["resolution"]["from_compiled_graph"], 2, "{command}");
+        assert_eq!(doc["resolution"]["from_sqlx"], 0, "{command}");
+
+        // the flag wins over the file: a graph that lists nothing leaves every action to the files
+        let mut flagged = vec![command, "--compiled", "empty.json"];
+        flagged.extend_from_slice(folder);
+        flagged.extend_from_slice(extra);
+        let doc = valid(&repo.run(".", &flagged), command);
+        assert_eq!(doc["resolution"]["from_compiled_graph"], 0, "{command}");
+        assert_eq!(doc["resolution"]["from_sqlx"], 2, "{command}");
+
+        // --no-config ignores the key
+        let mut plain = vec!["--no-config", command, "proj"];
+        plain.extend_from_slice(extra);
+        let doc = valid(&repo.run(".", &plain), command);
+        assert_eq!(doc["resolution"]["from_compiled_graph"], 0, "{command}");
+    }
+    // a query or workload has no project: the key is ignored and there is no `resolution`
+    let query = valid(
+        &repo.run(".", &["table-profile", "--sql", "SELECT id FROM t"]),
+        "table-profile",
+    );
+    assert!(query.get("resolution").is_none(), "{query}");
+}
+
 #[test]
 fn known_differences_key_fills_the_flag_of_semantic_parity_and_reconcile_sql() {
     let repo = Repo::new("known");

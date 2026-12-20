@@ -4,9 +4,20 @@
   "title": "kumosql repeated-work",
   "description": "Work that repeats inside one query and across the models of a Dataform project: identical logic, similar logic and tables scanned by many models. Detection only; it never states how often something runs or what it costs.",
   "type": "object",
-  "required": ["schema", "kumosql_version", "opportunities", "unread"],
+  "required": ["schema", "kumosql_version", "opportunities", "unread", "resolution"],
   "additionalProperties": false,
   "properties": {
+    "resolution": {
+      "description": "How many actions were resolved from a compiled graph (--compiled) and how many from raw files.",
+      "type": "object",
+      "required": ["from_compiled_graph", "from_sqlx", "assertions"],
+      "additionalProperties": false,
+      "properties": {
+        "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
+        "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 },
+        "assertions": { "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": { "from_compiled_graph": { "type": "integer", "minimum": 0 }, "from_sqlx": { "type": "integer", "minimum": 0 } } }
+      }
+    },
     "schema": { "const": "kumosql/repeated-work/v1" },
     "kumosql_version": { "$ref": "#/$defs/version" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },

@@ -81,7 +81,10 @@ const COST_COMMANDS: [&str; 4] = ["untangle", "change-report", "cube-plan", "red
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
     match command {
-        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" => Some("compiled"),
+        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" | "shared-models"
+        | "overlap" | "rollups" | "consolidate" | "view-candidates" | "repeated-work"
+        | "advisor" | "table-profile" | "duplicate-drift" | "metric-candidates" | "metric-diff"
+        | "incremental" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,

@@ -1015,6 +1015,77 @@ pub(crate) fn rewrite_cte_bodies(text: &str, sites: &[&Site], ref_expr: &str) ->
     out
 }
 
+/// `before` with each model that holds a copy of the repeated WITH table rewritten in memory to
+/// read `ref_expr` (a table named `shared_name`) instead, from the SQL the project holds. Also
+/// returns the rewritten queries by model key.
+pub(crate) fn rewrite_consumers_from_sql(
+    before: &Pipeline,
+    group: &RepeatedCte,
+    shared_name: &str,
+    ref_expr: &str,
+) -> Result<(Pipeline, BTreeMap<String, String>), String> {
+    let wanted = shared_name.to_lowercase();
+    let mut by_model: BTreeMap<&str, Vec<&Site>> = BTreeMap::new();
+    for site in &group.sites {
+        by_model.entry(site.model.as_str()).or_default().push(site);
+    }
+    let mut rewritten = BTreeMap::new();
+    let mut after = before.clone();
+    for (model_key, sites) in by_model {
+        let sql = &before.models[model_key].sql;
+        if query_or_error(sql).is_ok_and(|tree| cte_names(&tree).contains(&wanted)) {
+            return Err(format!(
+                "{model_key} has a WITH table named like the new model"
+            ));
+        }
+        let new_sql = rewrite_cte_bodies(sql, &sites, ref_expr);
+        if let Some(m) = after.models.get_mut(model_key) {
+            m.sql = new_sql.clone();
+            m.raw_text = new_sql.clone();
+        }
+        rewritten.insert(model_key.to_string(), new_sql);
+    }
+    after.invalidate();
+    Ok((after, rewritten))
+}
+
+/// The patched project for the prover, built in memory from the SQL the project holds: each
+/// edited model's query with the repeated WITH table replaced by a read of the new model, and the
+/// new model holding the first copy's body. Returns it with the new model's key.
+///
+/// A model of a compiled graph (`Pipeline::compiled_keys`) holds its fully compiled SQL in
+/// `model.sql`; its `.sqlx` file still holds template syntax, which the loader can only mask.
+/// The proof therefore never goes through the patched files for such a model.
+fn patched_from_sql(
+    before: &Pipeline,
+    group: &RepeatedCte,
+    name: &str,
+) -> Result<(Pipeline, String, BTreeMap<String, String>, String), String> {
+    let ref_expr = kumosql_sql::printer::ident_to_sql(&Ident::new(name.to_string()));
+    let first = &group.sites[0];
+    let first_sql = &before.models[&first.model].sql;
+    let Some(&(start, end)) = cte_bodies(first_sql, &first.cte).first() else {
+        return Err(format!(
+            "{} could not be found in the compiled query of {}",
+            first.cte, first.model
+        ));
+    };
+    let shared_sql = dedent(&first_sql[start..end]);
+    let (mut after, rewritten) = rewrite_consumers_from_sql(before, group, name, &ref_expr)?;
+    let shared_target = kumosql_pipeline::Target::from_key(name);
+    let shared_key = shared_target.key();
+    after.models.insert(
+        shared_key.clone(),
+        kumosql_pipeline::Model::new(
+            shared_target,
+            kumosql_pipeline::ModelKind::Sql,
+            shared_sql.clone(),
+        ),
+    );
+    after.invalidate();
+    Ok((after, shared_key, rewritten, shared_sql))
+}
+
 pub(crate) fn verify_extraction(
     before: &Pipeline,
     after: &Pipeline,
@@ -1177,37 +1248,8 @@ pub fn extract_shared_cte_sql(
         }
     }
     let name = free_name(&wanted, &taken, &BTreeSet::new(), "")?;
-    let first = &group.sites[0];
-    let first_sql = &before.models[&first.model].sql;
-    let (start, end) = cte_bodies(first_sql, &first.cte)[0];
-    let shared_sql = dedent(&first_sql[start..end]);
-    let ref_expr = kumosql_sql::printer::ident_to_sql(&Ident::new(name.clone()));
-
-    let mut by_model: BTreeMap<&str, Vec<&Site>> = BTreeMap::new();
-    for site in &group.sites {
-        by_model.entry(site.model.as_str()).or_default().push(site);
-    }
-    let mut rewritten = BTreeMap::new();
-    let mut after = before.clone();
-    for (model_key, sites) in by_model {
-        let new_sql = rewrite_cte_bodies(&before.models[model_key].sql, &sites, &ref_expr);
-        if let Some(m) = after.models.get_mut(model_key) {
-            m.sql = new_sql.clone();
-            m.raw_text = new_sql.clone();
-        }
-        rewritten.insert(model_key.to_string(), new_sql);
-    }
-    let shared_target = kumosql_pipeline::Target::from_key(&name);
-    let shared_key = shared_target.key();
-    after.models.insert(
-        shared_key.clone(),
-        kumosql_pipeline::Model::new(
-            shared_target,
-            kumosql_pipeline::ModelKind::Sql,
-            shared_sql.clone(),
-        ),
-    );
-    after.invalidate();
+    let (after, shared_key, rewritten, shared_sql) = patched_from_sql(before, &group, &name)
+        .map_err(|why| SharedModelError(format!("cannot build the patched queries: {why}")))?;
     let checks = verify_extraction(before, &after, &shared_key, &group, options);
     Ok(SharedCteSql {
         group,
@@ -1375,6 +1417,11 @@ fn extract_from_files(
         .map(|d| (d.model.clone(), d.code.clone()))
         .collect();
     for d in after.all_diagnostics() {
+        // a compiled model is read from the graph, not from the patched file: what the raw
+        // loader makes of its template text says nothing about the patch
+        if before.compiled_keys.contains(&d.model) {
+            continue;
+        }
         if !before_codes.contains(&(d.model.clone(), d.code.clone()))
             && matches!(
                 d.code.as_str(),
@@ -1397,7 +1444,36 @@ fn extract_from_files(
             advice: PatchAdvice::new(proposal, config, materialization),
         });
     };
-    let checks = verify_extraction(before, &after, &shared_key, &group, options);
+    // A copy in a compiled model is proved on the graph's SQL: the patched file would only be
+    // read back with its template syntax masked.
+    let checks = if group
+        .sites
+        .iter()
+        .any(|s| before.compiled_keys.contains(&s.model))
+    {
+        // the name only has to be free in the queries the prover reads
+        let mut taken = model_names(before);
+        for site in &group.sites {
+            if let Ok(tree) = query_or_error(&before.models[&site.model].sql) {
+                taken.extend(cte_names(&tree));
+            }
+        }
+        let proof_name = free_name(&name, &taken, &BTreeSet::new(), "");
+        match proof_name
+            .map_err(|e| e.0)
+            .and_then(|n| patched_from_sql(before, &group, &n))
+        {
+            Ok((proof_after, proof_key, _, _)) => {
+                verify_extraction(before, &proof_after, &proof_key, &group, options)
+            }
+            Err(why) => {
+                diagnostics.push(format!("cannot build the patched queries: {why}"));
+                Vec::new()
+            }
+        }
+    } else {
+        verify_extraction(before, &after, &shared_key, &group, options)
+    };
     let mut advice = PatchAdvice::new(proposal, config, materialization);
     advice.lint = lint_patch(before, &after, &shared_key, &conventions);
     let (reuse, tried) = find_reuse(

@@ -104,6 +104,8 @@ Project folders nested below long directory names can pass Windows' 260-characte
 
 ## Shared models: conventions, reuse and materialization
 
+When the project was loaded from a compiled graph (`kumosql shared-models --compiled FILE`, or a `Pipeline` whose `compiled_keys` name the edited models), each edited model is proved on the SQL the graph holds: the checker builds the patched queries in memory from `Model::sql` and compares them with the queries before the patch. It never reloads the patched `.sqlx` text for such a model, where `${...}` expressions the loader cannot resolve would stay masked and leave the proof `unknown`. The patch (`diff`, `files`) still edits the original files as written.
+
 `kumosql shared-models PROJECT_DIR --group-id ID` (and `shared_models::extract_shared_model`) builds a reviewable patch that moves a repeated CTE into a new model. Beyond the proved rewrite, the patch carries four more things. Everything is local and read-only: nothing is written and nothing is contacted.
 
 **Name.** A CTE name that says something (`paid`) is kept. A generic one (`base`, `data`, `src`, `misses`, ...) gets a descriptive name from the table the query reads and its role: `orders_filtered`, `orders_aggregated`, `orders_joined`. The convention file's `name_prefix` is added. A taken name gets the existing `_shared` suffix. `name_proposal` shows the basis, the role and whether a suffix was needed.

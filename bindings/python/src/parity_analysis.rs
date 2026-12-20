@@ -22,7 +22,8 @@ fn opt_float_arg(value: Option<f64>) -> Result<Option<FloatArg>, (i32, String)> 
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir=None, sql=None, assume_grain=vec![], role_declared=vec![], schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir=None, sql=None, assume_grain=vec![], role_declared=vec![], schema=None, schema_text=None, compiled=None))]
+#[allow(clippy::too_many_arguments)]
 fn table_profile(
     py: Python<'_>,
     project_dir: Option<PathBuf>,
@@ -31,11 +32,13 @@ fn table_profile(
     role_declared: Vec<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::TableProfile {
             project_dir,
+            compiled,
             sql,
             assume_grain,
             role_declared,
@@ -72,7 +75,8 @@ fn duplicates(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, model=None, sql=None, assume_grain=vec![], schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, model=None, sql=None, assume_grain=vec![], schema=None, schema_text=None, compiled=None))]
+#[allow(clippy::too_many_arguments)]
 fn overlap(
     py: Python<'_>,
     project_dir: PathBuf,
@@ -81,11 +85,13 @@ fn overlap(
     assume_grain: Vec<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Overlap {
             project_dir,
+            compiled,
             model,
             sql,
             assume_grain,
@@ -96,7 +102,7 @@ fn overlap(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, model=None, sql=None, mappings=vec![], assume_grain=vec![], schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, model=None, sql=None, mappings=vec![], assume_grain=vec![], schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn rollups(
     py: Python<'_>,
@@ -107,11 +113,13 @@ fn rollups(
     assume_grain: Vec<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Rollups {
             project_dir,
+            compiled,
             model,
             sql,
             mappings,
@@ -152,7 +160,7 @@ fn model_reuse(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir=None, workload=None, workload_json=None, min_support=2, max_tables=4, budget=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir=None, workload=None, workload_json=None, min_support=2, max_tables=4, budget=None, schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn view_candidates(
     py: Python<'_>,
@@ -164,11 +172,13 @@ fn view_candidates(
     budget: Option<usize>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::ViewCandidates {
             project_dir,
+            compiled,
             workload,
             workload_json,
             min_support,
@@ -327,7 +337,7 @@ fn join_order(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir=None, sqlx=None, seeds=20, batches=4, seed=0, change_kinds=vec![], schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir=None, sqlx=None, seeds=20, batches=4, seed=0, change_kinds=vec![], schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn incremental(
     py: Python<'_>,
@@ -339,11 +349,13 @@ fn incremental(
     change_kinds: Vec<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::Incremental {
             project_dir,
+            compiled,
             sqlx,
             seeds,
             batches,
@@ -378,7 +390,7 @@ fn ci_check(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false))]
+#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn consolidate(
     py: Python<'_>,
@@ -390,6 +402,7 @@ fn consolidate(
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     include_generated: bool,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
@@ -399,6 +412,7 @@ fn consolidate(
         py,
         Request::Consolidate {
             project_dir,
+            compiled,
             tables,
             target,
             stable_selection,
@@ -411,7 +425,7 @@ fn consolidate(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, conventions=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, group_id=None, name=None, kind=None, min_nodes=12, conventions=None, schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn shared_models(
     py: Python<'_>,
@@ -423,11 +437,13 @@ fn shared_models(
     conventions: Option<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::SharedModels {
             project_dir,
+            compiled,
             group_id,
             name,
             kind,
@@ -557,7 +573,7 @@ fn reduce(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, jobs=None, sizes=None, refresh_per_day=None, days=None, budget_bytes=None, limit=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, jobs=None, sizes=None, refresh_per_day=None, days=None, budget_bytes=None, limit=None, schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn advisor(
     py: Python<'_>,
@@ -570,6 +586,7 @@ fn advisor(
     limit: Option<usize>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let refresh_per_day = match opt_float_arg(refresh_per_day) {
         Ok(v) => v,
@@ -587,6 +604,7 @@ fn advisor(
         py,
         Request::Advisor {
             project_dir,
+            compiled,
             jobs,
             sizes,
             refresh_per_day,
@@ -624,7 +642,8 @@ fn metric_definition(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, left, right, assume_grain=Vec::new(), schema=None, schema_text=None, compiled=None))]
+#[allow(clippy::too_many_arguments)]
 fn metric_diff(
     py: Python<'_>,
     project_dir: PathBuf,
@@ -633,11 +652,13 @@ fn metric_diff(
     assume_grain: Vec<String>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     run(
         py,
         Request::MetricDiff {
             project_dir,
+            compiled,
             left,
             right,
             assume_grain,
@@ -649,7 +670,7 @@ fn metric_diff(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), assets=Vec::new(), schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, select=Vec::new(), tags=Vec::new(), folders=Vec::new(), candidate_threshold=None, split_threshold=None, abbreviations=Vec::new(), compare_within_model=false, assume_grain=Vec::new(), assets=Vec::new(), schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn metric_candidates(
     py: Python<'_>,
@@ -665,6 +686,7 @@ fn metric_candidates(
     assets: Vec<PathBuf>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let candidate_threshold = match opt_float_arg(candidate_threshold) {
         Ok(v) => v,
@@ -678,6 +700,7 @@ fn metric_candidates(
         py,
         Request::MetricCandidates {
             project_dir,
+            compiled,
             select,
             tags,
             folders,
@@ -829,13 +852,14 @@ fn metric_acknowledge(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (project_dir, timeout_seconds=None, schema=None, schema_text=None, compiled=None))]
 fn duplicate_drift(
     py: Python<'_>,
     project_dir: PathBuf,
     timeout_seconds: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
@@ -845,6 +869,7 @@ fn duplicate_drift(
         py,
         Request::DuplicateDrift {
             project_dir,
+            compiled,
             timeout_seconds,
             schema,
         },
