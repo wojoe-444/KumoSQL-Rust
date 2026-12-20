@@ -54,6 +54,8 @@ fn request(compiled: Option<PathBuf>) -> Request {
         max_seconds: None,
         max_steps: None,
         timeout_seconds: None,
+        work_budget: None,
+        proof_cache: None,
         max_sql_bytes: None,
         schema: None,
     }
