@@ -582,7 +582,7 @@ fn load_project(
     files: BTreeMap<String, String>,
     pipeline: Option<Pipeline>,
 ) -> Result<Project, ReductionError> {
-    load_project_with_graph(files, pipeline, None, None)
+    load_project_with_graph(files, pipeline, None, None, None)
 }
 
 /// [`load_project`], giving a pipeline loaded here the dependencies and declarations of a compiled
@@ -593,6 +593,7 @@ fn load_project_with_graph(
     pipeline: Option<Pipeline>,
     graph: Option<&Value>,
     generated_marker: Option<&str>,
+    generated_header_lines: Option<usize>,
 ) -> Result<Project, ReductionError> {
     let pipeline = match pipeline {
         Some(p) => p,
@@ -601,6 +602,7 @@ fn load_project_with_graph(
                 &files,
                 &kumosql_pipeline::LoadOptions {
                     generated_marker: generated_marker.map(str::to_string),
+                    generated_header_lines,
                     ..Default::default()
                 },
             )
@@ -1599,6 +1601,8 @@ pub struct ReduceOptions {
     /// The comment that marks a generated file (`None`: the default marker; an empty string
     /// turns detection off).
     pub generated_marker: Option<String>,
+    /// How many header lines are searched for the marker (`None`: the default).
+    pub generated_header_lines: Option<usize>,
     /// What usage exports, protected patterns, a saved keep-set and `--preview` add to the plain
     /// keep list (see [`keep_set`]). The keep name `auto` also keeps every action that only
     /// assertions read.
@@ -1626,6 +1630,7 @@ impl Default for ReduceOptions {
             compiled_graph: None,
             include_generated: false,
             generated_marker: None,
+            generated_header_lines: None,
             keep_policy: keep_set::KeepPolicy::default(),
         }
     }
@@ -1689,6 +1694,7 @@ pub fn reduce_files(
         None,
         options.compiled_graph.as_ref(),
         options.generated_marker.as_deref(),
+        options.generated_header_lines,
     )?;
     run_reduction(&project, keep, options, started, false)
 }

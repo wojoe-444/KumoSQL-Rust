@@ -6,7 +6,9 @@
 //! 1. **Complexity**: per-model structural complexity from [`kumosql_sql::complexity`] raised to
 //!    a superlinear exponent `alpha > 1` (preventing teams from gaming the metric by inlining
 //!    several moderate models into one monolithic query), plus a fixed per-model cost, scaled by
-//!    whether the model is hand-maintained or generated.
+//!    whether the model is hand-maintained or generated. A model is generated when the config says
+//!    so (`generated_models`, `generated_tags`, `generated_paths`) or when its file carries the
+//!    generated-file marker ([`kumosql_pipeline::generated_files`], `Pipeline::generated_files`).
 //! 2. **Duplication**: exact duplicate SELECTs ([`crate::duplicates::duplicate_selects`]),
 //!    near-duplicate SELECT clusters ([`crate::duplicates::near_duplicate_selects`]), repeated
 //!    non-trivial expressions and `CASE`/crosswalk ladders ([`crate::expression_search`]), and
@@ -941,8 +943,17 @@ fn matches_model_set(set: &BTreeSet<String>, key: &str, model: &Model) -> bool {
     })
 }
 
-fn is_generated(key: &str, model: &Model, config: &UntangleConfig) -> bool {
+fn is_generated(
+    key: &str,
+    model: &Model,
+    config: &UntangleConfig,
+    marked: &BTreeSet<&str>,
+) -> bool {
     if matches_model_set(&config.generated_models, key, model) {
+        return true;
+    }
+    // a file whose header carries the generated-file marker (`Pipeline::generated_files`)
+    if marked.contains(key) || model.path.as_deref().is_some_and(|p| marked.contains(p)) {
         return true;
     }
     if !config.generated_tags.is_empty() {
@@ -1485,11 +1496,16 @@ pub fn score_pipeline(
         .collect();
     let scored_set: BTreeSet<String> = scored_keys.iter().cloned().collect();
 
+    let marked: BTreeSet<&str> = pipeline
+        .generated_files
+        .iter()
+        .flat_map(|g| g.action.as_deref().into_iter().chain([g.file.as_str()]))
+        .collect();
     let mut generated_map: BTreeMap<String, bool> = BTreeMap::new();
     let mut endpoint_map: BTreeMap<String, bool> = BTreeMap::new();
     for key in &scored_keys {
         let model = &pipeline.models[key];
-        generated_map.insert(key.clone(), is_generated(key, model, config));
+        generated_map.insert(key.clone(), is_generated(key, model, config, &marked));
         endpoint_map.insert(key.clone(), is_explicit_endpoint(key, model, config));
     }
 

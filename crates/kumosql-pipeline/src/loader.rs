@@ -82,6 +82,9 @@ pub struct LoadOptions {
     /// [`crate::generated_files`]). `None` is [`crate::generated_files::DEFAULT_MARKER`]; an
     /// empty string turns detection off.
     pub generated_marker: Option<String>,
+    /// How many header lines are searched for the marker (`generated_header_lines` of
+    /// `kumosql.yaml`); `None` is [`crate::generated_files::DEFAULT_HEADER_LINES`].
+    pub generated_header_lines: Option<usize>,
     /// A cache for the analysis of the loaded pipeline (see [`crate::analysis_cache`]); `None`
     /// (the default) caches nothing and writes nothing.
     pub cache: Option<std::sync::Arc<crate::analysis_cache::AnalysisCache>>,
@@ -1396,7 +1399,8 @@ fn build(
     for asset in pending {
         project.second_step(asset);
     }
-    let marker = crate::generated_files::Marker::resolve(options.generated_marker.as_deref());
+    let marker = crate::generated_files::Marker::resolve(options.generated_marker.as_deref())
+        .map(|m| m.with_header_lines(options.generated_header_lines));
     let generated = crate::generated_files::detect(
         marker.as_ref(),
         &crate::generated_files::Detection {
