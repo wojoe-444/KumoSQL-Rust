@@ -55,6 +55,7 @@
 pub use kumosql_core::fs_paths;
 pub mod actions;
 pub(crate) mod analysis;
+pub mod analysis_cache;
 mod assertion_scope;
 pub mod boundary;
 pub mod column_docs;

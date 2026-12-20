@@ -126,7 +126,7 @@ pub trait Catalog {
 }
 
 /// A table a query reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TableRead {
     pub name: TableName,
     /// The known key, or the spelled name for a table outside the pipeline.
@@ -137,7 +137,7 @@ pub struct TableRead {
 // ------------------------------------------------------------------------ results
 
 /// One output column of a traced query.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutColumn {
     pub name: String,
     pub sources: BTreeSet<ColumnRef>,
@@ -149,7 +149,7 @@ pub struct OutColumn {
 pub type NodeId = usize;
 
 /// The conditions and inputs of one `SELECT` (or set operation) of a traced query.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FilterNode {
     Select(SelectNode),
     /// Branches with whether each is the excluding side of an `EXCEPT`.
@@ -158,7 +158,7 @@ pub enum FilterNode {
 }
 
 /// One `SELECT`: its conditions, its inputs and, per output column, where its value comes from.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SelectNode {
     pub conditions: Vec<RawFilter>,
     pub sources: Vec<SourceLink>,
@@ -166,7 +166,7 @@ pub struct SelectNode {
 }
 
 /// A condition as written, with the source columns it reads.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RawFilter {
     pub kind: FilterKind,
     pub condition: String,
@@ -177,7 +177,7 @@ pub struct RawFilter {
 }
 
 /// One input of a `SELECT`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SourceLink {
     pub alias: String,
     /// `None` for the first input and comma joins.
@@ -188,7 +188,7 @@ pub struct SourceLink {
 
 /// Where one output column's value is computed from: scalar subqueries in its expression, and
 /// columns of derived inputs it reads.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ValueLink {
     pub name: String,
     pub subqueries: Vec<NodeId>,
@@ -196,7 +196,7 @@ pub struct ValueLink {
 }
 
 /// Everything [`trace_query`] learned about a query.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct TracedQuery {
     pub columns: Vec<OutColumn>,
     /// The output also has columns nobody knows (a `*` over a table with unknown columns).

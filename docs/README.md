@@ -31,6 +31,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Warehouse column lineage from job history](warehouse-lineage.md) | Turn a job-history export, a schema snapshot and a list of roots into one lineage table per writer and column, with table statuses and typed gaps, as JSON, JSON lines or CSV |
 | [Job-lineage table against the repository](job-lineage-compare.md) | Compare a staged table of what jobs read (job, table, column, user, time) with the project's lineage: reads it does not explain, and edges no job exercised in a window |
 | [Scalar SQL functions in lineage](scalar-udfs.md) | Trace calls of BigQuery SQL UDFs through their bodies, supply external definitions, and review calls left as written |
+| [The analysis cache](analysis-cache.md) | Re-analyse only the files a change affects: an opt-in on-disk cache of script readings and column traces, with hit and miss counts and `kumosql cache clear` |
 | [Project sessions](project-session.md) | Keep a Dataform project open in memory across edits, with incremental analysis |
 | [Cost and change reports](cost-and-change-reports.md) | Compare snapshots and turn a report into a CI check |
 | [Proof records, replay, work budgets and the proof cache](proof-records.md) | Audit a proof, check it again offline, stop a reduction at a deterministic point and reuse proofs across runs |

@@ -71,7 +71,8 @@
             "usd_per_tb": { "type": "number", "minimum": 0 },
             "usd_per_slot_hour": { "type": "number", "minimum": 0 }
           }
-        }
+        },
+        "cache": { "description": "Whether runs keep the analysis cache; absent when the file does not set it.", "type": "boolean" }
       }
     },
     "origins": {
@@ -94,7 +95,8 @@
         "documented_keys": { "$ref": "#/$defs/origin" },
         "metrics": { "$ref": "#/$defs/origin" },
         "conventions": { "$ref": "#/$defs/origin" },
-        "cost_rates": { "$ref": "#/$defs/origin" }
+        "cost_rates": { "$ref": "#/$defs/origin" },
+        "cache": { "$ref": "#/$defs/origin" }
       }
     }
   },

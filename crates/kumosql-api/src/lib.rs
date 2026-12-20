@@ -23,6 +23,7 @@
 //! the `schema` value: additive changes keep `v1`, a breaking change moves to `v2`.
 
 mod proofs;
+pub use kumosql_pipeline::analysis_cache::{self, AnalysisCache, AnalysisCacheStats};
 pub use kumosql_pipeline::fs_paths;
 pub use kumosql_prover::AssumptionPolicy;
 pub use proofs::{
@@ -123,7 +124,9 @@ pub use capabilities::{
 };
 mod assertions;
 pub use assertions::{assertions, AssertionsOutput};
+mod cache_clear;
 mod infer_schema;
+pub use cache_clear::{cache_clear, CacheClearOutput};
 mod repeated_work;
 mod usage_input;
 pub use infer_schema::{infer_schema, InferSchemaOutput};
@@ -243,13 +246,14 @@ pub enum Command {
     Usage,
     RepeatedWork,
     Replay,
+    CacheClear,
     Capabilities,
     Error,
 }
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 75] = [
+    pub const ALL: [Command; 76] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -323,6 +327,7 @@ impl Command {
         Command::Usage,
         Command::RepeatedWork,
         Command::Replay,
+        Command::CacheClear,
         Command::Capabilities,
         Command::Error,
     ];
@@ -403,6 +408,7 @@ impl Command {
             Command::Usage => "usage",
             Command::RepeatedWork => "repeated-work",
             Command::Replay => "replay",
+            Command::CacheClear => "cache-clear",
             Command::Capabilities => "capabilities",
             Command::Error => "error",
         }
@@ -489,6 +495,7 @@ impl Command {
             Command::Usage => "kumosql/usage/v1",
             Command::RepeatedWork => "kumosql/repeated-work/v1",
             Command::Replay => "kumosql/replay/v1",
+            Command::CacheClear => "kumosql/cache-clear/v1",
             Command::Capabilities => "kumosql/capabilities/v1",
             Command::Error => "kumosql/error/v1",
         }
@@ -586,6 +593,7 @@ impl Command {
             Command::Usage => include_str!("../schemas/v1/usage.schema.json"),
             Command::RepeatedWork => include_str!("../schemas/v1/repeated-work.schema.json"),
             Command::Replay => include_str!("../schemas/v1/replay.schema.json"),
+            Command::CacheClear => include_str!("../schemas/v1/cache-clear.schema.json"),
             Command::Capabilities => include_str!("../schemas/v1/capabilities.schema.json"),
             Command::Error => include_str!("../schemas/v1/error.schema.json"),
         }
@@ -1532,6 +1540,10 @@ pub enum Request {
         cost: CostOptions,
     },
     McpTools,
+    /// Empty the analysis cache folder (`--cache-dir`, or the per-user default).
+    CacheClear {
+        dir: Option<PathBuf>,
+    },
     /// List the commands, schemas, input formats and optional features of this build.
     Capabilities {
         /// Optional Cargo features the host was built with (for example `lsp`).
@@ -2162,6 +2174,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlanOutputs { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
+        | Request::CacheClear { .. }
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2191,6 +2204,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::CubePlanOutputs { .. }
         | Request::JoinOrder { .. }
         | Request::Capabilities { .. }
+        | Request::CacheClear { .. }
         | Request::Usage { .. }
         | Request::McpTools
         | Request::Config { .. }
@@ -2386,6 +2400,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::McpTools => Output::document(Ok(mcp_tools()), pretty),
+        Request::CacheClear { dir } => Output::document(cache_clear(dir.as_deref()), pretty),
         Request::Capabilities { features } => {
             let features: Vec<&str> = features.iter().map(String::as_str).collect();
             Output::document(Ok(capabilities(&features)), pretty)

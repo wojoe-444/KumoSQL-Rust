@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 15] = [
+pub const KEYS: [&str; 16] = [
     "project_dir",
     "ignore",
     "compiled",
@@ -45,6 +45,7 @@ pub const KEYS: [&str; 15] = [
     "metrics",
     "conventions",
     "cost_rates",
+    "cache",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -138,6 +139,10 @@ pub struct ProjectConfig {
     /// A flag of the same name wins, rate by rate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_rates: Option<kumosql_analysis::cost::CostRates>,
+    /// Keep an on-disk cache of script readings and column traces between runs
+    /// (`--cache` / `--no-cache`; see the analysis cache chapter of the docs). Off when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<bool>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -415,6 +420,9 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     if from_file.cost_rates.is_some() {
         origins.insert("cost_rates", Origin::File);
     }
+    if from_file.cache.is_some() {
+        origins.insert("cache", Origin::File);
+    }
     Resolved { settings, origins }
 }
 
@@ -538,6 +546,7 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
     fn the_key_list_matches_the_struct() {
         let full = ProjectConfig {
             cost_rates: Some(Default::default()),
+            cache: Some(true),
             ..ProjectConfig::default()
         };
         let value = serde_json::to_value(full).unwrap();
@@ -584,6 +593,20 @@ metrics: { abbreviations: { rev: revenue }, candidate_threshold: 0.45, split_thr
         assert!(none.get("cost_rates").is_none());
         let resolved = resolve(Some(&loaded), &ConfigOverrides::default());
         assert_eq!(resolved.origins["cost_rates"], Origin::File);
+    }
+
+    #[test]
+    fn the_cache_key_is_a_boolean_and_off_when_absent() {
+        let on = parse("cache: true\n").unwrap();
+        assert_eq!(on.settings.cache, Some(true));
+        assert_eq!(
+            resolve(Some(&on), &ConfigOverrides::default()).origins["cache"],
+            Origin::File
+        );
+        assert_eq!(parse("").unwrap().settings.cache, None);
+        let none = serde_json::to_value(ProjectConfig::default()).unwrap();
+        assert!(none.get("cache").is_none());
+        assert!(parse("cache: sometimes\n").is_err());
     }
 
     #[test]
