@@ -565,7 +565,7 @@ fn limit_within_limit(
     }
     let k1 = limit_count(n.limit.as_ref()?)?;
     let k2 = limit_count(b.limit.as_ref()?)?;
-    if k1 > k2 {
+    if k1 >= k2 {
         return None;
     }
     let mut n_unlim = n.clone();
@@ -585,6 +585,19 @@ fn limit_within_limit(
         let (b2, j2) = crate::smt::nondeterminism(b, opts.schema, opts.same_tie_breaking);
         if !b1.is_empty() || !b2.is_empty() {
             return None;
+        }
+        let tie_facts = opts.schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        for q in [n, b] {
+            let report = crate::tie_determinism::check_query_ties_with(q, &tie_facts);
+            if report.unsupported.is_some()
+                || report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == crate::tie_determinism::TieKind::Limit)
+            {
+                return None;
+            }
+            assumptions.extend(report.judged_assuming);
         }
         assumptions.extend(j1);
         assumptions.extend(j2);
