@@ -958,3 +958,153 @@ fn warehouse_lineage_preserves_sanitized_job_history_error_reason() {
     assert!(!combined.contains("secret_col"), "leaked SQL: {combined}");
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn sqlx_validate_script_format_duckdb_and_simplify_fd() {
+    // 1. sql-validate accepts static SQLX view/table/assertion queries and rejects unsafe ones.
+    for valid_sqlx in [
+        "config { type: \"view\" }\nSELECT id FROM ${ref(\"orders\")}",
+        "config { type: \"table\", schema: \"mart\" }\njs { const unused = 1; }\nSELECT id FROM ${resolve(\"raw\", \"orders\")}",
+        "config { type: \"assertion\" }\nSELECT id FROM ${ref(\"orders\")} WHERE id IS NULL",
+        "\u{feff}config { type: \"view\" }\nSELECT id FROM ${ref(\"orders\")}",
+    ] {
+        let (out, _, code) = cli(&["sql-validate", valid_sqlx], b"");
+        assert_eq!(code, Some(0), "{valid_sqlx}: {out}");
+        let doc = validate(Command::SqlValidate, &out);
+        assert_eq!(doc["valid"], true, "{valid_sqlx}: {doc:#}");
+        assert_eq!(doc["reasons"], json!([]));
+    }
+    for invalid_sqlx in [
+        "config { type: \"operations\" }\nSELECT 1",
+        "config { type: \"table\" }\npre_operations { DELETE FROM ${self()} WHERE id = 1 }\nSELECT id FROM ${ref(\"orders\")}",
+        "config { type: \"table\" }\npost_operations { ALTER TABLE ${self()} SET OPTIONS (description = 'x') }\nSELECT id FROM ${ref(\"orders\")}",
+        "config { type: \"incremental\" }\nSELECT id FROM ${ref(\"orders\")}\n${when(incremental(), \"WHERE id > 0\")}",
+        "config { type: \"view\" }\nSELECT '${ref(\"orders\")}'",
+    ] {
+        let (out, _, code) = cli(&["sql-validate", invalid_sqlx], b"");
+        assert_eq!(code, Some(0), "{invalid_sqlx}: {out}");
+        let doc = validate(Command::SqlValidate, &out);
+        assert_eq!(doc["valid"], false, "{invalid_sqlx}: {doc:#}");
+        assert!(!doc["reasons"].as_array().unwrap().is_empty());
+    }
+
+    // 2. sql-script classifies SQLX statements instead of returning unknown/other.
+    let view_sqlx = "config { type: \"view\" }\nSELECT id FROM ${ref(\"orders\")}";
+    let (out, _, code) = cli(&["sql-script", view_sqlx], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SqlScript, &out);
+    assert_eq!(doc["leaf_statements"], 1);
+    assert_eq!(doc["unknown_count"], 0, "{doc:#}");
+    assert_eq!(doc["statements"][0]["kind"], "select");
+    assert_eq!(doc["statements"][0]["disposition"], "kept");
+    assert!(doc["statements"][0]["line"].as_u64().unwrap() >= 1);
+
+    let ops_sqlx = "config { type: \"table\" }\npre_operations {\n  DELETE FROM ${self()} WHERE id < 0\n}\nSELECT id FROM ${ref(\"orders\")}";
+    let (out, _, code) = cli(&["sql-script", ops_sqlx], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SqlScript, &out);
+    assert_eq!(doc["leaf_statements"], 2, "{doc:#}");
+    assert_eq!(doc["unknown_count"], 0, "{doc:#}");
+    assert_eq!(doc["writes_count"], 1, "{doc:#}");
+
+    // 3. Inline/stdin format supports incremental SQLX, ${self()}, helpers, CRLF, and mixed endings.
+    let inc_sqlx = "config { type: \"incremental\" }\r\nselect  id, name\r\nfrom ${ref(\"orders\")}\r\n${when(incremental(), `where id > (select max(id) from ${self()})`)}\r\n";
+    let (out, _, code) = cli(&["format", "-"], inc_sqlx.as_bytes());
+    assert_eq!(code, Some(0), "{out}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let formatted = doc["sql"].as_str().unwrap();
+    assert!(
+        formatted.contains("${when(incremental(), `where id > (select max(id) from ${self()})`)}"),
+        "{formatted}"
+    );
+    assert!(formatted.contains("SELECT"), "{formatted}");
+    assert_eq!(
+        formatted.matches("\r\n").count(),
+        formatted.matches('\n').count()
+    );
+
+    let mixed_sqlx = "config { type: \"view\" }\r\nselect  id\nfrom ${ref(\"orders\")}\r\n";
+    let (out, _, code) = cli(&["format", "-"], mixed_sqlx.as_bytes());
+    assert_eq!(code, Some(0), "{out}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let formatted = doc["sql"].as_str().unwrap();
+    assert!(
+        !formatted.contains('\r'),
+        "mixed line endings should normalize to LF: {formatted:?}"
+    );
+
+    // 4. translate-duckdb translates new standard BigQuery functions and sanitizes SQLX errors.
+    let (out, _, code) = cli(
+        &[
+            "translate-duckdb",
+            "SELECT CURRENT_DATE(), CURRENT_DATETIME(), DATE(2026, 1, 15), DATE_SUB(d, INTERVAL 7 DAY), REGEXP_REPLACE(s, 'a+', 'b') FROM orders",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::TranslateDuckdb, &out);
+    assert_eq!(doc["supported"], true, "{doc:#}");
+    let duck = doc["sql"].as_str().unwrap();
+    assert!(duck.contains("current_date"), "{duck}");
+    assert!(duck.contains("make_date(2026, 1, 15)"), "{duck}");
+    assert!(duck.contains("to_days(CAST(7 AS INTEGER))"), "{duck}");
+    assert!(
+        duck.contains("regexp_replace(\"s\", 'a+', 'b', 'g')"),
+        "{duck}"
+    );
+
+    let (out, _, code) = cli(
+        &[
+            "translate-duckdb",
+            "config { type: \"view\" }\nSELECT FORMAT_DATE('%Y', d) FROM ${ref(\"orders\")}",
+            "--bindings-json",
+            r#"{"relations":{"orders":"main.orders"}}"#,
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::TranslateDuckdb, &out);
+    assert_eq!(doc["supported"], false, "{doc:#}");
+    assert!(
+        doc["unsupported_reason"]
+            .as_str()
+            .unwrap()
+            .contains("FORMAT_DATE"),
+        "{doc:#}"
+    );
+
+    let (out, _, code) = cli(
+        &[
+            "translate-duckdb",
+            "config { type: \"view\" }\nSELECT private_custom_udf(d) FROM ${ref(\"orders\")}",
+            "--bindings-json",
+            r#"{"relations":{"orders":"main.orders"}}"#,
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::TranslateDuckdb, &out);
+    assert_eq!(doc["supported"], false, "{doc:#}");
+    assert!(!out.contains("private_custom_udf"), "{doc:#}");
+    assert_eq!(doc["unsupported_reason"], "an unsupported function");
+
+    // 5. simplify-fd restores SQLX table references in premises instead of leaking __sqlx_ tokens.
+    let fd_sqlx = "SELECT DISTINCT col_1, col_2 FROM ${ref('orders')}";
+    let fd_facts = r#"{"orders":{"unique_keys":[["col_1"]]}}"#;
+    let (out, _, code) = cli(&["simplify-fd", fd_sqlx, "--fds-json", fd_facts], b"");
+    assert_eq!(code, Some(0), "{out}");
+    let doc = validate(Command::SimplifyFd, &out);
+    assert_eq!(doc["changed"], true, "{doc:#}");
+    assert!(
+        !out.contains("__sqlx_"),
+        "internal placeholder leaked: {doc:#}"
+    );
+    assert!(
+        doc["applied"][0]["premises"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_str().unwrap().contains("${ref('orders')}")),
+        "{doc:#}"
+    );
+}

@@ -49,7 +49,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
-pub use sqlx::{translate_sql, SqlxBindings};
+pub use sqlx::{sanitize_reason, translate_sql, SqlxBindings};
 pub use translate::{translate, translate_generated, Unsupported};
 
 /// Environment variable naming the DuckDB command-line program.

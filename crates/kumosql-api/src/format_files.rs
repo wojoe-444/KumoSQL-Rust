@@ -23,6 +23,7 @@ use std::path::{Component, Path, PathBuf};
 
 use kumosql_sql::formatting::{format_with_diagnostics, FormatPreferences};
 use kumosql_sql::sqlfluff_config::{NotHonored, SqlfluffConfig};
+use kumosql_sql::sqlx::is_table_reference;
 use kumosql_sql::{mask_sqlx, split_sqlx_sections};
 use serde::Serialize;
 
@@ -393,19 +394,66 @@ fn encode(original: &Text, lf: &str) -> String {
     }
 }
 
-/// Every config block, `js` block, operations block and `${...}` expression, in order.
-fn template_spans(text: &str) -> Option<Vec<String>> {
-    let mut spans = Vec::new();
+struct TemplateSpans {
+    /// SQLX blocks (`config`, `js`, `pre_operations`, `post_operations`, `input`) and non-relation
+    /// `${...}` expressions, kept strictly in order.
+    ordered: Vec<String>,
+    /// Pure literal relation calls (`${ref(...)}`, `${resolve(...)}`, `${self()}`).
+    relations: Vec<String>,
+}
+
+fn collect_template_spans(text: &str) -> Option<TemplateSpans> {
+    let mut ordered = Vec::new();
+    let mut relations = Vec::new();
     for section in split_sqlx_sections(text).ok()? {
         if section.is_block() {
-            spans.push(format!("block:{:?}:{}", section.kind, section.text));
+            ordered.push(format!("block:{:?}:{}", section.kind, section.text));
         } else {
             for r in mask_sqlx(&section.text).ok()?.restorations {
-                spans.push(format!("expr:{}", r.original));
+                if is_table_reference(&r.original) {
+                    relations.push(r.original);
+                } else {
+                    ordered.push(format!("expr:{}", r.original));
+                }
             }
         }
     }
-    Some(spans)
+    Some(TemplateSpans { ordered, relations })
+}
+
+/// Verify that SQLX blocks and interpolations are preserved byte-for-byte.
+/// Blocks and non-relation expressions must stay in exact order; pure literal relation calls may
+/// only change order (preserving exact multiset multiplicity) when `allow_relation_reorder` is
+/// true (e.g., after `ST05` lifts a derived table into a `WITH` CTE).
+pub(crate) fn template_spans_match(
+    before: &str,
+    after: &str,
+    allow_relation_reorder: bool,
+) -> bool {
+    let (Some(b), Some(a)) = (
+        collect_template_spans(before),
+        collect_template_spans(after),
+    ) else {
+        return false;
+    };
+    if b.ordered != a.ordered {
+        return false;
+    }
+    if b.relations == a.relations {
+        return true;
+    }
+    if !allow_relation_reorder {
+        return false;
+    }
+    let mut before_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for rel in &b.relations {
+        *before_counts.entry(rel.as_str()).or_default() += 1;
+    }
+    let mut after_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for rel in &a.relations {
+        *after_counts.entry(rel.as_str()).or_default() += 1;
+    }
+    before_counts == after_counts
 }
 
 enum Edit {
@@ -458,13 +506,16 @@ fn edit_text(text: &str, op: &Op<'_>, prefs: &FormatPreferences, codes: Option<&
     if after == text {
         return Edit::Same;
     }
-    match (template_spans(text), template_spans(&after)) {
-        (Some(before), Some(now)) if before == now => Edit::New {
+    let allow_relation_reorder =
+        matches!(op, Op::Fix { .. }) && applied.iter().any(|r| r == "ST05");
+    if template_spans_match(text, &after, allow_relation_reorder) {
+        Edit::New {
             text: after,
             applied,
             unparsed,
-        },
-        _ => Edit::Skip("template_changed".into()),
+        }
+    } else {
+        Edit::Skip("template_changed".into())
     }
 }
 
@@ -641,4 +692,32 @@ fn run(
             diff: diffs,
         },
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::template_spans_match;
+
+    #[test]
+    fn template_guard_allows_relation_reorder_only_when_requested() {
+        let before =
+            "config { type: \"view\" }\nSELECT * FROM ${ref(\"orders\")} JOIN ${ref(\"items\")} ON TRUE\n";
+        let swapped =
+            "config { type: \"view\" }\nSELECT * FROM ${ref(\"items\")} JOIN ${ref(\"orders\")} ON TRUE\n";
+        assert!(!template_spans_match(before, swapped, false));
+        assert!(template_spans_match(before, swapped, true));
+        // Dropping or duplicating a relation ref is always rejected even with ST05.
+        let dropped = "config { type: \"view\" }\nSELECT * FROM ${ref(\"orders\")}\n";
+        let dup =
+            "config { type: \"view\" }\nSELECT * FROM ${ref(\"orders\")} JOIN ${ref(\"orders\")} ON TRUE\n";
+        assert!(!template_spans_match(before, dropped, true));
+        assert!(!template_spans_match(before, dup, true));
+        // Reordering non-relation expressions or changing config blocks is always rejected.
+        let dyn_before = "config { type: \"view\" }\nSELECT * FROM ${ref(\"orders\")} ${when(true, \"WHERE 1=1\")} ${when(false, \"AND 2=2\")}\n";
+        let dyn_swapped = "config { type: \"view\" }\nSELECT * FROM ${ref(\"orders\")} ${when(false, \"AND 2=2\")} ${when(true, \"WHERE 1=1\")}\n";
+        assert!(!template_spans_match(dyn_before, dyn_swapped, true));
+        let cfg_changed =
+            "config { type: \"table\" }\nSELECT * FROM ${ref(\"items\")} JOIN ${ref(\"orders\")} ON TRUE\n";
+        assert!(!template_spans_match(before, cfg_changed, true));
+    }
 }

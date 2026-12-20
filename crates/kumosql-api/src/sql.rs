@@ -9,7 +9,7 @@ use kumosql_prover::{
     ContainmentSemantics, ContainmentStatus, EquivalenceStatus, TieReport,
 };
 use kumosql_rewrite::{apply_rules_incremental, canonical_rule_order, VerificationStatus};
-use kumosql_sql::{mask_sqlx, parse_query, restore_sqlx, split_sqlx_sections, sqlx, tokenize};
+use kumosql_sql::{mask_sqlx, parse_query, split_sqlx_sections, sqlx, tokenize};
 use kumosql_types::{run_static_checks_ast, StaticCheckResult};
 use serde::Serialize;
 
@@ -152,40 +152,40 @@ pub fn fix_sql(
     Ok(Envelope::new(Command::Fix, result))
 }
 
-/// Format a query, retaining SQLX sections and restoring each interpolation exactly once.
+/// Format SQL or SQLX text, retaining SQLX blocks and every interpolation verbatim.
 pub fn format_sql(sql: &str) -> Result<Envelope<FormatOutput>, CliError> {
-    let mut out = String::new();
-    let mut found = false;
-    for part in split_sqlx_sections(sql).map_err(|_| invalid_query())? {
-        if part.is_block() {
-            out.push_str(&part.text);
-            continue;
-        }
-        let masked = mask_sqlx(&part.text).map_err(|_| invalid_query())?;
-        if tokenize(&masked.masked)
-            .map_err(|_| invalid_query())?
-            .is_empty()
-        {
-            out.push_str(&part.text);
-            continue;
-        }
-        if found
-            || masked
-                .restorations
-                .iter()
-                .any(|r| !sqlx::is_relation_reference(&r.original))
-        {
-            return Err(invalid_query());
-        }
-        parse_query(&masked.masked).map_err(|_| invalid_query())?;
-        let formatted = kumosql_sql::format_sql(&masked.masked, &Default::default())
-            .map_err(|_| invalid_query())?;
-        let restored = restore_sqlx(&masked, &formatted).map_err(|_| invalid_query())?;
-        out.push_str(&sqlx::with_preserved_whitespace(&part.text, &restored));
-        found = true;
-    }
-    if !found {
+    if sql.trim().is_empty() {
         return Err(invalid_query());
+    }
+    let (bom, body) = match sql.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, sql),
+    };
+    let crlf = if body.contains('\r') {
+        let rest = body.replace("\r\n", "");
+        !rest.contains('\r') && !rest.contains('\n')
+    } else {
+        false
+    };
+    let lf = body.replace("\r\n", "\n").replace('\r', "\n");
+    let outcome = kumosql_sql::formatting::format_with_diagnostics(&lf, &Default::default());
+    if outcome
+        .diagnostics
+        .iter()
+        .any(|d| d.code != "statements_not_formatted")
+    {
+        return Err(invalid_query());
+    }
+    if !crate::format_files::template_spans_match(&lf, &outcome.sql, false) {
+        return Err(invalid_query());
+    }
+    let mut out = if crlf {
+        outcome.sql.replace('\n', "\r\n")
+    } else {
+        outcome.sql
+    };
+    if bom {
+        out.insert(0, '\u{feff}');
     }
     Ok(Envelope::new(
         Command::Format,
