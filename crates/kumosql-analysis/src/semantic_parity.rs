@@ -28,7 +28,7 @@ use kumosql_prover::admission::ProofOutcome;
 use kumosql_prover::{
     assess_assumptions, classify_text, prove_by_congruence, prove_equivalent, Assumption,
     AssumptionCategory, AssumptionPolicy, CongruenceOptions, EquivalenceStatus, ErrorPreservation,
-    ProveOptions, ProverSchema, UnknownReasonCode, VerdictReason,
+    ProveOptions, ProverSchema, Resolution, ResolutionKind, UnknownReasonCode, VerdictReason,
 };
 use kumosql_sql::ast::*;
 use kumosql_sql::printer::{data_type_to_sql, expr_to_sql, query_to_sql_compact};
@@ -309,7 +309,99 @@ fn synthesis_reason(detail: &str) -> VerdictReason {
     reason
 }
 
+/// An input the parity analysis cannot model, with the typed reason it is reported under. The
+/// text and the reason name tables and columns at most; they never echo SQL.
+#[derive(Debug, Clone)]
+struct Unmodeled {
+    text: String,
+    reason: Box<VerdictReason>,
+}
+
+impl Unmodeled {
+    fn new(text: impl Into<String>, reason: VerdictReason) -> Self {
+        Unmodeled {
+            text: text.into(),
+            reason: Box::new(reason),
+        }
+    }
+
+    /// A construct the analysis does not model (`unsupported_syntax`).
+    fn unsupported(scope: &str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Unmodeled::new(
+            detail.clone(),
+            VerdictReason::unsupported_syntax(scope, detail),
+        )
+    }
+
+    /// An input that cannot be compared as given (`invalid_request`).
+    fn invalid(scope: &str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Unmodeled::new(
+            detail.clone(),
+            VerdictReason::invalid_request(scope, detail),
+        )
+    }
+
+    /// A unit that is not one query, or is another kind of statement (`statement_mismatch`).
+    fn mismatch(scope: &str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Unmodeled::new(
+            detail.clone(),
+            VerdictReason::statement_mismatch(scope, detail),
+        )
+    }
+
+    /// A table or column that the supplied schema lacks (`missing_schema`).
+    fn missing_schema(scope: &str, detail: impl Into<String>) -> Self {
+        let detail = detail.into();
+        Unmodeled::new(detail.clone(), VerdictReason::missing_schema(scope, detail))
+    }
+
+    /// SQL that does not parse (`parse_error`); `message` is the parser's own.
+    fn parse_error(message: &str) -> Self {
+        Unmodeled::new(
+            format!("parse error: {message}"),
+            VerdictReason::new(
+                UnknownReasonCode::ParseError,
+                "query",
+                Resolution {
+                    kind: ResolutionKind::ReviseInput,
+                    detail: "fix the SQL so it parses as GoogleSQL".into(),
+                    rule_family: None,
+                },
+            ),
+        )
+    }
+
+    /// Say which input this is about (`legacy SQL`, `replacement target`).
+    fn within(mut self, side: &str) -> Self {
+        self.text = format!("{side}: {}", self.text);
+        self.reason = Box::new(self.reason.within(side));
+        self
+    }
+}
+
+/// The reason no derivation query could be built, from the first note recorded: a bad column
+/// mask is an invalid request; anything else lacks a parity rule.
+fn unsynthesized_reason(first_note: Option<&String>) -> VerdictReason {
+    match first_note {
+        Some(note) if note.starts_with("column_mask column") => VerdictReason::invalid_request(
+            "column mask",
+            "name only columns that the legacy query outputs",
+        ),
+        Some(note) => synthesis_reason(note),
+        None => synthesis_reason("could not synthesize a derivation query over the replacement"),
+    }
+}
+
 impl ParityReport {
+    fn unknown_with(problem: Unmodeled) -> Self {
+        let mut report = ParityReport::unknown_only(problem.text);
+        report.unknown_reason = Some(*problem.reason);
+        report
+    }
+
     fn unknown_only(reason: impl Into<String>) -> Self {
         let reason = reason.into();
         ParityReport {
@@ -617,30 +709,38 @@ fn parity_details(texts: &[String], assessed: &[Assumption]) -> Vec<Assumption> 
 /// Check whether legacy query `request.legacy_sql` can be faithfully reconstructed from
 /// `request.target` using a BI-expressible derivation query `V(N)`.
 pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
-    let legacy_trimmed = trim_sql(&request.legacy_sql);
-    let legacy_query = match parse_single_query(legacy_trimmed) {
-        Ok(q) => q,
-        Err(reason) => return ParityReport::unknown_only(format!("legacy SQL: {reason}")),
-    };
+    // Wildcards are expanded to explicit column lists first, so everything below (the column
+    // mask, the synthesis, the proof and the reconciliation SQL) sees named columns only.
+    let (legacy_query, legacy_text) =
+        match parse_and_expand(&request.legacy_sql, request.schema.as_ref()) {
+            Ok(parsed) => parsed,
+            Err(problem) => return ParityReport::unknown_with(problem.within("legacy SQL")),
+        };
+    let legacy_trimmed = legacy_text.as_str();
 
     let target_model = match build_target_model(&request.target, request.schema.as_ref()) {
         Ok(t) => t,
-        Err(reason) => return ParityReport::unknown_only(format!("replacement target: {reason}")),
+        Err(problem) => return ParityReport::unknown_with(problem.within("replacement target")),
     };
 
     let legacy_select = match outer_select(&legacy_query) {
         Some(s) => s,
         None => {
-            return ParityReport::unknown_only(
-                "legacy SQL uses a set operation or pipe shape not directly decomposed",
+            return ParityReport::unknown_with(
+                Unmodeled::unsupported(
+                    "legacy SQL",
+                    "legacy SQL uses a set operation or pipe shape not directly decomposed; compare each branch as its own query",
+                )
+                .within("legacy SQL"),
             )
         }
     };
 
     if legacy_select.qualify.is_some() || legacy_query.limit.is_some() {
-        return ParityReport::unknown_only(
+        return ParityReport::unknown_with(Unmodeled::unsupported(
+            "legacy SQL: QUALIFY or LIMIT",
             "legacy SQL uses QUALIFY or LIMIT; parity synthesis requires an unclipped SELECT",
-        );
+        ));
     }
 
     let legacy_single_alias = single_table_alias(legacy_select);
@@ -649,10 +749,9 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         legacy_select,
         legacy_single_alias.as_deref(),
         &legacy_aliases,
-        request.schema.as_ref(),
     ) {
         Ok(cols) => cols,
-        Err(reason) => return ParityReport::unknown_only(reason),
+        Err(problem) => return ParityReport::unknown_with(problem.within("legacy SQL")),
     };
 
     // Apply column mask.
@@ -660,8 +759,10 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         apply_column_mask(&legacy_cols, request.column_mask.as_deref());
 
     if required_cols.is_empty() {
-        let mut report =
-            ParityReport::unknown_only("column_mask selected no legacy output columns");
+        let mut report = ParityReport::unknown_with(Unmodeled::invalid(
+            "column mask",
+            "column_mask selected no legacy output columns; name at least one column the legacy query outputs",
+        ));
         report.ignored_columns = ignored_columns;
         report.unknown.extend(mask_unknown);
         return report;
@@ -952,10 +1053,7 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             assumptions: ctx.assumptions,
             reconciliation_sql: None,
             assumption_sql: ctx.assumption_sql,
-            unknown_reason: Some(synthesis_reason(ctx.unknown.first().map_or(
-                "could not synthesize a derivation query over the replacement",
-                String::as_str,
-            ))),
+            unknown_reason: Some(unsynthesized_reason(ctx.unknown.first())),
             unknown: if ctx.unknown.is_empty() {
                 vec!["could not synthesize a derivation query over the replacement".into()]
             } else {
@@ -1156,7 +1254,8 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
             .then(|| eq_result.unknown_reason.clone())
             .flatten()
             .or_else(|| {
-                (status == ParityStatus::Unknown).then(|| synthesis_reason("prover inconclusive"))
+                (status == ParityStatus::Unknown)
+                    .then(|| VerdictReason::from_text(&eq_result.reason, "semantic parity"))
             }),
         unknown: ctx.unknown,
         congruence,
@@ -1172,15 +1271,43 @@ fn trim_sql(sql: &str) -> &str {
     sql.trim().trim_end_matches(';').trim()
 }
 
-fn parse_single_query(sql: &str) -> Result<Query, String> {
+fn parse_single_query(sql: &str) -> Result<Query, Unmodeled> {
     let trimmed = trim_sql(sql);
     if trimmed.is_empty() {
-        return Err("empty query".into());
+        return Err(Unmodeled::invalid(
+            "query",
+            "the query is empty; give one SELECT query",
+        ));
     }
-    let stmts = kumosql_sql::parse_statements(trimmed).map_err(|e| format!("parse error: {e}"))?;
+    let stmts = kumosql_sql::parse_statements(trimmed)
+        .map_err(|e| Unmodeled::parse_error(&e.to_string()))?;
+    let count = stmts.len();
     match <[Statement; 1]>::try_from(stmts) {
         Ok([Statement::Query(q)]) => Ok(*q),
-        _ => Err("expected exactly one SELECT query".into()),
+        Ok(_) => Err(Unmodeled::mismatch(
+            "query",
+            "expected a SELECT query, found another kind of statement",
+        )),
+        Err(_) => Err(Unmodeled::mismatch(
+            "query",
+            format!("expected exactly one SELECT query, found {count} statements"),
+        )),
+    }
+}
+
+/// Parse one query and expand the wildcards of its outer SELECT. The text is the query as it is
+/// compared: the trimmed source when no wildcard was expanded, the printed expansion otherwise.
+fn parse_and_expand(
+    sql: &str,
+    schema: Option<&ProverSchema>,
+) -> Result<(Query, String), Unmodeled> {
+    let trimmed = trim_sql(sql);
+    let mut query = parse_single_query(trimmed)?;
+    if expand_outer_wildcards(&mut query, schema)? {
+        let text = query_to_sql_compact(&query);
+        Ok((query, text))
+    } else {
+        Ok((query, trimmed.to_string()))
     }
 }
 
@@ -1345,8 +1472,7 @@ fn extract_legacy_columns(
     select: &Select,
     single_alias: Option<&str>,
     aliases: &BTreeMap<String, String>,
-    schema: Option<&ProverSchema>,
-) -> Result<Vec<LegacyCol>, String> {
+) -> Result<Vec<LegacyCol>, Unmodeled> {
     let mut out = Vec::new();
     for (idx, item) in select.projection.iter().enumerate() {
         match item {
@@ -1361,74 +1487,311 @@ fn extract_legacy_columns(
                     norm_expr: normalize_expr_with_aliases(expr, single_alias, aliases),
                 });
             }
-            SelectItem::Wildcard(opts) if opts.except.is_empty() && opts.replace.is_empty() => {
-                let expanded = expand_wildcard_from_schema(select, schema)?;
-                for col in expanded {
-                    let e = Expr::ident(&col);
-                    out.push(LegacyCol {
-                        name: col.to_lowercase(),
-                        norm_expr: normalize_expr_with_aliases(&e, single_alias, aliases),
-                    });
-                }
-            }
+            // Wildcards of the outer SELECT are expanded before this point.
             SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard { .. } => {
-                return Err(
-                    "SELECT * with EXCEPT/REPLACE or qualified wildcard is unsupported".into(),
-                );
+                return Err(Unmodeled::unsupported(
+                    "SELECT list",
+                    "a wildcard remains after expansion; list the columns explicitly",
+                ));
             }
         }
     }
     Ok(out)
 }
 
-fn expand_wildcard_from_schema(
-    select: &Select,
-    schema: Option<&ProverSchema>,
-) -> Result<Vec<String>, String> {
-    let Some(schema) = schema else {
-        return Err("cannot expand SELECT * without schema metadata".into());
-    };
-    if select.from.len() != 1 || !select.from[0].joins.is_empty() {
-        return Err(
-            "cannot expand SELECT * across multiple tables without explicit column list".into(),
-        );
+// ================================================================================ wildcards
+
+/// The outer SELECT of `query`, mutably (the counterpart of [`outer_select`]).
+fn outer_select_mut(query: &mut Query) -> Option<&mut Select> {
+    match &mut query.body {
+        SetExpr::Select(s) => Some(s),
+        SetExpr::Query(inner) => outer_select_mut(inner),
+        _ => None,
     }
-    let TableFactor::Table { name, .. } = &select.from[0].relation else {
-        return Err("cannot expand SELECT * over derived table without schema metadata".into());
+}
+
+/// Replace every wildcard of the outer SELECT (`*`, `t.*`, each with `EXCEPT` and `REPLACE`) by
+/// the explicit columns it stands for, in the schema's column order. Returns whether anything was
+/// expanded. Nothing is guessed: a wildcard whose source columns are not declared, or whose
+/// `EXCEPT`/`REPLACE` names a column the source lacks, is an [`Unmodeled`] with its own reason.
+fn expand_outer_wildcards(
+    query: &mut Query,
+    schema: Option<&ProverSchema>,
+) -> Result<bool, Unmodeled> {
+    let Some(select) = outer_select_mut(query) else {
+        return Ok(false);
     };
+    if !select
+        .projection
+        .iter()
+        .any(|item| !matches!(item, SelectItem::Expr { .. }))
+    {
+        return Ok(false);
+    }
+    let mut expanded = Vec::with_capacity(select.projection.len());
+    for item in &select.projection {
+        match item {
+            SelectItem::Expr { .. } => expanded.push(item.clone()),
+            SelectItem::Wildcard(options) => {
+                expanded.extend(expand_wildcard(select, None, options, schema)?);
+            }
+            SelectItem::QualifiedWildcard { qualifier, options } => {
+                expanded.extend(expand_wildcard(select, Some(qualifier), options, schema)?);
+            }
+        }
+    }
+    select.projection = expanded;
+    Ok(true)
+}
+
+/// The columns a wildcard ranges over: the source table's name for messages, its declared
+/// columns in schema order, and the qualifier the columns are written with (none for `*`).
+struct WildcardSource {
+    table: String,
+    columns: Vec<String>,
+    qualifier: Vec<Ident>,
+}
+
+fn schema_table<'a>(
+    schema: &'a ProverSchema,
+    name: &ObjectName,
+) -> Option<&'a kumosql_prover::TableSchema> {
     let dotted = name.dotted();
     let base = name.base_name();
-    let table = schema
+    schema
         .tables
         .get(&dotted)
         .or_else(|| schema.tables.get(&dotted.to_lowercase()))
         .or_else(|| schema.tables.get(&base))
         .or_else(|| schema.tables.get(&base.to_lowercase()))
-        .ok_or_else(|| format!("schema does not declare columns for table '{dotted}'"))?;
-    if table.columns.is_empty() {
-        return Err(format!("schema declares no columns for table '{dotted}'"));
+}
+
+fn wildcard_source(
+    select: &Select,
+    qualifier: Option<&Expr>,
+    schema: Option<&ProverSchema>,
+) -> Result<WildcardSource, Unmodeled> {
+    let factors: Vec<&TableFactor> = select
+        .from
+        .iter()
+        .flat_map(|item| {
+            std::iter::once(&item.relation).chain(item.joins.iter().map(|j| &j.relation))
+        })
+        .collect();
+    let (factor, qualifier_idents) = match qualifier {
+        None => match factors.as_slice() {
+            [] => {
+                return Err(Unmodeled::invalid(
+                    "wildcard",
+                    "SELECT * has no FROM source to expand",
+                ))
+            }
+            [only] => (*only, Vec::new()),
+            _ => {
+                return Err(Unmodeled::unsupported(
+                    "wildcard over several sources",
+                    "SELECT * ranges over several FROM sources; write t.* for each source, or list the columns",
+                ))
+            }
+        },
+        Some(q) => {
+            let idents: Vec<Ident> = match q {
+                Expr::Identifier(i) => vec![i.clone()],
+                Expr::CompoundIdentifier(parts) => parts.clone(),
+                _ => {
+                    return Err(Unmodeled::unsupported(
+                        "qualified wildcard",
+                        "a wildcard over an expression or a STRUCT value is not expanded; list the fields",
+                    ))
+                }
+            };
+            let wanted: Vec<String> = idents.iter().map(|i| i.value.to_lowercase()).collect();
+            let found = factors.iter().copied().find(|factor| match factor {
+                TableFactor::Table { name, alias, .. } => match alias {
+                    Some(a) => wanted.len() == 1 && a.value.to_lowercase() == wanted[0],
+                    None => {
+                        let parts: Vec<String> =
+                            name.parts().iter().map(|p| p.to_lowercase()).collect();
+                        parts == wanted || (wanted.len() == 1 && parts.last() == wanted.first())
+                    }
+                },
+                other => {
+                    wanted.len() == 1
+                        && other
+                            .alias()
+                            .is_some_and(|a| a.value.to_lowercase() == wanted[0])
+                }
+            });
+            match found {
+                Some(factor) => (factor, idents),
+                None if idents.len() == 1 => {
+                    return Err(Unmodeled::invalid(
+                        "qualified wildcard",
+                        format!(
+                            "the wildcard qualifier '{}' names no source in FROM",
+                            idents[0].value
+                        ),
+                    ))
+                }
+                None => {
+                    return Err(Unmodeled::unsupported(
+                        "qualified wildcard",
+                        "a wildcard over a STRUCT field path is not expanded; list the fields",
+                    ))
+                }
+            }
+        }
+    };
+    let TableFactor::Table { name, .. } = factor else {
+        return Err(Unmodeled::unsupported(
+            "wildcard over a derived source",
+            "a wildcard over a subquery or other non-table source is not expanded; list the columns",
+        ));
+    };
+    let table = name.dotted();
+    let scope = format!("wildcard over table {table}");
+    let Some(schema) = schema else {
+        return Err(Unmodeled::missing_schema(
+            &scope,
+            format!("cannot expand a wildcard over table '{table}' without schema metadata; supply a schema that declares its columns"),
+        ));
+    };
+    let columns = match schema_table(schema, name) {
+        Some(declared) if !declared.columns.is_empty() => declared.columns.clone(),
+        Some(_) => {
+            return Err(Unmodeled::missing_schema(
+                &scope,
+                format!("the schema declares no columns for table '{table}'"),
+            ))
+        }
+        None => {
+            return Err(Unmodeled::missing_schema(
+                &scope,
+                format!("the schema does not declare table '{table}'"),
+            ))
+        }
+    };
+    Ok(WildcardSource {
+        table,
+        columns,
+        qualifier: qualifier_idents,
+    })
+}
+
+/// One wildcard as explicit select items: the source's columns in schema order, minus the
+/// `EXCEPT` columns, with each `REPLACE` expression under its column's name.
+fn expand_wildcard(
+    select: &Select,
+    qualifier: Option<&Expr>,
+    options: &WildcardOptions,
+    schema: Option<&ProverSchema>,
+) -> Result<Vec<SelectItem>, Unmodeled> {
+    let source = wildcard_source(select, qualifier, schema)?;
+    let scope = format!("wildcard over table {}", source.table);
+    let declared = |name: &str| -> Option<String> {
+        source
+            .columns
+            .iter()
+            .find(|c| c.eq_ignore_ascii_case(name))
+            .map(|c| c.to_lowercase())
+    };
+
+    let mut excluded: BTreeSet<String> = BTreeSet::new();
+    for ident in &options.except {
+        match declared(&ident.value) {
+            Some(col) => {
+                excluded.insert(col);
+            }
+            None => {
+                return Err(Unmodeled::missing_schema(
+                    &scope,
+                    format!(
+                    "EXCEPT names column '{}', which the schema does not declare for table '{}'",
+                    ident.value, source.table
+                ),
+                ))
+            }
+        }
     }
-    Ok(table.columns.clone())
+    let mut replaced: BTreeMap<String, &Expr> = BTreeMap::new();
+    for entry in &options.replace {
+        let Some(alias) = &entry.alias else {
+            return Err(Unmodeled::invalid(
+                &scope,
+                "a REPLACE entry has no AS column name",
+            ));
+        };
+        let Some(col) = declared(&alias.value) else {
+            return Err(Unmodeled::missing_schema(
+                &scope,
+                format!(
+                    "REPLACE names column '{}', which the schema does not declare for table '{}'",
+                    alias.value, source.table
+                ),
+            ));
+        };
+        if excluded.contains(&col) {
+            return Err(Unmodeled::invalid(
+                &scope,
+                format!("column '{col}' is both excluded by EXCEPT and replaced by REPLACE"),
+            ));
+        }
+        if replaced.insert(col.clone(), &entry.expr).is_some() {
+            return Err(Unmodeled::invalid(
+                &scope,
+                format!("REPLACE names column '{col}' more than once"),
+            ));
+        }
+    }
+
+    let items: Vec<SelectItem> = source
+        .columns
+        .iter()
+        .filter(|c| !excluded.contains(&c.to_lowercase()))
+        .map(|c| match replaced.get(&c.to_lowercase()) {
+            Some(expr) => SelectItem::Expr {
+                expr: (*expr).clone(),
+                alias: Some(Ident::new(c.clone())),
+            },
+            None => {
+                let mut parts = source.qualifier.clone();
+                parts.push(Ident::new(c.clone()));
+                let expr = if parts.len() == 1 {
+                    Expr::Identifier(parts.remove(0))
+                } else {
+                    Expr::CompoundIdentifier(parts)
+                };
+                SelectItem::Expr { expr, alias: None }
+            }
+        })
+        .collect();
+    if items.is_empty() {
+        return Err(Unmodeled::invalid(
+            &scope,
+            format!("EXCEPT excludes every column of table '{}'", source.table),
+        ));
+    }
+    Ok(items)
 }
 
 fn build_target_model(
     target: &ParityTarget,
     schema: Option<&ProverSchema>,
-) -> Result<TargetModel, String> {
+) -> Result<TargetModel, Unmodeled> {
     match target {
         ParityTarget::Single { name, sql } => {
-            let trimmed = trim_sql(sql);
-            let q = parse_single_query(trimmed)?;
-            let select = outer_select(&q)
-                .ok_or_else(|| "target query must be a SELECT statement".to_string())?;
+            let (q, trimmed) = parse_and_expand(sql, schema)?;
+            let trimmed = trimmed.as_str();
+            let select = outer_select(&q).ok_or_else(|| {
+                Unmodeled::unsupported(
+                    "target query",
+                    "the replacement query is a set operation or pipe shape; give a single SELECT",
+                )
+            })?;
             let single_alias = single_table_alias(select);
             let source_table = single_table_name(select);
-            let mut cols = extract_target_cols(
-                select,
-                single_alias.as_deref(),
-                source_table.as_deref(),
-                schema,
-            )?;
+            let mut cols =
+                extract_target_cols(select, single_alias.as_deref(), source_table.as_deref())?;
             let group_keys = extract_group_keys_from_target(select, &cols, single_alias.as_deref());
             let is_aggregated = select.group_by.is_some() || cols.iter().any(|c| c.agg.is_some());
             let group_key_strs: BTreeSet<String> = group_keys.iter().map(expr_key).collect();
@@ -1463,10 +1826,16 @@ fn build_target_model(
             fact_sql,
             dimensions,
         } => {
-            let fact_trimmed = trim_sql(fact_sql);
-            let fq = parse_single_query(fact_trimmed)?;
-            let f_select = outer_select(&fq)
-                .ok_or_else(|| "star fact query must be a SELECT statement".to_string())?;
+            let (fq, fact_text) =
+                parse_and_expand(fact_sql, schema).map_err(|p| p.within("star fact query"))?;
+            let fact_trimmed = fact_text.as_str();
+            let f_select = outer_select(&fq).ok_or_else(|| {
+                Unmodeled::unsupported(
+                    "star fact query",
+                    "the star fact query is a set operation or pipe shape; give a single SELECT",
+                )
+                .within("star fact query")
+            })?;
             let f_alias = single_table_alias(f_select);
             let f_table = single_table_name(f_select).or_else(|| {
                 Some(
@@ -1477,8 +1846,7 @@ fn build_target_model(
                         .to_lowercase(),
                 )
             });
-            let mut cols =
-                extract_target_cols(f_select, f_alias.as_deref(), f_table.as_deref(), schema)?;
+            let mut cols = extract_target_cols(f_select, f_alias.as_deref(), f_table.as_deref())?;
             let group_keys = extract_group_keys_from_target(f_select, &cols, f_alias.as_deref());
             let is_aggregated = f_select.group_by.is_some() || cols.iter().any(|c| c.agg.is_some());
             let group_key_strs: BTreeSet<String> = group_keys.iter().map(expr_key).collect();
@@ -1512,13 +1880,24 @@ fn build_target_model(
             let mut join_one_dims = Vec::new();
 
             for (idx, dim) in dimensions.iter().enumerate() {
+                let dim_scope = format!("star dimension '{}'", dim.name);
                 if dim.join_keys.is_empty() {
-                    return Err(format!("star dimension '{}' has no join_keys", dim.name));
+                    return Err(Unmodeled::invalid(
+                        &dim_scope,
+                        format!("star dimension '{}' has no join_keys", dim.name),
+                    ));
                 }
-                let dim_trimmed = trim_sql(&dim.sql);
-                let dq = parse_single_query(dim_trimmed)?;
+                let (dq, dim_text) =
+                    parse_and_expand(&dim.sql, schema).map_err(|p| p.within(&dim_scope))?;
+                let dim_trimmed = dim_text.as_str();
                 let d_select = outer_select(&dq).ok_or_else(|| {
-                    format!("star dimension '{}' must be a SELECT statement", dim.name)
+                    Unmodeled::unsupported(
+                        &dim_scope,
+                        format!(
+                            "star dimension '{}' must be a single SELECT, not a set operation or pipe shape",
+                            dim.name
+                        ),
+                    )
                 })?;
                 let d_alias_inner = single_table_alias(d_select);
                 let d_table = single_table_name(d_select).or_else(|| {
@@ -1531,12 +1910,8 @@ fn build_target_model(
                     )
                 });
                 let d_alias = format!("__kumo_dim_{idx}");
-                let d_cols = extract_target_cols(
-                    d_select,
-                    d_alias_inner.as_deref(),
-                    d_table.as_deref(),
-                    schema,
-                )?;
+                let d_cols =
+                    extract_target_cols(d_select, d_alias_inner.as_deref(), d_table.as_deref())?;
                 let on_clauses: Vec<String> = dim
                     .join_keys
                     .iter()
@@ -1639,8 +2014,7 @@ fn extract_target_cols(
     select: &Select,
     single_alias: Option<&str>,
     source_table: Option<&str>,
-    schema: Option<&ProverSchema>,
-) -> Result<Vec<TargetCol>, String> {
+) -> Result<Vec<TargetCol>, Unmodeled> {
     let mut out = Vec::new();
     for (idx, item) in select.projection.iter().enumerate() {
         match item {
@@ -1667,30 +2041,12 @@ fn extract_target_cols(
                     source_table: source_table.map(str::to_string),
                 });
             }
-            SelectItem::Wildcard(opts) if opts.except.is_empty() && opts.replace.is_empty() => {
-                let expanded = expand_wildcard_from_schema(select, schema)?;
-                for col in expanded {
-                    let lower = col.to_lowercase();
-                    let norm = normalize_expr(&Expr::ident(&lower), single_alias);
-                    let norm_key = expr_key(&norm);
-                    out.push(TargetCol {
-                        source_col: lower.clone(),
-                        name: lower,
-                        norm_expr: norm,
-                        norm_key,
-                        agg: None,
-                        is_group_key: false,
-                        is_one_hot: None,
-                        pivot: None,
-                        source_table: source_table.map(str::to_string),
-                    });
-                }
-            }
+            // Wildcards of the outer SELECT are expanded before this point.
             SelectItem::Wildcard(_) | SelectItem::QualifiedWildcard { .. } => {
-                return Err(
-                    "target SELECT * with EXCEPT/REPLACE or qualified wildcard is unsupported"
-                        .into(),
-                );
+                return Err(Unmodeled::unsupported(
+                    "target SELECT list",
+                    "a wildcard remains after expansion; list the columns explicitly",
+                ));
             }
         }
     }
@@ -4193,5 +4549,442 @@ mod tests {
             .unwrap()
             .get("unknown_reason")
             .is_none());
+    }
+    // ------------------------------------------------------------------ wildcards
+
+    fn orders_schema() -> ProverSchema {
+        let mut schema = ProverSchema::new();
+        schema.add_table(
+            "orders",
+            TableSchema::new(["order_id", "customer_id", "amount", "secret"]),
+        );
+        schema.add_table("customers", TableSchema::new(["customer_id", "segment"]));
+        schema
+    }
+
+    fn with_schema(mut request: ParityRequest) -> ParityRequest {
+        request.schema = Some(orders_schema());
+        request
+    }
+
+    fn reason_code(report: &ParityReport) -> UnknownReasonCode {
+        assert_eq!(report.status, ParityStatus::Unknown, "{report:#?}");
+        report.unknown_reason.as_ref().expect("a typed reason").code
+    }
+
+    fn expanded(sql: &str) -> String {
+        parse_and_expand(sql, Some(&orders_schema()))
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .1
+    }
+
+    #[test]
+    fn except_expands_to_the_schema_columns_in_schema_order() {
+        assert_eq!(
+            expanded("SELECT * EXCEPT (SECRET, order_id) FROM orders"),
+            "SELECT customer_id, amount FROM orders"
+        );
+        assert_eq!(
+            expanded("SELECT o.* EXCEPT (secret) FROM orders AS o"),
+            "SELECT o.order_id, o.customer_id, o.amount FROM orders AS o"
+        );
+        // A query with no wildcard is compared as written.
+        assert_eq!(
+            expanded("SELECT amount FROM orders;"),
+            "SELECT amount FROM orders"
+        );
+    }
+
+    #[test]
+    fn replace_keeps_the_column_position_and_name() {
+        assert_eq!(
+            expanded("SELECT * EXCEPT (secret) REPLACE (amount * 2 AS amount) FROM orders"),
+            "SELECT order_id, customer_id, amount * 2 AS amount FROM orders"
+        );
+    }
+
+    #[test]
+    fn a_qualified_wildcard_expands_one_source_of_a_join() {
+        assert_eq!(
+            expanded(
+                "SELECT c.*, o.* EXCEPT (secret, customer_id) FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id"
+            ),
+            "SELECT c.customer_id, c.segment, o.order_id, o.amount FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id"
+        );
+    }
+
+    #[test]
+    fn except_matches_the_explicit_column_list() {
+        let report = check_semantic_parity(&with_schema(req(
+            "SELECT * EXCEPT (secret) FROM orders",
+            single(
+                "orders_mart",
+                "SELECT order_id, customer_id, amount FROM orders",
+            ),
+        )));
+        assert_eq!(report.status, ParityStatus::Equivalent, "{report:#?}");
+        assert!(report.unknown_reason.is_none());
+        assert_all_generated_sql_readonly(&report);
+
+        // The wildcard may stand on the replacement side instead.
+        let report = check_semantic_parity(&with_schema(req(
+            "SELECT order_id, customer_id, amount FROM orders",
+            single("orders_mart", "SELECT * EXCEPT (secret) FROM orders"),
+        )));
+        assert_eq!(report.status, ParityStatus::Equivalent, "{report:#?}");
+    }
+
+    #[test]
+    fn replace_matches_the_explicit_expression() {
+        let report = check_semantic_parity(&with_schema(req(
+            "SELECT * EXCEPT (secret) REPLACE (amount * 2 AS amount) FROM orders",
+            single(
+                "orders_mart",
+                "SELECT order_id, customer_id, amount * 2 AS amount FROM orders",
+            ),
+        )));
+        assert_eq!(report.status, ParityStatus::Equivalent, "{report:#?}");
+    }
+
+    #[test]
+    fn a_qualified_wildcard_matches_the_explicit_column_list() {
+        let all = "SELECT order_id, customer_id, amount, secret FROM orders";
+        for (legacy, target, equivalent) in [
+            ("SELECT o.* FROM orders AS o", all, true),
+            ("SELECT orders.* FROM orders", all, true),
+            (
+                "SELECT o.* EXCEPT (secret) FROM orders AS o",
+                "SELECT order_id, customer_id, amount FROM orders",
+                true,
+            ),
+            // A qualified REPLACE: proven, though not admitted unconditionally.
+            (
+                "SELECT o.* EXCEPT (secret) REPLACE (amount * 2 AS amount) FROM orders AS o",
+                "SELECT order_id, customer_id, amount * 2 AS amount FROM orders",
+                false,
+            ),
+        ] {
+            let report = check_semantic_parity(&with_schema(req(legacy, single("m", target))));
+            assert!(report.breaks.is_empty(), "{legacy}: {report:#?}");
+            assert_eq!(report.proof_status.as_deref(), Some("proven"), "{legacy}");
+            if equivalent {
+                assert_eq!(report.status, ParityStatus::Equivalent, "{legacy}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_wildcard_in_a_star_target_is_expanded_too() {
+        let report = check_semantic_parity(&with_schema(ParityRequest {
+            legacy_sql: "SELECT f.order_id, f.amount, c.segment FROM orders AS f LEFT JOIN customers AS c ON f.customer_id = c.customer_id".into(),
+            target: ParityTarget::Star {
+                fact_name: "orders".into(),
+                fact_sql: "SELECT * EXCEPT (secret) FROM orders".into(),
+                dimensions: vec![StarDimension {
+                    name: "customers".into(),
+                    sql: "SELECT * FROM customers".into(),
+                    join_keys: vec![("customer_id".into(), "customer_id".into())],
+                    join_one: true,
+                }],
+            },
+            ..req("", single("unused", "SELECT 1"))
+        }));
+        assert_ne!(report.status, ParityStatus::Unknown, "{report:#?}");
+        assert!(report.breaks.is_empty(), "{report:#?}");
+    }
+
+    #[test]
+    fn a_replace_that_changes_a_value_is_not_equivalent() {
+        // The replacement doubles `amount`; the legacy query keeps it.
+        let report = check_semantic_parity(&with_schema(req(
+            "SELECT * EXCEPT (secret) FROM orders",
+            single(
+                "orders_mart",
+                "SELECT * EXCEPT (secret) REPLACE (amount * 2 AS amount) FROM orders",
+            ),
+        )));
+        assert_ne!(report.status, ParityStatus::Equivalent, "{report:#?}");
+        assert!(
+            report
+                .breaks
+                .iter()
+                .any(|b| b.kind == ParityBreakKind::FormulaDrift
+                    && b.column.as_deref() == Some("amount")),
+            "{report:#?}"
+        );
+
+        // The two sides replace the same column with different expressions.
+        let report = check_semantic_parity(&with_schema(req(
+            "SELECT * REPLACE (amount * 2 AS amount) FROM orders",
+            single(
+                "orders_mart",
+                "SELECT * REPLACE (amount * 3 AS amount) FROM orders",
+            ),
+        )));
+        assert_ne!(report.status, ParityStatus::Equivalent, "{report:#?}");
+        assert!(!report.breaks.is_empty(), "{report:#?}");
+    }
+
+    #[test]
+    fn an_except_that_drops_a_needed_column_is_a_missing_column() {
+        let report = check_semantic_parity(&with_schema(req(
+            "SELECT * FROM orders",
+            single("orders_mart", "SELECT * EXCEPT (secret) FROM orders"),
+        )));
+        assert_eq!(report.status, ParityStatus::Broken, "{report:#?}");
+        assert!(report
+            .breaks
+            .iter()
+            .any(|b| b.kind == ParityBreakKind::MissingColumn
+                && b.column.as_deref() == Some("secret")));
+    }
+
+    #[test]
+    fn an_unknown_schema_gives_a_missing_schema_reason() {
+        for legacy in [
+            "SELECT * FROM orders",
+            "SELECT * EXCEPT (secret) FROM orders",
+            "SELECT o.* REPLACE (amount * 2 AS amount) FROM orders AS o",
+        ] {
+            let report = check_semantic_parity(&req(
+                legacy,
+                single("orders_mart", "SELECT order_id FROM orders"),
+            ));
+            assert_eq!(
+                reason_code(&report),
+                UnknownReasonCode::MissingSchema,
+                "{legacy}"
+            );
+            let reason = report.unknown_reason.unwrap();
+            assert_eq!(reason.resolution.kind, ResolutionKind::SchemaColumn);
+            assert!(
+                reason.location.scope.starts_with("legacy SQL"),
+                "{reason:?}"
+            );
+            assert!(report.unknown[0].contains("orders"), "{:?}", report.unknown);
+        }
+
+        // The same holds for the replacement side, and for a table the schema lacks.
+        let report = check_semantic_parity(&req(
+            "SELECT order_id FROM orders",
+            single("orders_mart", "SELECT * EXCEPT (secret) FROM orders"),
+        ));
+        assert_eq!(reason_code(&report), UnknownReasonCode::MissingSchema);
+        assert!(report
+            .unknown_reason
+            .unwrap()
+            .location
+            .scope
+            .starts_with("replacement target"));
+
+        let report = check_semantic_parity(&with_schema(req(
+            "SELECT * FROM refunds",
+            single("m", "SELECT order_id FROM orders"),
+        )));
+        assert_eq!(reason_code(&report), UnknownReasonCode::MissingSchema);
+    }
+
+    #[test]
+    fn a_column_the_schema_lacks_gives_a_missing_schema_reason() {
+        for legacy in [
+            "SELECT * EXCEPT (nope) FROM orders",
+            "SELECT o.* EXCEPT (nope) FROM orders AS o",
+            "SELECT * REPLACE (1 AS nope) FROM orders",
+        ] {
+            let report = check_semantic_parity(&with_schema(req(
+                legacy,
+                single("m", "SELECT order_id FROM orders"),
+            )));
+            assert_eq!(
+                reason_code(&report),
+                UnknownReasonCode::MissingSchema,
+                "{legacy}"
+            );
+            assert!(
+                report.unknown[0].contains("'nope'"),
+                "the note names the column: {:?}",
+                report.unknown
+            );
+            assert!(
+                !report.unknown[0].to_lowercase().contains("select"),
+                "no SQL in the note: {:?}",
+                report.unknown
+            );
+        }
+    }
+
+    #[test]
+    fn a_wildcard_that_selects_nothing_or_contradicts_itself_is_an_invalid_request() {
+        for legacy in [
+            "SELECT * EXCEPT (order_id, customer_id, amount, secret) FROM orders",
+            "SELECT * EXCEPT (amount) REPLACE (1 AS amount) FROM orders",
+            "SELECT * REPLACE (1 AS amount, 2 AS amount) FROM orders",
+            "SELECT z.* FROM orders AS o",
+            "SELECT *",
+        ] {
+            let report = check_semantic_parity(&with_schema(req(
+                legacy,
+                single("m", "SELECT order_id FROM orders"),
+            )));
+            assert_eq!(
+                reason_code(&report),
+                UnknownReasonCode::InvalidRequest,
+                "{legacy}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wildcard_that_cannot_be_expanded_is_unsupported_syntax() {
+        for legacy in [
+            "SELECT * FROM orders AS o JOIN customers AS c ON o.customer_id = c.customer_id",
+            "SELECT * FROM (SELECT order_id FROM orders) AS d",
+            "SELECT d.* FROM (SELECT order_id FROM orders) AS d",
+        ] {
+            let report = check_semantic_parity(&with_schema(req(
+                legacy,
+                single("m", "SELECT order_id FROM orders"),
+            )));
+            assert_eq!(
+                reason_code(&report),
+                UnknownReasonCode::UnsupportedSyntax,
+                "{legacy}"
+            );
+            assert_eq!(
+                report.unknown_reason.unwrap().resolution.kind,
+                ResolutionKind::ReviseInput
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------ reason codes
+
+    #[test]
+    fn unsupported_shapes_are_unsupported_syntax() {
+        for legacy in [
+            "SELECT order_id FROM orders UNION ALL SELECT order_id FROM refunds",
+            "SELECT order_id FROM orders LIMIT 5",
+            "SELECT order_id FROM orders QUALIFY ROW_NUMBER() OVER (ORDER BY order_id) = 1",
+        ] {
+            let report =
+                check_semantic_parity(&req(legacy, single("m", "SELECT order_id FROM orders")));
+            assert_eq!(
+                reason_code(&report),
+                UnknownReasonCode::UnsupportedSyntax,
+                "{legacy}"
+            );
+        }
+
+        let report = check_semantic_parity(&req(
+            "SELECT order_id FROM orders",
+            single(
+                "m",
+                "SELECT order_id FROM orders UNION ALL SELECT order_id FROM refunds",
+            ),
+        ));
+        assert_eq!(reason_code(&report), UnknownReasonCode::UnsupportedSyntax);
+        assert!(report
+            .unknown_reason
+            .unwrap()
+            .location
+            .scope
+            .starts_with("replacement target"));
+    }
+
+    #[test]
+    fn inputs_that_are_not_one_query_are_a_statement_mismatch() {
+        for legacy in [
+            "SELECT order_id FROM orders; SELECT order_id FROM refunds",
+            "CREATE TABLE t AS SELECT order_id FROM orders",
+            "DELETE FROM orders WHERE TRUE",
+        ] {
+            let report =
+                check_semantic_parity(&req(legacy, single("m", "SELECT order_id FROM orders")));
+            assert_eq!(
+                reason_code(&report),
+                UnknownReasonCode::StatementMismatch,
+                "{legacy}"
+            );
+        }
+        let report = check_semantic_parity(&req(
+            "SELECT order_id FROM orders",
+            single("m", "INSERT INTO orders (order_id) VALUES (1)"),
+        ));
+        assert_eq!(reason_code(&report), UnknownReasonCode::StatementMismatch);
+    }
+
+    #[test]
+    fn bad_inputs_are_an_invalid_request() {
+        let report =
+            check_semantic_parity(&req("  ;  ", single("m", "SELECT order_id FROM orders")));
+        assert_eq!(reason_code(&report), UnknownReasonCode::InvalidRequest);
+
+        let report = check_semantic_parity(&req("SELECT order_id FROM orders", single("m", " ")));
+        assert_eq!(reason_code(&report), UnknownReasonCode::InvalidRequest);
+
+        let mut masked = req(
+            "SELECT order_id FROM orders",
+            single("m", "SELECT order_id FROM orders"),
+        );
+        masked.column_mask = Some(vec!["not_a_column".into()]);
+        let report = check_semantic_parity(&masked);
+        assert_eq!(reason_code(&report), UnknownReasonCode::InvalidRequest);
+        assert_eq!(report.unknown_reason.unwrap().location.scope, "column mask");
+
+        let report = check_semantic_parity(&req(
+            "SELECT order_id FROM orders",
+            ParityTarget::Star {
+                fact_name: "orders".into(),
+                fact_sql: "SELECT order_id FROM orders".into(),
+                dimensions: vec![StarDimension {
+                    name: "customers".into(),
+                    sql: "SELECT customer_id FROM customers".into(),
+                    join_keys: Vec::new(),
+                    join_one: false,
+                }],
+            },
+        ));
+        assert_eq!(reason_code(&report), UnknownReasonCode::InvalidRequest);
+        assert!(report
+            .unknown_reason
+            .unwrap()
+            .location
+            .scope
+            .contains("star dimension 'customers'"));
+    }
+
+    #[test]
+    fn a_parse_failure_keeps_its_parse_error_code_and_names_the_side() {
+        let report = check_semantic_parity(&req(
+            "SELECT order_id FROM orders",
+            single("m", "SELECT order_id FROM orders WHERE ("),
+        ));
+        assert_eq!(reason_code(&report), UnknownReasonCode::ParseError);
+        assert!(report
+            .unknown_reason
+            .unwrap()
+            .location
+            .scope
+            .starts_with("replacement target"));
+    }
+
+    #[test]
+    fn structured_reasons_never_fall_back_to_missing_rule_for_input_problems() {
+        // Every unknown above is decided where it fails; none is the generic fallback.
+        let cases = [
+            "SELECT FROM WHERE",
+            "SELECT * FROM orders",
+            "SELECT order_id FROM orders LIMIT 1",
+            "SELECT 1; SELECT 2",
+        ];
+        for legacy in cases {
+            let report =
+                check_semantic_parity(&req(legacy, single("m", "SELECT order_id FROM orders")));
+            assert_ne!(
+                reason_code(&report),
+                UnknownReasonCode::MissingRule,
+                "{legacy}"
+            );
+        }
     }
 }
