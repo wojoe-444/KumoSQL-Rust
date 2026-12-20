@@ -10,12 +10,10 @@
 //! `redact`: people as stable pseudonyms with their domain, service accounts in full). A call's
 //! `principals` argument can make one answer stricter, never looser.
 
-use kumosql_assets::answer as assets;
 use kumosql_assets::asset_index::{principals, Asker, AssetIndex};
 use serde_json::{json, Value};
 
-use crate::answer::{clip, Answer, Listing, ToolError};
-use crate::json::J;
+use crate::answer::{clip, Answer, ToolError};
 use crate::project::Project;
 use crate::registry::{boolean, string, Args, Tool};
 
@@ -33,53 +31,7 @@ fn principals_arg() -> Value {
     })
 }
 
-type Ask = fn(&Asker<'_>, &Args) -> Result<assets::Answer, assets::ToolError>;
-
-/// An answer of `kumosql-assets` as an answer of this server (same fields, counts and lists).
-pub fn from_assets(answer: assets::Answer) -> Answer {
-    let mut out = Answer::new(answer.summary);
-    for (key, value) in answer.fields {
-        out.field(&key, J::from(value));
-    }
-    for (key, value) in answer.counts {
-        out.count(&key, J::from(value));
-    }
-    for (name, listing) in answer.lists {
-        let items: Vec<J> = listing
-            .items
-            .into_iter()
-            .map(|item| match (name.as_str(), &item) {
-                // what, then why: the order every other answer uses
-                ("unknown", Value::Object(map)) => crate::obj! {
-                    "what" => J::from(map.get("what").cloned().unwrap_or(Value::Null)),
-                    "reason" => J::from(map.get("reason").cloned().unwrap_or(Value::Null)),
-                },
-                _ => J::from(item),
-            })
-            .collect();
-        let mut out_listing = Listing::new(items)
-            .total(listing.total)
-            .offset(listing.offset)
-            .keep(listing.keep);
-        if listing.primary {
-            out_listing = out_listing.primary();
-        }
-        out.lists.insert(name, out_listing);
-    }
-    out
-}
-
-/// A refusal of `kumosql-assets` as a refusal of this server.
-pub fn from_assets_error(error: assets::ToolError) -> ToolError {
-    let mut out = ToolError::new(error.message);
-    for (key, value) in error.extra {
-        out = out.with(&key, J::from(value));
-    }
-    for step in error.next {
-        out = out.with_next(step);
-    }
-    out
-}
+type Ask = fn(&Asker<'_>, &Args) -> Result<Answer, ToolError>;
 
 fn answer_from(
     index: &AssetIndex,
@@ -90,8 +42,6 @@ fn answer_from(
     let mode = principals::stricter(server_mode, args.str("principals"));
     let asker = Asker::new(index, &mode, None);
     ask(&asker, args)
-        .map(from_assets)
-        .map_err(from_assets_error)
 }
 
 fn with_project(p: &Project, args: &Args, ask: Ask) -> Result<Answer, ToolError> {
@@ -118,11 +68,11 @@ macro_rules! runners {
     };
 }
 
-fn ask_writers(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, assets::ToolError> {
+fn ask_writers(asker: &Asker<'_>, args: &Args) -> Result<Answer, ToolError> {
     asker.writers(args.str("table").unwrap_or_default(), args.offset())
 }
 
-fn ask_readers(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, assets::ToolError> {
+fn ask_readers(asker: &Asker<'_>, args: &Args) -> Result<Answer, ToolError> {
     asker.readers(
         args.str("table").unwrap_or_default(),
         args.str("since"),
@@ -132,15 +82,15 @@ fn ask_readers(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, assets:
     )
 }
 
-fn ask_freshness(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, assets::ToolError> {
+fn ask_freshness(asker: &Asker<'_>, args: &Args) -> Result<Answer, ToolError> {
     asker.freshness(args.str("table").unwrap_or_default())
 }
 
-fn ask_owner(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, assets::ToolError> {
+fn ask_owner(asker: &Asker<'_>, args: &Args) -> Result<Answer, ToolError> {
     asker.owner(args.str("table").unwrap_or_default())
 }
 
-fn ask_where_defined(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, assets::ToolError> {
+fn ask_where_defined(asker: &Asker<'_>, args: &Args) -> Result<Answer, ToolError> {
     asker.where_defined(
         args.str("column").unwrap_or_default(),
         args.str("table"),
@@ -148,7 +98,7 @@ fn ask_where_defined(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, a
     )
 }
 
-fn ask_references(asker: &Asker<'_>, args: &Args) -> Result<assets::Answer, assets::ToolError> {
+fn ask_references(asker: &Asker<'_>, args: &Args) -> Result<Answer, ToolError> {
     asker.references(
         args.str("name").unwrap_or_default(),
         args.str("kind"),
