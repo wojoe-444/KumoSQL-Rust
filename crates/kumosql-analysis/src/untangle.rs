@@ -27,7 +27,7 @@
 //! All outputs are deterministic (`BTreeMap`/`BTreeSet` ordering, floats rounded to 4 decimal
 //! places) and no network calls, telemetry, or file writes occur.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::Read;
 use std::path::Path;
 
@@ -43,7 +43,7 @@ use crate::duplicates::{duplicate_selects, near_duplicate_selects};
 use crate::expression_search::{build_index, canonical_root};
 use crate::sqlutil::digest16;
 use crate::sqlutil::select_sites;
-use crate::untangle_drift::{classify_branches, drift_pair, DiamondDrift};
+use crate::untangle_drift::{drift_pair, DiamondDrift, DriftMemo};
 use crate::untangle_groups::{
     axis_of_kind, axis_reports, axis_weight, build_groupings, diff_groups, groups_of,
     model_axis_scores, AxisReport, GroupBy, GroupDelta, GroupingReport,
@@ -1464,8 +1464,12 @@ fn sites_of(places: impl Iterator<Item = (String, String)>) -> Vec<FindingSite> 
         .collect()
 }
 
-/// AST node count of an expression given as text; `fallback` when it does not parse.
-fn expr_nodes(text: &str, fallback: usize) -> usize {
+/// AST node count of an expression: the count recorded when it was indexed, else the count of
+/// the text parsed again; `fallback` when it does not parse.
+fn expr_nodes(text: &str, recorded: Option<usize>, fallback: usize) -> usize {
+    if let Some(nodes) = recorded {
+        return nodes;
+    }
     let wrapped = format!("SELECT 1 WHERE {text}");
     if let Ok(query) = parse_query(&wrapped) {
         if let SetExpr::Select(sel) = &query.body {
@@ -1475,6 +1479,59 @@ fn expr_nodes(text: &str, fallback: usize) -> usize {
         }
     }
     fallback
+}
+
+/// Fold each small repeated expression into the larger one that contains it at exactly the same
+/// sites (the same set of model and place pairs), counting what each kept finding absorbed.
+///
+/// Candidates are ordered largest first (node count, then fingerprint). One pass groups them by
+/// their site set, so a candidate is compared only with the kept findings that already share its
+/// sites, and no per-pair set is built. Within a group the kept findings stay in the order they
+/// were kept, so the first container wins, as when every kept finding was compared in turn.
+fn fold_subexpressions(
+    mut candidates: Vec<(UntangleFinding, String)>,
+) -> Vec<(UntangleFinding, usize)> {
+    candidates.sort_by(|a, b| {
+        b.0.nodes
+            .cmp(&a.0.nodes)
+            .then_with(|| a.0.fingerprint.cmp(&b.0.fingerprint))
+    });
+    let group_of: Vec<usize> = {
+        let mut ids: HashMap<Vec<(&str, &str)>, usize> = HashMap::new();
+        candidates
+            .iter()
+            .map(|(finding, _)| {
+                let mut key: Vec<(&str, &str)> = finding
+                    .sites
+                    .iter()
+                    .map(|s| (s.model.as_str(), s.place.as_str()))
+                    .collect();
+                key.sort_unstable();
+                key.dedup();
+                let next = ids.len();
+                *ids.entry(key).or_insert(next)
+            })
+            .collect()
+    };
+    let mut kept: Vec<(UntangleFinding, String, usize)> = Vec::new();
+    // For each site group, the indexes into `kept` of its members, in the order they were kept.
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); group_of.iter().max().map_or(0, |m| m + 1)];
+    for ((finding, text), group) in candidates.into_iter().zip(group_of) {
+        let parent = members[group]
+            .iter()
+            .copied()
+            .find(|&i| kept[i].0.nodes > finding.nodes && kept[i].1.contains(text.as_str()));
+        match parent {
+            Some(i) => kept[i].2 += 1,
+            None => {
+                members[group].push(kept.len());
+                kept.push((finding, text, 0));
+            }
+        }
+    }
+    kept.into_iter()
+        .map(|(finding, _, covered)| (finding, covered))
+        .collect()
 }
 
 // ------------------------------------------------------------------ scoring
@@ -1630,7 +1687,8 @@ pub fn score_pipeline(
     let expr_index = build_index(pipeline, None);
     let mut ladder_exact_hashes: BTreeSet<String> = BTreeSet::new();
     let mut ladders_by_sig: BTreeMap<String, (BTreeSet<String>, usize)> = BTreeMap::new();
-    let mut ladder_text: BTreeMap<String, String> = BTreeMap::new();
+    // The text of the first occurrence of each ladder, with the node count recorded for it.
+    let mut ladder_text: BTreeMap<String, (String, Option<usize>)> = BTreeMap::new();
     for occ in &expr_index.ladders {
         ladder_exact_hashes.insert(occ.exact.clone());
         if !scored_set.contains(&occ.model) {
@@ -1644,7 +1702,7 @@ pub fn score_pipeline(
             if let Some(text) = &occ.text {
                 ladder_text
                     .entry(ladder.signature.clone())
-                    .or_insert_with(|| text.clone());
+                    .or_insert_with(|| (text.clone(), occ.nodes));
             }
         }
     }
@@ -1666,10 +1724,10 @@ pub fn score_pipeline(
             format!("repeated CASE/crosswalk ladder (sig {sig}, {branches} branches)"),
             &sig,
         );
-        finding.nodes = Some(expr_nodes(
-            ladder_text.get(&sig).map(String::as_str).unwrap_or(""),
-            branches * 3 + 1,
-        ));
+        let (text, recorded) = ladder_text
+            .get(&sig)
+            .map_or(("", None), |(t, n)| (t.as_str(), *n));
+        finding.nodes = Some(expr_nodes(text, recorded, branches * 3 + 1));
         finding.sites = sites_of(
             expr_index
                 .ladders
@@ -1695,7 +1753,10 @@ pub fn score_pipeline(
         if models.len() < 2 || is_subsumed_by_exact(&models, &exact_group_models) {
             continue;
         }
-        let Some(text) = occs.iter().find_map(|o| o.text.as_deref()) else {
+        let Some((text, recorded)) = occs
+            .iter()
+            .find_map(|o| o.text.as_deref().map(|t| (t, o.nodes)))
+        else {
             continue;
         };
         if text.len() < MIN_EXPR_LEN || is_trivial_comparison(text) {
@@ -1714,7 +1775,11 @@ pub fn score_pipeline(
             format!("repeated non-trivial expression (hash {hash})"),
             hash,
         );
-        finding.nodes = Some(expr_nodes(text, text.split_whitespace().count().max(1)));
+        finding.nodes = Some(expr_nodes(
+            text,
+            recorded,
+            text.split_whitespace().count().max(1),
+        ));
         finding.sites = sites_of(
             occs.iter()
                 .filter(|o| scored_set.contains(&o.model))
@@ -1724,33 +1789,7 @@ pub fn score_pipeline(
     }
     // A small expression that only occurs inside a larger repeated one (same models and places)
     // is the same repetition: report it once, as the larger expression, and charge it once.
-    expr_candidates.sort_by(|a, b| {
-        b.0.nodes
-            .cmp(&a.0.nodes)
-            .then_with(|| a.0.fingerprint.cmp(&b.0.fingerprint))
-    });
-    let mut kept: Vec<(UntangleFinding, String, usize)> = Vec::new();
-    for (finding, text) in expr_candidates {
-        let places: BTreeSet<(&str, &str)> = finding
-            .sites
-            .iter()
-            .map(|s| (s.model.as_str(), s.place.as_str()))
-            .collect();
-        let parent = kept.iter_mut().find(|(k, k_text, _)| {
-            k.nodes > finding.nodes
-                && k_text.contains(text.as_str())
-                && k.sites
-                    .iter()
-                    .map(|s| (s.model.as_str(), s.place.as_str()))
-                    .collect::<BTreeSet<_>>()
-                    == places
-        });
-        match parent {
-            Some((_, _, covered)) => *covered += 1,
-            None => kept.push((finding, text, 0)),
-        }
-    }
-    for (mut finding, _, covered) in kept {
+    for (mut finding, covered) in fold_subexpressions(expr_candidates) {
         if covered > 0 {
             finding.detail = format!(
                 "{}; also covers {covered} smaller repeated sub-expression{}",
@@ -1927,6 +1966,7 @@ pub fn score_pipeline(
     let mut anc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut desc_cache: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut diamonds: BTreeMap<(String, String), DiamondAcc> = BTreeMap::new();
+    let mut drift_memo = DriftMemo::default();
 
     for key in &scored_keys {
         let Some(direct_parents_set) = read_graph.upstream.get(key) else {
@@ -1981,7 +2021,7 @@ pub fn score_pipeline(
                     };
                     let acc = diamonds.entry((key.clone(), ancestor.clone())).or_default();
                     acc.branch_pairs += 1;
-                    let verdict = classify_branches(&f1, &f2);
+                    let verdict = drift_memo.classify(&f1, &f2);
                     if let Some(pair) = drift_pair((u1, &f1), (u2, &f2), verdict) {
                         if acc.first_models.is_empty() {
                             acc.first_models = [&ancestor, u1, u2, key]
@@ -3537,5 +3577,184 @@ WHERE a.status = 'paid' AND b.region IN ('US', 'EU')"#,
         apply_noise_control(&mut report, &opts);
         assert!(report.findings.iter().all(|f| f.kind != "exact_duplicate"));
         assert_eq!(report.suppressions.as_ref().unwrap().applied, 1);
+    }
+
+    fn candidate(
+        fingerprint: &str,
+        nodes: usize,
+        text: &str,
+        sites: &[(&str, &str, usize)],
+    ) -> (UntangleFinding, String) {
+        let mut finding = UntangleFinding::new(
+            "repeated_expression",
+            1.0,
+            vec!["m".to_string()],
+            String::new(),
+            fingerprint,
+        );
+        finding.fingerprint = fingerprint.to_string();
+        finding.nodes = Some(nodes);
+        finding.sites = sites
+            .iter()
+            .map(|(model, place, count)| FindingSite {
+                model: (*model).to_string(),
+                place: (*place).to_string(),
+                count: *count,
+            })
+            .collect();
+        (finding, text.to_string())
+    }
+
+    fn folded(candidates: Vec<(UntangleFinding, String)>) -> Vec<(String, usize)> {
+        fold_subexpressions(candidates)
+            .into_iter()
+            .map(|(f, covered)| (f.fingerprint, covered))
+            .collect()
+    }
+
+    const SITES: [(&str, &str, usize); 2] = [("a", "column 1", 1), ("b", "WHERE", 2)];
+
+    #[test]
+    fn folding_nothing_or_one_candidate_changes_nothing() {
+        assert!(folded(Vec::new()).is_empty());
+        let one = candidate("f1", 5, "x + 1", &SITES);
+        assert_eq!(folded(vec![one]), vec![("f1".to_string(), 0)]);
+        // A candidate with no sites at all still forms a group of its own.
+        let bare = candidate("f2", 5, "x + 1", &[]);
+        assert_eq!(folded(vec![bare]), vec![("f2".to_string(), 0)]);
+    }
+
+    #[test]
+    fn a_smaller_expression_at_the_same_sites_folds_into_the_larger() {
+        let out = folded(vec![
+            candidate("small", 3, "y + 1", &SITES),
+            candidate("big", 9, "f(y + 1) * 2", &SITES),
+            candidate("mid", 5, "f(y + 1)", &SITES),
+        ]);
+        assert_eq!(out, vec![("big".to_string(), 2)]);
+    }
+
+    #[test]
+    fn the_site_count_and_order_do_not_matter_but_the_site_set_does() {
+        let reordered = [("b", "WHERE", 7), ("a", "column 1", 3)];
+        let out = folded(vec![
+            candidate("big", 9, "f(y + 1) * 2", &SITES),
+            candidate("same", 3, "y + 1", &reordered),
+            candidate("fewer", 3, "y + 1", &SITES[..1]),
+            candidate(
+                "more",
+                3,
+                "y + 1",
+                &[("a", "column 1", 1), ("b", "WHERE", 1), ("c", "WHERE", 1)],
+            ),
+            candidate(
+                "elsewhere",
+                3,
+                "y + 1",
+                &[("a", "column 2", 1), ("b", "WHERE", 1)],
+            ),
+        ]);
+        let names: Vec<_> = out.iter().map(|(f, c)| (f.as_str(), *c)).collect();
+        assert_eq!(
+            names,
+            vec![("big", 1), ("elsewhere", 0), ("fewer", 0), ("more", 0)]
+        );
+    }
+
+    #[test]
+    fn an_equal_size_or_unrelated_text_is_not_folded() {
+        let out = folded(vec![
+            candidate("a", 5, "x + 1", &SITES),
+            // Same size: a tie is never a container.
+            candidate("b", 5, "x + 1", &SITES),
+            // Smaller but not inside the kept text.
+            candidate("c", 3, "z * 2", &SITES),
+        ]);
+        let names: Vec<_> = out.iter().map(|(f, c)| (f.as_str(), *c)).collect();
+        assert_eq!(names, vec![("a", 0), ("b", 0), ("c", 0)]);
+    }
+
+    #[test]
+    fn ties_are_ordered_by_fingerprint_and_the_first_container_wins() {
+        let out = folded(vec![
+            candidate("zz", 9, "g(y + 1)", &SITES),
+            candidate("aa", 9, "f(y + 1)", &SITES),
+            candidate("small", 3, "y + 1", &SITES),
+        ]);
+        // `aa` sorts first among the equal-sized, so it is kept first and absorbs the small one.
+        assert_eq!(out, vec![("aa".to_string(), 1), ("zz".to_string(), 0)]);
+    }
+
+    /// The comparison of every kept finding in turn, with a set built per pair.
+    fn naive(mut candidates: Vec<(UntangleFinding, String)>) -> Vec<(String, usize)> {
+        candidates.sort_by(|a, b| {
+            b.0.nodes
+                .cmp(&a.0.nodes)
+                .then_with(|| a.0.fingerprint.cmp(&b.0.fingerprint))
+        });
+        let mut kept: Vec<(UntangleFinding, String, usize)> = Vec::new();
+        for (finding, text) in candidates {
+            let places: BTreeSet<(&str, &str)> = finding
+                .sites
+                .iter()
+                .map(|s| (s.model.as_str(), s.place.as_str()))
+                .collect();
+            let parent = kept.iter_mut().find(|(k, k_text, _)| {
+                k.nodes > finding.nodes
+                    && k_text.contains(text.as_str())
+                    && k.sites
+                        .iter()
+                        .map(|s| (s.model.as_str(), s.place.as_str()))
+                        .collect::<BTreeSet<_>>()
+                        == places
+            });
+            match parent {
+                Some((_, _, covered)) => *covered += 1,
+                None => kept.push((finding, text, 0)),
+            }
+        }
+        kept.into_iter()
+            .map(|(f, _, c)| (f.fingerprint, c))
+            .collect()
+    }
+
+    #[test]
+    fn grouping_gives_the_same_answer_as_comparing_every_pair() {
+        // A deterministic spread of candidates: nested texts, a few site sets, many ties.
+        let site_sets: [Vec<(&str, &str, usize)>; 4] = [
+            vec![("a", "column 1", 1), ("b", "WHERE", 1)],
+            vec![("a", "column 1", 1)],
+            vec![("a", "column 1", 2), ("b", "WHERE", 1), ("c", "JOIN ON", 1)],
+            vec![],
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |m: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % m) as usize
+        };
+        for round in 0..20 {
+            let mut candidates = Vec::new();
+            for i in 0..60 {
+                let depth = 1 + next(5);
+                let mut text = format!("c{}", next(3));
+                for _ in 0..depth {
+                    text = format!("f{}({text})", next(3));
+                }
+                let sites = &site_sets[next(4)];
+                candidates.push(candidate(
+                    &format!("fp{round}_{i:02}"),
+                    depth * 2 + 1,
+                    &text,
+                    sites,
+                ));
+            }
+            assert_eq!(
+                folded(candidates.clone()),
+                naive(candidates),
+                "round {round}"
+            );
+        }
     }
 }

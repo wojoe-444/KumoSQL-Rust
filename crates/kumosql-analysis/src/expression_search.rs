@@ -607,6 +607,10 @@ pub struct Occurrence {
     pub shape: String,
     pub text: Option<String>,
     pub ladder: Option<Ladder>,
+    /// AST node count of the computation, recorded when it was indexed. `None` for a part saved
+    /// before counts were kept, and for text that is not plain SQL (it holds a Dataform
+    /// expression), where a caller falls back to counting the text.
+    pub nodes: Option<usize>,
 }
 
 /// Fingerprints of every computation of a project.
@@ -721,7 +725,8 @@ type Memo = HashMap<(String, Vec<String>, Vec<String>), (Vec<Value>, usize)>;
 
 /// One model's share of the index as plain JSON: `hash`, `aliases`, `not_normalized`, `rows`.
 ///
-/// A row is `[place, exact hash, shape hash, canonical text or null, ladder or null]`.
+/// A row is `[place, exact hash, shape hash, canonical text or null, ladder or null, node count
+/// or null]`. A saved row without the last column is read as having no recorded count.
 pub fn model_part(model: &Model, tree: &Query, memo: Option<&mut Memo>) -> Value {
     let sites = select_sites(tree);
     let mut sources: BTreeSet<String> = BTreeSet::new();
@@ -790,7 +795,8 @@ fn index_root(
     }
 }
 
-/// `[exact, shape, text, ladder]` for every computation inside a normalized clause expression.
+/// `[exact, shape, text, ladder, nodes]` for every computation inside a normalized clause
+/// expression.
 fn root_rows(canon: &Expr, masked: &[String]) -> Vec<Value> {
     let nodes = sized_nodes(canon);
     if nodes.len() < 2 && nodes_of(canon) < MIN_NODES {
@@ -803,7 +809,11 @@ fn root_rows(canon: &Expr, masked: &[String]) -> Vec<Value> {
         if *size < MIN_NODES || !is_indexed(node) || matches!(node, Expr::Nested(_)) {
             continue;
         }
-        let text = resolve_tokens(&clause_sql(node), masked);
+        let raw = clause_sql(node);
+        // The count is that of the printed text parsed again; text with a Dataform expression
+        // in it does not parse, so no count is kept for it.
+        let count = (!raw.contains("__sqlx_token_")).then(|| sqlutil::node_count(node));
+        let text = resolve_tokens(&raw, masked);
         let shape = resolve_tokens(&clause_sql(shape_node), masked);
         let ladder = if matches!(node, Expr::Case { .. }) {
             ladder_of(node, masked)
@@ -819,6 +829,7 @@ fn root_rows(canon: &Expr, masked: &[String]) -> Vec<Value> {
                 Value::Null
             },
             ladder.map(|l| l.to_json()).unwrap_or(Value::Null),
+            count.map_or(Value::Null, |n| json!(n)),
         ]));
     }
     rows
@@ -896,6 +907,10 @@ pub fn build_index_with(
                 shape: row[2].as_str().unwrap_or("").to_string(),
                 text: row[3].as_str().map(str::to_string),
                 ladder: Ladder::from_json(&row[4]),
+                nodes: row
+                    .get(5)
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok()),
             };
             index
                 .exact
@@ -1158,5 +1173,118 @@ fn literal_difference(mine: Option<&str>, other: Option<&str>, other_name: &str)
             .map(|(x, y)| format!("literal {} ({} in {other_name})", show(x), show(y)))
             .collect(),
         _ => vec!["could not show what differs (a templated or very large expression)".into()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// AST node count of an expression given as text, parsed again (what a caller had to do
+    /// before counts were recorded).
+    fn reparsed_nodes(text: &str) -> Option<usize> {
+        let query = kumosql_sql::parse_query(&format!("SELECT 1 WHERE {text}")).ok()?;
+        let SetExpr::Select(select) = &query.body else {
+            return None;
+        };
+        select.where_clause.as_ref().map(sqlutil::node_count)
+    }
+
+    const MODELS: [(&str, &str); 3] = [
+        (
+            "a",
+            "SELECT COALESCE(NULLIF(TRIM(region), ''), 'unknown') AS r, \
+             CASE WHEN status = 'paid' THEN amount * 2 WHEN status = 'open' THEN amount ELSE 0 END AS v, \
+             ROUND(SAFE_DIVIDE(amount, qty) * 100, 2) AS pct, \
+             CAST(created_at AS DATE) AS d, (x + y) * -3 AS neg \
+             FROM t WHERE amount BETWEEN 1 AND 10 AND name LIKE 'a%' AND id IN (1, 2, 3)",
+        ),
+        (
+            "b",
+            "SELECT IF(a > 0 AND b IS NOT NULL, ARRAY_LENGTH(c), 0) AS n, \
+             STRUCT(a AS x, b AS y).x AS sx, JSON_VALUE(j, '$.k') AS k, \
+             EXTRACT(YEAR FROM ts) + 1 AS yr FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY a ORDER BY b) = 1",
+        ),
+        ("c", "SELECT x FROM t GROUP BY x HAVING SUM(y) > 10 OR MAX(z) IS NULL"),
+    ];
+
+    #[test]
+    fn recorded_counts_match_counting_the_printed_text() {
+        let index = build_index_sql(MODELS, None);
+        let mut checked = 0;
+        for occurrence in index.exact.values().flatten() {
+            let text = occurrence.text.as_deref().expect("short text kept");
+            let recorded = occurrence.nodes.expect("plain SQL has a count");
+            assert_eq!(Some(recorded), reparsed_nodes(text), "{text}");
+            checked += 1;
+        }
+        assert!(checked >= 15, "{checked}");
+    }
+
+    #[test]
+    fn ladders_carry_their_count_too() {
+        let index = build_index_sql(MODELS, None);
+        assert!(!index.ladders.is_empty());
+        for occurrence in &index.ladders {
+            let text = occurrence.text.as_deref().expect("text");
+            assert_eq!(occurrence.nodes, reparsed_nodes(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_count_survives_the_saved_form() {
+        let first = build_index_sql(MODELS, None);
+        let saved = first.to_json();
+        let pipeline = Pipeline::from_queries(MODELS, None);
+        let again = build_index(&pipeline, Some(&saved));
+        let counts = |index: &ExpressionIndex| -> BTreeMap<String, Vec<Option<usize>>> {
+            index
+                .exact
+                .iter()
+                .map(|(k, v)| (k.clone(), v.iter().map(|o| o.nodes).collect()))
+                .collect()
+        };
+        assert_eq!(counts(&first), counts(&again));
+        assert!(counts(&again).values().flatten().all(Option::is_some));
+    }
+
+    #[test]
+    fn a_part_saved_without_counts_reads_as_no_count() {
+        let first = build_index_sql(MODELS, None);
+        let mut saved = first.to_json();
+        for part in saved["models"]
+            .as_object_mut()
+            .expect("models")
+            .values_mut()
+        {
+            for row in part["rows"].as_array_mut().expect("rows") {
+                row.as_array_mut().expect("row").truncate(5);
+            }
+        }
+        let pipeline = Pipeline::from_queries(MODELS, None);
+        let old = build_index(&pipeline, Some(&saved));
+        assert_eq!(old.exact.len(), first.exact.len());
+        assert!(old.exact.values().flatten().all(|o| o.nodes.is_none()));
+        assert!(first.exact.values().flatten().all(|o| o.nodes.is_some()));
+    }
+
+    #[test]
+    fn text_with_a_dataform_expression_has_no_count() {
+        let sql = "SELECT COALESCE(NULLIF(TRIM(region), ''), __sqlx_token_0__) AS r FROM t";
+        let mut pipeline = Pipeline::from_queries([("m", sql)], None);
+        pipeline
+            .models
+            .get_mut("m")
+            .expect("model")
+            .masked_expressions = vec!["when(x)".to_string()];
+        let index = build_index(&pipeline, None);
+        let templated: Vec<&Occurrence> = index
+            .exact
+            .values()
+            .flatten()
+            .filter(|o| o.text.as_deref().is_some_and(|t| t.contains("${")))
+            .collect();
+        assert!(!templated.is_empty());
+        assert!(templated.iter().all(|o| o.nodes.is_none()));
     }
 }
