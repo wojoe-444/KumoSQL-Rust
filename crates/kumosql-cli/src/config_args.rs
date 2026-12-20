@@ -59,13 +59,14 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 6] = [
+const SCHEMA_COMMANDS: [&str; 7] = [
     "actions",
     "transforms",
     "untangle",
     "facts",
     "assertions",
     "serve",
+    "rewrite",
 ];
 
 /// Subcommands whose `--known-differences` the file's `known_differences` key fills in.

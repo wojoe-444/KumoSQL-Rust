@@ -8,7 +8,7 @@ use kumosql_prover::{
     check_query_ties, containment::check_containment_with_ties, smt::SAME_TIE_BREAKING_ASSUMPTION,
     ContainmentSemantics, ContainmentStatus, EquivalenceStatus, TieReport,
 };
-use kumosql_rewrite::{apply_rules, canonical_rule_order, VerificationStatus};
+use kumosql_rewrite::{apply_rules_incremental, canonical_rule_order, VerificationStatus};
 use kumosql_sql::{mask_sqlx, parse_query, restore_sqlx, split_sqlx_sections, sqlx, tokenize};
 use kumosql_types::{run_static_checks_ast, StaticCheckResult};
 use serde::Serialize;
@@ -166,6 +166,16 @@ pub struct RewriteOutput {
     pub status: VerificationStatus,
     pub admission: kumosql_prover::admission::AdmissionSummary,
     pub rules: Vec<String>,
+    /// The rules whose step was kept and changed the text, in the order they were applied. Each
+    /// kept step was proven equivalent to the one before it.
+    pub applied_rules: Vec<String>,
+    /// The rules whose step was not kept, each with why. The rest of the rules continued from the
+    /// last proven text, so a skipped rule never costs the proven ones.
+    pub skipped_rules: Vec<kumosql_rewrite::SkippedRule>,
+    /// What the kept steps rest on beyond the schema (declared keys, contract facts). Empty for
+    /// an unconditional proof.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assumptions: Vec<String>,
     /// For an `unproven` result: why, where, and what would settle it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unknown_reason: Option<kumosql_prover::VerdictReason>,
@@ -173,16 +183,87 @@ pub struct RewriteOutput {
 
 /// Apply a sequence of registered rules. Only return a changed query when verification passed.
 pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, CliError> {
+    rewrite_with_inputs(sql, rules, None, None, None)
+}
+
+/// [`rewrite`] with the inputs an `unknown_reason` asks for: a table schema file, table facts
+/// (`{table: {unique_keys, not_null, functional_dependencies}}`, as `ties --facts`) and a contract
+/// manifest or saved facts report (as `prove --contracts`). Declared facts and contracts are the
+/// caller's statement that the data satisfies them, so supplying either authorizes the proofs that
+/// rest on them; the premises are listed in `assumptions`.
+pub fn rewrite_with(
+    sql: &str,
+    rules: &[String],
+    schema: Option<&std::path::Path>,
+    facts: Option<&crate::JsonInput>,
+    contracts: Option<&std::path::Path>,
+) -> Result<Envelope<RewriteOutput>, CliError> {
+    rewrite_with_inputs(
+        sql,
+        rules,
+        crate::load_schema(schema)?.as_ref(),
+        facts,
+        contracts,
+    )
+}
+
+pub(crate) fn rewrite_with_inputs(
+    sql: &str,
+    rules: &[String],
+    schema: Option<&kumosql_pipeline::SchemaFile>,
+    facts: Option<&crate::JsonInput>,
+    contracts: Option<&std::path::Path>,
+) -> Result<Envelope<RewriteOutput>, CliError> {
     parse_query(&query_body(sql)?).map_err(|_| invalid_query())?;
+    let table_facts = crate::parity_core::parse_table_facts(facts)?;
+    let contract_set = contracts.map(crate::proofs::load_contracts).transpose()?;
+    let mut prover_schema = crate::parity_core::build_prover_schema(schema, &table_facts);
+    if let Some(set) = &contract_set {
+        crate::proofs::apply_contracts(set, &mut prover_schema);
+    }
+    let options = kumosql_rewrite::IncrementalOptions {
+        prove: kumosql_prover::ProveOptions {
+            schema: (!prover_schema.is_empty()).then_some(prover_schema),
+            ..Default::default()
+        },
+        policy: kumosql_prover::admission::AdmissionPolicy {
+            authorized_facts: facts.is_some() || contracts.is_some(),
+            ..Default::default()
+        },
+    };
     let rules = if rules.is_empty() {
         canonical_rule_order()
     } else {
         rules.to_vec()
     };
-    let result = apply_rules(&rules, sql)
+    let result = apply_rules_incremental(&rules, sql, &options)
         .map_err(|_| CliError::new(ErrorKind::BadArguments, "unknown rewrite rule"))?;
+    let applied_rules = result.applied_rules();
+    let verification = result.verification();
+    let (status, admission, unknown_reason) = (
+        verification.status,
+        verification.admission.summary(),
+        verification.unknown_reason.clone(),
+    );
+    let used: Vec<String> = result
+        .pipeline
+        .steps
+        .iter()
+        .flat_map(|s| &s.verification.checks)
+        .filter(|c| c.kind == "equivalence_proof")
+        .filter_map(|c| c.evidence.get("assumptions")?.as_array())
+        .flatten()
+        .filter_map(|a| a.as_str().map(str::to_owned))
+        .collect();
+    let mut assumptions = Vec::new();
+    for text in used {
+        if !assumptions.contains(&text) {
+            assumptions.push(text);
+        }
+    }
+    let skipped_rules = result.skipped.clone();
     let output = if result.success() {
-        result.sql
+        result.pipeline.sql
     } else {
         sql.to_owned()
     };
@@ -191,10 +272,13 @@ pub fn rewrite(sql: &str, rules: &[String]) -> Result<Envelope<RewriteOutput>, C
         RewriteOutput {
             changed: output != sql,
             sql: output,
-            status: result.verification.status,
-            admission: result.verification.admission.summary(),
-            unknown_reason: result.verification.unknown_reason,
+            status,
+            admission,
+            unknown_reason,
             rules,
+            applied_rules,
+            skipped_rules,
+            assumptions,
         },
     ))
 }

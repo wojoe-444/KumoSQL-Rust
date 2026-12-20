@@ -162,6 +162,11 @@ CASES: list[tuple[str, Call, list[Any]]] = [
         lambda: kumosql.rewrite(MODEL, ["remove_trivial_predicates"]),
         ["rewrite", MODEL, "--rule", "remove_trivial_predicates"],
     ),
+    (
+        "rewrite-schema",
+        lambda: kumosql.rewrite(MODEL, ["remove_trivial_predicates"], schema=SCHEMA),
+        ["rewrite", MODEL, "--rule", "remove_trivial_predicates", "--schema", SCHEMA],
+    ),
     ("check", lambda: kumosql.check(MODEL), ["check", MODEL]),
     ("lineage", lambda: kumosql.lineage(MODEL), ["lineage", MODEL]),
     ("prove", lambda: kumosql.prove(TIED, TIED), ["prove", TIED, TIED]),
@@ -1291,6 +1296,14 @@ def test_invalid_inline_input_is_private(call: Callable[[str], dict[str, Any]]) 
         call("SELECT 'synthetic_private_marker")
     assert caught.value.kind == "bad_input"
     assert "synthetic_private_marker" not in str(caught.value)
+
+
+def test_rewrite_reports_applied_and_skipped_rules() -> None:
+    result = kumosql.rewrite(
+        MODEL, ["remove_trivial_predicates"], facts={"items": {"unique_keys": [["id"]]}}
+    )
+    assert result["applied_rules"] == ["remove_trivial_predicates"]
+    assert result["skipped_rules"] == []
 
 
 def test_json_schema_returns_dicts() -> None:

@@ -1474,9 +1474,16 @@ pub enum Request {
         schema: Option<PathBuf>,
         unique_keys: kumosql_rewrite::UniqueKeys,
     },
+    /// `rewrite`: verified rules applied one at a time, each against the last proven text.
     Rewrite {
         sql: String,
         rules: Vec<String>,
+        /// A table schema file (column names and types for the prover).
+        schema: Option<PathBuf>,
+        /// Declared table facts: `{table: {unique_keys, not_null, functional_dependencies}}`.
+        facts: Option<JsonInput>,
+        /// A contract manifest or saved facts report, applied as `prove --contracts` does.
+        contracts: Option<PathBuf>,
     },
     Prove {
         left: String,
@@ -2070,6 +2077,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Facts { schema, .. }
         | Request::Assertions { schema, .. }
         | Request::ProveWithContracts { schema, .. }
+        | Request::Rewrite { schema, .. }
         | Request::Replay { schema, .. }
         | Request::SemanticParity { schema, .. }
         | Request::Checks { schema, .. }
@@ -2125,7 +2133,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         }
         Request::Format { .. }
         | Request::FormatFiles { .. }
-        | Request::Rewrite { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
@@ -2155,7 +2162,6 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         }
         Request::Format { .. }
         | Request::FormatFiles { .. }
-        | Request::Rewrite { .. }
         | Request::Prove { .. }
         | Request::Check { .. }
         | Request::Lineage { .. }
@@ -2302,7 +2308,16 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             unique_keys,
             ..
         } => Output::files(fix_files(files, rules, schema, unique_keys), pretty),
-        Request::Rewrite { sql, rules } => Output::document(rewrite(sql, rules), pretty),
+        Request::Rewrite {
+            sql,
+            rules,
+            facts,
+            contracts,
+            ..
+        } => Output::document(
+            sql::rewrite_with_inputs(sql, rules, schema, facts.as_ref(), contracts.as_deref()),
+            pretty,
+        ),
         Request::Prove {
             left,
             right,

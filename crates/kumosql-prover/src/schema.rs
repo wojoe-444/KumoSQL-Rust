@@ -929,3 +929,43 @@ mod tests {
         assert_eq!(back, schema);
     }
 }
+
+/// Declared facts of one table in the JSON shape `ties --facts` and `rewrite --facts` read:
+/// `{"unique_keys": [["id"]], "not_null": ["id"], "functional_dependencies": [...]}`. A whole
+/// document maps table names to these.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableFactsSpec {
+    #[serde(default)]
+    pub unique_keys: Vec<Vec<String>>,
+    #[serde(default)]
+    pub not_null: Vec<String>,
+    #[serde(default)]
+    pub functional_dependencies: Vec<FunctionalDependency>,
+}
+
+impl ProverSchema {
+    /// Merge the table facts of a JSON document mapping table names to [`TableFactsSpec`].
+    /// Nothing the document says is checked: the caller vouches that the data satisfies it.
+    /// An invalid document changes nothing and returns `Err(())`; the error never quotes it.
+    #[allow(clippy::result_unit_err)]
+    pub fn add_table_facts_json(&mut self, text: &str) -> Result<(), ()> {
+        let facts: std::collections::BTreeMap<String, TableFactsSpec> =
+            serde_json::from_str(text).map_err(|_| ())?;
+        for (name, spec) in facts {
+            let mut table = TableSchema {
+                unique_keys: spec.unique_keys,
+                ..TableSchema::default()
+            };
+            for column in spec.not_null {
+                let lower = column.to_lowercase();
+                if !table.not_null.contains(&lower) {
+                    table.not_null.push(lower);
+                }
+            }
+            table.functional_dependencies = spec.functional_dependencies;
+            self.add_table(&name, table);
+        }
+        Ok(())
+    }
+}

@@ -34,7 +34,7 @@ use kumosql_pipeline::{job_sql, ReportOptions, RootSet, SchemaFile, WarehouseSch
 use kumosql_prover::fd_rewrite::{
     simplify_sql, AppliedRewrite, Declined, Representative, RewriteKind, SimplifyOptions,
 };
-use kumosql_prover::schema::{FunctionalDependency, ProverSchema, TableSchema};
+use kumosql_prover::schema::{ProverSchema, TableFactsSpec, TableSchema};
 use kumosql_prover::tie_determinism::{check_tie_determinism_with, TieFacts, TieFinding};
 use kumosql_sql::formatting::ComplexityMetrics;
 use kumosql_sql::parser::parse_statements_strict;
@@ -1224,18 +1224,7 @@ pub(crate) fn contracts_admit_loaded(
 
 // ================================================================================ 8. simplify-fd & 9. ties
 
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TableFactsSpec {
-    #[serde(default)]
-    unique_keys: Vec<Vec<String>>,
-    #[serde(default)]
-    not_null: Vec<String>,
-    #[serde(default)]
-    functional_dependencies: Vec<FunctionalDependency>,
-}
-
-fn parse_table_facts(
+pub(crate) fn parse_table_facts(
     input: Option<&JsonInput>,
 ) -> Result<BTreeMap<String, TableFactsSpec>, CliError> {
     let Some(input) = input else {
@@ -1251,7 +1240,7 @@ fn parse_table_facts(
     Ok(map)
 }
 
-fn build_prover_schema(
+pub(crate) fn build_prover_schema(
     schema: Option<&SchemaFile>,
     facts: &BTreeMap<String, TableFactsSpec>,
 ) -> ProverSchema {

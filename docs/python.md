@@ -71,7 +71,7 @@ for result in paths["results"]:
 | --- | --- |
 | [`fix_sql(sql, rules=(), *, schema=None, schema_text=None, unique_keys=None)`](sqlfluff-fixes.md) | `kumosql fix SQL [--rule CODE] [--schema FILE] [--unique-keys JSON]` |
 | `format_sql(sql)` | `kumosql format SQL` |
-| `rewrite(sql, rules=())` | `kumosql rewrite SQL [--rule NAME]...` |
+| `rewrite(sql, rules=(), *, schema=None, schema_text=None, facts=None, contracts=None)` | `kumosql rewrite SQL [--rule NAME]... [--schema FILE] [--facts FILE] [--contracts FILE]` |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove LEFT RIGHT [--same-tie-breaking] [--contracts FILE] [--schema FILE]` |
 | `replay(record, *, contracts=None, schema=None)` | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` |
 | `check(sql)` | `kumosql check SQL` |

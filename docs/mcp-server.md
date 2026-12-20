@@ -26,7 +26,7 @@ let reply = server.handle_line(
 | `check_query` | `{"sql":"config { type: 'view' }\nSELECT id FROM ${ref('orders')}"}` |
 | `compare_queries` | `{"left":"SELECT id FROM orders WHERE TRUE","right":"SELECT id FROM orders"}` |
 | `clean_query` | `{"sql":"SELECT id FROM orders WHERE 1 = 1"}` |
-| `rewrite_query` | `{"sql":"SELECT id FROM orders WHERE 1 = 1","rules":["remove_trivial_predicates"]}` |
+| `rewrite_query` | `{"sql":"SELECT id FROM orders WHERE 1 = 1","rules":["remove_trivial_predicates"]}` (optional `facts`: the JSON of `rewrite --facts`) |
 | [`fix_query`](sqlfluff-fixes.md) | `{"sql":"SELECT a.id FROM a JOIN b ON b.id = a.id","rules":["AM05","ST09"]}` |
 | `format_query` | `{"sql":"select id,x from orders where id>1"}` |
 | `convert_to_sqlx` | `{"sql":"CREATE OR REPLACE TABLE analytics.t AS SELECT 1 AS n"}` |

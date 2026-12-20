@@ -15,7 +15,7 @@ fn err(error: CliError) -> (i32, String) {
     (output.exit_code, output.stdout)
 }
 
-fn json_input(
+pub(crate) fn json_input(
     path: Option<PathBuf>,
     text: Option<String>,
     role: &str,

@@ -134,7 +134,15 @@ def containment_values(
 def fix_sql(sql: str, rules: list[str], unique_keys: dict[str, list[list[str]]],
             schema: _Path | None = ..., schema_text: str | None = ...) -> tuple[int, str]: ...
 def format_sql(sql: str) -> tuple[int, str]: ...
-def rewrite(sql: str, rules: list[str]) -> tuple[int, str]: ...
+def rewrite(
+    sql: str,
+    rules: list[str],
+    schema: _Path | None = None,
+    schema_text: str | None = None,
+    facts_path: _Path | None = None,
+    facts_json: str | None = None,
+    contracts: _Path | None = None,
+) -> tuple[int, str]: ...
 def facts(
     project_dir: _Path, schema: _Path | None = None, schema_text: str | None = None
 ) -> tuple[int, str]: ...

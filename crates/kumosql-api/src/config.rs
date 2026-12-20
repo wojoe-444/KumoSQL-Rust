@@ -103,7 +103,7 @@ pub struct ProjectConfig {
     /// A local `dataform compile --json` graph.
     #[serde(default)]
     pub compiled: Option<String>,
-    /// The table schema snapshot (`--schema`).
+    /// The table schema snapshot (`--schema`; also read by `rewrite`).
     #[serde(default)]
     pub schema: Option<String>,
     /// Usage exports (`--usage` of `untangle`, `reduce`, `change-report` and `impact`).
