@@ -7,3 +7,4 @@ mod memory_rename;
 mod notebook_text;
 mod rename_asset;
 mod report_dependencies;
+mod semantic_catalog;

@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/catalog.schema.json",
+  "title": "kumosql semantic catalog",
+  "description": "Reference-only semantic catalog (kumosql/catalog/v1): domains, ownership, certification tiers, glossary concepts, table metadata, and lightweight dashboard references. Query logic lives in .malloy and .sqlx files. Unknown fields are rejected.",
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "kumosql/catalog/v1"},
+    "domains": {"type": "array", "items": {"$ref": "#/$defs/domain"}},
+    "metrics": {"type": "array", "items": {"$ref": "#/$defs/metric"}},
+    "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}},
+    "glossary": {"type": "array", "items": {"$ref": "#/$defs/glossary_term"}},
+    "dashboards": {"type": "array", "items": {"$ref": "#/$defs/dashboard"}}
+  },
+  "$defs": {
+    "non_empty": {"type": "string", "minLength": 1},
+    "tier": {"enum": ["certified", "verified", "draft", "deprecated"]},
+    "domain": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "owner": {"type": "string"}
+      }
+    },
+    "metric": {
+      "type": "object",
+      "required": ["name", "source_ref"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "domain": {"type": "string"},
+        "owner": {"type": "string"},
+        "tier": {"$ref": "#/$defs/tier"},
+        "group": {"type": "string"},
+        "source_ref": {
+          "type": "string",
+          "pattern": "^[^.\\s]+(\\.[^.\\s]+)+$",
+          "description": "Logical reference to <source>.<measure> or <model>.<column>."
+        },
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "synonyms": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "table": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "domain": {"type": "string"},
+        "owner": {"type": "string"},
+        "tier": {"$ref": "#/$defs/tier"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "glossary_terms": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "glossary_term": {
+      "type": "object",
+      "required": ["name", "description"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "description": {"type": "string"},
+        "domain": {"type": "string"},
+        "owner": {"type": "string"},
+        "synonyms": {"type": "array", "items": {"type": "string"}},
+        "related_terms": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "dashboard": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"$ref": "#/$defs/non_empty"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "domain": {"type": "string"},
+        "owner": {"type": "string"},
+        "tables": {"type": "array", "items": {"type": "string"}},
+        "metrics": {"type": "array", "items": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}
