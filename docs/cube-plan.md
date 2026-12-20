@@ -148,10 +148,11 @@ The format ([schema](../crates/kumosql-api/schemas/v1/requests/output-spec.schem
 
 An expression is read into **aggregate atoms** (`amount.sum()`, `count()`, `count(customer_id)`, `sum(x)`, `items.qty.sum()`, each with an optional `{ where: ... }`) combined with `+ - * /`, numbers, other measures of the source and `pick`. Each atom becomes one cube measure on its **base fact** (`SUM`, `COUNT`, `MIN`, `MAX`, `AVG` or `COUNT DISTINCT`, so every roll-up rule above applies); the arithmetic is evaluated after aggregation, at the output's grain, from the rolled-up components. For every covered measure the `semantic` section reports its `base_fact`, `grain`, `additivity` class (`additive`, `min_max`, `decomposable`, `distinct`, `ratio`, `conditional`, `derived`), the `formula` and the `components`, each with the cube-plan output that computes it.
 
-- **Ratios** (`revenue / order_count`) are planned as a numerator and a denominator, each rolled up on its own (`SUM / SUM`); `numerator` and `denominator` name their components. A ratio is never an average of ratios, and an aggregate of a ratio measure (`avg_order.avg()`) is refused with `average_of_ratio`. The division is the quotient of two rolled-up numbers; a zero denominator follows the warehouse's division rule.
+- **Ratios** (`revenue / order_count`, `revenue / nullif(order_count, 0)`) are planned as a numerator and a denominator, each rolled up on its own (`SUM / SUM`); `numerator` and `denominator` name their components. A denominator wrapped in `nullif(denom, 0)` (or `0.0` / `NULLIF`) preserves the exact numerator/denominator cube decomposition and emits `NULLIF(..., 0)` in the consumer `formula`. Non-zero `nullif(denom, c)` and standalone `nullif(...)` calls are refused. A ratio is never an average of ratios, and an aggregate of a ratio measure (`avg_order.avg()`) is refused with `average_of_ratio`. Plain quotients follow the warehouse's division rule.
 - **`pick`** (`pick revenue when region = 'a' else 0`) is a function of the group when its conditions read only the output's `group_by` paths, so it is applied after aggregation. A condition on anything else is refused with `pick_condition_not_on_grain`. The formula in the report shows literals as `?`.
-- **Sums across joined sources** (`items.qty.sum()` through a `join_many`) form a family whose fact is the joined source, joined back to the base on the base's key, so a base attribute can group it. The base's own groups are the rows of the result (the **spine** when the base is a dimension such as one row per entity and day): the base is planned as its own cube (a `row_count` measure when it has none) and the joined families are left-joined onto it (`merges`, kind `left_from_base`, NULL where a family has no row). The join columns must be a declared key of the base (`primary_key` or a `key` in `tables`), else `reverse_key_unknown`. An aggregate through a `join_one` (`customers.score.sum()`) is refused (`aggregate_across_one_join`): its value depends on Malloy's symmetric-aggregate rules, which the planner does not reproduce.
-- **Filters** (`amount.sum() { where: tier = 'gold' }`, `where:` of a source, `where` of an output) are comparisons of a path with a literal (`= != < <= > >=`, `= null`, `!= null`) joined by `and`; anything else is `filter_not_representable`.
+- **Sums across joined sources** (`items.qty.sum()` through a `join_many`) form a family whose fact is the joined source, joined back to the base on the base's key, so a base attribute can group it. The base's own groups are the rows of the result (the **spine** when the base is a dimension such as one row per entity and day): the base is planned as its own cube (a `row_count` measure when it has none) and the joined families are left-joined onto it (`merges`, kind `left_from_base`, NULL where a family has no row). The join columns must be a declared key of the base (`primary_key` or a `key` in `tables`), else `reverse_key_unknown`. When a source's `primary_key` names a synthetic dimension defined via `concat(...)` with non-empty literal separators over physical columns (optionally wrapped in `cast`/`safe_cast` to `string` or `coalesce`/`ifnull` with literal defaults), the planner unpacks it into the underlying physical multi-column key; missing/empty separators and opaque or ambiguous key expressions are refused. An aggregate through a `join_one` (`customers.score.sum()`) is refused (`aggregate_across_one_join`): its value depends on Malloy's symmetric-aggregate rules, which the planner does not reproduce.
+- **Filters and filtered measure references** (`amount.sum() { where: tier = 'gold' }`, `revenue { where: status = 'paid' }`, `where:` of a source, `where` of an output) accept comparisons of a path with a literal (`= != <> < <= > >=`, `= null`, `!= null`, `is null`, `is not null`), bare boolean columns (`is_active`, `not is_cancelled`), `and`, `not`, parenthesized combinations, same-column `=` disjunctions (`status = 'paid' or status = 'shipped'`, collapsed losslessly to `IN`), negated same-column disjunctions (`NOT IN`), and acyclic boolean dimensions defined on the same source. Referencing another measure with `{ where: ... }` combines the outer filter with the referenced measure's filters via `AND` while preserving ratio and additive decomposition (with cycle protection). Cross-column `OR`, `is null` inside an `OR`, cyclic references, and other unrepresentable predicates are refused with `filter_not_representable`.
+- **Nested `STRUCT.field` paths**: when a `SchemaFile` is supplied (`translate_output_spec_with_schema` or `cube_plan_outputs_text_with_schema`, or via `--emit-sqlx --schema` in `cube_plan_outputs_with_options`), multi-level non-repeated `RECORD`/`STRUCT` column paths (such as `billing.address.city`) are distinguished from Malloy join aliases in `group_by`, join `on`/`with` predicates, measure expressions, and `{ where: ... }` filters. Repeated (`ARRAY<STRUCT>`) paths and unknown prefixes remain refused.
 
 ### Join plans and fan-out checks
 
@@ -179,17 +180,21 @@ An output with no covered measure plans no cube; a spec with nothing plannable (
 Malloy `view:` bodies and `run:` queries are not read (only their names are known to the reader): the spec lists the grouping and measures instead. Dimensions that are expressions (`upper(code)`) and measures over expressions (`(price * qty).sum()`) are uncovered with a reason. The model folder and spec are read, nothing else is touched.
 
 ```rust
-use kumosql_analysis::cube_semantic::{parse_output_spec, translate_output_spec};
+use kumosql_analysis::cube_semantic::{
+    parse_output_spec, translate_output_spec, translate_output_spec_with_schema,
+};
 use kumosql_pipeline::malloy_model::read_malloy_dir;
 
 let model = read_malloy_dir(std::path::Path::new("models"));
 let spec = parse_output_spec(&text)?;
 let translation = translate_output_spec(&model, &spec)?;
+// Or with a SchemaFile to disambiguate nested STRUCT.field column paths:
+// let translation = translate_output_spec_with_schema(&model, &spec, Some(&schema))?;
 // translation.outputs and translation.tables go into a CubePlanRequest;
 // translation.report is the `semantic` section.
 ```
 
-`kumosql_api::cube_plan_outputs_with_options` runs the whole flow on files; `cube_plan_outputs_text` takes the spec text and a model in hand.
+`kumosql_api::cube_plan_outputs_with_options` runs the whole flow on files; `cube_plan_outputs_text` and `cube_plan_outputs_text_with_schema` take the spec text and a model in hand.
 
 ## Existing cubes as the baseline
 

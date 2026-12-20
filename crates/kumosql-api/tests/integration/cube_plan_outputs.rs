@@ -232,3 +232,66 @@ fn the_cube_plan_schema_lists_exactly_the_reason_codes() {
     codes.sort();
     assert_eq!(schema, codes);
 }
+
+#[test]
+fn cube_plan_outputs_text_with_schema_resolves_struct_paths() {
+    use kumosql_api::cube_plan_outputs_text_with_schema;
+    use kumosql_pipeline::malloy_model::read_malloy_files;
+    use kumosql_pipeline::schema_file::SchemaFile;
+
+    let schema = SchemaFile::parse(
+        r#"{
+          "shop.orders": {
+            "fields": [
+              {"name": "order_id", "type": "INT64"},
+              {"name": "billing", "type": "RECORD", "fields": [
+                {"name": "tax", "type": "FLOAT64"},
+                {"name": "region", "type": "STRING"}
+              ]}
+            ]
+          }
+        }"#,
+        "schema.json",
+    )
+    .unwrap();
+    let model = read_malloy_files(&[(
+        "shop.malloy".to_string(),
+        r#"
+source: orders is bigquery.table('shop.orders') extend {
+  primary_key: order_id
+  measure: tax is billing.tax.sum()
+  measure: n is count()
+  measure: tax_per_order is tax / nullif(n, 0)
+}
+"#
+        .to_string(),
+    )]);
+    let spec = r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: tax_by_region
+    source: orders
+    group_by: [billing.region]
+    measures: [tax_per_order]
+"#;
+    let env = cube_plan_outputs_text_with_schema(
+        spec,
+        &model,
+        Some(&schema),
+        None,
+        None,
+        None,
+        &CostOptions::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let sem = env.report.semantic.as_ref().unwrap();
+    assert_eq!(sem.measures_covered, 1);
+    assert!(env.report.outputs[0].sql.contains("f.billing.region"));
+    assert!(env.report.outputs[0].sql.contains("f.billing.tax"));
+    assert!(sem.measures[0]
+        .formula
+        .as_deref()
+        .unwrap()
+        .contains("NULLIF("));
+}
