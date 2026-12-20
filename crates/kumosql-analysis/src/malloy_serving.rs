@@ -62,7 +62,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use kumosql_pipeline::malloy::{read_malloy, MalloySource};
+use kumosql_pipeline::malloy::{
+    brace_depths as depths, find_closing as closing, lex_malloy as lex,
+    parse_malloy_statements as statements, parse_named_entry as named, read_malloy,
+    split_malloy_items as split_items, split_malloy_properties as split_properties,
+    strip_table_prefix, MalloySource, MalloyToken as Tok, MalloyTokenKind as K,
+};
 use kumosql_pipeline::malloy_check::{import_loader, read_files, ImportLoader, MalloyInputError};
 use kumosql_pipeline::{Pipeline, SchemaField, SchemaFile};
 use kumosql_prover::synthetic::{
@@ -383,337 +388,6 @@ impl ServingReport {
     }
 }
 
-// ================================================================================ tokens
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum K {
-    Word,
-    /// A backticked name.
-    Quoted,
-    Str,
-    Num,
-    Punct,
-    /// `@2024-01-01` and the like.
-    At,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct Tok {
-    kind: K,
-    text: String,
-    line: usize,
-}
-
-impl Tok {
-    fn is(&self, text: &str) -> bool {
-        matches!(self.kind, K::Punct | K::Word) && self.text == text
-    }
-    fn word(&self) -> bool {
-        matches!(self.kind, K::Word | K::Quoted)
-    }
-    fn word_is(&self, text: &str) -> bool {
-        self.kind == K::Word && self.text.eq_ignore_ascii_case(text)
-    }
-    /// How a reason may name the token: words and punctuation as written, never string contents.
-    fn describe(&self) -> String {
-        match self.kind {
-            K::Str => "a string".into(),
-            K::Num => "a number".into(),
-            K::At => "a time literal".into(),
-            _ => format!("`{}`", self.text.chars().take(40).collect::<String>()),
-        }
-    }
-}
-
-const PUNCT2: [&str; 8] = ["->", "::", "!=", ">=", "<=", "!~", "=>", "<>"];
-
-fn lex(text: &str) -> Result<Vec<Tok>, String> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    let mut line = 1;
-    while i < chars.len() {
-        let c = chars[i];
-        let next = chars.get(i + 1).copied();
-        if c == '\n' {
-            line += 1;
-            i += 1;
-        } else if c.is_whitespace() {
-            i += 1;
-        } else if (c == '/' && next == Some('/')) || (c == '-' && next == Some('-')) || c == '#' {
-            while i < chars.len() && chars[i] != '\n' {
-                i += 1;
-            }
-        } else if c == '/' && next == Some('*') {
-            let start = line;
-            i += 2;
-            loop {
-                if i + 1 >= chars.len() {
-                    return Err(format!("a comment opened on line {start} never closes"));
-                }
-                if chars[i] == '\n' {
-                    line += 1;
-                }
-                if chars[i] == '*' && chars[i + 1] == '/' {
-                    i += 2;
-                    break;
-                }
-                i += 1;
-            }
-        } else if c == '\'' || c == '"' {
-            let start = line;
-            let triple = next == Some(c) && chars.get(i + 2) == Some(&c);
-            let mut value = String::new();
-            i += if triple { 3 } else { 1 };
-            loop {
-                if i >= chars.len() || (!triple && chars[i] == '\n') {
-                    return Err(format!("a string opened on line {start} never closes"));
-                }
-                let ch = chars[i];
-                if triple {
-                    if ch == c && chars.get(i + 1) == Some(&c) && chars.get(i + 2) == Some(&c) {
-                        i += 3;
-                        break;
-                    }
-                } else if ch == c {
-                    i += 1;
-                    break;
-                }
-                if ch == '\\' && i + 1 < chars.len() {
-                    let e = chars[i + 1];
-                    value.push(match e {
-                        'n' => '\n',
-                        't' => '\t',
-                        'r' => '\r',
-                        other => other,
-                    });
-                    i += 2;
-                    continue;
-                }
-                if ch == '\n' {
-                    line += 1;
-                }
-                value.push(ch);
-                i += 1;
-            }
-            out.push(Tok {
-                kind: K::Str,
-                text: value,
-                line: start,
-            });
-        } else if c == '`' {
-            let start = i + 1;
-            let mut j = start;
-            while j < chars.len() && chars[j] != '`' && chars[j] != '\n' {
-                j += 1;
-            }
-            if j >= chars.len() || chars[j] != '`' {
-                return Err(format!("a backticked name on line {line} never closes"));
-            }
-            out.push(Tok {
-                kind: K::Quoted,
-                text: chars[start..j].iter().collect(),
-                line,
-            });
-            i = j + 1;
-        } else if c.is_ascii_alphabetic() || c == '_' {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            out.push(Tok {
-                kind: K::Word,
-                text: chars[start..i].iter().collect(),
-                line,
-            });
-        } else if c.is_ascii_digit() {
-            let start = i;
-            while i < chars.len() && chars[i].is_ascii_digit() {
-                i += 1;
-            }
-            if i + 1 < chars.len() && chars[i] == '.' && chars[i + 1].is_ascii_digit() {
-                i += 1;
-                while i < chars.len() && chars[i].is_ascii_digit() {
-                    i += 1;
-                }
-            }
-            if i < chars.len() && (chars[i] == 'e' || chars[i] == 'E') {
-                let mut j = i + 1;
-                if j < chars.len() && (chars[j] == '+' || chars[j] == '-') {
-                    j += 1;
-                }
-                if j < chars.len() && chars[j].is_ascii_digit() {
-                    while j < chars.len() && chars[j].is_ascii_digit() {
-                        j += 1;
-                    }
-                    i = j;
-                }
-            }
-            out.push(Tok {
-                kind: K::Num,
-                text: chars[start..i].iter().collect(),
-                line,
-            });
-        } else if c == '@' {
-            let start = i;
-            i += 1;
-            while i < chars.len()
-                && !chars[i].is_whitespace()
-                && !matches!(chars[i], ')' | ',' | '}' | ']' | '(' | '{')
-            {
-                i += 1;
-            }
-            out.push(Tok {
-                kind: K::At,
-                text: chars[start..i].iter().collect(),
-                line,
-            });
-        } else {
-            let two: String = chars[i..(i + 2).min(chars.len())].iter().collect();
-            if PUNCT2.contains(&two.as_str()) {
-                out.push(Tok {
-                    kind: K::Punct,
-                    text: two,
-                    line,
-                });
-                i += 2;
-            } else {
-                out.push(Tok {
-                    kind: K::Punct,
-                    text: c.to_string(),
-                    line,
-                });
-                i += 1;
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Bracket depth before each token; `None` when they do not balance.
-fn depths(tokens: &[Tok]) -> Option<Vec<i32>> {
-    let mut depth = 0;
-    let mut out = Vec::with_capacity(tokens.len());
-    for t in tokens {
-        if t.kind == K::Punct && matches!(t.text.as_str(), ")" | "]" | "}") {
-            depth -= 1;
-            if depth < 0 {
-                return None;
-            }
-        }
-        out.push(depth);
-        if t.kind == K::Punct && matches!(t.text.as_str(), "(" | "[" | "{") {
-            depth += 1;
-        }
-    }
-    (depth == 0).then_some(out)
-}
-
-/// The index of the bracket closing the one at `open`.
-fn closing(tokens: &[Tok], open: usize) -> Option<usize> {
-    let mut depth = 0;
-    for (i, t) in tokens.iter().enumerate().skip(open) {
-        if t.kind != K::Punct {
-            continue;
-        }
-        match t.text.as_str() {
-            "(" | "[" | "{" => depth += 1,
-            ")" | "]" | "}" => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-const CONTINUES_AFTER: [&str; 22] = [
-    ",", "=", "!=", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "(", "and", "or", "not", "is",
-    "when", "else", "pick", "?", "::",
-];
-const CONTINUES_BEFORE: [&str; 20] = [
-    "=", "!=", ">", "<", ">=", "<=", "+", "-", "*", "/", "%", "and", "or", "when", "else", "pick",
-    "?", "::", "{", ".",
-];
-
-/// Split a list at depth-0 commas and semicolons, and at line breaks that cannot continue an
-/// expression.
-fn split_items(tokens: &[Tok]) -> Vec<Vec<Tok>> {
-    let depth = depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
-    let mut items: Vec<Vec<Tok>> = Vec::new();
-    let mut current: Vec<Tok> = Vec::new();
-    for (i, t) in tokens.iter().enumerate() {
-        if depth[i] == 0 && (t.is(",") || t.is(";")) {
-            if !current.is_empty() {
-                items.push(std::mem::take(&mut current));
-            }
-            continue;
-        }
-        if depth[i] == 0 && !current.is_empty() {
-            let prev = &tokens[i - 1];
-            let breaks = t.line > prev.line
-                && !(matches!(prev.kind, K::Punct | K::Word)
-                    && CONTINUES_AFTER.contains(&prev.text.to_ascii_lowercase().as_str()))
-                && !(matches!(t.kind, K::Punct | K::Word)
-                    && CONTINUES_BEFORE.contains(&t.text.to_ascii_lowercase().as_str()));
-            if breaks {
-                items.push(std::mem::take(&mut current));
-            }
-        }
-        current.push(t.clone());
-    }
-    if !current.is_empty() {
-        items.push(current);
-    }
-    items
-}
-
-/// Split a block body at depth-0 `keyword:` marks (not `::`): `(keyword, body)` in order, and
-/// whatever precedes the first mark under an empty keyword.
-fn split_properties(tokens: &[Tok]) -> Vec<(String, Vec<Tok>)> {
-    let depth = depths(tokens).unwrap_or_else(|| vec![0; tokens.len()]);
-    let marks: Vec<usize> = (0..tokens.len())
-        .filter(|&i| {
-            depth[i] == 0
-                && tokens[i].kind == K::Word
-                && tokens.get(i + 1).is_some_and(|n| n.is(":"))
-                && !(i > 0 && tokens[i - 1].is("."))
-        })
-        .collect();
-    let mut out = Vec::new();
-    let first = marks.first().copied().unwrap_or(tokens.len());
-    if first > 0 {
-        let lead: Vec<Tok> = tokens[..first]
-            .iter()
-            .filter(|t| !t.is(";"))
-            .cloned()
-            .collect();
-        if !lead.is_empty() {
-            out.push((String::new(), lead));
-        }
-    }
-    for (n, &m) in marks.iter().enumerate() {
-        let end = marks.get(n + 1).copied().unwrap_or(tokens.len());
-        out.push((
-            tokens[m].text.to_ascii_lowercase(),
-            tokens[(m + 2).min(end)..end].to_vec(),
-        ));
-    }
-    out
-}
-
-/// `name is rest` or `rest`.
-fn named(item: &[Tok]) -> (Option<String>, &[Tok]) {
-    if item.len() >= 2 && item[0].word() && item[1].word_is("is") {
-        (Some(item[0].text.clone()), &item[2..])
-    } else {
-        (None, item)
-    }
-}
-
 // ================================================================================ the model
 
 #[derive(Debug, Clone)]
@@ -772,10 +446,8 @@ fn read_base(head: &[Tok]) -> (Option<String>, Option<String>, Option<String>) {
     for (i, t) in head.iter().enumerate() {
         if t.word_is("table") && head.get(i + 1).is_some_and(|n| n.is("(")) {
             if let Some(p) = head.get(i + 2).filter(|p| p.kind == K::Str) {
-                let path = p.text.trim();
-                let path = path.rsplit(':').next().unwrap_or(path).trim();
-                if !path.is_empty() {
-                    return (None, Some(path.to_string()), None);
+                if let Some(path) = strip_table_prefix(&p.text) {
+                    return (None, Some(path), None);
                 }
             }
         }
@@ -885,44 +557,10 @@ fn read_source_extra(tokens: &[Tok]) -> Option<(String, SourceExtra)> {
     Some((name, extra))
 }
 
-/// Top-level statements: `(keyword, line, tokens after the colon)`.
-fn statements(tokens: &[Tok]) -> Result<Vec<(String, usize, Vec<Tok>)>, String> {
-    let depth = depths(tokens).ok_or("brackets or braces that do not balance")?;
-    let starts: Vec<usize> = (0..tokens.len())
-        .filter(|&i| {
-            let t = &tokens[i];
-            depth[i] == 0
-                && t.kind == K::Word
-                && matches!(
-                    t.text.as_str(),
-                    "source" | "run" | "query" | "import" | "explore"
-                )
-                && (t.text == "import" || tokens.get(i + 1).is_some_and(|n| n.is(":")))
-                && !(i > 0 && tokens[i - 1].is("."))
-        })
-        .collect();
-    Ok(starts
-        .iter()
-        .enumerate()
-        .map(|(n, &s)| {
-            let end = starts.get(n + 1).copied().unwrap_or(tokens.len());
-            let skip = if tokens[s].text == "import" { 1 } else { 2 };
-            (
-                tokens[s].text.clone(),
-                tokens[s].line,
-                tokens[(s + skip).min(end)..end]
-                    .iter()
-                    .filter(|t| !t.is(";"))
-                    .cloned()
-                    .collect(),
-            )
-        })
-        .collect())
-}
-
 struct Loaded {
     name: String,
     text: String,
+    parsed: Result<Vec<(String, usize, Vec<Tok>)>, String>,
 }
 
 fn build_model(input: &ServingInput<'_>) -> Model {
@@ -948,22 +586,21 @@ fn build_model(input: &ServingInput<'_>) -> Model {
             });
             return;
         }
-        if let Ok(tokens) = lex(text) {
-            if let Ok(stmts) = statements(&tokens) {
-                for (kw, _, toks) in &stmts {
-                    if kw != "import" {
-                        continue;
-                    }
-                    for spec in toks.iter().filter(|t| t.kind == K::Str) {
-                        match load.and_then(|l| l(name, &spec.text)) {
-                            Some((n, t)) => visit(&n, &t, load, seen, order, unknown),
-                            None => unknown.push(UnknownItem {
-                                what: format!("an import in {name}"),
-                                reason:
-                                    "the imported file was not read; sources it defines are unknown"
-                                        .into(),
-                            }),
-                        }
+        let parsed = lex(text).and_then(|tokens| statements(&tokens));
+        if let Ok(stmts) = &parsed {
+            for (kw, _, toks) in stmts {
+                if kw != "import" {
+                    continue;
+                }
+                for spec in toks.iter().filter(|t| t.kind == K::Str) {
+                    match load.and_then(|l| l(name, &spec.text)) {
+                        Some((n, t)) => visit(&n, &t, load, seen, order, unknown),
+                        None => unknown.push(UnknownItem {
+                            what: format!("an import in {name}"),
+                            reason:
+                                "the imported file was not read; sources it defines are unknown"
+                                    .into(),
+                        }),
                     }
                 }
             }
@@ -971,6 +608,7 @@ fn build_model(input: &ServingInput<'_>) -> Model {
         order.push(Loaded {
             name: name.to_string(),
             text: text.to_string(),
+            parsed,
         });
     }
     for (name, text) in &input.files {
@@ -995,7 +633,7 @@ fn build_model(input: &ServingInput<'_>) -> Model {
 
     let mut known: BTreeMap<String, MalloySource> = BTreeMap::new();
     let mut extras: BTreeMap<String, SourceExtra> = BTreeMap::new();
-    for file in &order {
+    for file in order {
         let read = read_malloy(&file.text, &known);
         for (what, reason) in &read.unknown {
             model.unknown.push(UnknownItem {
@@ -1006,21 +644,11 @@ fn build_model(input: &ServingInput<'_>) -> Model {
         for s in read.sources {
             known.insert(s.name.clone(), s);
         }
-        let tokens = match lex(&file.text) {
-            Ok(t) => t,
-            Err(reason) => {
-                model.unknown.push(UnknownItem {
-                    what: file.name.clone(),
-                    reason: format!("{reason}; the file was not read"),
-                });
-                continue;
-            }
-        };
-        let stmts = match statements(&tokens) {
+        let stmts = match file.parsed {
             Ok(s) => s,
             Err(reason) => {
                 model.unknown.push(UnknownItem {
-                    what: file.name.clone(),
+                    what: file.name,
                     reason: format!("{reason}; the file was not read"),
                 });
                 continue;
