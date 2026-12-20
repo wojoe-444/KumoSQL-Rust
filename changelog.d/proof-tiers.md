@@ -1,7 +1,0 @@
-### New
-
-- **`consolidate` and `shared-models` say how a candidate was proved and what stands in the way.** Each candidate carries a `tier` (`proved`, `conditional`, `unknown` or `refuted`) and, once proved, `proved_by`: `congruence` (the same query once aliases are renamed, tried before the prover and only when nothing is assumed and the query cannot fail at run time), `by_construction` (an extraction whose rewritten models read the new shared model in place of a textually identical WITH table) or `prover`. An unproved candidate has a typed `unknown_reason` in the prover's own vocabulary, and a conditional one lists its `unlockers`: an assumption with a generated `check_sql`, a flag or option, or a missing input (`schema`, `facts`, `contracts`, `compiled`). A conditional candidate is never applied or patched unless the existing admission option admits it. `shared-models --tiers` (Python `tiers=True`) proves each extractable group and ranks the conditional ones by fewest and cheapest unlockers, with a deterministic tiebreak. The schemas of both commands document the new members, and `kumosql_refactor::proof_tiers` holds the types. See [the refactor guide](docs/refactor.md#proof-routes-tiers-and-unlockers).
-
-### Fixed
-
-- **Regression tests for `reduce --keep-assertions`.** An assertion on a declared source that a kept model reads is kept, with and without `--keep-assertions`, and without it the project reduces as before.

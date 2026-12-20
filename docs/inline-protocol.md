@@ -6,7 +6,7 @@ Applications that already have the SQL text can call `kumosql_protocol::dispatch
 {"version":1,"operation":{"op":"format","sql":"select 1 as n"}}
 ```
 
-For a Rust application, run `cargo add kumosql-protocol@=0.4.2` and pass the UTF-8 bytes directly.
+For a Rust application, run `cargo add kumosql-protocol@=0.4.3` and pass the UTF-8 bytes directly.
 
 ```rust
 fn main() {
