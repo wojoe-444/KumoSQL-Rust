@@ -83,6 +83,7 @@ fn overlap_and_rollups_take_a_minimum_coverage() {
     let direct = run(
         &Request::Overlap {
             project_dir: PathBuf::from(&project),
+            compiled: None,
             model: Some("sales_daily".into()),
             sql: None,
             assume_grain: Vec::new(),

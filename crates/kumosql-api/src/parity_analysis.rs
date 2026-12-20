@@ -798,6 +798,7 @@ pub fn rollups(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn rollups_with_schema(
     project_dir: &Path,
     compiled: Option<&Path>,

@@ -283,6 +283,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::shared_models` | `shared-models` | |
 | `kumosql_refactor::sqlx_project` | `to-sqlx` | |
 | `kumosql_refactor::sqltools` | | Support module: SQL helpers. |
+| `kumosql_refactor::static_advice` | `advisor` | |
 | `kumosql_refactor::table_minimizer` | `minimize` | |
 | `kumosql_refactor::tags` | | Application state: tags. |
 | `kumosql_refactor::util` | | Support module: text helpers. |

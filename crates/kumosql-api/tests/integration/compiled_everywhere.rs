@@ -233,6 +233,7 @@ fn overlap(f: &Fixture, with: bool) -> (i32, Value) {
         model: Some("gen_x".into()),
         sql: None,
         assume_grain: Vec::new(),
+        min_coverage: None,
         schema: None,
     })
 }
@@ -259,6 +260,7 @@ fn rollups(f: &Fixture, with: bool) -> (i32, Value) {
         sql: None,
         mappings: Vec::new(),
         assume_grain: Vec::new(),
+        min_coverage: None,
         schema: None,
     })
 }

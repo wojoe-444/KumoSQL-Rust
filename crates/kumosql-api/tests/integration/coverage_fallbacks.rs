@@ -87,6 +87,7 @@ fn document(request: &Request, schema: Option<&str>) -> Value {
 fn overlap(dir: &Dir, min_coverage: Option<f64>) -> Request {
     Request::Overlap {
         project_dir: dir.0.clone(),
+        compiled: None,
         model: Some("target".into()),
         sql: None,
         assume_grain: Vec::new(),
@@ -98,6 +99,7 @@ fn overlap(dir: &Dir, min_coverage: Option<f64>) -> Request {
 fn rollups(dir: &Dir, min_coverage: Option<f64>) -> Request {
     Request::Rollups {
         project_dir: dir.0.clone(),
+        compiled: None,
         model: Some("target".into()),
         sql: None,
         mappings: Vec::new(),
@@ -177,6 +179,7 @@ fn view_candidates(workload: &str) -> Value {
     document(
         &Request::ViewCandidates {
             project_dir: None,
+            compiled: None,
             workload: None,
             workload_json: Some(workload.into()),
             min_support: 2,
@@ -249,6 +252,7 @@ fn the_advisor_returns_static_advice_without_any_job_history() {
     let output = run_with_schema_text(
         &Request::Advisor {
             project_dir: dir.0.clone(),
+            compiled: None,
             jobs: None,
             sizes: None,
             refresh_per_day: None,
@@ -302,6 +306,7 @@ fn repeated_work_clusters_a_join_of_several_tables() {
     let output = run(
         &Request::RepeatedWork {
             project_dir: dir.0.clone(),
+            compiled: None,
             min_nodes: 1_000,
             similarity: FloatArg::from_f64(0.7).unwrap(),
             min_readers: 3,
