@@ -105,6 +105,8 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql shared-models <project-dir>` | Dry-run repeated-CTE detection and shared-model proposals (writes no files) |
 | `kumosql minimize <tables-json> --protect NAMES` | Dry-run minimization over a JSON map of `{name: sql}` (writes no files) |
 | `kumosql reduce <project-dir> --keep NAMES` | A dry-run project reduction proposal (writes no files) |
+| `kumosql verify --base BASE --head HEAD --keep NAMES` | Re-prove every kept output of an edited state (a folder or a git revision) against its base, one verdict per output. See [stacking transformations](stacked-transformations.md) |
+| `kumosql apply-plan <project> --plan FILE` | Apply a plan (reduce, extract a shared model, edit) in memory and prove the final state against the original; writes only with `--write`. See [stacking transformations](stacked-transformations.md) |
 | `kumosql config [project-dir]` | The settings of `kumosql.yaml` after flags are applied; `--explain` shows where each came from. See [project config](#project-config) |
 
 Every command with its library function and schema is in the [command map](command-map.md). Scripts can ask a binary what it has with `kumosql capabilities`.
@@ -169,7 +171,7 @@ The `prove` and `query-containment` responses include `proof_outcome` and `admis
 
 ## Offline guarantee
 
-kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` keeps a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, and `reduce --resume FILE` writes a search state file. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
+kumosql has no online mode. It never connects to a warehouse or any other service, sends no telemetry, and writes no files unless you ask: `prove --record FILE` writes one [proof record](proof-records.md), `reduce --proof-cache DIR` keeps a cache folder, `--cache` (or `--cache-dir DIR`, or `cache: true` in `kumosql.yaml`) keeps an [analysis cache](analysis-cache.md) folder that `kumosql cache clear` empties, `reduce --resume FILE` writes a search state file, and `apply-plan --write` writes a proven final state into the project folder. It reads local inputs, including scripts referenced by a job manifest. `--offline` is the default and only mode. The flag is accepted on every analysis command so scripts can state it explicitly. `serve --equivalence` and `serve --synthetic` also run locally, using the built-in prover and evaluator.
 
 ## Common flags
 
@@ -409,6 +411,8 @@ The output lists what happened to each assertion, additively in `kumosql/reduce/
 Each entry of `checks` (additively in `kumosql/reduce/v1`) of a proved output has `proof`: `direct` (one proof against the original) or `composed`, and for `composed` a `chain` of the local proofs it rests on, upstream first: `{model, link: "local_proof" | "unchanged_query_over_equal_inputs", reason}`. An unchanged output has no `proof`.
 
 `--max-attempts CHECKS` limits the search by the number of prover checks (candidate moves checked), over the whole search including a resumed run, and stops with `stopped: "attempt limit"`; the report has `attempt_budget`. `--resume STATE_FILE` continues the search from `STATE_FILE` when it exists and writes the state the search ends in to it. A run stopped after `n` checks and resumed with `--max-attempts m` gives the same patch and report as one run with `--max-attempts m`; the report adds `resume: {resumed, complete}`. The state file is a local side effect, written only with `--resume`: it holds the SQL the search reached (keep it out of version control), is deterministic (sorted keys, no timestamps or absolute paths) and is refused if it belongs to other tables or options. Whatever it holds, the patch is proved against the project on disk. `--work-budget` and `--max-seconds` apply to each run separately: they do not make a resume exact, `--max-attempts` does. Running independent subgraphs in parallel is not done.
+
+`--exclude-move ID` (repeatable) leaves a move out of the rewrite search and `--pin ACTION` keeps an action as written; the document lists each move with its stable id in `move_details` and the fate of each exclusion in `excluded_moves`, and the patch is re-verified as always. `kumosql verify` re-proves any edited state against its base and `kumosql apply-plan` proves a stack of steps against the original: see [stacking transformations](stacked-transformations.md).
 
 ### Malloy from text or stdin
 

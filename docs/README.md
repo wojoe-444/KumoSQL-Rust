@@ -37,6 +37,7 @@ Start with the [application embedding guide](embedding-guide.md) for Rust, Pytho
 | [Markdown and SARIF for pull requests](ci-output.md) | Print `change-report`, `untangle` and `project-checks` as a size-capped pull request comment or as SARIF 2.1.0 with findings at the `.sqlx` line |
 | [Proof records, replay, work budgets and the proof cache](proof-records.md) | Audit a proof, check it again offline, stop a reduction at a deterministic point and reuse proofs across runs |
 | [Project refactoring](refactor.md) | Prove table equivalence, reduce a project, and review patches |
+| [Stacking transformations and re-verifying](stacked-transformations.md) | Exclude or pin moves of a reduction, re-prove an edited project or git revision against its base, and prove a plan of several steps against the original in one step |
 | [Running one query](query-runner.md) | Use the local evaluator, DuckDB, or a BigQuery project |
 | [Data profiling and reconciliation](data-profiling.md) | Measure columns and keys, and compare tables |
 | [Embedding MCP](mcp-server.md) | Expose bounded project-analysis tools over caller-owned streams |
