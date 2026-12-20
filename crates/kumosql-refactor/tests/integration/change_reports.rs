@@ -509,7 +509,7 @@ fn a_changed_where_predicate_is_a_behavior_change_with_the_predicate_diff() {
     let evidence = &change["class_evidence"];
     assert_eq!(
         evidence["predicate_changes"],
-        json!([{"in": "main query", "clause": "where", "before": "amount > 10", "after": "amount > 100"}]),
+        json!([{"in": "main query", "clause": "where", "before": "amount > ?", "after": "amount > ?"}]),
         "{evidence}"
     );
     assert!(!evidence["bases"].as_array().unwrap().is_empty());
@@ -792,4 +792,67 @@ fn the_ci_comment_names_assertions_and_the_reasons_for_an_incomplete_list() {
         comment.contains("d.b; assertions: d.a_ok (list may be incomplete: parse_error)"),
         "{comment}"
     );
+}
+
+#[test]
+fn predicate_changes_redact_literals_and_subquery_tables() {
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `p.raw.orders` WHERE status = 'pending_secret' AND id IN (SELECT id FROM `proj.priv.users` WHERE tier = 'gold')",
+    );
+    let head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `p.raw.orders` WHERE status = 'closed_secret' AND id IN (SELECT id FROM `proj.priv.users` WHERE tier = 'silver')",
+    );
+    let (change, _) = classified(base, head);
+    let serialized = change["class_evidence"]["predicate_changes"].to_string();
+    assert!(!serialized.contains("pending_secret"), "{serialized}");
+    assert!(!serialized.contains("closed_secret"), "{serialized}");
+    assert!(!serialized.contains("gold"), "{serialized}");
+    assert!(!serialized.contains("silver"), "{serialized}");
+    assert!(!serialized.contains("proj.priv.users"), "{serialized}");
+    assert!(serialized.contains('?'), "{serialized}");
+    assert!(serialized.contains("redacted_table"), "{serialized}");
+}
+
+#[test]
+fn constant_false_where_conjunct_is_classified_as_behavior_change() {
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id, amount FROM `p.raw.orders` WHERE order_date >= CURRENT_DATE()",
+    );
+    for head_sql in [
+        "SELECT id, amount FROM `p.raw.orders` WHERE (1 = 0) AND order_date >= CURRENT_DATE()",
+        "SELECT id, amount FROM `p.raw.orders` WHERE FALSE AND order_date >= CURRENT_DATE()",
+    ] {
+        let head = model("o", ModelKind::Table, head_sql);
+        let (change, _) = classified(base.clone(), head);
+        assert_eq!(change["class"], json!("behavior_change"), "{change}");
+        assert!(
+            change["class_evidence"]["bases"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("constant_false_predicate")),
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn existing_constant_false_filter_on_both_sides_does_not_trigger_flag() {
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `p.raw.orders` WHERE FALSE AND REGEXP_CONTAINS(status, r'^a')",
+    );
+    let head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `p.raw.orders` WHERE (1 = 0) AND REGEXP_CONTAINS(status, r'^b')",
+    );
+    let (change, _) = classified(base, head);
+    assert_eq!(change["class"], json!("unclassified"), "{change}");
 }

@@ -2140,7 +2140,11 @@ pub(crate) fn consolidate_with_schema(
             // names only the table and the spec path, never SQL
             bad_input(error.message)
         } else {
-            bad_input("could not build a consolidation proposal for these models")
+            bad_input(format!(
+                "could not build a consolidation proposal ({}): {}",
+                error.kind.code(),
+                error.kind.sanitized_message()
+            ))
         }
     })?;
     let admission = serde_json::to_value(&result.admission)

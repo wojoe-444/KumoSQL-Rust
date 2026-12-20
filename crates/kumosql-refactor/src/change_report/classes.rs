@@ -27,7 +27,10 @@ use kumosql_prover::{
     DifferenceSurface, Resolution, ResolutionKind, UnknownReasonCode, VerdictReason,
 };
 use kumosql_rewrite::{layout_only_change, Verification};
-use kumosql_sql::ast::{Expr, Query, Select, SelectItem, SetExpr};
+use kumosql_sql::ast::{
+    walk_expr_mut, BinaryOperator, Expr, Ident, Literal, ObjectName, Parameter, Query, Select,
+    SelectItem, SetExpr, TableFactor, UnaryOperator,
+};
 use kumosql_sql::printer::{expr_to_sql, query_to_sql};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -201,22 +204,164 @@ impl ProofSummary {
     }
 }
 
-/// `WHERE`, `HAVING` and `QUALIFY` of each select that reads differently, and the output
-/// columns of the main select whose expression changed.
+/// `WHERE`, `HAVING` and `QUALIFY` of each select that reads differently, the output columns of
+/// the main select whose expression changed, and whether a `WHERE` filter switched to or from an
+/// obviously constant-false predicate.
 #[derive(Debug, Clone, Default)]
 pub(super) struct QueryDiff {
     pub predicates: Vec<Value>,
     pub columns: Vec<String>,
+    pub constant_false_filter: bool,
 }
 
-fn restore(text: String, model: &Model) -> String {
-    model
-        .masked_tokens
-        .iter()
-        .zip(&model.masked_expressions)
-        .fold(text, |text, (token, original)| {
-            text.replace(token, original)
-        })
+fn redact_table_names(query: &mut Query) {
+    query.visit_tables_mut(&mut |factor, bound| {
+        if !bound {
+            if let TableFactor::Table { name, .. } = factor {
+                *name = ObjectName(vec![Ident::new("redacted_table")]);
+            }
+        }
+    });
+}
+
+fn redact_predicate(expr: &Expr) -> String {
+    let mut e = expr.clone();
+    walk_expr_mut(&mut e, true, &mut |x| match x {
+        Expr::Literal(l)
+            if !matches!(l, Literal::Null | Literal::Bool(_) | Literal::Interval(_)) =>
+        {
+            *x = Expr::Parameter(Parameter::Positional);
+        }
+        Expr::Subquery(q)
+        | Expr::ArraySubquery(q)
+        | Expr::Exists(q)
+        | Expr::InSubquery { subquery: q, .. } => {
+            redact_table_names(q);
+        }
+        _ => {}
+    });
+    walk_expr_mut(&mut e, true, &mut |x| match x {
+        Expr::Identifier(id) if id.quoted => {
+            id.quoted = false;
+            if id.value.contains('.') {
+                id.value = "redacted_table".to_string();
+            }
+        }
+        Expr::CompoundIdentifier(parts) => {
+            for p in parts {
+                if p.quoted {
+                    p.quoted = false;
+                    if p.value.contains('.') {
+                        p.value = "redacted_table".to_string();
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+    expr_to_sql(&e)
+}
+
+#[derive(Debug, PartialEq)]
+enum ConstVal<'a> {
+    Int(i128),
+    Float(f64),
+    Str(&'a str),
+    Bool(bool),
+}
+
+fn const_val(expr: &Expr) -> Option<ConstVal<'_>> {
+    match expr {
+        Expr::Nested(inner) => const_val(inner),
+        Expr::Literal(Literal::Bool(b)) => Some(ConstVal::Bool(*b)),
+        Expr::Literal(Literal::Int(s)) => s.parse::<i128>().ok().map(ConstVal::Int),
+        Expr::Literal(Literal::Float(s)) => s
+            .parse::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .map(ConstVal::Float),
+        Expr::Literal(Literal::String(s)) => Some(ConstVal::Str(&s.value)),
+        Expr::UnaryOp {
+            op: UnaryOperator::Minus,
+            expr,
+        } => match const_val(expr)? {
+            ConstVal::Int(n) => n.checked_neg().map(ConstVal::Int),
+            ConstVal::Float(f) => Some(ConstVal::Float(-f)),
+            _ => None,
+        },
+        Expr::UnaryOp {
+            op: UnaryOperator::Plus,
+            expr,
+        } => match const_val(expr)? {
+            ConstVal::Int(n) => Some(ConstVal::Int(n)),
+            ConstVal::Float(f) => Some(ConstVal::Float(f)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn cmp_const(op: BinaryOperator, left: &ConstVal<'_>, right: &ConstVal<'_>) -> Option<bool> {
+    use std::cmp::Ordering;
+    let ord = match (left, right) {
+        (ConstVal::Int(a), ConstVal::Int(b)) => a.cmp(b),
+        (ConstVal::Float(a), ConstVal::Float(b)) => a.partial_cmp(b)?,
+        (ConstVal::Int(a), ConstVal::Float(b)) => (*a as f64).partial_cmp(b)?,
+        (ConstVal::Float(a), ConstVal::Int(b)) => a.partial_cmp(&(*b as f64))?,
+        (ConstVal::Str(a), ConstVal::Str(b)) => a.cmp(b),
+        (ConstVal::Bool(a), ConstVal::Bool(b)) => a.cmp(b),
+        _ => return None,
+    };
+    Some(match op {
+        BinaryOperator::Eq => ord == Ordering::Equal,
+        BinaryOperator::NotEq => ord != Ordering::Equal,
+        BinaryOperator::Lt => ord == Ordering::Less,
+        BinaryOperator::LtEq => ord != Ordering::Greater,
+        BinaryOperator::Gt => ord == Ordering::Greater,
+        BinaryOperator::GtEq => ord != Ordering::Less,
+        _ => return None,
+    })
+}
+
+fn const_bool(expr: &Expr) -> Option<bool> {
+    match expr {
+        Expr::Nested(inner) => const_bool(inner),
+        Expr::Literal(Literal::Bool(b)) => Some(*b),
+        Expr::UnaryOp {
+            op: UnaryOperator::Not,
+            expr,
+        } => const_bool(expr).map(|b| !b),
+        Expr::BinaryOp {
+            op: BinaryOperator::And,
+            left,
+            right,
+        } => match (const_bool(left), const_bool(right)) {
+            (Some(false), _) | (_, Some(false)) => Some(false),
+            (Some(true), Some(true)) => Some(true),
+            _ => None,
+        },
+        Expr::BinaryOp {
+            op: BinaryOperator::Or,
+            left,
+            right,
+        } => match (const_bool(left), const_bool(right)) {
+            (Some(true), _) | (_, Some(true)) => Some(true),
+            (Some(false), Some(false)) => Some(false),
+            _ => None,
+        },
+        Expr::BinaryOp {
+            op:
+                op @ (BinaryOperator::Eq
+                | BinaryOperator::NotEq
+                | BinaryOperator::Lt
+                | BinaryOperator::LtEq
+                | BinaryOperator::Gt
+                | BinaryOperator::GtEq),
+            left,
+            right,
+        } => cmp_const(*op, &const_val(left)?, &const_val(right)?),
+        _ => None,
+    }
 }
 
 fn collect<'a>(query: &'a Query, prefix: &str, out: &mut Vec<(String, &'a Select)>) {
@@ -289,6 +434,17 @@ pub(super) fn query_diff(old: &Model, new: &Model) -> Option<QueryDiff> {
         let Some((_, after)) = right.iter().find(|(l, _)| l == label) else {
             continue;
         };
+        let before_false = before
+            .where_clause
+            .as_ref()
+            .is_some_and(|e| const_bool(e) == Some(false));
+        let after_false = after
+            .where_clause
+            .as_ref()
+            .is_some_and(|e| const_bool(e) == Some(false));
+        if before_false != after_false {
+            diff.constant_false_filter = true;
+        }
         let clauses: [(&str, &Option<Expr>, &Option<Expr>); 3] = [
             ("where", &before.where_clause, &after.where_clause),
             ("having", &before.having, &after.having),
@@ -298,9 +454,9 @@ pub(super) fn query_diff(old: &Model, new: &Model) -> Option<QueryDiff> {
             if x == y {
                 continue;
             }
-            let text = |e: &Option<Expr>, m: &Model| e.as_ref().map(|e| restore(expr_to_sql(e), m));
+            let text = |e: &Option<Expr>| e.as_ref().map(redact_predicate);
             diff.predicates.push(json!({
-                "in": label, "clause": clause, "before": text(x, old), "after": text(y, new),
+                "in": label, "clause": clause, "before": text(x), "after": text(y),
             }));
         }
     }
@@ -389,6 +545,8 @@ pub(super) fn classify(f: &Facts<'_>) -> (&'static str, Value) {
     }) || f.delta.get("columns_reordered") == Some(&json!(true));
     let refuted = f.proof.is_some_and(|p| p.refuted);
     let surface = f.surface.filter(|s| s.verified && s.exact);
+    let constant_false =
+        f.verification["label"] != "proven" && f.diff.is_some_and(|d| d.constant_false_filter);
     let mut bases: Vec<&str> = Vec::new();
     if !behavioral.is_empty() {
         bases.push("execution_settings");
@@ -401,6 +559,9 @@ pub(super) fn classify(f: &Facts<'_>) -> (&'static str, Value) {
     }
     if surface.is_some() {
         bases.push("difference_surface");
+    }
+    if constant_false {
+        bases.push("constant_false_predicate");
     }
     let predicates = f.diff.map(|d| d.predicates.clone()).unwrap_or_default();
     if !bases.is_empty() {

@@ -1177,6 +1177,16 @@ fn projected(query: Query, columns: &[String]) -> Query {
     Query::from_select(select)
 }
 
+fn effective_timeout(setup: &Setup, deadline: Option<Instant>) -> Option<std::time::Duration> {
+    let remaining = deadline.map(|d| d.saturating_duration_since(Instant::now()));
+    match (setup.timeout, remaining) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
 fn prove_expanded(
     setup: &Setup,
     state: &BTreeMap<String, String>,
@@ -1184,7 +1194,17 @@ fn prove_expanded(
     before: &BTreeMap<String, Vec<String>>,
     stop: &BTreeSet<String>,
     narrowed: Option<&[String]>,
+    deadline: Option<Instant>,
 ) -> Checked {
+    if deadline.is_some_and(|d| Instant::now() >= d) {
+        setup.timed_out.set(setup.timed_out.get() + 1);
+        return (
+            false,
+            Vec::new(),
+            format!("{key}: time limit reached"),
+            not_proved("time limit reached"),
+        );
+    }
     let left = match expanded(setup, &setup.original, key, stop, &[]) {
         Ok(q) => q,
         Err(e) => {
@@ -1230,22 +1250,27 @@ fn prove_expanded(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     let schema = schema_for(setup, &columns);
+    let timeout = effective_timeout(setup, deadline);
     let mut result = prove_pair_cached(
         &left,
         &right,
         &schema,
         false,
-        setup.timeout,
+        timeout,
         setup.cache.as_deref(),
     );
-    if result.status != EquivalenceStatus::Proven && setup.authority.congruence {
+    if !result.timed_out
+        && result.status != EquivalenceStatus::Proven
+        && setup.authority.congruence
+        && deadline.is_none_or(|d| Instant::now() < d)
+    {
         // `check` compared the output columns before proving, so names agree
         let congruent = kumosql_prover::prove_by_congruence(
             &left,
             &right,
             &kumosql_prover::CongruenceOptions::new(kumosql_prover::ProveOptions {
                 compare_names: true,
-                ..pair_options(&schema, false, setup.timeout)
+                ..pair_options(&schema, false, effective_timeout(setup, deadline))
             })
             .with_shared_choice(setup.authority.shared_choice),
         );
@@ -1263,7 +1288,7 @@ fn prove_expanded(
         &left,
         &right,
         &result,
-        &pair_options(&schema, false, setup.timeout),
+        &pair_options(&schema, false, timeout),
         setup.authority,
         true,
     );
@@ -1292,7 +1317,9 @@ fn prove_expanded(
             decision.admission,
         )
     };
-    setup.proofs.borrow_mut().insert(signature, outcome.clone());
+    if !(result.timed_out && deadline.is_some()) {
+        setup.proofs.borrow_mut().insert(signature, outcome.clone());
+    }
     outcome
 }
 
@@ -1371,6 +1398,7 @@ fn check_proved(
     state: &BTreeMap<String, String>,
     keys: Option<&[String]>,
     admissions: &mut Vec<Admission>,
+    deadline: Option<Instant>,
 ) -> (bool, Vec<String>, String) {
     let keys: Vec<String> = match keys {
         Some(k) => k.to_vec(),
@@ -1438,7 +1466,7 @@ fn check_proved(
         }
     }
     let mut assumptions = Vec::new();
-    let composition = compose::compose(setup, state, &before, &after, &keys);
+    let composition = compose::compose(setup, state, &before, &after, &keys, deadline);
     for key in &keys {
         if setup.unchanged(state, key) {
             continue;
@@ -1490,13 +1518,24 @@ fn check_proved(
         }
         let mut proved_with: Option<BTreeSet<String>> = None;
         for stop in stops {
-            outcome = prove_expanded(setup, state, key, &before, &stop, narrowed.as_deref());
+            outcome = prove_expanded(
+                setup,
+                state,
+                key,
+                &before,
+                &stop,
+                narrowed.as_deref(),
+                deadline,
+            );
             if outcome.0 {
                 proved_with = Some(stop);
                 break;
             }
             if refused.is_none() && outcome.2.contains(NOT_ADMITTED) {
                 refused = Some(outcome.clone());
+            }
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                break;
             }
         }
         if !outcome.0 {
@@ -1557,10 +1596,15 @@ const NOT_ADMITTED: &str = "automatic use does not admit";
 
 /// Every protected table (or `keys`) of `state` keeps its output names, is proved equal and the
 /// proof is admitted under the minimizer's [`AdmissionPolicy`].
-fn check(setup: &Setup, state: &BTreeMap<String, String>, keys: Option<&[String]>) -> Checked {
+fn check(
+    setup: &Setup,
+    state: &BTreeMap<String, String>,
+    keys: Option<&[String]>,
+    deadline: Option<Instant>,
+) -> Checked {
     let mut admissions: Vec<Admission> = Vec::new();
     setup.rejection.set(None);
-    let (ok, assumptions, why) = check_proved(setup, state, keys, &mut admissions);
+    let (ok, assumptions, why) = check_proved(setup, state, keys, &mut admissions, deadline);
     let admission = if ok {
         all_of(
             admissions,
@@ -2479,7 +2523,8 @@ fn answer_proofs(
             );
             continue;
         }
-        let (ok, assumptions, _, admission) = check(setup, state, Some(std::slice::from_ref(key)));
+        let (ok, assumptions, _, admission) =
+            check(setup, state, Some(std::slice::from_ref(key)), None);
         if !ok {
             return None;
         }
@@ -2537,6 +2582,8 @@ pub fn minimize_tables(
     let work_start = work::used();
     let work_scope = options.work_budget.map(work::scope);
     let max_seconds = options.max_seconds.unwrap_or(120.0);
+    let search_deadline = (max_seconds.is_finite() && max_seconds >= 0.0)
+        .then(|| started + std::time::Duration::from_secs_f64(max_seconds));
     let max_steps = options.max_steps.unwrap_or(200);
     let start = setup.original.clone();
     let problem = search_state::problem_digest(&setup, options);
@@ -2643,7 +2690,7 @@ pub fn minimize_tables(
                        rejected: &mut usize|
      -> bool {
         *tried += 1;
-        let (ok, assumptions, why, _) = check(&setup, candidate, None);
+        let (ok, assumptions, why, _) = check(&setup, candidate, None, search_deadline);
         if ok {
             assumed.borrow_mut().insert(label.to_string(), assumptions);
         }
@@ -2749,6 +2796,11 @@ pub fn minimize_tables(
                     moved = true;
                     break;
                 }
+                if search_deadline.is_some_and(|d| Instant::now() >= d) {
+                    *stop = "time limit".into();
+                    *position = index;
+                    return (state, path);
+                }
             }
             skip = 0;
             if !moved {
@@ -2779,6 +2831,8 @@ pub fn minimize_tables(
     if phase == "fold" && stop.is_empty() {
         if attempts_used(tried) {
             stop = "attempt limit".into();
+        } else if search_deadline.is_some_and(|d| Instant::now() >= d) {
+            stop = "time limit".into();
         } else {
             // the shared-WITH form first, then (when it differs) the copy-at-every-read form
             let copied = fold_all(&setup, &start, false);
@@ -2797,7 +2851,7 @@ pub fn minimize_tables(
                     break;
                 }
                 tried += 1;
-                let (ok, assumptions, _, _) = check(&setup, &folded, None);
+                let (ok, assumptions, _, _) = check(&setup, &folded, None, search_deadline);
                 if ok {
                     assumed.borrow_mut().insert(label.clone(), assumptions);
                     folded_state = Some((label, folded));
@@ -3173,7 +3227,7 @@ pub fn verify_tables(
             continue;
         }
         let (ok, assumptions, why, admission) =
-            check(&setup, &state, Some(std::slice::from_ref(&key)));
+            check(&setup, &state, Some(std::slice::from_ref(&key)), None);
         let proof = if ok {
             let provenance = setup
                 .provenance
@@ -3260,4 +3314,61 @@ pub fn minimize_case(case: &Value) -> Result<BTreeMap<String, String>, Minimizat
         ..MinimizeOptions::default()
     };
     Ok(minimize_tables(&tables, &protected, &options)?.tables)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn effective_timeout_clamps_to_remaining_deadline() {
+        let mut setup = prepare(
+            &[(
+                "proj.ds.orders".to_string(),
+                "SELECT id FROM proj.raw.items".to_string(),
+            )],
+            &["proj.ds.orders".to_string()],
+            &MinimizeOptions {
+                timeout: Some(std::time::Duration::from_secs(10)),
+                ..MinimizeOptions::default()
+            },
+            &[],
+        )
+        .unwrap()
+        .setup;
+        let soon = Instant::now() + std::time::Duration::from_millis(50);
+        let eff = effective_timeout(&setup, Some(soon)).unwrap();
+        assert!(eff <= std::time::Duration::from_millis(60), "{eff:?}");
+        assert_eq!(
+            effective_timeout(&setup, None),
+            Some(std::time::Duration::from_secs(10))
+        );
+        setup.timeout = None;
+        let past = Instant::now();
+        assert_eq!(
+            effective_timeout(&setup, Some(past)),
+            Some(std::time::Duration::ZERO)
+        );
+    }
+
+    #[test]
+    fn minimize_tables_stops_promptly_when_max_seconds_is_zero() {
+        let input = vec![
+            (
+                "proj.ds.stage".to_string(),
+                "SELECT id, amount FROM proj.raw.orders WHERE amount > 0".to_string(),
+            ),
+            (
+                "proj.ds.report".to_string(),
+                "SELECT id, amount FROM proj.ds.stage".to_string(),
+            ),
+        ];
+        let options = MinimizeOptions {
+            max_seconds: Some(0.0),
+            ..MinimizeOptions::default()
+        };
+        let r = minimize_tables(&input, &["proj.ds.report".to_string()], &options).unwrap();
+        assert_eq!(r.stopped, "time limit");
+        assert!(r.moves.is_empty());
+    }
 }

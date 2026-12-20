@@ -116,6 +116,7 @@ pub(super) fn compose(
     before: &BTreeMap<String, Vec<String>>,
     after: &BTreeMap<String, Vec<String>>,
     keys: &[String],
+    deadline: Option<std::time::Instant>,
 ) -> Composition {
     let mut links: BTreeMap<String, Link> = shared(setup, state)
         .into_iter()
@@ -152,10 +153,13 @@ pub(super) fn compose(
             }
             continue;
         }
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            break;
+        }
         // an edited model: prove it against its previous version, every equal model left opaque
         let stop: BTreeSet<String> = links.keys().cloned().collect();
         let (ok, assumptions, reason, admission) =
-            prove_expanded(setup, state, &key, before, &stop, None);
+            prove_expanded(setup, state, &key, before, &stop, None, deadline);
         if ok {
             links.insert(
                 key,

@@ -32,6 +32,20 @@ fn read_stdin(role: &str) -> Result<String, CliError> {
     read_parity_text(std::io::stdin().lock(), role)
 }
 
+fn read_sql_file(path: &std::path::Path, flag: &str, role: &str) -> Result<String, CliError> {
+    let meta = std::fs::metadata(path)
+        .map_err(|_| CliError::new(ErrorKind::BadInput, format!("could not read {flag}")))?;
+    if !meta.is_file() {
+        return Err(CliError::new(
+            ErrorKind::BadInput,
+            format!("{flag} must name a regular file"),
+        ));
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|_| CliError::new(ErrorKind::BadInput, format!("could not open {flag}")))?;
+    read_parity_text(file, role)
+}
+
 fn parse_string_map(raw: Option<String>, flag: &str) -> Result<BTreeMap<String, String>, CliError> {
     let Some(text) = raw else {
         return Ok(BTreeMap::new());
@@ -172,12 +186,18 @@ pub enum ParityAnalysis {
     },
     /// Attempt an unconditionally proven rewrite of a query over an existing model.
     ModelReuse {
-        /// Query SQL (or - for stdin).
+        /// Query SQL (or - for stdin). Omit when using --query-file.
         #[arg(value_name = "QUERY")]
-        query: String,
-        /// Existing model SQL (or - for stdin).
+        query: Option<String>,
+        /// Existing model SQL (or - for stdin). Omit when using --model-file.
         #[arg(value_name = "MODEL")]
-        model: String,
+        model: Option<String>,
+        /// Read query SQL from a local UTF-8 file instead of a positional argument.
+        #[arg(long = "query-file", value_name = "PATH")]
+        query_file: Option<PathBuf>,
+        /// Read existing model SQL from a local UTF-8 file instead of a positional argument.
+        #[arg(long = "model-file", value_name = "PATH")]
+        model_file: Option<PathBuf>,
         /// Name the rewritten query reads the model by.
         #[arg(long, default_value = "mv0")]
         model_name: String,
@@ -918,7 +938,16 @@ impl ParityAnalysis {
             Self::TableProfile { sql, .. }
             | Self::Overlap { sql, .. }
             | Self::Rollups { sql, .. } => sql.as_deref() == Some("-"),
-            Self::ModelReuse { query, model, .. } => query == "-" || model == "-",
+            Self::ModelReuse {
+                query,
+                model,
+                query_file,
+                model_file,
+                ..
+            } => {
+                (query_file.is_none() || model_file.is_none())
+                    && (query.as_deref() == Some("-") || model.as_deref() == Some("-"))
+            }
             Self::ViewCandidates { workload, .. } => {
                 workload.as_deref() == Some(std::path::Path::new("-"))
             }
@@ -1042,24 +1071,66 @@ impl ParityAnalysis {
             Self::ModelReuse {
                 query,
                 model,
+                query_file,
+                model_file,
                 model_name,
                 identity,
                 unique_keys,
                 not_null,
                 common,
             } => {
-                if query == "-" && model == "-" {
+                let (query_inline, model_inline) = match (query, model, &query_file, &model_file) {
+                    (None, None, Some(_), Some(_)) => (None, None),
+                    (Some(_), _, Some(_), Some(_)) | (_, Some(_), Some(_), Some(_)) => {
+                        return Err(bad_args(
+                            "do not pass positional SQL arguments with both --query-file and --model-file",
+                        ));
+                    }
+                    (Some(m), None, Some(_), None) | (None, Some(m), Some(_), None) => {
+                        (None, Some(m))
+                    }
+                    (Some(_), Some(_), Some(_), None) => {
+                        return Err(bad_args(
+                            "--query-file cannot be used with a positional query SQL argument",
+                        ));
+                    }
+                    (None, None, Some(_), None) => {
+                        return Err(bad_args(
+                            "give model SQL as a positional argument or with --model-file",
+                        ));
+                    }
+                    (Some(q), None, None, Some(_)) => (Some(q), None),
+                    (Some(_), Some(_), None, Some(_)) => {
+                        return Err(bad_args(
+                            "--model-file cannot be used with a positional model SQL argument",
+                        ));
+                    }
+                    (None, None, None, Some(_)) => {
+                        return Err(bad_args(
+                            "give query SQL as a positional argument or with --query-file",
+                        ));
+                    }
+                    (Some(q), Some(m), None, None) => (Some(q), Some(m)),
+                    _ => {
+                        return Err(bad_args(
+                            "give query SQL (or --query-file) and model SQL (or --model-file)",
+                        ));
+                    }
+                };
+                if query_inline.as_deref() == Some("-") && model_inline.as_deref() == Some("-") {
                     return Err(bad_args("only one input may use stdin"));
                 }
-                let query = if query == "-" {
-                    read_stdin("query SQL")?
-                } else {
-                    query
+                let query = match (query_file, query_inline) {
+                    (Some(path), None) => read_sql_file(&path, "--query-file", "query SQL")?,
+                    (None, Some(q)) if q == "-" => read_stdin("query SQL")?,
+                    (None, Some(q)) => q,
+                    _ => return Err(bad_args("give query SQL or --query-file")),
                 };
-                let model = if model == "-" {
-                    read_stdin("model SQL")?
-                } else {
-                    model
+                let model = match (model_file, model_inline) {
+                    (Some(path), None) => read_sql_file(&path, "--model-file", "model SQL")?,
+                    (None, Some(m)) if m == "-" => read_stdin("model SQL")?,
+                    (None, Some(m)) => m,
+                    _ => return Err(bad_args("give model SQL or --model-file")),
                 };
                 (
                     Request::ModelReuse {

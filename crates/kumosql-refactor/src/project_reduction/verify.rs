@@ -309,7 +309,7 @@ pub(super) fn verify_loaded(
             let own = match verdicts.get(name) {
                 Some(proof) => Some(OutputVerdict::of(name, "kept", proof)),
                 None if plan.fixed.contains_key(name)
-                    && after_map.get(name) == tables.get(name) =>
+                    && same_sql_opt(after_map.get(name).copied(), tables.get(name).copied()) =>
                 {
                     Some(OutputVerdict::plain(name, "kept", "unchanged", ""))
                 }
@@ -386,9 +386,28 @@ fn upstream(project: &Project, name: &str) -> BTreeSet<String> {
     seen
 }
 
+fn same_sql(a: &str, b: &str) -> bool {
+    if a == b || kumosql_rewrite::layout_only_change(a, b) {
+        return true;
+    }
+    match (kumosql_sql::parse_script(a), kumosql_sql::parse_script(b)) {
+        (Ok(left), Ok(right)) if !left.statements.is_empty() => left.statements == right.statements,
+        _ => false,
+    }
+}
+
+fn same_sql_opt(a: Option<&String>, b: Option<&String>) -> bool {
+    match (a, b) {
+        (Some(x), Some(y)) => same_sql(x, y),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// `unchanged` holds only when the output's SQL and every model it reads, transitively, are the
-/// same text in both states. Otherwise the output is proved only if every model that changed has a
-/// holding proof against the base, and the verdict is composed from those proofs.
+/// same query in both states (ignoring comments, whitespace, and keyword case). Otherwise the
+/// output is proved only if every model that changed has a holding proof against the base, and
+/// the verdict is composed from those proofs.
 fn upstream_checked(
     name: &str,
     own: OutputVerdict,
@@ -397,12 +416,12 @@ fn upstream_checked(
     verdicts: &BTreeMap<String, crate::table_minimizer::ProtectedProof>,
 ) -> OutputVerdict {
     let unknown = |why: String| OutputVerdict::plain(name, "kept", "unknown", &why);
-    if base.sql.get(name) != head.sql.get(name) {
+    if !same_sql_opt(base.sql.get(name), head.sql.get(name)) {
         return unknown("its own SQL differs and is kept as written".into());
     }
     let changed: Vec<String> = upstream(base, name)
         .into_iter()
-        .filter(|m| head.sql.get(m) != base.sql.get(m))
+        .filter(|m| !same_sql_opt(head.sql.get(m), base.sql.get(m)))
         .collect();
     if changed.is_empty() {
         return OutputVerdict {
@@ -444,5 +463,27 @@ fn upstream_checked(
         proof: Some("composed".into()),
         chain: Vec::new(),
         record: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_sql;
+
+    #[test]
+    fn same_sql_ignores_comments_and_whitespace() {
+        assert!(same_sql(
+            "SELECT id, amount\nFROM proj.ds.orders\nWHERE amount > 0",
+            "-- header note\nselect   id, amount /* inline */ from proj.ds.orders where amount > 0\n"
+        ));
+        assert!(!same_sql(
+            "SELECT id, amount FROM proj.ds.orders WHERE amount > 0",
+            "SELECT id, amount FROM proj.ds.orders WHERE amount > 1"
+        ));
+        assert!(!same_sql(
+            "SELECT 'a  b' FROM proj.ds.orders",
+            "SELECT 'a b' FROM proj.ds.orders"
+        ));
+        assert!(!same_sql("not valid sql {{{", "not valid sql } } }"));
     }
 }

@@ -29,9 +29,70 @@ use crate::sqltools::{cte_names, print, query_or_error, replace_in_query};
 /// Kinds that can be folded.
 pub const FOLDABLE: &[ModelKind] = &[ModelKind::Table, ModelKind::View, ModelKind::Sql];
 
+/// Category of a [`ConsolidationError`], suitable for sanitized diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsolidationErrorKind {
+    UnresolvedTarget,
+    UnresolvedTable,
+    NoFoldableTables,
+    Generated,
+    UnsupportedModelKind,
+    OpaqueQuery,
+    HasOperations,
+    StillReadOutside,
+    UnreferencedTable,
+    UnsupportedQueryShape,
+    RewriteFailed,
+}
+
+impl ConsolidationErrorKind {
+    /// Stable snake-case code for diagnostics.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::UnresolvedTarget => "unresolved_target",
+            Self::UnresolvedTable => "unresolved_table",
+            Self::NoFoldableTables => "no_foldable_tables",
+            Self::Generated => "generated_model",
+            Self::UnsupportedModelKind => "unsupported_model_kind",
+            Self::OpaqueQuery => "opaque_query",
+            Self::HasOperations => "has_operations",
+            Self::StillReadOutside => "still_read_outside",
+            Self::UnreferencedTable => "unreferenced_table",
+            Self::UnsupportedQueryShape => "unsupported_query_shape",
+            Self::RewriteFailed => "rewrite_failed",
+        }
+    }
+
+    /// A sanitized explanation that never echoes raw SQL or private identifiers.
+    pub fn sanitized_message(self) -> &'static str {
+        match self {
+            Self::UnresolvedTarget => {
+                "the target model could not be resolved uniquely in the project"
+            }
+            Self::UnresolvedTable => {
+                "one or more tables to fold could not be resolved uniquely in the project"
+            }
+            Self::NoFoldableTables => {
+                "name at least one table distinct from the target to fold into it"
+            }
+            Self::Generated => "a model in the fold is generated from a spec",
+            Self::UnsupportedModelKind => "only table, view, and sql models can be folded",
+            Self::OpaqueQuery => "a model could not be read as a plain SQL query",
+            Self::HasOperations => "a model runs pre or post operations that folding would drop",
+            Self::StillReadOutside => "a table to fold is still read by a model outside the fold",
+            Self::UnreferencedTable => {
+                "nothing reads one of the tables to fold, so there is nothing to fold it into"
+            }
+            Self::UnsupportedQueryShape => "a model is not a single non-recursive SELECT query",
+            Self::RewriteFailed => "the target query could not be rewritten safely",
+        }
+    }
+}
+
 /// Why a fold is refused; `readers` maps a folded table to the models outside the set that read it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsolidationError {
+    pub kind: ConsolidationErrorKind,
     pub message: String,
     pub readers: BTreeMap<String, Vec<String>>,
     /// The fold was refused because a table it edits is a generated file (see
@@ -40,11 +101,12 @@ pub struct ConsolidationError {
 }
 
 impl ConsolidationError {
-    fn new(message: impl Into<String>) -> Self {
+    fn new(kind: ConsolidationErrorKind, message: impl Into<String>) -> Self {
         ConsolidationError {
+            kind,
             message: message.into(),
             readers: BTreeMap::new(),
-            generated: false,
+            generated: kind == ConsolidationErrorKind::Generated,
         }
     }
 
@@ -133,20 +195,25 @@ fn check_models(
     {
         let model = &pipeline.models[key];
         if !FOLDABLE.contains(&model.kind) {
-            return Err(ConsolidationError::new(format!(
-                "{key} is a {}, and only tables and views can be folded",
-                model.kind.as_str()
-            )));
+            return Err(ConsolidationError::new(
+                ConsolidationErrorKind::UnsupportedModelKind,
+                format!(
+                    "{key} is a {}, and only tables and views can be folded",
+                    model.kind.as_str()
+                ),
+            ));
         }
         if opaque(model) {
-            return Err(ConsolidationError::new(format!(
-                "{key} could not be read as a plain query"
-            )));
+            return Err(ConsolidationError::new(
+                ConsolidationErrorKind::OpaqueQuery,
+                format!("{key} could not be read as a plain query"),
+            ));
         }
         if !model.pre_operations.is_empty() || !model.post_operations.is_empty() {
-            return Err(ConsolidationError::new(format!(
-                "{key} runs pre or post operations, which folding would drop"
-            )));
+            return Err(ConsolidationError::new(
+                ConsolidationErrorKind::HasOperations,
+                format!("{key} runs pre or post operations, which folding would drop"),
+            ));
         }
     }
     let readers = pipeline.downstream();
@@ -171,6 +238,7 @@ fn check_models(
             String::new()
         };
         return Err(ConsolidationError {
+            kind: ConsolidationErrorKind::StillReadOutside,
             message: format!(
                 "{key} is still read by {}, which is not part of the fold{more}",
                 found[0]
@@ -181,9 +249,10 @@ fn check_models(
     }
     for key in members {
         if readers.get(key).is_none_or(BTreeSet::is_empty) {
-            return Err(ConsolidationError::new(format!(
-                "nothing reads {key}, so there is nothing to fold it into"
-            )));
+            return Err(ConsolidationError::new(
+                ConsolidationErrorKind::UnreferencedTable,
+                format!("nothing reads {key}, so there is nothing to fold it into"),
+            ));
         }
     }
     Ok(())
@@ -212,12 +281,17 @@ pub fn fold_sql(
         .map(String::as_str)
         .chain(std::iter::once(target))
     {
-        let query = query_or_error(&pipeline.models[key].sql)
-            .map_err(|_| ConsolidationError::new(format!("{key} is not a single SELECT")))?;
+        let query = query_or_error(&pipeline.models[key].sql).map_err(|_| {
+            ConsolidationError::new(
+                ConsolidationErrorKind::UnsupportedQueryShape,
+                format!("{key} is not a single SELECT"),
+            )
+        })?;
         if query.with.as_ref().is_some_and(|w| w.recursive) {
-            return Err(ConsolidationError::new(format!(
-                "{key} uses a recursive WITH"
-            )));
+            return Err(ConsolidationError::new(
+                ConsolidationErrorKind::UnsupportedQueryShape,
+                format!("{key} uses a recursive WITH"),
+            ));
         }
         trees.insert(key, query);
     }
@@ -247,8 +321,12 @@ pub fn fold_sql(
                 )
             }))
         };
-        replace_in_query(&mut query, &resolve, &mut swap)
-            .map_err(|e| ConsolidationError::new(format!("could not rewrite {key}: {e}")))?;
+        replace_in_query(&mut query, &resolve, &mut swap).map_err(|e| {
+            ConsolidationError::new(
+                ConsolidationErrorKind::RewriteFailed,
+                format!("could not rewrite {key}: {e}"),
+            )
+        })?;
         Ok(query)
     };
     let mut final_query = rewritten(target)?;
@@ -275,16 +353,19 @@ pub fn fold_sql_queries(
     target: &str,
 ) -> Result<String, ConsolidationError> {
     let pipeline = Pipeline::from_queries(models, None);
-    let target_key = resolve_model(&pipeline, target).map_err(ConsolidationError::new)?;
+    let target_key = resolve_model(&pipeline, target)
+        .map_err(|e| ConsolidationError::new(ConsolidationErrorKind::UnresolvedTarget, e))?;
     let mut resolved_members = Vec::new();
     for name in members {
-        let key = resolve_model(&pipeline, name).map_err(ConsolidationError::new)?;
+        let key = resolve_model(&pipeline, name)
+            .map_err(|e| ConsolidationError::new(ConsolidationErrorKind::UnresolvedTable, e))?;
         if key != target_key && !resolved_members.contains(&key) {
             resolved_members.push(key);
         }
     }
     if resolved_members.is_empty() {
         return Err(ConsolidationError::new(
+            ConsolidationErrorKind::NoFoldableTables,
             "name at least one table to fold into the target",
         ));
     }
@@ -339,16 +420,19 @@ pub fn consolidate_tables(
     target: &str,
     options: &ConsolidateOptions,
 ) -> Result<ConsolidationResult, ConsolidationError> {
-    let target_key = resolve_model(pipeline, target).map_err(ConsolidationError::new)?;
+    let target_key = resolve_model(pipeline, target)
+        .map_err(|e| ConsolidationError::new(ConsolidationErrorKind::UnresolvedTarget, e))?;
     let mut members: Vec<String> = Vec::new();
     for name in tables {
-        let key = resolve_model(pipeline, name).map_err(ConsolidationError::new)?;
+        let key = resolve_model(pipeline, name)
+            .map_err(|e| ConsolidationError::new(ConsolidationErrorKind::UnresolvedTable, e))?;
         if key != target_key && !members.contains(&key) {
             members.push(key);
         }
     }
     if members.is_empty() {
         return Err(ConsolidationError::new(
+            ConsolidationErrorKind::NoFoldableTables,
             "name at least one table to fold into the target",
         ));
     }
@@ -363,11 +447,12 @@ pub fn consolidate_tables(
                     .spec
                     .as_deref()
                     .map_or("a spec".to_string(), |spec| format!("spec {spec}"));
-                let mut error = ConsolidationError::new(format!(
-                    "{key} is generated from {origin}, so folding it would be overwritten by the next generation run; edit the spec, or allow edits with include_generated"
+                return Err(ConsolidationError::new(
+                    ConsolidationErrorKind::Generated,
+                    format!(
+                        "{key} is generated from {origin}, so folding it would be overwritten by the next generation run; edit the spec, or allow edits with include_generated"
+                    ),
                 ));
-                error.generated = true;
-                return Err(error);
             }
         }
     }
@@ -380,9 +465,10 @@ pub fn consolidate_tables(
         .collect();
     let sql = fold_sql(pipeline, &members, &target_key)?;
     if crate::sqltools::single_query(&sql).is_none() {
-        return Err(ConsolidationError::new(format!(
-            "could not rewrite {target_key}"
-        )));
+        return Err(ConsolidationError::new(
+            ConsolidationErrorKind::RewriteFailed,
+            format!("could not rewrite {target_key}"),
+        ));
     }
     let original = pipeline.models[&target_key].sql.clone();
     let mut notes = Vec::new();

@@ -1389,3 +1389,134 @@ fn wide_tables_reconcile_and_fingerprint_and_samples_are_tie_free() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn model_reuse_accepts_query_and_model_file_flags() {
+    let dir = std::env::temp_dir().join(format!(
+        "kumosql_cli_model_reuse_files_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let schema = dir.join("schema.json");
+    std::fs::write(
+        &schema,
+        serde_json::json!({
+            "orders": [
+                {"name": "id", "type": "INT64"},
+                {"name": "amount", "type": "INT64"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let query_file = dir.join("query.sql");
+    let model_file = dir.join("model.sql");
+    let query_sql = "SELECT id, amount FROM orders WHERE amount > 10";
+    let model_sql = "SELECT id, amount FROM orders WHERE amount > 0";
+    std::fs::write(&query_file, query_sql).unwrap();
+    std::fs::write(&model_file, model_sql).unwrap();
+    let (q, m, s) = (
+        query_file.to_str().unwrap(),
+        model_file.to_str().unwrap(),
+        schema.to_str().unwrap(),
+    );
+
+    // Both files
+    let (out, err, code) = cli(&[
+        "model-reuse",
+        "--query-file",
+        q,
+        "--model-file",
+        m,
+        "--schema",
+        s,
+    ]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    assert_eq!(
+        assert_valid(Command::ModelReuse, &out)["status"],
+        "rewritten"
+    );
+
+    // --query-file with positional model
+    let (out, err, code) = cli(&["model-reuse", "--query-file", q, model_sql, "--schema", s]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    assert_eq!(
+        assert_valid(Command::ModelReuse, &out)["status"],
+        "rewritten"
+    );
+
+    // positional query with --model-file
+    let (out, err, code) = cli(&["model-reuse", query_sql, "--model-file", m, "--schema", s]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    assert_eq!(
+        assert_valid(Command::ModelReuse, &out)["status"],
+        "rewritten"
+    );
+
+    // Conflicts are rejected cleanly without echoing SQL
+    let (out, err, code) = cli(&[
+        "model-reuse",
+        "SELECT secret_col FROM secret_tbl",
+        "--query-file",
+        q,
+        "--model-file",
+        m,
+    ]);
+    assert_ne!(code, Some(0), "{err}\n{out}");
+    assert!(!err.contains("secret_col") && !out.contains("secret_col"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn consolidate_surfaces_sanitized_error_codes() {
+    let dir = std::env::temp_dir().join(format!(
+        "kumosql_cli_consolidate_err_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("definitions")).unwrap();
+    std::fs::write(
+        dir.join("workflow_settings.yaml"),
+        "defaultProject: proj\ndefaultDataset: ds\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("definitions/items.sqlx"),
+        "config { type: \"table\", schema: \"ds\", name: \"items\" }\nSELECT id, amount FROM `proj.raw.orders` WHERE note = 'private_literal'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("definitions/orders.sqlx"),
+        "config { type: \"table\", schema: \"ds\", name: \"orders\" }\nSELECT id FROM ${ref(\"items\")}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("definitions/orphan.sqlx"),
+        "config { type: \"table\", schema: \"ds\", name: \"orphan\" }\nSELECT id FROM `proj.raw.orders`\n",
+    )
+    .unwrap();
+    let p = dir.to_str().unwrap();
+
+    let (out, err, code) = cli(&[
+        "consolidate",
+        p,
+        "--table",
+        "items",
+        "--target",
+        "does_not_exist",
+    ]);
+    assert_ne!(code, Some(0), "{err}\n{out}");
+    let combined = format!("{out}\n{err}");
+    assert!(combined.contains("unresolved_target"), "{combined}");
+    assert!(!combined.contains("private_literal"), "{combined}");
+
+    let (out, err, code) = cli(&["consolidate", p, "--table", "orphan", "--target", "orders"]);
+    assert_ne!(code, Some(0), "{err}\n{out}");
+    let combined = format!("{out}\n{err}");
+    assert!(combined.contains("unreferenced_table"), "{combined}");
+    assert!(!combined.contains("private_literal"), "{combined}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

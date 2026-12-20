@@ -678,9 +678,9 @@ Lists the CTEs repeated across models and, with `--group-id`, a dry-run patch th
 
 Every patch and every `--group-id` check names the route that proved it (`proved_by`: `by_construction`, `congruence` or `prover`) and, when it is not proved, a typed `unknown_reason` and the `unlockers` that would settle it. `--tiers` also proves each extractable group (up to 25) and returns the groups proved first, then conditional ones ranked by their unlockers, then unknown and refuted, with a `tiers` summary. `consolidate` adds the same `tier`, `proved_by`, `unknown_reason` and `unlockers` to its result. See [proof routes, tiers and unlockers](refactor.md#proof-routes-tiers-and-unlockers).
 
-### `kumosql model-reuse <query> <model> [--schema FILE] [--unique-keys JSON] [--not-null JSON]`
+### `kumosql model-reuse [<query>] [<model>] [--query-file FILE] [--model-file FILE] [--schema FILE] [--unique-keys JSON] [--not-null JSON]`
 
-Looks for a replacement of `query` that reads `model` (named `mv0`, or `--model-name`) and returns it only when the prover proves that it equals the query with the model's own SQL substituted for its name. Every candidate goes through that proof, so a shape the reader now accepts only widens what is proposed: a candidate the prover cannot prove stays `no_rewrite`, and a proof that rests on a declared key or on both queries succeeding is reported as `proven_not_admitted` under the default admission policy, with its `assumptions`.
+Looks for a replacement of `query` that reads `model` (named `mv0`, or `--model-name`) and returns it only when the prover proves that it equals the query with the model's own SQL substituted for its name. Pass either inline SQL (or `-` for stdin on one side) or local UTF-8 SQL files with `--query-file` and `--model-file` (useful for large queries that would exceed OS command-line limits); file flags conflict with the positional SQL argument for that side, and errors never echo SQL text. Every candidate goes through that proof, so a shape the reader now accepts only widens what is proposed: a candidate the prover cannot prove stays `no_rewrite`, and a proof that rests on a declared key or on both queries succeeding is reported as `proven_not_admitted` under the default admission policy, with its `assumptions`.
 
 The reader accepts these shapes, in the query and in the model:
 
