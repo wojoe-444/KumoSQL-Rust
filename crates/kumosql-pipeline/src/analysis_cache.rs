@@ -51,13 +51,16 @@ use crate::fs_paths;
 use crate::lineage::{trace_query, Catalog, LineageLimits, TraceError, TracedQuery};
 
 /// The entry format. Raise it when what an entry holds, or what a key covers, changes.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 /// The file that marks a folder as an analysis cache (see [`clear`]).
 pub const MARKER_FILE: &str = "kumosql-analysis-cache.json";
 /// The environment variable that names the cache folder, like the other KumoSQL caches.
 pub const DIR_ENV: &str = "KUMOSQL_CACHE_DIR";
 const PARSE_DIR: &str = "parse";
 const TRACE_DIR: &str = "trace";
+/// Hex characters of the SHA-256 key used for entry filenames (128-bit prefix) to stay well
+/// under Windows `MAX_PATH`; the full 64-char key is still checked inside every entry file.
+const FILE_KEY_LEN: usize = 32;
 const MAX_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
 
 /// The folder used when the caller names none: `analysis` in the per-user cache folder
@@ -385,10 +388,8 @@ impl AnalysisCache {
     }
 
     fn entry_path(&self, kind: &str, key: &str) -> PathBuf {
-        self.dir
-            .join(kind)
-            .join(&key[..2])
-            .join(format!("{key}.json"))
+        let short = &key[..FILE_KEY_LEN.min(key.len())];
+        self.dir.join(kind).join(format!("{short}.json"))
     }
 
     fn read<T: DeserializeOwned>(&self, kind: &str, key: &str) -> Option<T> {
@@ -592,17 +593,30 @@ fn remove_entries(root: &Path, cleared: &mut Cleared) -> Result<()> {
     if !fs_paths::is_dir(root) {
         return Ok(());
     }
-    let shards: Vec<_> = fs_paths::read_dir(root)
+    let items: Vec<_> = fs_paths::read_dir(root)
         .map_err(io_error)?
         .filter_map(|e| e.ok())
         .collect();
-    for shard in shards {
-        let shard_path = shard.path();
-        // a symbolic link is never followed out of the folder
-        if !shard.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+    for item in items {
+        let Ok(file_type) = item.file_type() else {
+            continue;
+        };
+        let item_path = item.path();
+        if file_type.is_file() {
+            let name = item.file_name().to_string_lossy().to_string();
+            if name.ends_with(".json") || name.contains(".tmp-") {
+                let size = item.metadata().map(|m| m.len()).unwrap_or(0);
+                fs_paths::remove_file(item_path).map_err(io_error)?;
+                cleared.entries += 1;
+                cleared.bytes += size;
+            }
             continue;
         }
-        let files: Vec<_> = fs_paths::read_dir(&shard_path)
+        // a symbolic link is never followed out of the folder; remove legacy shard dirs too
+        if !file_type.is_dir() {
+            continue;
+        }
+        let files: Vec<_> = fs_paths::read_dir(&item_path)
             .map_err(io_error)?
             .filter_map(|e| e.ok())
             .collect();
@@ -616,7 +630,7 @@ fn remove_entries(root: &Path, cleared: &mut Cleared) -> Result<()> {
                 cleared.bytes += size;
             }
         }
-        let _ = std::fs::remove_dir(fs_paths::extended_path(&shard_path));
+        let _ = std::fs::remove_dir(fs_paths::extended_path(&item_path));
     }
     let _ = std::fs::remove_dir(fs_paths::extended_path(root));
     Ok(())
@@ -651,5 +665,17 @@ mod tests {
             &std::env::temp_dir().join("kumo-cache-inside-other"),
             &root
         ));
+    }
+
+    #[test]
+    fn entry_paths_are_compact_and_format_bumped() {
+        assert_eq!(FORMAT, 2);
+        let cache = AnalysisCache::new("/tmp/cache");
+        let key = "a".repeat(64);
+        let path = cache.entry_path(PARSE_DIR, &key);
+        let rel = path.strip_prefix("/tmp/cache").unwrap();
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        assert_eq!(rel_str, format!("parse/{}.json", "a".repeat(32)));
+        assert!(rel_str.len() <= 45, "too long: {rel_str}");
     }
 }

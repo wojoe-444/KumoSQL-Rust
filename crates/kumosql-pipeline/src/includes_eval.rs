@@ -272,7 +272,7 @@ enum TemplatePart {
 #[derive(Debug, PartialEq)]
 struct FuncDef {
     name: String,
-    params: Vec<String>,
+    params: Vec<(String, Option<Expr>)>,
     body: Vec<Stmt>,
 }
 
@@ -534,16 +534,22 @@ impl Parser {
         }
     }
 
-    fn params(&mut self) -> Res<Vec<String>> {
+    fn params(&mut self) -> Res<Vec<(String, Option<Expr>)>> {
         let mut params = Vec::new();
         self.expect_punct("(")?;
         while !self.eat_punct(")") {
-            params.push(self.ident().map_err(|_| {
-                Fail::syntax("a parameter that is not a plain name (default, rest or destructured)")
-            })?);
-            if self.is_punct("=") || self.is_punct("...") {
-                return Err(Fail::syntax("default or rest parameter"));
+            let name = self.ident().map_err(|_| {
+                Fail::syntax("a parameter that is not a plain name (rest or destructured)")
+            })?;
+            if self.is_punct("...") {
+                return Err(Fail::syntax("rest parameter"));
             }
+            let default = if self.eat_punct("=") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            params.push((name, default));
             if !self.is_punct(")") {
                 self.expect_punct(",")?;
             }
@@ -594,7 +600,7 @@ impl Parser {
         let params = if self.is_punct("(") {
             self.params()?
         } else {
-            vec![self.ident()?]
+            vec![(self.ident()?, None)]
         };
         self.expect_punct("=>")?;
         let body = if self.is_punct("{") {
@@ -814,8 +820,9 @@ impl fmt::Debug for Includes {
 }
 
 impl Includes {
-    /// Read the modules from `(project-relative path, text)` pairs; only files directly under
-    /// `includes/` with a `.js` suffix are modules (the name is the file stem).
+    /// Read the modules from `(project-relative path, text)` pairs; files under `includes/`
+    /// (including subfolders such as `includes/helpers/calc.js`) with a `.js` suffix are modules.
+    /// The module name is the path relative to `includes/` without `.js`.
     pub fn from_files<'a>(files: impl IntoIterator<Item = (&'a str, &'a str)>) -> Includes {
         let mut includes = Includes::default();
         for (path, text) in files {
@@ -825,7 +832,7 @@ impl Includes {
             let Some(stem) = rest.strip_suffix(".js") else {
                 continue;
             };
-            if stem.contains('/') || stem.is_empty() {
+            if !valid_module_stem(stem) {
                 continue;
             }
             includes.names.push(stem.to_string());
@@ -849,25 +856,80 @@ impl Includes {
         self.modules.is_empty()
     }
 
-    /// Evaluate the text of one `${...}` interpolation, when it starts at an `includes/` module.
+    /// Evaluate the text of one `${...}` interpolation, when it starts at an `includes/` module
+    /// or references `require("includes/...")`.
     ///
     /// `shadowed` lists module names a local declaration of the action hides (a `js` block that
     /// declares its own `calendar`); expressions rooted there are left alone.
     ///
     /// `None`: the expression is not about an include module (nothing to report). `Some(Ok)`: the
-    /// text it stands for. `Some(Err)`: it names a module but lies outside the subset.
+    /// text it stands for. `Some(Err)`: it names a module (or `require("includes/...")`) but
+    /// cannot be evaluated inside the subset.
     pub fn evaluate(
         &self,
         expression: &str,
         shadowed: &[String],
     ) -> Option<Result<String, HelperFailure>> {
-        let mut parser = Parser::new(expression).ok()?;
-        let root = match parser.peek() {
-            Some(Tok::Ident(name)) if self.has_module(name) && !shadowed.contains(name) => {
-                name.clone()
+        let mut parser = match Parser::new(expression) {
+            Ok(p) => p,
+            Err(fail) => {
+                if let Some(file) = mentions_include_require_text(expression) {
+                    return Some(Err(HelperFailure {
+                        file,
+                        function: "require".to_string(),
+                        kind: fail.kind,
+                        detail: fail.detail,
+                    }));
+                }
+                return None;
             }
-            _ => return None,
         };
+        let (root, file, function) =
+            if let Some((raw_path, mod_name)) = leading_include_require(&parser.toks) {
+                let file = include_file_label(&raw_path);
+                let function = require_expression_name(&parser.toks[4..]);
+                if !valid_module_stem(&mod_name) {
+                    return Some(Err(HelperFailure {
+                        file,
+                        function,
+                        kind: HelperReasonKind::UnsupportedSyntax,
+                        detail: "invalid includes module path".to_string(),
+                    }));
+                }
+                if !self.has_module(&mod_name) {
+                    return Some(Err(HelperFailure {
+                        file,
+                        function,
+                        kind: HelperReasonKind::UnknownIdentifier,
+                        detail: format!("module `{mod_name}` is not defined"),
+                    }));
+                }
+                parser.toks.splice(0..4, [Tok::Ident(mod_name.clone())]);
+                (mod_name, file, function)
+            } else {
+                match parser.peek() {
+                    Some(Tok::Ident(name)) if self.has_module(name) && !shadowed.contains(name) => {
+                        let name = name.clone();
+                        let module = self.names.iter().position(|n| *n == name).unwrap_or(0);
+                        let file = self.modules[module].file.clone();
+                        (name, file, expression_name(expression))
+                    }
+                    _ => {
+                        if let Some(raw_path) = find_include_require_token(&parser.toks) {
+                            return Some(Err(HelperFailure {
+                            file: include_file_label(&raw_path),
+                            function: "require".to_string(),
+                            kind: HelperReasonKind::UnsupportedSyntax,
+                            detail:
+                                "require() of an includes module is not supported in this position"
+                                    .to_string(),
+                        }));
+                        }
+                        return None;
+                    }
+                }
+            };
+        let _ = root;
         let outcome = parser.expr().and_then(|expr| {
             if parser.done() {
                 Ok(expr)
@@ -875,9 +937,6 @@ impl Includes {
                 Err(Fail::syntax("trailing tokens"))
             }
         });
-        let module = self.names.iter().position(|n| *n == root).unwrap_or(0);
-        let file = self.modules[module].file.clone();
-        let function = expression_name(expression);
         let result = outcome.and_then(|expr| {
             let mut run = Run {
                 includes: self,
@@ -906,6 +965,86 @@ impl Includes {
             }
         }))
     }
+}
+
+fn valid_module_stem(stem: &str) -> bool {
+    !stem.is_empty()
+        && stem
+            .split('/')
+            .all(|seg| !seg.is_empty() && seg != "." && seg != ".." && seg != "node_modules")
+}
+
+fn normalize_include_path(raw: &str) -> Option<String> {
+    let rest = raw.strip_prefix("includes/")?;
+    let stem = rest.strip_suffix(".js").unwrap_or(rest);
+    Some(stem.to_string())
+}
+
+fn include_file_label(raw: &str) -> String {
+    if raw.ends_with(".js") {
+        raw.to_string()
+    } else {
+        format!("{raw}.js")
+    }
+}
+
+fn leading_include_require(toks: &[Tok]) -> Option<(String, String)> {
+    match toks {
+        [Tok::Ident(req), Tok::Punct("("), Tok::Str(path), Tok::Punct(")"), ..]
+            if req == "require" =>
+        {
+            let mod_name = normalize_include_path(path)?;
+            Some((path.clone(), mod_name))
+        }
+        _ => None,
+    }
+}
+
+fn find_include_require_token(toks: &[Tok]) -> Option<String> {
+    for window in toks.windows(4) {
+        if let [Tok::Ident(req), Tok::Punct("("), Tok::Str(path), Tok::Punct(")")] = window {
+            if req == "require" && path.starts_with("includes/") {
+                return Some(path.clone());
+            }
+        }
+    }
+    None
+}
+
+fn mentions_include_require_text(expression: &str) -> Option<String> {
+    let compact: String = expression.chars().filter(|c| !c.is_whitespace()).collect();
+    for needle in [r#"require("includes/"#, "require('includes/"] {
+        if let Some(pos) = compact.find(needle) {
+            let quote = needle.chars().last().unwrap_or('"');
+            let after = &compact[pos + "require(".len() + 1..];
+            let end = after.find(quote).unwrap_or(after.len());
+            let raw = &after[..end];
+            if raw.starts_with("includes/") {
+                return Some(include_file_label(raw));
+            }
+            return Some("includes/".to_string());
+        }
+    }
+    None
+}
+
+fn require_expression_name(rest: &[Tok]) -> String {
+    let mut name: Option<String> = None;
+    let mut i = 0;
+    while i < rest.len() {
+        match (&rest[i], rest.get(i + 1)) {
+            (Tok::Punct("."), Some(Tok::Ident(member))) => {
+                name = Some(member.clone());
+                i += 2;
+            }
+            (Tok::Punct("["), Some(Tok::Str(member))) => {
+                name = Some(member.clone());
+                i += 2;
+            }
+            _ => break,
+        }
+    }
+    name.unwrap_or_else(|| "require".to_string())
 }
 
 /// `calendar.fiscalWeekStart("x")` -> `fiscalWeekStart`; the last member name before the call or
@@ -1239,6 +1378,10 @@ impl Run<'_> {
                     (Value::Array(items), Value::Num(n)) if n.fract() == 0.0 && *n >= 0.0 => {
                         items.get(*n as usize).cloned().unwrap_or(Value::Undefined)
                     }
+                    (Value::Object(_), Value::Num(n)) => {
+                        let key = number_text(*n);
+                        self.member(object, &key)?
+                    }
                     (_, Value::Str(key)) => self.member(object, key)?,
                     _ => {
                         return Err(Fail::syntax(
@@ -1309,6 +1452,16 @@ impl Run<'_> {
     ) -> Res<Value> {
         let mut values = Vec::with_capacity(args.len());
         let function = if let Expr::Member(object, name) = callee {
+            if matches!(object.as_ref(), Expr::Ident(id) if id == "Object")
+                && matches!(name.as_str(), "keys" | "values" | "entries")
+                && env.get("Object").is_none()
+                && !module.is_some_and(|i| self.module(i).bindings.contains_key("Object"))
+            {
+                for arg in args {
+                    values.push(self.eval(arg, env, module)?);
+                }
+                return self.object_builtin(name, values);
+            }
             let object = self.eval(object, env, module)?;
             if matches!(
                 object,
@@ -1347,11 +1500,35 @@ impl Run<'_> {
         }
         let module = (closure.module != usize::MAX).then_some(closure.module);
         let mut vars: HashMap<String, Value> = HashMap::new();
-        for (i, param) in closure.def.params.iter().enumerate() {
-            vars.insert(
-                param.clone(),
-                args.get(i).cloned().unwrap_or(Value::Undefined),
-            );
+        let fn_label = if closure.name.is_empty() {
+            "(anonymous function)"
+        } else {
+            &closure.name
+        };
+        for (i, (param, default)) in closure.def.params.iter().enumerate() {
+            let value = match args.get(i) {
+                Some(v) if !matches!(v, Value::Undefined) => v.clone(),
+                _ => match default {
+                    Some(expr) => {
+                        let scope = Arc::new(Env {
+                            vars: vars.clone(),
+                            parent: Some(Arc::clone(&closure.env)),
+                        });
+                        match self.eval(expr, &scope, module) {
+                            Ok(v) => v,
+                            Err(mut fail) => {
+                                self.depth -= 1;
+                                if fail.site.is_none() {
+                                    fail.site = site(module.map(|m| self.module(m)), fn_label);
+                                }
+                                return Err(fail);
+                            }
+                        }
+                    }
+                    None => Value::Undefined,
+                },
+            };
+            vars.insert(param.clone(), value);
         }
         let mut result = Ok(Value::Undefined);
         for stmt in &closure.def.body {
@@ -1389,6 +1566,23 @@ impl Run<'_> {
             }
             fail
         })
+    }
+
+    fn object_builtin(&mut self, name: &str, args: Vec<Value>) -> Res<Value> {
+        let Some(Value::Object(map)) = args.first() else {
+            return Err(Fail::new(
+                HelperReasonKind::NonLiteralArgument,
+                format!("`Object.{name}` needs an object argument"),
+            ));
+        };
+        Ok(Value::Array(match name {
+            "keys" => map.keys().cloned().map(Value::Str).collect(),
+            "values" => map.values().cloned().collect(),
+            _ => map
+                .iter()
+                .map(|(k, v)| Value::Array(vec![Value::Str(k.clone()), v.clone()]))
+                .collect(),
+        }))
     }
 
     fn method(&mut self, object: Value, name: &str, args: Vec<Value>) -> Res<Value> {
@@ -1713,5 +1907,76 @@ mod tests {
                 .expect("includes expression");
             assert!(outcome.is_err(), "{expression}");
         }
+    }
+
+    #[test]
+    fn subfolder_require_diagnostics_and_js_subset_extensions() {
+        let inc = Includes::from_files([(
+            "includes/helpers/calc.js",
+            r#"
+                function label(name, prefix = "raw", sep = "_") {
+                    return prefix + sep + name;
+                }
+                const add = (a, b = 10) => a + b;
+                const TIERS = { 1: "gold", 2: "silver" };
+                const tier = (n) => TIERS[n];
+                const META = { id: "INT64", region: "STRING" };
+                const colList = () => Object.keys(META).join(", ");
+                const typeList = () => Object.values(META).join(", ");
+                const pairList = () => Object.entries(META).map((e) => e[0] + ":" + e[1]).join(", ");
+                module.exports = { label, add, tier, colList, typeList, pairList };
+                "#,
+        )]);
+        let eval = |e: &str| {
+            inc.evaluate(e, &[])
+                .expect("should handle expression")
+                .unwrap_or_else(|f| panic!("{e}: {f}"))
+        };
+        assert_eq!(
+            eval(r#"require("includes/helpers/calc").label("orders")"#),
+            "raw_orders"
+        );
+        assert_eq!(
+            eval(r#"require("includes/helpers/calc.js").label("orders", "stg")"#),
+            "stg_orders"
+        );
+        assert_eq!(
+            eval(r#"require("includes/helpers/calc").label("orders", undefined, "-")"#),
+            "raw-orders"
+        );
+        assert_eq!(eval(r#"require("includes/helpers/calc").add(5)"#), "15");
+        assert_eq!(eval(r#"require("includes/helpers/calc").add(5, 3)"#), "8");
+        assert_eq!(eval(r#"require("includes/helpers/calc").tier(1)"#), "gold");
+        assert_eq!(
+            eval(r#"require("includes/helpers/calc").colList()"#),
+            "id, region"
+        );
+        assert_eq!(
+            eval(r#"require("includes/helpers/calc").typeList()"#),
+            "INT64, STRING"
+        );
+        assert_eq!(
+            eval(r#"require("includes/helpers/calc").pairList()"#),
+            "id:INT64, region:STRING"
+        );
+        // missing or non-leading require("includes/...") must return Some(Err), never silent None
+        let missing = inc
+            .evaluate(r#"require("includes/helpers/missing").fn()"#, &[])
+            .expect("must diagnose missing require")
+            .expect_err("must be error");
+        assert_eq!(missing.kind, HelperReasonKind::UnknownIdentifier);
+        assert_eq!(missing.file, "includes/helpers/missing.js");
+
+        let nested = inc
+            .evaluate(r#"wrap(require("includes/helpers/calc").add(1))"#, &[])
+            .expect("must diagnose nested require")
+            .expect_err("must be error");
+        assert_eq!(nested.kind, HelperReasonKind::UnsupportedSyntax);
+
+        let broken = inc
+            .evaluate(r#"require("includes/helpers/calc").add(1"#, &[])
+            .expect("must diagnose malformed require")
+            .expect_err("must be error");
+        assert_eq!(broken.kind, HelperReasonKind::UnsupportedSyntax);
     }
 }

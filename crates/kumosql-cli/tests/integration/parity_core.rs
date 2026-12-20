@@ -931,3 +931,30 @@ fn warehouse_lineage_jsonl_is_one_valid_record_per_line() {
     let (_, _, code) = cli(&bad, b"");
     assert_ne!(code, Some(0));
 }
+
+#[test]
+fn warehouse_lineage_preserves_sanitized_job_history_error_reason() {
+    let tmp = make_temp_dir("warehouse-bad-jobs");
+    let bad_jobs = tmp.join("bad.json");
+    std::fs::write(&bad_jobs, "[{\"query\": \"SELECT secret_col FROM t\"},").unwrap();
+    let (out, err, code) = cli(
+        &[
+            "warehouse-lineage",
+            "--jobs",
+            bad_jobs.to_str().unwrap(),
+            "--root",
+            "proj.raw.*",
+            "--target",
+            "proj.mart.orders",
+        ],
+        b"",
+    );
+    assert_ne!(code, Some(0));
+    let combined = format!("{out}\n{err}");
+    assert!(
+        combined.contains("bad.json") && combined.contains("job-history export"),
+        "expected sanitized structural error reason, got: {combined}"
+    );
+    assert!(!combined.contains("secret_col"), "leaked SQL: {combined}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}

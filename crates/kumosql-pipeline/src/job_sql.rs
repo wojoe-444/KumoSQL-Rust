@@ -1066,6 +1066,16 @@ pub(crate) fn read_records(
         let stripped = text.trim();
         let values: Vec<Value> = if stripped.starts_with('[') {
             serde_json::from_str::<Vec<Value>>(stripped).map_err(|e| bad(e.to_string()))?
+        } else if stripped.starts_with('{') {
+            match serde_json::from_str::<Value>(stripped) {
+                Ok(Value::Object(map)) => unwrap_json_object_rows(map, &bad)?,
+                Ok(_) => return Err(bad("a row is not an object".into())),
+                Err(_) => text
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .map(|l| serde_json::from_str::<Value>(l).map_err(|e| bad(e.to_string())))
+                    .collect::<R<Vec<_>>>()?,
+            }
         } else {
             text.lines()
                 .filter(|l| !l.trim().is_empty())
@@ -1080,6 +1090,47 @@ pub(crate) fn read_records(
         }
     }
     Ok(records)
+}
+
+const WRAPPER_ARRAY_KEYS: &[&str] = &["rows", "jobs", "records", "items", "data"];
+const RECORD_HINT_KEYS: &[&str] = &[
+    "job_id",
+    "jobId",
+    "query",
+    "destination_table",
+    "referenced_tables",
+    "table",
+    "table_name",
+];
+
+fn has_wrapper_array(map: &serde_json::Map<String, Value>) -> bool {
+    !looks_like_single_record(map)
+        && WRAPPER_ARRAY_KEYS
+            .iter()
+            .any(|k| matches!(map.get(*k), Some(Value::Array(_))))
+}
+
+fn looks_like_single_record(map: &serde_json::Map<String, Value>) -> bool {
+    RECORD_HINT_KEYS.iter().any(|k| map.contains_key(*k))
+}
+
+fn unwrap_json_object_rows(
+    mut map: serde_json::Map<String, Value>,
+    bad: &dyn Fn(String) -> JobSqlError,
+) -> R<Vec<Value>> {
+    if !looks_like_single_record(&map) {
+        for key in WRAPPER_ARRAY_KEYS {
+            if matches!(map.get(*key), Some(Value::Array(_))) {
+                if let Some(Value::Array(items)) = map.remove(*key) {
+                    return Ok(items);
+                }
+            }
+        }
+        return Err(bad(
+            "expected a JSON array, JSON lines, or an object with a \"rows\"/\"jobs\" array".into(),
+        ));
+    }
+    Ok(vec![Value::Object(map)])
 }
 
 fn is_temporary_destination(name: &str) -> bool {
@@ -1286,6 +1337,7 @@ fn stream_records(
         };
     }
     let mut line = String::new();
+    let mut first_record = true;
     loop {
         line.clear();
         if reader.read_line(&mut line).map_err(io)? == 0 {
@@ -1294,9 +1346,53 @@ fn stream_records(
         if line.trim().is_empty() {
             continue;
         }
-        match serde_json::from_str::<Value>(&line).map_err(|e| bad(e.to_string()))? {
-            Value::Object(row) => each(row)?,
-            _ => return Err(bad("a row is not an object".into())),
+        match serde_json::from_str::<Value>(&line) {
+            Ok(Value::Object(row)) => {
+                if first_record && has_wrapper_array(&row) {
+                    for item in unwrap_json_object_rows(row, &bad)? {
+                        match item {
+                            Value::Object(m) => each(m)?,
+                            _ => return Err(bad("a row is not an object".into())),
+                        }
+                    }
+                    // wrapper object must be the sole non-empty content
+                    let mut rest = String::new();
+                    loop {
+                        rest.clear();
+                        if reader.read_line(&mut rest).map_err(io)? == 0 {
+                            return Ok(());
+                        }
+                        if !rest.trim().is_empty() {
+                            return Err(bad("expected a single wrapper object".into()));
+                        }
+                    }
+                }
+                first_record = false;
+                each(row)?;
+            }
+            Ok(_) => return Err(bad("a row is not an object".into())),
+            Err(e) if first_record && e.is_eof() && line.trim_start().starts_with('{') => {
+                // Pretty-printed JSON object spanning multiple lines.
+                let chained =
+                    std::io::Read::chain(std::io::Cursor::new(line.as_bytes()), &mut *reader);
+                let mut de = serde_json::Deserializer::from_reader(chained);
+                let value = <Value as serde::Deserialize>::deserialize(&mut de)
+                    .map_err(|err| bad(err.to_string()))?;
+                match value {
+                    Value::Object(map) => {
+                        for item in unwrap_json_object_rows(map, &bad)? {
+                            match item {
+                                Value::Object(m) => each(m)?,
+                                _ => return Err(bad("a row is not an object".into())),
+                            }
+                        }
+                    }
+                    _ => return Err(bad("a row is not an object".into())),
+                }
+                de.end().map_err(|err| bad(err.to_string()))?;
+                return Ok(());
+            }
+            Err(e) => return Err(bad(e.to_string())),
         }
     }
 }
@@ -5636,5 +5732,47 @@ mod tests {
             .is_empty());
         let missing = read_job_history("definitely-missing-history.jsonl").unwrap_err();
         assert!(missing.0.contains("cannot be read"), "{}", missing.0);
+    }
+
+    #[test]
+    fn pretty_printed_json_wrapper_and_single_record_are_handled() {
+        let wrapped = r#"{
+  "rows": [
+    {
+      "job_id": "j1",
+      "destination_table": "proj.ds.orders",
+      "query": "SELECT id FROM proj.raw.orders"
+    }
+  ]
+}"#;
+        let records = read_records(wrapped, "jobs.json", "a job-history export", false).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0]["job_id"], "j1");
+
+        let parsed = parse_job_history_str(wrapped, "jobs.json").unwrap();
+        assert_eq!(parsed.scripts.len(), 1);
+
+        let single = r#"{
+  "job_id": "j2",
+  "destination_table": "proj.ds.items",
+  "query": "SELECT id FROM proj.raw.items"
+}"#;
+        let single_records =
+            read_records(single, "single.json", "a job-history export", false).unwrap();
+        assert_eq!(single_records.len(), 1);
+        assert_eq!(single_records[0]["job_id"], "j2");
+
+        let unknown_obj = "{\n  \"unexpected\": 123\n}";
+        let err = read_records(unknown_obj, "bad.json", "a job-history export", false).unwrap_err();
+        assert!(
+            !err.0.contains("EOF while parsing"),
+            "got misleading EOF error: {}",
+            err.0
+        );
+        assert!(
+            err.0.contains("rows") || err.0.contains("jobs"),
+            "got unhelpful error: {}",
+            err.0
+        );
     }
 }

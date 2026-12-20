@@ -714,7 +714,7 @@ impl Project {
             resolver.shadowed = includes
                 .module_names()
                 .iter()
-                .filter(|name| declares_name(&asset.raw, name))
+                .filter(|name| !name.contains('/') && declares_name(&asset.raw, name))
                 .cloned()
                 .collect();
         }
@@ -1245,7 +1245,11 @@ fn build(
     project.include_modules = files
         .keys()
         .filter(|p| {
-            p.starts_with("includes/") && lower(p).ends_with(".js") && !p[9..].contains('/')
+            !inside_nested(p)
+                && p.starts_with("includes/")
+                && lower(p).ends_with(".js")
+                && !p.contains("/node_modules/")
+                && p.len() > 12
         })
         .map(|p| p[9..p.len() - 3].to_string())
         .collect();
@@ -1255,9 +1259,7 @@ fn build(
             .filter(|(p, _)| !inside_nested(p))
             .map(|(p, t)| (p.as_str(), t.as_str())),
     );
-    if !helpers.is_empty() {
-        project.includes = Some(std::sync::Arc::new(helpers));
-    }
+    project.includes = Some(std::sync::Arc::new(helpers));
     let modules: IndexMap<String, IndexMap<String, JsValue>> = files
         .iter()
         .filter(|(p, t)| {
@@ -2282,7 +2284,9 @@ fn compiled_column_reads(item: &serde_json::Map<String, Value>) -> (Vec<String>,
 // ------------------------------------------------------------------------ source schemas
 
 /// Read declared source columns from JSON or YAML: `{"p.d.t": {"col": "TYPE"}}`,
-/// `{"p.d.t": ["col", ...]}` or `{"p.d.t": [{"name": "col", "type": "STRING"}, ...]}` (BigQuery schema).
+/// `{"p.d.t": ["col", ...]}`, `{"p.d.t": [{"name": "col", "type": "STRING"}, ...]}`, or
+/// schema-snapshot objects `{"p.d.t": {"type": "table", "fields": [...]}}` (BigQuery schema).
+/// Non-table keys such as `sql:<hash>` are skipped.
 /// Include `"*"` in a list or as a column key with an empty type to mark an incomplete schema.
 pub fn parse_source_schema(value: &Value) -> Result<SourceSchema> {
     let Some(map) = value.as_object() else {
@@ -2292,37 +2296,22 @@ pub fn parse_source_schema(value: &Value) -> Result<SourceSchema> {
     };
     let mut out = SourceSchema::new();
     for (table, columns) in map {
+        if table.starts_with("sql:") {
+            continue;
+        }
         let mut cols = IndexMap::new();
         match columns {
             Value::Object(c) => {
-                for (name, kind) in c {
-                    cols.insert(name.clone(), kind.as_str().unwrap_or("").to_string());
+                if let Some(Value::Array(items)) = c.get("fields") {
+                    parse_source_schema_field_list(table, items, &mut cols)?;
+                } else {
+                    for (name, kind) in c {
+                        cols.insert(name.clone(), kind.as_str().unwrap_or("").to_string());
+                    }
                 }
             }
             Value::Array(items) => {
-                for item in items {
-                    match item {
-                        Value::String(name) => {
-                            cols.insert(name.clone(), String::new());
-                        }
-                        Value::Object(o) => {
-                            let Some(name) = o.get("name").and_then(Value::as_str) else {
-                                return Err(PipelineError::Invalid(format!(
-                                    "{table}: a column must be a name or {{name, type}}"
-                                )));
-                            };
-                            let kind = o.get("type").and_then(Value::as_str).unwrap_or("");
-                            // BigQuery spells types several ways (INTEGER, INT64): keep the canonical one
-                            let field = kumosql_bq::Field::new(name, kind);
-                            cols.insert(field.name.clone(), field.field_type.clone());
-                        }
-                        _ => {
-                            return Err(PipelineError::Invalid(format!(
-                                "{table}: a column must be a name or {{name, type}}"
-                            )))
-                        }
-                    }
-                }
+                parse_source_schema_field_list(table, items, &mut cols)?;
             }
             _ => {
                 return Err(PipelineError::Invalid(format!(
@@ -2333,6 +2322,46 @@ pub fn parse_source_schema(value: &Value) -> Result<SourceSchema> {
         out.insert(table.clone(), cols);
     }
     Ok(out)
+}
+
+fn parse_source_schema_field_list(
+    table: &str,
+    items: &[Value],
+    cols: &mut IndexMap<String, String>,
+) -> Result<()> {
+    for item in items {
+        match item {
+            Value::String(name) => {
+                cols.insert(name.clone(), String::new());
+            }
+            Value::Object(o) => {
+                let Some(name) = o
+                    .get("name")
+                    .or_else(|| o.get("column_name"))
+                    .or_else(|| o.get("column"))
+                    .and_then(Value::as_str)
+                else {
+                    return Err(PipelineError::Invalid(format!(
+                        "{table}: a column must be a name or {{name, type}}"
+                    )));
+                };
+                let kind = o
+                    .get("type")
+                    .or_else(|| o.get("data_type"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                // BigQuery spells types several ways (INTEGER, INT64): keep the canonical one
+                let field = kumosql_bq::Field::new(name, kind);
+                cols.insert(field.name.clone(), field.field_type.clone());
+            }
+            _ => {
+                return Err(PipelineError::Invalid(format!(
+                    "{table}: a column must be a name or {{name, type}}"
+                )))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// [`parse_source_schema`] from a `.json`, `.yaml` or `.yml` file.
@@ -2467,5 +2496,74 @@ SELECT ${when(incremental(), "2", "1")}"#,
         assert_eq!(s["b.t"].keys().collect::<Vec<_>>(), ["y", "z"]);
         assert!(s["c.t"].contains_key("w"));
         assert!(parse_source_schema(&serde_json::json!([1])).is_err());
+    }
+
+    #[test]
+    fn parse_source_schema_supports_snapshot_fields_and_skips_sql_keys() {
+        let s = parse_source_schema(&serde_json::json!({
+            "proj.ds.orders": {
+                "type": "table",
+                "fields": [
+                    {"name": "order_id", "type": "INTEGER"},
+                    {"name": "region", "type": "STRING"}
+                ]
+            },
+            "proj.ds.flat_cols": {
+                "id": "INT64",
+                "fields": "STRING"
+            },
+            "sql:0123456789abcdef": {
+                "type": "query",
+                "fields": [{"name": "x", "type": "STRING"}]
+            }
+        }))
+        .unwrap();
+        let orders = &s["proj.ds.orders"];
+        assert_eq!(orders.len(), 2);
+        assert_eq!(orders.get("order_id").map(String::as_str), Some("INT64"));
+        assert_eq!(orders.get("region").map(String::as_str), Some("STRING"));
+        assert!(!orders.contains_key("type"));
+        assert!(!orders.contains_key("fields"));
+
+        let flat = &s["proj.ds.flat_cols"];
+        assert_eq!(flat.get("id").map(String::as_str), Some("INT64"));
+        assert_eq!(flat.get("fields").map(String::as_str), Some("STRING"));
+        assert!(!s.contains_key("sql:0123456789abcdef"));
+    }
+
+    #[test]
+    fn loader_evaluates_subfolder_includes_and_diagnoses_missing_require() {
+        let project = load_from_files(
+            &files(&[
+                ("workflow_settings.yaml", "defaultProject: proj\ndefaultDataset: ds\n"),
+                (
+                    "includes/helpers/calc.js",
+                    "function col(name, pfx = \"c\") { return pfx + \"_\" + name; }\nmodule.exports = { col };\n",
+                ),
+                (
+                    "definitions/orders.sqlx",
+                    "config { type: \"table\" }\nSELECT 1 AS ${require(\"includes/helpers/calc\").col(\"id\")}\n",
+                ),
+                (
+                    "definitions/items.sqlx",
+                    "config { type: \"table\" }\nSELECT 1 AS x FROM ${require(\"includes/helpers/missing\").tbl()}\n",
+                ),
+            ]),
+            None,
+        )
+        .unwrap();
+        assert!(
+            project.models["proj.ds.orders"].sql.contains("AS c_id"),
+            "{}",
+            project.models["proj.ds.orders"].sql
+        );
+        assert!(
+            project
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "include_helper_unevaluated" && d.message.contains("missing.js")),
+            "{:?}",
+            project.diagnostics
+        );
     }
 }

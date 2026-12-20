@@ -2300,13 +2300,22 @@ pub(crate) fn warehouse_lineage_with_schema(
             inputs = inputs.with_job_history(loaded);
         } else {
             require_file(path, "job history file")?;
-            inputs = inputs.read_job_history(path).map_err(|_| {
+            inputs = inputs.read_job_history(path).map_err(|err| {
+                let name = display_name(path);
+                let detail = err.to_string();
+                let prefix = format!("job history {name} ");
+                let reason = detail
+                    .strip_prefix(&prefix)
+                    .unwrap_or(&detail)
+                    .lines()
+                    .next()
+                    .unwrap_or("unreadable format")
+                    .chars()
+                    .take(160)
+                    .collect::<String>();
                 CliError::new(
                     ErrorKind::BadInput,
-                    format!(
-                        "the job history file {} could not be read as JSON, JSONL, or CSV",
-                        display_name(path)
-                    ),
+                    format!("the job history file {name} could not be read: {reason}"),
                 )
             })?;
         }

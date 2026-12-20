@@ -302,3 +302,19 @@ fn a_project_with_literals_scripts_and_windows_reads_back_the_same() {
     assert_eq!(stats.parse_misses + stats.lineage_misses, 0, "{stats:?}");
     assert!(stats.parse_hits >= models.len() as u64, "{stats:?}");
 }
+
+#[test]
+fn clear_removes_both_flat_and_legacy_sharded_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("cache");
+    run(&standard(), &cache_dir);
+    let legacy = cache_dir.join("parse/ab");
+    std::fs::create_dir_all(&legacy).unwrap();
+    std::fs::write(legacy.join("legacy.json"), b"{}").unwrap();
+    let before = entries(&cache_dir).len() as u64;
+    assert!(before >= 11);
+
+    let cleared = clear(&cache_dir).unwrap();
+    assert_eq!(cleared.entries, before);
+    assert!(!cache_dir.exists());
+}

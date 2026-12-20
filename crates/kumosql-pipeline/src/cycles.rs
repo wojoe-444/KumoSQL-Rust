@@ -500,13 +500,14 @@ impl<'a> Finder<'a> {
                     });
                 }
             }
-            if own
-                && model.kind == ModelKind::Incremental
-                && *section != Section::Config
-                && self.patterns.self_call.is_match(text)
-            {
+            if own && *section != Section::Config && self.patterns.self_call.is_match(text) {
+                let kind = if model.kind == ModelKind::Incremental {
+                    OriginKind::IncrementalSelfReference
+                } else {
+                    OriginKind::Ref
+                };
                 found.insert(EdgeOrigin {
-                    kind: OriginKind::IncrementalSelfReference,
+                    kind,
                     file: file.clone(),
                     line: at(*number),
                 });
@@ -518,11 +519,14 @@ impl<'a> Finder<'a> {
             match section {
                 Section::Config if *in_deps => {
                     let named = self.patterns.literal.captures_iter(text).any(|c| {
-                        c.get(1)
-                            .or_else(|| c.get(2))
-                            .is_some_and(|m| m.as_str().eq_ignore_ascii_case(&name))
+                        c.get(1).or_else(|| c.get(2)).is_some_and(|m| {
+                            let lit = m.as_str();
+                            lit.eq_ignore_ascii_case(&name)
+                                || lit.eq_ignore_ascii_case(parent)
+                                || self.call_names(&format!("{:?}", lit), parent, &name)
+                        })
                     });
-                    if named && !own {
+                    if named {
                         found.insert(EdgeOrigin {
                             kind: OriginKind::ConfigDependency,
                             file: file.clone(),
@@ -555,18 +559,19 @@ impl<'a> Finder<'a> {
                     word.as_ref().is_some_and(|w| w.is_match(t)) || t.contains(&parent.to_string())
                 })
             };
+            let declared_dep = model
+                .dependencies
+                .iter()
+                .any(|d| d.key().eq_ignore_ascii_case(parent));
             let kind = if own && model.kind == ModelKind::Incremental {
                 OriginKind::IncrementalSelfReference
+            } else if own && self.patterns.self_call.is_match(&model.sql) {
+                OriginKind::Ref
             } else if mentions(&model.pre_operations) {
                 OriginKind::PreOperation
             } else if mentions(&model.post_operations) {
                 OriginKind::PostOperation
-            } else if model
-                .dependencies
-                .iter()
-                .any(|d| d.key().eq_ignore_ascii_case(parent))
-                && !mentions(std::slice::from_ref(&model.sql))
-            {
+            } else if declared_dep {
                 OriginKind::ConfigDependency
             } else {
                 OriginKind::SqlRead

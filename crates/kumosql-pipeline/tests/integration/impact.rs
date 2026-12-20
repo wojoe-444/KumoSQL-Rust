@@ -389,3 +389,47 @@ fn diffs_two_snapshots() {
     assert!(paid.sql_changed);
     assert!(diff_pipelines(&before, &pipeline()).is_empty());
 }
+
+#[test]
+fn ambiguous_bare_table_name_reports_ambiguous_target_and_candidates() {
+    let mut files = std::collections::BTreeMap::new();
+    files.insert(
+        "workflow_settings.yaml".to_string(),
+        "defaultProject: proj\ndefaultDataset: analytics\n".to_string(),
+    );
+    files.insert(
+        "definitions/raw_orders.sqlx".to_string(),
+        "config { type: \"declaration\", schema: \"raw\", name: \"orders\" }\n".to_string(),
+    );
+    files.insert(
+        "definitions/stg_orders.sqlx".to_string(),
+        "config { type: \"declaration\", schema: \"staging\", name: \"orders\" }\n".to_string(),
+    );
+    let p = kumosql_pipeline::load_from_files(&files, None).unwrap();
+    let result = assess_change(&p, ChangeKind::DropTable, "orders", None, &[]).unwrap();
+    assert!(!result.target_known);
+    assert!(
+        result
+            .incomplete_reasons
+            .iter()
+            .any(|r| r == "ambiguous_target"),
+        "{:?}",
+        result.incomplete_reasons
+    );
+    assert!(
+        result
+            .incomplete_reasons
+            .iter()
+            .any(|r| r.contains("proj.raw.orders") && r.contains("proj.staging.orders")),
+        "{:?}",
+        result.incomplete_reasons
+    );
+    assert!(
+        !result
+            .incomplete_reasons
+            .iter()
+            .any(|r| r == "target_not_found"),
+        "{:?}",
+        result.incomplete_reasons
+    );
+}

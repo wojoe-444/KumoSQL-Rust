@@ -371,3 +371,32 @@ fn a_computed_part_of_a_ref_never_makes_a_bare_name_match() {
     ]);
     assert!(p.cycle_report().is_empty(), "{:#?}", p.cycle_report());
 }
+
+#[test]
+fn table_self_call_is_consistent_between_graph_and_cycle_details_with_line() {
+    let p = project(&[(
+        "definitions/orders.sqlx",
+        "config {type: \"table\"}\nSELECT id FROM ${self()}\n",
+    )]);
+    let report = p.cycle_report();
+    let cycle = only(&report.cycles);
+    assert_eq!(cycle.class, CycleClass::TrueCycle);
+    assert_eq!(cycle.models, ["p.d.orders"]);
+    assert_eq!(cycle.edges[0].origins[0].kind, OriginKind::Ref);
+    assert_eq!(cycle.edges[0].origins[0].line, Some(2));
+
+    let graph = kumosql_pipeline::graph::build_query_graph(
+        &p,
+        &[],
+        &kumosql_pipeline::graph::GraphOptions::default(),
+    );
+    assert_eq!(graph.cycles, vec![vec!["p.d.orders".to_string()]]);
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .find(|n| n.id == "p.d.orders")
+            .unwrap()
+            .cyclic
+    );
+}
