@@ -493,3 +493,151 @@ fn sql_arguments_and_a_model_cannot_be_mixed() {
     assert_ne!(output.exit_code, 0);
     assert!(output.stderr.unwrap_or_default().contains("no SQL"));
 }
+
+fn parity_with_schema(models: ModelSelection, schema: Option<PathBuf>) -> (i32, Value, String) {
+    let output = run(
+        &Request::SemanticParity {
+            legacy_sql: String::new(),
+            replacement_sql: None,
+            columns: None,
+            star: None,
+            workbook: None,
+            contracts: None,
+            schema,
+            same_tie_breaking: false,
+            congruence: false,
+            shared_choice: false,
+            admission: Default::default(),
+            reconcile: Default::default(),
+            models: Some(models),
+        },
+        false,
+    );
+    (
+        output.exit_code,
+        serde_json::from_str(&output.stdout).unwrap(),
+        output.stderr.unwrap_or_default(),
+    )
+}
+
+fn declaration_project() -> Dir {
+    let dir = Dir::new();
+    dir.write(
+        "workflow_settings.yaml",
+        "defaultProject: proj\ndefaultDataset: ds\n",
+    );
+    dir.write(
+        "definitions/orders_decl.sqlx",
+        "config { type: \"declaration\", database: \"proj\", schema: \"raw\", name: \"orders\" }\n",
+    );
+    dir.write(
+        "definitions/orders_copy.sqlx",
+        "config { type: \"table\" }\nSELECT order_id, amount FROM ${ref(\"orders\")}\n",
+    );
+    dir.write(
+        "definitions/orders_filtered.sqlx",
+        "config { type: \"table\" }\nSELECT order_id, amount FROM ${ref(\"orders\")} WHERE amount > 0\n",
+    );
+    dir.write(
+        "schema.json",
+        r#"{
+  "proj.raw.orders": {
+    "fields": [
+      {"name": "order_id", "type": "INT64"},
+      {"name": "amount", "type": "FLOAT64"}
+    ]
+  }
+}"#,
+    );
+    dir.write(
+        "other_schema.json",
+        r#"{
+  "proj.raw.unrelated": {
+    "fields": [
+      {"name": "id", "type": "INT64"}
+    ]
+  }
+}"#,
+    );
+    dir
+}
+
+#[test]
+fn a_declaration_target_compares_as_select_star_when_schema_is_provided() {
+    let dir = declaration_project();
+    let schema = Some(dir.0.join("schema.json"));
+
+    let (code, doc, err) =
+        parity_with_schema(selection(&dir.0, "orders_copy", "orders"), schema.clone());
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(doc["left"]["model"], "proj.raw.orders");
+    assert_eq!(doc["left"]["file"], "definitions/orders_decl.sqlx");
+    assert_eq!(doc["left"]["sql"], "SELECT * FROM `proj.raw.orders`");
+    assert!(
+        matches!(
+            doc["status"].as_str(),
+            Some("equivalent" | "parity_with_assumptions")
+        ),
+        "{doc:#}"
+    );
+
+    let (code, doc, err) = parity_with_schema(
+        selection(&dir.0, "orders_filtered", "orders"),
+        schema.clone(),
+    );
+    assert_eq!(code, 0, "{err}");
+    assert_ne!(doc["status"], "equivalent", "{doc:#}");
+
+    // Works symmetrically when the declaration is passed to --model.
+    let (code, doc, err) = parity_with_schema(selection(&dir.0, "orders", "orders_copy"), schema);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(doc["right"]["model"], "proj.raw.orders");
+    assert_eq!(doc["right"]["sql"], "SELECT * FROM `proj.raw.orders`");
+}
+
+#[test]
+fn a_declaration_target_without_schema_returns_an_actionable_error() {
+    let dir = declaration_project();
+    let (code, _, err) = parity_with_schema(selection(&dir.0, "orders_copy", "orders"), None);
+    assert_ne!(code, 0);
+    assert!(err.contains("--replaces"), "{err}");
+    assert!(err.contains("proj.raw.orders"), "{err}");
+    assert!(err.contains("declaration without SQL"), "{err}");
+    assert!(err.contains("--schema"), "{err}");
+
+    // Same when --schema does not contain the declaration's table.
+    let (code, _, err) = parity_with_schema(
+        selection(&dir.0, "orders_copy", "orders"),
+        Some(dir.0.join("other_schema.json")),
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("declaration without SQL"), "{err}");
+    assert!(err.contains("--schema"), "{err}");
+
+    // Ambiguous short declaration name lists the candidates.
+    dir.write(
+        "definitions/orders_alt.sqlx",
+        "config { type: \"declaration\", database: \"proj\", schema: \"raw_alt\", name: \"orders\" }\n",
+    );
+    let (code, _, err) = parity_with_schema(
+        selection(&dir.0, "orders_copy", "orders"),
+        Some(dir.0.join("schema.json")),
+    );
+    assert_ne!(code, 0);
+    assert!(err.contains("ambiguous"), "{err}");
+    assert!(
+        err.contains("proj.raw.orders") && err.contains("proj.raw_alt.orders"),
+        "{err}"
+    );
+}
+
+#[test]
+fn inlining_a_named_model_into_a_declaration_side_is_refused() {
+    let dir = declaration_project();
+    let mut models = selection(&dir.0, "orders_copy", "orders");
+    models.inline_left = vec!["orders_copy".into()];
+    let (code, _, err) = parity_with_schema(models, Some(dir.0.join("schema.json")));
+    assert_ne!(code, 0);
+    assert!(err.contains("--inline-left"), "{err}");
+    assert!(err.contains("declaration"), "{err}");
+}

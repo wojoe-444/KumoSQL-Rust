@@ -3591,6 +3591,9 @@ pub struct MetricConsistencyParams {
     pub min_score: Option<f64>,
     /// Try to prove each pair that differs by definition (`metric-proof`).
     pub prove: bool,
+    /// Maximum number of pairs to prove when `prove` is true (`None` = default 25, `Some(0)` =
+    /// unlimited).
+    pub max_proofs: Option<usize>,
     /// An acknowledgement older than this many days is stale (beats the config file).
     pub max_age_days: Option<u32>,
     /// The date acknowledgements are aged at (`YYYY-MM-DD`; default today).
@@ -3646,6 +3649,9 @@ pub struct MetricConsistencySettings {
     pub as_of: String,
     pub max_age_days: Option<u32>,
     pub prove: bool,
+    /// Proof cap used when `prove` is true (omitted when proving is off or unlimited).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_proofs: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -3799,6 +3805,15 @@ pub(crate) fn metric_consistency_with_schema(
         ..Default::default()
     };
     let prover = |a: &MetricId, b: &MetricId| prove_pair(&pipeline, &proof_options, a, b);
+    let max_proofs = if params.prove {
+        match params.max_proofs {
+            Some(0) => None,
+            Some(n) => Some(n),
+            None => Some(kumosql_analysis::metrics::DEFAULT_MAX_PROOFS),
+        }
+    } else {
+        None
+    };
     let options = MetricConsistencyOptions {
         candidates: candidate_options,
         inputs: Some((inputs, not_metrics)),
@@ -3808,6 +3823,7 @@ pub(crate) fn metric_consistency_with_schema(
         top: params.top,
         min_score,
         prove: params.prove.then_some(&prover),
+        max_proofs,
     };
     options.validate().map_err(bad_args)?;
     let report = kumosql_analysis::metrics::metric_consistency(&pipeline, &options);
@@ -3831,6 +3847,7 @@ pub(crate) fn metric_consistency_with_schema(
                 as_of,
                 max_age_days,
                 prove: params.prove,
+                max_proofs,
             },
             report,
             gate,

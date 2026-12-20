@@ -463,6 +463,59 @@ fn a_proof_that_decides_nothing_never_changes_a_pair() {
 }
 
 #[test]
+fn proof_budget_caps_attempts_in_rank_order_and_reports_skipped() {
+    let p = pipeline(&[
+        ("rev_a", GROSS),
+        ("rev_b", NET),
+        (
+            "rev_c",
+            "SELECT order_id, SUM(amount) AS refund_amount FROM proj.raw.refunds WHERE reason != 'dup' GROUP BY order_id",
+        ),
+        (
+            "rev_d",
+            "SELECT order_id, SUM(amount) AS refund_amount FROM proj.raw.refunds WHERE reason != 'test' GROUP BY order_id",
+        ),
+        ("rev_reader", "SELECT order_id, refund_amount FROM proj.core.rev_a"),
+    ]);
+    let seen = std::cell::RefCell::new(Vec::new());
+    let record = |a: &MetricId, b: &MetricId| {
+        seen.borrow_mut().push((a.key(), b.key()));
+        PairProof {
+            status: ProofStatus::Unknown,
+            detail: "open".into(),
+            reason: None,
+        }
+    };
+    let mut o = options();
+    o.prove = Some(&record);
+    o.max_proofs = Some(2);
+    let bounded = metric_consistency(&p, &o);
+    assert_eq!(seen.borrow().len(), 2);
+    assert_eq!(bounded.summary.proofs_attempted, Some(2));
+    assert_eq!(bounded.summary.proofs_skipped, Some(1));
+    let md = render_consistency_markdown(&bounded, None, &MarkdownOptions::default());
+    assert!(
+        md.contains("Proof budget reached: 2 pair(s) proved, 1 pair(s) skipped"),
+        "{md}"
+    );
+
+    // `Some(0)` means unlimited.
+    seen.borrow_mut().clear();
+    o.max_proofs = Some(0);
+    let unlimited = metric_consistency(&p, &o);
+    assert_eq!(seen.borrow().len(), 3);
+    assert_eq!(unlimited.summary.proofs_attempted, Some(3));
+    assert_eq!(unlimited.summary.proofs_skipped, Some(0));
+
+    // Without proving, budget counters are omitted.
+    let mut off = options();
+    off.prove = None;
+    let plain = metric_consistency(&p, &off);
+    assert_eq!(plain.summary.proofs_attempted, None);
+    assert_eq!(plain.summary.proofs_skipped, None);
+}
+
+#[test]
 fn top_and_min_score_cut_the_output_but_not_the_divergence_list() {
     let all = metric_consistency(&project(), &options());
     let mut o = options();

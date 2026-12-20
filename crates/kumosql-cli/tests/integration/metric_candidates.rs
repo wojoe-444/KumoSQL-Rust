@@ -240,7 +240,7 @@ fn the_config_file_changes_the_abbreviations_and_thresholds() {
     ));
     assert!(!has_cluster(&assert_valid(&out), rev, net));
 
-    // The file's threshold removes name-only pairs (their score is 0.5); a flag beats the file.
+    // The file's threshold removes name-only pairs (their score is 0.4); a flag beats the file.
     let file =
         scratch.config("metrics:\n  abbreviations: { rev: revenue }\n  candidate_threshold: 0.6\n");
     let (out, _, code) = cli(&args(p, s, &["--config", &file]));

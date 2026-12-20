@@ -74,7 +74,7 @@ kumosql metrics consistency project --schema schema.json --format markdown
 
 ### 1. `finance_refunds.refund_rate` (`mc-e7da77fe9f70`, divergent)
 
-Rank score **2.3688** = reach 1 (0 model reader(s) + 0 external consumer(s) + 1) x severity high (weight 3; 6 high, 0 medium, 0 low open) x confidence 0.7896 (meaning-backed).
+Rank score **2.2437** = reach 1 (0 model reader(s) + 0 external consumer(s) + 1) x severity high (weight 3; 6 high, 0 medium, 0 low open) x confidence 0.7479 (meaning-backed).
 
 Suggested canonical: `finance_refunds.refund_rate` - tied with 0 reader(s) and the same assertions; the smallest id.
 
@@ -110,8 +110,8 @@ The same report as JSON (`kumosql/metric-consistency/v1`, `--format json`; abrid
       "ranking": {
         "reach": { "value": 1, "model_readers": 0, "external_consumers": 0 },
         "severity": { "aggregate": "max", "level": "high", "weight": 3, "high": 6, "medium": 0, "low": 0 },
-        "confidence": { "score": 0.7896, "label": "meaning_backed" },
-        "score": 2.3688
+        "confidence": { "score": 0.7479, "label": "meaning_backed" },
+        "score": 2.2437
       },
       "canonical": {
         "id": { "kind": "column", "model": "proj.core.finance_refunds", "column": "refund_rate" },
@@ -123,7 +123,7 @@ The same report as JSON (`kumosql/metric-consistency/v1`, `--format json`; abrid
         {
           "canonical": { "kind": "column", "model": "proj.core.finance_refunds", "column": "refund_rate" },
           "member": { "kind": "column", "model": "proj.core.marketing_refunds", "column": "refund_pct" },
-          "candidate_score": 0.7344,
+          "candidate_score": 0.6718,
           "status": "divergent",
           "divergences": [
             { "difference": "ratio_numerator", "severity": "high" },
@@ -264,9 +264,9 @@ A pair's score is the sum of four contributions, each its raw score (0 to 1) tim
 
 | Signal | Weight | Raw score | Evidence reported |
 | --- | --- | --- | --- |
-| `name` | 0.50 | Weighted word overlap (below) | the words of each name, the words both have, whether both carry a unit-family word, whether the names say different kinds of number |
+| `name` | 0.40 | Weighted word overlap (below) | the words of each name, the words both have, whether both carry a unit-family word, whether the names say different kinds of number |
 | `description` | 0.15 | Overlap of the content words of the `columns:` descriptions (and docs): shared weight divided by the weight of the shorter description; 0 below two shared words | the words matched; whether both have a description |
-| `meaning` | 0.25 | From the metric definitions (below) | shared source columns and tables, aggregate family of each, shared numerator and denominator sources |
+| `meaning` | 0.35 | From the metric definitions (below) | shared source columns and tables, aggregate family of each, shared numerator and denominator sources |
 | `consumers` | 0.10 | Jaccard overlap of the readers | the shared readers and the count of each side |
 
 **Name.** A name is split at `_`, `-`, spaces, case changes and letter/digit changes, lower-cased, and its abbreviations are expanded (`cnt` to `count`, `amt` to `amount`, `pct` to `percent`, `qty` to `quantity`, `num` to `number`, `avg` to `average`, `cust` to `customer`). Each word is stemmed by a small deterministic stemmer without a dictionary: plurals (`ies`, `es` after `s x z ch sh`, a trailing `s`), `ed` and `ing`, and a doubled final consonant are removed, so `refunds`, `refunded` and `refunding` are `refund`. `percent`, `percentage`, `rate` and `ratio` are one unit family. Word order does not matter, so `refund_rate`, `pct_refunded` and `refund_pct` are the same name. The score is the weight of the shared words over the weight of all words. Words that only say what kind of number it is (`count`, `total`, `amount`, `number`, `sum`, `average`, `ratio`, `value`, `quantity`, and period words such as `daily`) weigh 0.2 and every other word 1, so `order_count` and `session_count` do not match on `count`. When both names say a kind of number (a ratio, a count, an amount, an average) and the kinds do not overlap, the score is halved: `refund_rate` and `refund_count` are not one metric.
@@ -285,7 +285,7 @@ A pair is a candidate when its score is at least `pair_threshold` (default 0.40)
 2. A component of two metrics is a cluster. A component of three or more is split at its weak links: the pairs below `split_threshold` (default 0.50) are removed, and each connected group of two or more that remains is a cluster. A metric left alone is not clustered; the pairs it had are listed in `weak_pairs`, so nothing disappears.
 3. A cluster larger than `max_cluster_size` (25) is split again the same way at the next higher score among its pairs. One that cannot be split is marked `oversized`.
 
-A cluster lists its members (sorted), every candidate pair between them and the mean pair score. Its `id` is `mc-` and the first 12 hex digits of the SHA-256 of the sorted member keys. Names alone reach 0.5 at most, so with the defaults two names that are one name after normalization are a strong pair, and a name that is only close to another needs support from the other signals.
+A cluster lists its members (sorted), every candidate pair between them and the mean pair score. Its `id` is `mc-` and the first 12 hex digits of the SHA-256 of the sorted member keys. Names alone reach 0.40 at most, so with the defaults two names that are one name after normalization are a candidate pair at the 0.40 floor, yet fall below the 0.50 split threshold and require at least one confirming signal (`meaning`, `description`, or `consumers`) to survive splitting inside a multi-member group.
 
 ### Scale
 
@@ -464,7 +464,7 @@ All SQL is checked with `validate_readonly_query` before it is returned, and is 
 
 ```text
 kumosql metrics consistency [<project>] [--select GLOB] [--top N] [--min-score S]
-    [--format json|markdown|sarif] [--prove] [--json-link URL]
+    [--format json|markdown|sarif] [--prove] [--max-proofs N] [--json-link URL]
     [--baseline FILE --fail-on new-metric-divergence]
     [--max-age-days N] [--as-of YYYY-MM-DD] [--data-dir DIR] [--assets PATH]
 ```
@@ -483,7 +483,7 @@ Each cluster names a **suggested canonical member**: the most read member, then 
 
 `--top N` and `--min-score S` limit `clusters` and say what they left out in `summary`. The flat `divergences` list always holds every divergence of every cluster, whatever was shown, so a report is a complete baseline.
 
-`--prove` adds the [`metric-proof`](#prove-counterexample-and-gap-sql) verdict of each open pair of warehouse columns (each proof is limited to 30 seconds). A proof never upgrades an `unknown`: an `equivalent` verdict marks the pair `proven_equivalent`, a `different` one is shown beside the diff, and `unknown` keeps its typed reason. A pair that involves a BI field has no warehouse query to prove and stays `unknown`.
+`--prove` adds the [`metric-proof`](#prove-counterexample-and-gap-sql) verdict of each open pair of warehouse columns (each proof is limited to 30 seconds). By default at most 25 pairs are proved, ordered by cluster rank score highest first; `--max-proofs N` changes that cap and `--max-proofs 0` removes it. When proving runs, `summary.proofs_attempted` and `summary.proofs_skipped` report how many pairs were proved or skipped due to the budget (and `settings.max_proofs` records the cap when bounded). A proof never upgrades an `unknown`: an `equivalent` verdict marks the pair `proven_equivalent`, a `different` one is shown beside the diff, and `unknown` keeps its typed reason. A pair that involves a BI field has no warehouse query to prove and stays `unknown`.
 
 ### Acknowledging a known difference
 

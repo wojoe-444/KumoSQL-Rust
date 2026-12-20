@@ -605,3 +605,45 @@ GROUP BY customer_id
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn max_proofs_flag_bounds_proofs_and_validates_against_schema() {
+    let scratch = Scratch::new("max-proofs");
+    let data = scratch.path("data");
+    let head = scratch.project("head", &[("refund_rate_large_orders.sqlx", LARGE_ORDERS)]);
+
+    // Without --prove, budget counters and max_proofs are omitted.
+    let (out, err, code) = consistency(&head, &data, &[]);
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let plain = valid(&out);
+    assert!(plain["settings"].get("max_proofs").is_none());
+    assert!(plain["summary"].get("proofs_attempted").is_none());
+    assert!(plain["summary"].get("proofs_skipped").is_none());
+
+    // With --prove and no --max-proofs, the default cap (25) applies.
+    let (out, err, code) = consistency(&head, &data, &["--prove"]);
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let default_cap = valid(&out);
+    assert_eq!(default_cap["settings"]["prove"], true);
+    assert_eq!(default_cap["settings"]["max_proofs"], 25);
+    assert!(default_cap["summary"]["proofs_attempted"].as_u64().unwrap() >= 1);
+    assert_eq!(default_cap["summary"]["proofs_skipped"], 0);
+
+    // With --prove --max-proofs 1, only one pair is sent to the prover and the rest are skipped.
+    let (out, err, code) = consistency(&head, &data, &["--prove", "--max-proofs", "1"]);
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let capped = valid(&out);
+    assert_eq!(capped["settings"]["max_proofs"], 1);
+    assert_eq!(capped["summary"]["proofs_attempted"], 1);
+    assert!(
+        capped["summary"]["proofs_skipped"].as_u64().unwrap() >= 1,
+        "{capped:#}"
+    );
+
+    // With --prove --max-proofs 0, proving is unlimited and max_proofs is omitted.
+    let (out, err, code) = consistency(&head, &data, &["--prove", "--max-proofs", "0"]);
+    assert_eq!(code, Some(0), "stderr: {err}");
+    let unlimited = valid(&out);
+    assert!(unlimited["settings"].get("max_proofs").is_none());
+    assert_eq!(unlimited["summary"]["proofs_skipped"], 0);
+}
