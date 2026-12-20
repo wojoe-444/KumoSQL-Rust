@@ -62,6 +62,7 @@ pub fn rewrite_tool() -> Tool {
         properties: vec![
             ("sql", string("The SQL or Dataform SQLX text.")),
             ("rules", strings("Optional list of distinct rules in order: remove_trivial_predicates, remove_redundant_parentheses, deduplicate_ctes, remove_unused_ctes, remove_redundant_distinct, inline_single_use_ctes, lift_subqueries. For layout use format_query.")),
+            ("facts", string("Optional JSON object mapping table names to {unique_keys, not_null, functional_dependencies} (the format of the CLI rewrite --facts). Declaring facts authorizes the proofs that rest on them; the project's own column names and types are always used.")),
             ("time_limit", integer(&format!("Seconds for verification (default {DEFAULT_SECONDS}, from 1 to {MAX_SECONDS})."))),
         ],
         required: &["sql"],
@@ -221,10 +222,68 @@ struct Cleaned {
     changes: Vec<(String, usize)>,
     reasons: Vec<String>,
     left_as_written: Vec<String>,
+    /// The rules whose step was not kept, each as `rule: why` (never the query).
+    skipped: Vec<String>,
+    /// A rule was skipped because the prover could not settle it (not because it failed to run).
+    unproven: bool,
 }
 
-fn clean_text(text: &str, rules: &[String]) -> Result<Cleaned, String> {
-    let result = kumosql_rewrite::apply_rules(rules, text).map_err(|e| e.to_string())?;
+/// What the prover may use: the column names and types the project declares, and any table facts
+/// the caller passes. Declared facts authorize the proofs that rest on them only when the caller
+/// passes them in this call; the project's own declarations are not authorization.
+fn proof_options(
+    p: &Project,
+    args: &Args,
+) -> Result<kumosql_rewrite::IncrementalOptions, ToolError> {
+    let mut schema = kumosql_prover::ProverSchema::new();
+    for (name, table) in &crate::tools::compare::project_facts(p).schema.tables {
+        schema.add_table(
+            name,
+            kumosql_prover::TableSchema::new(table.columns.clone()).with_types(&table.types),
+        );
+    }
+    let mut authorized = false;
+    if let Some(text) = args.str("facts") {
+        if text.len() > MAX_TEXT {
+            return Err(ToolError::new("the facts are too long"));
+        }
+        schema.add_table_facts_json(text).map_err(|_| {
+            ToolError::new("facts must be a JSON object mapping table names to {unique_keys, not_null, functional_dependencies}")
+        })?;
+        authorized = true;
+    }
+    Ok(kumosql_rewrite::IncrementalOptions {
+        prove: kumosql_prover::ProveOptions {
+            schema: (!schema.is_empty()).then_some(schema),
+            ..Default::default()
+        },
+        policy: kumosql_prover::admission::AdmissionPolicy {
+            authorized_facts: authorized,
+            ..Default::default()
+        },
+    })
+}
+
+fn clean_text(
+    text: &str,
+    rules: &[String],
+    options: &kumosql_rewrite::IncrementalOptions,
+) -> Result<Cleaned, String> {
+    let incremental = kumosql_rewrite::apply_rules_incremental(rules, text, options)
+        .map_err(|e| e.to_string())?;
+    let skipped: Vec<String> = incremental
+        .skipped
+        .iter()
+        .map(|s| match &s.unknown_reason {
+            Some(r) => format!("{}: {} ({})", s.rule, s.reason, r.resolution.detail),
+            None => format!("{}: {}", s.rule, s.reason),
+        })
+        .collect();
+    let unproven = incremental
+        .skipped
+        .iter()
+        .any(|s| s.status != kumosql_rewrite::SkipStatus::Failed);
+    let result = incremental.pipeline;
     let mut reasons: Vec<String> = Vec::new();
     for detail in &result.verification.details {
         let text = clip(
@@ -258,6 +317,8 @@ fn clean_text(text: &str, rules: &[String]) -> Result<Cleaned, String> {
             .collect(),
         reasons,
         left_as_written: left,
+        skipped,
+        unproven,
         sql: result.sql,
     })
 }
@@ -307,9 +368,10 @@ fn apply(p: &Project, args: &Args, rules: Vec<String>, rewrite: bool) -> Result<
             "the query is too long (100,000 characters at most)",
         ));
     }
+    let options = proof_options(p, args)?;
     let began = std::time::Instant::now();
     let (input, chosen) = (text.clone(), rules.clone());
-    let outcome = run_capped(seconds, move || clean_text(&input, &chosen));
+    let outcome = run_capped(seconds, move || clean_text(&input, &chosen, &options));
     let took = began.elapsed().as_secs_f64();
     let mut answer = Answer::new("");
     answer.count("seconds", (took * 10.0).round() / 10.0);
@@ -358,6 +420,10 @@ fn apply(p: &Project, args: &Args, rules: Vec<String>, rewrite: bool) -> Result<
             crate::answer::plural(total)
         );
         answer.field("verdict", if rewrite { "rewritten" } else { "cleaned" });
+        if !out.skipped.is_empty() {
+            answer.field("skipped_rules", out.skipped.clone());
+            answer.next("Some rules were skipped because their change could not be proven; the rest are applied. See skipped_rules.");
+        }
         answer.field(
             "changes",
             out.changes
@@ -401,10 +467,13 @@ fn apply(p: &Project, args: &Args, rules: Vec<String>, rewrite: bool) -> Result<
             );
         }
         answer.next("check_query looks for ties and join fan-out, which cleanup does not touch.");
-    } else if changed {
+    } else if changed || out.unproven {
         answer.summary = "A change is possible but could not be proven to keep the query's meaning, so none is offered.".into();
         answer.field("verdict", "unproven");
-        let reason = if out.reasons.is_empty() {
+        let reason = if !out.skipped.is_empty() {
+            answer.field("skipped_rules", out.skipped.clone());
+            out.skipped.join("; ")
+        } else if out.reasons.is_empty() {
             out.status.clone()
         } else {
             out.reasons.join("; ")

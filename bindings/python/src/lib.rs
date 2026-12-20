@@ -390,9 +390,35 @@ fn format_sql(py: Python<'_>, sql: String) -> (i32, String) {
     run(py, Request::Format { sql }, None)
 }
 
+/// `kumosql rewrite`: `(exit_status, json_text)`.
 #[pyfunction]
-fn rewrite(py: Python<'_>, sql: String, rules: Vec<String>) -> (i32, String) {
-    run(py, Request::Rewrite { sql, rules }, None)
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (sql, rules, schema=None, schema_text=None, facts_path=None, facts_json=None, contracts=None))]
+fn rewrite(
+    py: Python<'_>,
+    sql: String,
+    rules: Vec<String>,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+    facts_path: Option<PathBuf>,
+    facts_json: Option<String>,
+    contracts: Option<PathBuf>,
+) -> (i32, String) {
+    let facts = match parity_core::json_input(facts_path, facts_json, "table facts JSON") {
+        Ok(facts) => facts,
+        Err(error) => return error_result(&error),
+    };
+    run(
+        py,
+        Request::Rewrite {
+            sql,
+            rules,
+            schema,
+            facts,
+            contracts,
+        },
+        schema_text,
+    )
 }
 
 #[pyfunction]

@@ -441,11 +441,39 @@ def format_sql(sql: str) -> dict[str, Any]:
     return _document(_native.format_sql(sql))
 
 
-def rewrite(sql: str, rules: Sequence[str] = ()) -> dict[str, Any]:
-    """Apply verified rewrites in order. An empty sequence uses the canonical pipeline."""
+def rewrite(
+    sql: str,
+    rules: Sequence[str] = (),
+    *,
+    schema: Schema | None = None,
+    schema_text: str | None = None,
+    facts: StrPath | Mapping[str, Any] | None = None,
+    contracts: StrPath | None = None,
+) -> dict[str, Any]:
+    """Apply verified rewrites in order. An empty sequence uses the canonical pipeline.
+
+    Each rule is verified against the last proven text. A rule whose output cannot be proven is
+    skipped and listed in ``skipped_rules`` with its reason; the others continue, and ``sql`` is
+    the composition of the proven steps (``applied_rules``).
+
+    Pass ``schema`` (or ``schema_text``) for column names and types, ``facts`` (a mapping, or a
+    JSON file, of ``{table: {unique_keys, not_null, functional_dependencies}}``) and
+    ``contracts`` (a manifest or saved facts report), the inputs an ``unknown_reason`` asks for.
+    Facts and contracts authorize the proofs that rest on them; ``assumptions`` lists the premises.
+    """
     if isinstance(rules, str):
         raise TypeError("pass rule names as a sequence of strings")
-    return _document(_native.rewrite(sql, list(rules)))
+    facts_path, facts_text = _json_arg(facts)
+    return _document(
+        _native.rewrite(
+            sql,
+            list(rules),
+            *_schema_args(schema, schema_text),
+            facts_path,
+            facts_text,
+            contracts,
+        )
+    )
 
 
 def facts(

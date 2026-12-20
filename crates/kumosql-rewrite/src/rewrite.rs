@@ -939,6 +939,18 @@ pub fn result_from_output(
     output: RuleOutput,
     options: &ProveOptions,
 ) -> RewriteResult {
+    result_from_output_admitting(rule, sql, output, options, &AdmissionPolicy::default())
+}
+
+/// [`result_from_output`] under an explicit [`AdmissionPolicy`]: what the caller authorizes for
+/// this operation beyond an unconditional proof.
+pub fn result_from_output_admitting(
+    rule: &str,
+    sql: &str,
+    output: RuleOutput,
+    options: &ProveOptions,
+    policy: &AdmissionPolicy,
+) -> RewriteResult {
     let failure_details: Vec<String> = output
         .diagnostics
         .iter()
@@ -953,7 +965,7 @@ pub fn result_from_output(
         &failure_details,
         Some(rule),
         options,
-        &AdmissionPolicy::default(),
+        policy,
     );
     RewriteResult {
         rule: rule.to_string(),

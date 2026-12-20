@@ -279,6 +279,18 @@ enum Cmd {
         /// Rule name. Repeat for a sequence of rules.
         #[arg(long)]
         rule: Vec<String>,
+        /// Table schema file (column names and types) the proofs may use, or - for stdin. Same
+        /// formats as `prove --schema`. Defaults to `schema` of kumosql.yaml.
+        #[arg(long, value_name = "FILE")]
+        schema: Option<PathBuf>,
+        /// JSON file mapping table names to {unique_keys, not_null, functional_dependencies}
+        /// (the format of `ties --facts`). Declaring facts authorizes the proofs that rest on them.
+        #[arg(long, value_name = "FILE")]
+        facts: Option<PathBuf>,
+        /// Contract manifest (JSON or YAML) or saved facts report (the format of `prove
+        /// --contracts`). Its facts authorize the proofs that rest on them.
+        #[arg(long, value_name = "FILE")]
+        contracts: Option<PathBuf>,
     },
     /// Prove equivalence of two queries.
     Prove {
@@ -930,6 +942,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             query.output.pretty,
             query.sql == "-" && files.path.is_empty(),
         ),
+        Cmd::Rewrite { query, schema, .. } => (schema, query.output.pretty, query.sql == "-"),
         Cmd::Prove { pair, schema, .. } => (
             schema,
             pair.output.pretty,
@@ -969,7 +982,6 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format { .. }
-        | Cmd::Rewrite { .. }
         | Cmd::Check(_)
         | Cmd::QueryContainment { .. }
         | Cmd::ToSqlx { .. }
@@ -1263,10 +1275,19 @@ fn request(
             };
             (request, query.output.pretty)
         }
-        Cmd::Rewrite { query, rule } => (
+        Cmd::Rewrite {
+            query,
+            rule,
+            schema,
+            facts,
+            contracts,
+        } => (
             Request::Rewrite {
                 sql: input(query.sql)?,
                 rules: rule,
+                schema,
+                facts: facts.map(kumosql_api::JsonInput::File),
+                contracts,
             },
             query.output.pretty,
         ),

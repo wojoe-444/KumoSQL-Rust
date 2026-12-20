@@ -64,7 +64,7 @@ An unproven result carries its reason. The following checks can help explain it.
 
 `SELECT * REPLACE` and `FULL JOIN ... USING` are normalized. A name replaced by `REPLACE` that is then read by `GROUP BY`, `HAVING`, `QUALIFY` or `ORDER BY` is not proven.
 
-Use `kumosql::rewrite::apply_rule` for one rule or `apply_rules` for a sequence. The result contains the resulting SQL and the verification of each step. Check `success()` before accepting the output. Use `check_idempotence` to test that a second application leaves the result unchanged.
+Use `kumosql::rewrite::apply_rule` for one rule or `apply_rules` for a sequence. The result contains the resulting SQL and the verification of each step. Check `success()` before accepting the output. Use [`apply_rules_incremental`](#rewrite-with-declared-inputs-and-per-rule-verification) to keep the steps that prove and list the ones that do not. Use `check_idempotence` to test that a second application leaves the result unchanged.
 
 ## Rewriting to a fixed point
 
@@ -73,6 +73,29 @@ Use `kumosql::rewrite::apply_rule` for one rule or `apply_rules` for a sequence.
 Statement edits preserve the order and number of comments, including comments in deleted CTEs. The splicer matches commented fragments between SQL keywords before aligning individual tokens. For example, a comment after a unique `SELECT` list stays with that list when inlining removes its trailing comma. If fragments repeat, disappear or change order, a comment may move to a nearby token boundary or to the start of the statement.
 
 In SQLX, removing an unused CTE also removes its literal table references. Identical references can be merged or repeated. Dynamic expressions and placeholders for whole clauses still require exactly one occurrence, and ordinary `restore_sqlx` remains strict.
+
+## Rewrite with declared inputs and per-rule verification
+
+`kumosql rewrite` (`kumosql_api::rewrite_with`, `kumosql.rewrite` in Python, the `rewrite_query` MCP tool) verifies each rule on its own instead of the whole sequence at once. The library entry point is `kumosql::rewrite::apply_rules_incremental`.
+
+1. Rules run in their existing deterministic order. After each rule, the new text is verified against the last proven text.
+2. A step that is proven is kept and becomes the new last proven text. A step that is not proven (`unproven`, `refuted` or `failed`) is skipped: the text stays at the last proven state, the rule is recorded in `skipped_rules` with its status and a typed `unknown_reason`, and the run continues with the next rule.
+3. The final `sql` is the composition of the proven steps only. `applied_rules` lists the rules that changed the text; `skipped_rules` lists each rule that was not kept (`rule`, `pass`, `status`, `reason`, `unknown_reason`). Both lists are deterministic. A reason holds codes and names, never SQL text, literals or paths.
+4. A run with kept steps and skipped rules has status `proven`, because the returned `sql` is proven; the skipped rules explain what was left out. If nothing is kept and a rule was skipped, the verification is the one of the first skipped rule, its `unknown_reason` prefixed with `rule NAME:`, and `sql` is the input.
+
+A skipped rule is not tried again until the text it reads changes. The canonical order repeats its passes until nothing changes, as before; an explicit rule list runs once.
+
+**Work bound.** One run applies at most 16 passes x the number of rules (`MAX_PASSES`; an explicit list is one pass). Each application runs the prover once per statement it changed, under the same budget and timeout as before, so the total work is bounded by that product.
+
+### Inputs
+
+An `unknown_reason` that asks for a schema, key or fact can be answered with:
+
+- `--schema FILE` (Python `schema=` / `schema_text=`): the table schema, in the format of `prove --schema`. Without the flag, the `schema` of `kumosql.yaml` applies, as for the other commands. The schema supplies column names and types, which let the prover resolve `USING` columns and star expansion.
+- `--facts FILE` (Python `facts=`): table facts, `{"table": {"unique_keys": [...], "not_null": [...], "functional_dependencies": [...]}}`, the format of `ties --facts`.
+- `--contracts FILE` (Python `contracts=`): a contracts manifest or saved facts report, as for `prove --contracts`.
+
+Facts and contracts are the caller's statement that the declared keys hold, so supplying either authorizes the proofs that rest on them. Each such proof lists its premises in the top-level `assumptions` of the output. A schema alone authorizes nothing, so it cannot make a proof depend on an unverified key. Rules that are skipped because a query can fail at run time (the error-scope premise) are not changed by these inputs.
 
 ## Filters on grouping keys
 

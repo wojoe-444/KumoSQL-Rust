@@ -34,7 +34,7 @@ schema` name is the first column.
 | `to-sqlx` | `kumosql to-sqlx` | `kumosql_api::to_sqlx` | `kumosql_pipeline::to_sqlx` | `kumosql/to-sqlx/v1` |
 | `fix` | `kumosql fix` | `kumosql_api::fix_sql` | `kumosql_rewrite` | `kumosql/fix/v1` |
 | `format` | `kumosql format` | `kumosql_api::format_sql` | `kumosql_sql::formatting` | `kumosql/format/v1` |
-| `rewrite` | `kumosql rewrite` | `kumosql_api::rewrite` | `kumosql_rewrite` | `kumosql/rewrite/v1` |
+| `rewrite` | `kumosql rewrite` | `kumosql_api::rewrite_with` | `kumosql_rewrite` | `kumosql/rewrite/v1` |
 | `prove` | `kumosql prove` | `kumosql_api::prove_with_contracts` | `kumosql_prover` | `kumosql/prove/v1` |
 | `check` | `kumosql check` | `kumosql_api::check` | `kumosql_types` | `kumosql/check/v1` |
 | `lineage` | `kumosql lineage` | `kumosql_api::lineage` | `kumosql_pipeline::lineage` | `kumosql/lineage/v1` |

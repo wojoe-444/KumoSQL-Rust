@@ -1,0 +1,252 @@
+//! Rewrite rules applied one at a time, each step verified against the last proven text.
+//!
+//! [`apply_rules`](crate::apply_rules) verifies every step too, but a step the prover cannot
+//! settle taints the whole chain, so the caller falls back to the original text. This module keeps
+//! the proven part instead: rules run in their given order, and after each one the new text is
+//! compared with the text of the last accepted step. An accepted step (the output is unchanged or
+//! proven equivalent and admitted by the policy) becomes the new current text. A rule whose output
+//! is not accepted is **skipped**: it is recorded in [`IncrementalResult::skipped`] with its typed
+//! reason, and the remaining rules continue from the last accepted text. The result is the
+//! composition of accepted steps only, so equivalence follows by transitivity, and a skipped rule
+//! can never leak into the output.
+//!
+//! # Bound on the work
+//!
+//! A rule is applied to the whole text, so the unit of acceptance is one rule application.
+//! The canonical order repeats until a full pass changes nothing, at most [`MAX_PASSES`] passes;
+//! any other sequence runs once. Each application runs the rule once and verifies it once (one
+//! prover call per changed statement), so a call performs at most `MAX_PASSES * rules` rule
+//! applications. A rule skipped on some text is not retried until the text has changed, which
+//! keeps a pass that changes nothing from repeating work. A canonical run that reaches the pass
+//! limit stops there; the output is still the composition of accepted steps, so it is sound, only
+//! possibly not at a fixed point. Time and work limits inside the prover (the [`ProveOptions`]
+//! budgets) apply to every verification as they do elsewhere; a step that exhausts one is skipped
+//! with the `timeout` or `budget` reason.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use kumosql_prover::admission::AdmissionPolicy;
+use kumosql_prover::{ProveOptions, VerdictReason};
+use serde::Serialize;
+
+use crate::engine::{default_registry, RegistryError, RewriteRule, RuleOutput, RuleRegistry};
+use crate::rewrite::{
+    canonical_rule_order, combine_steps, result_from_output_admitting, PipelineResult,
+    RewriteResult, Verification,
+};
+
+/// The most passes of the canonical order one call runs.
+pub const MAX_PASSES: usize = 16;
+
+/// What the prover may use, and what the caller authorizes, for each verified step.
+#[derive(Debug, Clone, Default)]
+pub struct IncrementalOptions {
+    /// Prover options: the schema, declared keys, NOT NULL columns and budgets.
+    pub prove: ProveOptions,
+    /// What automatic use may rely on beyond an unconditional proof.
+    pub policy: AdmissionPolicy,
+}
+
+/// Why a rule's output was not kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipStatus {
+    /// The prover could not show the output equivalent, or the proof needs a premise the policy
+    /// does not authorize.
+    Unproven,
+    /// The prover found the output not equivalent.
+    Refuted,
+    /// The rule did not complete (an unsupported construct, a parse problem).
+    Failed,
+}
+
+/// A rule whose output was not kept, and why.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SkippedRule {
+    pub rule: String,
+    /// The 1-based pass of the canonical order that tried it (1 for any other sequence).
+    pub pass: usize,
+    pub status: SkipStatus,
+    /// A fixed description of the outcome. It never quotes the query.
+    pub reason: String,
+    /// The typed reason an unproven step stayed open: a closed code, where, and what would settle
+    /// it (literals redacted).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unknown_reason: Option<VerdictReason>,
+}
+
+/// The outcome of [`apply_rules_incremental`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct IncrementalResult {
+    /// The accepted steps in order, verified together as one chain. `sql` is the composition.
+    pub pipeline: PipelineResult,
+    /// The rules whose output was not kept, in the order they were tried.
+    pub skipped: Vec<SkippedRule>,
+}
+
+impl IncrementalResult {
+    /// The text after every accepted step. It is the input when nothing was accepted.
+    pub fn sql(&self) -> &str {
+        &self.pipeline.sql
+    }
+
+    /// The verification of the output against the input: that of the chain of accepted steps,
+    /// or, when nothing was accepted and a rule was skipped, why the first skipped rule was.
+    pub fn verification(&self) -> &Verification {
+        &self.pipeline.verification
+    }
+
+    /// The rules that changed the text, in the order they were accepted.
+    pub fn applied_rules(&self) -> Vec<String> {
+        self.pipeline
+            .steps
+            .iter()
+            .filter(|s| s.input_sql != s.sql)
+            .map(|s| s.rule.clone())
+            .collect()
+    }
+
+    /// Every accepted step is trusted and the output differs from the input only by them.
+    /// A skipped rule does not make the output untrusted: it is not part of it.
+    pub fn success(&self) -> bool {
+        self.pipeline.success()
+    }
+}
+
+fn skipped(step: &RewriteResult, pass: usize) -> SkippedRule {
+    let refuted = step
+        .verification
+        .details
+        .iter()
+        .any(|d| d.contains(": refuted:"));
+    let (status, reason) = if !step.rule_success {
+        let codes: Vec<&str> = step.diagnostics.iter().map(|d| d.code.as_str()).collect();
+        let reason = if codes.is_empty() {
+            "the rule did not complete".to_string()
+        } else {
+            format!("the rule did not complete ({})", codes.join(", "))
+        };
+        (SkipStatus::Failed, reason)
+    } else if refuted {
+        (
+            SkipStatus::Refuted,
+            "the prover found the rule's output not equivalent to its input".to_string(),
+        )
+    } else {
+        (SkipStatus::Unproven, step.verification.reason.clone())
+    };
+    SkippedRule {
+        rule: step.rule.clone(),
+        pass,
+        status,
+        reason,
+        unknown_reason: step
+            .verification
+            .unknown_reason
+            .clone()
+            .map(|r| r.within(&format!("rule {}", step.rule))),
+    }
+}
+
+fn apply_checked(rule: &dyn RewriteRule, sql: &str, options: &IncrementalOptions) -> RewriteResult {
+    let output: RuleOutput = rule.apply(sql);
+    result_from_output_admitting(rule.name(), sql, output, &options.prove, &options.policy)
+}
+
+/// [`apply_rules_incremental_in`] with the built-in registry.
+pub fn apply_rules_incremental<S: AsRef<str>>(
+    names: &[S],
+    sql: &str,
+    options: &IncrementalOptions,
+) -> Result<IncrementalResult, RegistryError> {
+    apply_rules_incremental_in(default_registry(), names, sql, options)
+}
+
+/// Apply rules of `registry` in order, keeping each step the prover accepts and skipping the
+/// rest. See the [module documentation](self) for the guarantee and the bound on the work.
+pub fn apply_rules_incremental_in<S: AsRef<str>>(
+    registry: &RuleRegistry,
+    names: &[S],
+    sql: &str,
+    options: &IncrementalOptions,
+) -> Result<IncrementalResult, RegistryError> {
+    let rules: Vec<Arc<dyn RewriteRule>> = names
+        .iter()
+        .map(|n| registry.get(n.as_ref()))
+        .collect::<Result<_, _>>()?;
+    let canonical =
+        registry.has_builtins && names.iter().map(AsRef::as_ref).eq(canonical_rule_order());
+    let passes = if canonical { MAX_PASSES } else { 1 };
+    let mut steps: Vec<RewriteResult> = Vec::new();
+    // each skip with the number of accepted steps before it
+    let mut skips: Vec<(SkippedRule, usize)> = Vec::new();
+    // the text a rule was last skipped on: the same text gives the same answer
+    let mut blocked: BTreeMap<usize, String> = BTreeMap::new();
+    let mut first_skipped: Option<RewriteResult> = None;
+    let mut current = sql.to_string();
+    for pass in 0..passes {
+        let start = steps.len();
+        let mut changed = false;
+        for (index, rule) in rules.iter().enumerate() {
+            if blocked.get(&index) == Some(&current) {
+                continue;
+            }
+            let step = apply_checked(rule.as_ref(), &current, options);
+            if step.success() {
+                blocked.remove(&index);
+                if step.sql != step.input_sql {
+                    changed = true;
+                    current.clone_from(&step.sql);
+                }
+                steps.push(step);
+            } else {
+                blocked.insert(index, current.clone());
+                skips.push((skipped(&step, pass + 1), steps.len()));
+                first_skipped.get_or_insert(step);
+            }
+        }
+        if !canonical {
+            break;
+        }
+        if !changed {
+            // a pass that changes nothing adds no evidence; the first pass is always kept
+            if pass > 0 {
+                steps.truncate(start);
+            }
+            break;
+        }
+    }
+    // A rule retried on a newer text is listed once, by its last attempt, and a skip that a later
+    // accepted step of the same rule superseded is not a skip of the result.
+    let mut seen = std::collections::BTreeSet::new();
+    let mut listed: Vec<SkippedRule> = skips
+        .into_iter()
+        .rev()
+        .filter(|(skip, at)| {
+            let superseded = steps
+                .iter()
+                .skip(*at)
+                .any(|s| s.rule == skip.rule && s.sql != s.input_sql);
+            !superseded && seen.insert(skip.rule.clone())
+        })
+        .map(|(skip, _)| skip)
+        .collect();
+    listed.reverse();
+    let mut pipeline = combine_steps(sql, steps);
+    if pipeline.steps.iter().all(|s| s.sql == s.input_sql) {
+        // nothing was accepted: say why the first rule that could have changed the text did not
+        if let Some(step) = first_skipped {
+            pipeline.verification = step.verification.clone();
+            pipeline.verification.unknown_reason = step
+                .verification
+                .unknown_reason
+                .clone()
+                .map(|r| r.within(&format!("rule {}", step.rule)));
+        }
+    }
+    Ok(IncrementalResult {
+        pipeline,
+        skipped: listed,
+    })
+}

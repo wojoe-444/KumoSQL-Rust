@@ -3,7 +3,7 @@
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/rewrite.schema.json",
   "title": "kumosql rewrite",
   "type": "object",
-  "required": ["schema", "kumosql_version", "sql", "changed", "status", "rules"],
+  "required": ["schema", "kumosql_version", "sql", "changed", "status", "rules", "applied_rules", "skipped_rules"],
   "additionalProperties": false,
   "properties": {
     "schema": {"const": "kumosql/rewrite/v1"},
@@ -22,9 +22,36 @@
     },
     "status": {"enum": ["unchanged", "proven", "planner_checked", "unproven", "failed"]},
     "rules": {"type": "array", "items": {"type": "string"}},
+    "applied_rules": {
+      "type": "array",
+      "description": "The rules whose step was kept and changed the text, in the order applied. Each kept step was proven equivalent to the one before it, so sql is their composition.",
+      "items": {"type": "string"}
+    },
+    "skipped_rules": {
+      "type": "array",
+      "description": "The rules whose step was not kept, in the order tried. The remaining rules continued from the last proven text.",
+      "items": {"$ref": "#/$defs/skipped_rule"}
+    },
+    "assumptions": {
+      "type": "array",
+      "description": "The premises the kept steps rest on (declared keys, contract facts). Absent for an unconditional proof.",
+      "items": {"type": "string"}
+    },
     "unknown_reason": {"$ref": "#/$defs/unknown_reason"}
   },
   "$defs": {
+    "skipped_rule": {
+      "type": "object",
+      "required": ["rule", "pass", "status", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "rule": {"type": "string", "minLength": 1},
+        "pass": {"type": "integer", "minimum": 1, "description": "The 1-based pass of the canonical order that tried the rule (1 for any other sequence)."},
+        "status": {"enum": ["unproven", "refuted", "failed"]},
+        "reason": {"type": "string", "description": "A fixed description of the outcome. It never quotes the query."},
+        "unknown_reason": {"$ref": "#/$defs/unknown_reason"}
+      }
+    },
     "unknown_reason": {
       "type": "object",
       "description": "Why a pair is neither proven nor refuted: a typed code, where the prover stopped (literals redacted) and the smallest input that would settle it.",

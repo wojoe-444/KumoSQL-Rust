@@ -936,6 +936,18 @@ pub fn checks(contracts: &Path, schema: Option<&Path>) -> Result<Envelope<Checks
     Ok(Envelope::new(Command::Checks, ChecksOutput { checks }))
 }
 
+/// Write the facts of a contract manifest into `schema` under the contractual policy, as `prove
+/// --contracts` does. Nothing a manifest says is
+/// checked here: the caller decides whether to authorize the result.
+pub(crate) fn apply_contracts(set: &ContractSet, schema: &mut ProverSchema) {
+    let bridge = ProverBridge::from_contracts(
+        set,
+        SelectionPolicy::contractual(),
+        &AdmissionContext::new(),
+    );
+    bridge.apply(schema);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
