@@ -24,8 +24,6 @@
 //! ([`stricter`]). Git authors are names from the repository's own history; they are shown by name,
 //! never with an e-mail address, in every mode.
 
-use sha2::{Digest, Sha256};
-
 pub const MODES: &[&str] = &["show", "redact", "hide"];
 
 fn strictness(mode: &str) -> Option<u8> {
@@ -67,9 +65,7 @@ pub fn normalise(principal: &str) -> String {
     text.to_string()
 }
 
-fn sha256_hex(text: &str) -> String {
-    hex::encode(Sha256::digest(text.as_bytes()))
-}
+use kumosql_core::sha256_hex;
 
 /// What the index keeps for `principal` under `storage` (`raw` or `hashed`).
 pub fn stored(principal: &str, storage: &str, salt: &str) -> String {

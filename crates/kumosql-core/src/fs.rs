@@ -55,11 +55,13 @@ pub fn write_atomic_with(
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     if options.create_parents {
-        fs::create_dir_all(parent)?;
+        crate::fs_paths::create_dir_all(parent)?;
     }
 
     let existing_perms = if options.preserve_permissions {
-        fs::metadata(target).ok().map(|m| m.permissions())
+        crate::fs_paths::metadata(target)
+            .ok()
+            .map(|m| m.permissions())
     } else {
         None
     };
@@ -77,16 +79,16 @@ pub fn write_atomic_with(
     drop(file);
 
     if let Err(err) = write_res {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = crate::fs_paths::remove_file(&tmp_path);
         return Err(err);
     }
 
     if let Some(perms) = existing_perms {
-        let _ = fs::set_permissions(&tmp_path, perms);
+        let _ = crate::fs_paths::set_permissions(&tmp_path, perms);
     }
 
     if let Err(err) = rename_with_retry(&tmp_path, target) {
-        let _ = fs::remove_file(&tmp_path);
+        let _ = crate::fs_paths::remove_file(&tmp_path);
         return Err(err);
     }
 
@@ -122,7 +124,7 @@ fn create_unique_temp(
         #[cfg(not(unix))]
         let _ = unix_mode;
 
-        match opts.open(&tmp_path) {
+        match crate::fs_paths::open_with(&opts, &tmp_path) {
             Ok(file) => return Ok((tmp_path, file)),
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(err) => return Err(err),
@@ -146,7 +148,7 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
         const RETRIES: usize = 5;
         let mut last_err = None;
         for attempt in 0..RETRIES {
-            match fs::rename(from, to) {
+            match crate::fs_paths::rename(from, to) {
                 Ok(()) => return Ok(()),
                 Err(err)
                     if err.kind() == io::ErrorKind::PermissionDenied && attempt + 1 < RETRIES =>
@@ -161,7 +163,7 @@ fn rename_with_retry(from: &Path, to: &Path) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        fs::rename(from, to)
+        crate::fs_paths::rename(from, to)
     }
 }
 

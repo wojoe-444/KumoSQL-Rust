@@ -2939,27 +2939,16 @@ pub fn plan_edit(root: &Path, command: &Command, files: &[String], context: usiz
 }
 
 fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temporary = parent.join(format!(".{name}.{}.{stamp}.tmp", std::process::id()));
-    let result = (|| {
-        kumosql_core::fs_paths::write(&temporary, data)?;
-        if let Ok(meta) = kumosql_core::fs_paths::metadata(path) {
-            let _ = kumosql_core::fs_paths::set_permissions(&temporary, meta.permissions());
-        }
-        kumosql_core::fs_paths::rename(&temporary, path)
-    })();
-    if result.is_err() {
-        let _ = kumosql_core::fs_paths::remove_file(&temporary);
-    }
-    result
+    kumosql_core::write_atomic_with(
+        path,
+        data,
+        kumosql_core::AtomicWriteOptions {
+            create_parents: false,
+            sync: false,
+            unix_mode: None,
+            preserve_permissions: true,
+        },
+    )
 }
 
 /// The outcome of writing one planned file.
