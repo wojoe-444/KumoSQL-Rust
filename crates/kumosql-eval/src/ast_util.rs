@@ -2,7 +2,7 @@
 
 use kumosql_sql::{
     visit_expr_mut_top_down, walk_query, Expr, FrameBound, Function, FunctionArg, LikePatterns,
-    Literal, Query, TableFactor, TopDown, Visitor, WindowSpec, WindowType,
+    Query, TableFactor, TopDown, Visitor, WindowSpec, WindowType,
 };
 
 /// The identity of an AST node during one compilation (its address).
@@ -108,106 +108,7 @@ fn spec_exprs<'a>(spec: &'a WindowSpec, out: &mut Vec<&'a Expr>) {
 
 /// The direct expression children of a node at the same query level (subqueries are not entered).
 pub(crate) fn children(e: &Expr) -> Vec<&Expr> {
-    let mut out: Vec<&Expr> = Vec::new();
-    match e {
-        Expr::Identifier(_) | Expr::CompoundIdentifier(_) | Expr::Parameter(_) | Expr::Default => {}
-        Expr::Literal(Literal::Interval(i)) => out.push(&i.value),
-        Expr::Literal(_) => {}
-        Expr::UnaryOp { expr, .. }
-        | Expr::IsNull { expr, .. }
-        | Expr::IsBool { expr, .. }
-        | Expr::Nested(expr)
-        | Expr::FieldAccess { expr, .. } => out.push(expr),
-        Expr::NamedArg { value, .. } => out.push(value),
-        Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-            out.push(left);
-            out.push(right);
-        }
-        Expr::InList { expr, list, .. } => {
-            out.push(expr);
-            out.extend(list.iter());
-        }
-        Expr::InSubquery { expr, .. } => out.push(expr),
-        Expr::InUnnest { expr, array, .. } => {
-            out.push(expr);
-            out.push(array);
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            out.push(expr);
-            out.push(low);
-            out.push(high);
-        }
-        Expr::Like { expr, pattern, .. } => {
-            out.push(expr);
-            out.push(pattern);
-        }
-        Expr::LikeQuantified { expr, patterns, .. } => {
-            out.push(expr);
-            match patterns {
-                LikePatterns::List(l) => out.extend(l.iter()),
-                LikePatterns::Unnest(a) => out.push(a),
-                LikePatterns::Subquery(_) => {}
-            }
-        }
-        Expr::Case {
-            operand,
-            branches,
-            else_result,
-        } => {
-            if let Some(o) = operand {
-                out.push(o);
-            }
-            for b in branches {
-                out.push(&b.condition);
-                out.push(&b.result);
-            }
-            if let Some(e) = else_result {
-                out.push(e);
-            }
-        }
-        Expr::Cast {
-            expr,
-            format,
-            time_zone,
-            ..
-        } => {
-            out.push(expr);
-            if let Some(f) = format {
-                out.push(f);
-            }
-            if let Some(t) = time_zone {
-                out.push(t);
-            }
-        }
-        Expr::Extract {
-            part,
-            expr,
-            time_zone,
-        } => {
-            out.push(part);
-            out.push(expr);
-            if let Some(t) = time_zone {
-                out.push(t);
-            }
-        }
-        Expr::Struct { fields, .. } => out.extend(fields.iter().map(|f| &f.expr)),
-        Expr::Tuple(items) => out.extend(items.iter()),
-        Expr::Array { elements, .. } => out.extend(elements.iter()),
-        Expr::ArraySubquery(_) | Expr::Subquery(_) | Expr::Exists(_) => {}
-        Expr::Subscript { expr, index, .. } => {
-            out.push(expr);
-            out.push(index);
-        }
-        Expr::Function(f) => function_children(f, &mut out),
-        Expr::ScalarWith { bindings, body } => {
-            out.extend(bindings.iter().map(|(_, e)| e));
-            out.push(body);
-        }
-        Expr::Lambda { body, .. } => out.push(body),
-    }
-    out
+    e.children()
 }
 
 pub(crate) fn function_children<'a>(f: &'a Function, out: &mut Vec<&'a Expr>) {

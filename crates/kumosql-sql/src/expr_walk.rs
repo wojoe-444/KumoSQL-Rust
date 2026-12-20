@@ -24,9 +24,9 @@ pub enum TopDown<B = ()> {
     Break(B),
 }
 
-fn visit_order_by_cf<B>(
-    order: &OrderByExpr,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_order_by_cf<'a, B>(
+    order: &'a OrderByExpr,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     f(&order.expr)?;
     if let Some(collate) = &order.collate {
@@ -35,9 +35,9 @@ fn visit_order_by_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_order_by_mut_cf<B>(
-    order: &mut OrderByExpr,
-    f: &mut impl FnMut(&mut Expr) -> ControlFlow<B>,
+fn visit_order_by_mut_cf<'a, B>(
+    order: &'a mut OrderByExpr,
+    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     f(&mut order.expr)?;
     if let Some(collate) = &mut order.collate {
@@ -46,9 +46,9 @@ fn visit_order_by_mut_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_frame_bound_cf<B>(
-    bound: &FrameBound,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_frame_bound_cf<'a, B>(
+    bound: &'a FrameBound,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     match bound {
         FrameBound::Preceding(e) | FrameBound::Following(e) => f(e),
@@ -58,9 +58,9 @@ fn visit_frame_bound_cf<B>(
     }
 }
 
-fn visit_frame_bound_mut_cf<B>(
-    bound: &mut FrameBound,
-    f: &mut impl FnMut(&mut Expr) -> ControlFlow<B>,
+fn visit_frame_bound_mut_cf<'a, B>(
+    bound: &'a mut FrameBound,
+    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     match bound {
         FrameBound::Preceding(e) | FrameBound::Following(e) => f(e),
@@ -70,9 +70,9 @@ fn visit_frame_bound_mut_cf<B>(
     }
 }
 
-fn visit_window_spec_exprs_cf<B>(
-    spec: &WindowSpec,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_window_spec_exprs_cf<'a, B>(
+    spec: &'a WindowSpec,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     for e in &spec.partition_by {
         f(e)?;
@@ -89,9 +89,9 @@ fn visit_window_spec_exprs_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_window_spec_exprs_mut_cf<B>(
-    spec: &mut WindowSpec,
-    f: &mut impl FnMut(&mut Expr) -> ControlFlow<B>,
+fn visit_window_spec_exprs_mut_cf<'a, B>(
+    spec: &'a mut WindowSpec,
+    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     for e in &mut spec.partition_by {
         f(e)?;
@@ -108,9 +108,9 @@ fn visit_window_spec_exprs_mut_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_function_exprs_cf<B>(
-    func: &Function,
-    f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+fn visit_function_exprs_cf<'a, B>(
+    func: &'a Function,
+    f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     for arg in &func.args {
         if let FunctionArg::Expr(e) = arg {
@@ -132,9 +132,9 @@ fn visit_function_exprs_cf<B>(
     ControlFlow::Continue(())
 }
 
-fn visit_function_exprs_mut_cf<B>(
-    func: &mut Function,
-    f: &mut impl FnMut(&mut Expr) -> ControlFlow<B>,
+fn visit_function_exprs_mut_cf<'a, B>(
+    func: &'a mut Function,
+    f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
 ) -> ControlFlow<B> {
     for arg in &mut func.args {
         if let FunctionArg::Expr(e) = arg {
@@ -160,9 +160,9 @@ impl Expr {
     /// Visit every direct child expression at the same query level (never entering subqueries),
     /// including `ORDER BY ... COLLATE` and `WindowFrame` bounds, with early exit via
     /// [`ControlFlow`].
-    pub fn visit_children_cf<B>(
-        &self,
-        f: &mut impl FnMut(&Expr) -> ControlFlow<B>,
+    pub fn visit_children_cf<'a, B>(
+        &'a self,
+        f: &mut impl FnMut(&'a Expr) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         match self {
             Expr::Identifier(_)
@@ -297,9 +297,9 @@ impl Expr {
     /// Mutable counterpart to [`Expr::visit_children_cf`]: visits every direct child expression
     /// at the same query level (including `ORDER BY ... COLLATE` and `WindowFrame` bounds) with
     /// early exit via [`ControlFlow`].
-    pub fn visit_children_mut_cf<B>(
-        &mut self,
-        f: &mut impl FnMut(&mut Expr) -> ControlFlow<B>,
+    pub fn visit_children_mut_cf<'a, B>(
+        &'a mut self,
+        f: &mut impl FnMut(&'a mut Expr) -> ControlFlow<B>,
     ) -> ControlFlow<B> {
         match self {
             Expr::Identifier(_)
@@ -431,147 +431,25 @@ impl Expr {
         }
     }
 
+    /// Collect references to every direct same-query-level child expression
+    /// (including `ORDER BY ... COLLATE` and `WindowFrame` bounds).
+    pub fn children(&self) -> Vec<&Expr> {
+        let mut out = Vec::new();
+        let _ = self.visit_children_cf::<()>(&mut |child| {
+            out.push(child);
+            ControlFlow::Continue(())
+        });
+        out
+    }
+
     /// Collect mutable references to every direct same-query-level child expression
     /// (including `ORDER BY ... COLLATE` and `WindowFrame` bounds).
     pub fn children_mut(&mut self) -> Vec<&mut Expr> {
-        let mut out: Vec<&mut Expr> = Vec::new();
-        match self {
-            Expr::Identifier(_)
-            | Expr::CompoundIdentifier(_)
-            | Expr::Parameter(_)
-            | Expr::Default
-            | Expr::Subquery(_)
-            | Expr::Exists(_)
-            | Expr::ArraySubquery(_) => {}
-            Expr::Literal(Literal::Interval(i)) => out.push(&mut i.value),
-            Expr::Literal(_) => {}
-            Expr::UnaryOp { expr, .. }
-            | Expr::IsNull { expr, .. }
-            | Expr::IsBool { expr, .. }
-            | Expr::Nested(expr)
-            | Expr::FieldAccess { expr, .. }
-            | Expr::InSubquery { expr, .. } => out.push(expr),
-            Expr::NamedArg { value, .. } => out.push(value),
-            Expr::BinaryOp { left, right, .. } | Expr::IsDistinctFrom { left, right, .. } => {
-                out.push(left);
-                out.push(right);
-            }
-            Expr::InList { expr, list, .. } => {
-                out.push(expr);
-                out.extend(list.iter_mut());
-            }
-            Expr::InUnnest { expr, array, .. } => {
-                out.push(expr);
-                out.push(array);
-            }
-            Expr::Between {
-                expr, low, high, ..
-            } => {
-                out.push(expr);
-                out.push(low);
-                out.push(high);
-            }
-            Expr::Like { expr, pattern, .. } => {
-                out.push(expr);
-                out.push(pattern);
-            }
-            Expr::LikeQuantified { expr, patterns, .. } => {
-                out.push(expr);
-                match patterns {
-                    LikePatterns::List(list) => out.extend(list.iter_mut()),
-                    LikePatterns::Unnest(e) => out.push(e),
-                    LikePatterns::Subquery(_) => {}
-                }
-            }
-            Expr::Case {
-                operand,
-                branches,
-                else_result,
-            } => {
-                if let Some(e) = operand {
-                    out.push(e);
-                }
-                for b in branches {
-                    out.push(&mut b.condition);
-                    out.push(&mut b.result);
-                }
-                if let Some(e) = else_result {
-                    out.push(e);
-                }
-            }
-            Expr::Cast {
-                expr,
-                format,
-                time_zone,
-                ..
-            } => {
-                out.push(expr);
-                out.extend(format.iter_mut().map(|b| &mut **b));
-                out.extend(time_zone.iter_mut().map(|b| &mut **b));
-            }
-            Expr::Extract {
-                part,
-                expr,
-                time_zone,
-            } => {
-                out.push(part);
-                out.push(expr);
-                out.extend(time_zone.iter_mut().map(|b| &mut **b));
-            }
-            Expr::Struct { fields, .. } => out.extend(fields.iter_mut().map(|f| &mut f.expr)),
-            Expr::Tuple(items)
-            | Expr::Array {
-                elements: items, ..
-            } => out.extend(items.iter_mut()),
-            Expr::Subscript { expr, index, .. } => {
-                out.push(expr);
-                out.push(index);
-            }
-            Expr::Function(func) => {
-                for arg in &mut func.args {
-                    if let FunctionArg::Expr(e) = arg {
-                        out.push(e);
-                    }
-                }
-                if let Some(h) = &mut func.having {
-                    out.push(&mut h.expr);
-                }
-                for o in &mut func.order_by {
-                    out.push(&mut o.expr);
-                    if let Some(c) = &mut o.collate {
-                        out.push(c);
-                    }
-                }
-                if let Some(l) = &mut func.limit {
-                    out.push(l);
-                }
-                if let Some(WindowType::Spec(spec)) = &mut func.over {
-                    out.extend(spec.partition_by.iter_mut());
-                    for o in &mut spec.order_by {
-                        out.push(&mut o.expr);
-                        if let Some(c) = &mut o.collate {
-                            out.push(c);
-                        }
-                    }
-                    if let Some(frame) = &mut spec.frame {
-                        match &mut frame.start {
-                            FrameBound::Preceding(e) | FrameBound::Following(e) => out.push(e),
-                            _ => {}
-                        }
-                        if let Some(FrameBound::Preceding(e) | FrameBound::Following(e)) =
-                            &mut frame.end
-                        {
-                            out.push(e);
-                        }
-                    }
-                }
-            }
-            Expr::ScalarWith { bindings, body } => {
-                out.extend(bindings.iter_mut().map(|(_, e)| e));
-                out.push(body);
-            }
-            Expr::Lambda { body, .. } => out.push(body),
-        }
+        let mut out = Vec::new();
+        let _ = self.visit_children_mut_cf::<()>(&mut |child| {
+            out.push(child);
+            ControlFlow::Continue(())
+        });
         out
     }
 
