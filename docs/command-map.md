@@ -253,6 +253,7 @@ means adding a command or writing down why not.
 | `kumosql_refactor::backtest` | | Compares predicted with measured savings from a ledger an application keeps. |
 | `kumosql_refactor::catalogs` | | Application state: saved catalogs. |
 | `kumosql_refactor::change_report` | `change-report` | |
+| `kumosql_refactor::column_origins` | `minimize`, `reduce` | |
 | `kumosql_refactor::ci_check` | `ci-check` | |
 | `kumosql_refactor::consolidate` | `consolidate` | |
 | `kumosql_refactor::consumer_usage` | `usage` | |

@@ -483,6 +483,12 @@ pub enum ParityAnalysis {
         /// rejected as `sql_too_large`; a larger value tries moves that first grow a query.
         #[arg(long, value_name = "BYTES")]
         max_sql_bytes: Option<usize>,
+        /// Local JSON output of `dataform compile --json` (also --compiled-graph): the columns it
+        /// resolves for the tables the given tables read, when --schema does not list them
+        /// (names only: never a key or NOT NULL column). The output counts the origin of each
+        /// table's columns in `column_sources`.
+        #[arg(long, visible_alias = "compiled-graph", value_name = "FILE")]
+        compiled: Option<PathBuf>,
         #[command(flatten)]
         common: Common,
     },
@@ -1337,6 +1343,7 @@ impl ParityAnalysis {
                 work_budget,
                 proof_cache,
                 max_sql_bytes,
+                compiled,
                 common,
             } => {
                 let (tables, tables_json) = if tables.as_os_str() == "-" {
@@ -1348,6 +1355,7 @@ impl ParityAnalysis {
                     Request::Minimize {
                         tables,
                         tables_json,
+                        compiled,
                         protect,
                         factor,
                         lower_score_only,

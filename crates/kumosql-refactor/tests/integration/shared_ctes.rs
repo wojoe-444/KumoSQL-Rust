@@ -46,24 +46,46 @@ fn a_reader_joining_a_folded_table_twice_gets_one_shared_with_table() {
     let report = "SELECT a.status, a.total, b.n FROM stage AS a JOIN stage AS b ON a.status = b.status WHERE a.total > 10";
     let result = run(&[("stage", STAGE), ("report", report)], &["report"]);
     assert_eq!(result.moves, ["fold stage into report (shared WITH)"]);
-    assert!(result.score <= result.original_score, "{} > {}", result.score, result.original_score);
-    assert!(result.proofs.values().all(|p| p.holds()), "{:?}", result.proofs);
+    assert!(
+        result.score <= result.original_score,
+        "{} > {}",
+        result.score,
+        result.original_score
+    );
+    assert!(
+        result.proofs.values().all(|p| p.holds()),
+        "{:?}",
+        result.proofs
+    );
     assert_eq!(result.removed, ["stage"]);
     let sql = &result.tables["report"];
     assert_eq!(count(sql, "WITH"), 1, "{sql}");
-    assert_eq!(count(sql, "MAX(amount)"), 1, "the body is written once: {sql}");
+    assert_eq!(
+        count(sql, "MAX(amount)"),
+        1,
+        "the body is written once: {sql}"
+    );
     assert_eq!(count(sql, "FROM raw.orders"), 1, "{sql}");
     // smaller than the same fold with a copy of the body at each read
     let copies = inline_into(report, "stage", STAGE, &resolve).unwrap();
     assert_eq!(count(&copies, "MAX(amount)"), 2);
-    assert!(sql.len() < copies.len(), "{} !< {}", sql.len(), copies.len());
+    assert!(
+        sql.len() < copies.len(),
+        "{} !< {}",
+        sql.len(),
+        copies.len()
+    );
 }
 
 #[test]
 fn the_shared_table_joins_the_readers_own_with_clause() {
     let report = "WITH big AS (SELECT status FROM stage WHERE total > 10) SELECT a.status, b.n FROM big AS a JOIN stage AS b ON a.status = b.status";
     let result = run(&[("stage", STAGE), ("report", report)], &["report"]);
-    assert!(result.proofs.values().all(|p| p.holds()), "{:?}", result.proofs);
+    assert!(
+        result.proofs.values().all(|p| p.holds()),
+        "{:?}",
+        result.proofs
+    );
     let sql = &result.tables["report"];
     assert_eq!(count(sql, "WITH"), 1, "one WITH clause: {sql}");
     assert_eq!(count(sql, "MAX(amount)"), 1, "{sql}");
@@ -71,7 +93,8 @@ fn the_shared_table_joins_the_readers_own_with_clause() {
 
 #[test]
 fn the_same_tables_give_the_same_answer_every_time() {
-    let report = "SELECT a.status, a.total, b.n FROM stage AS a JOIN stage AS b ON a.status = b.status";
+    let report =
+        "SELECT a.status, a.total, b.n FROM stage AS a JOIN stage AS b ON a.status = b.status";
     let first = run(&[("stage", STAGE), ("report", report)], &["report"]);
     let second = run(&[("stage", STAGE), ("report", report)], &["report"]);
     assert_eq!(first.tables, second.tables);
@@ -98,7 +121,14 @@ fn excluding_a_fold_also_excludes_its_shared_with_form() {
     let result = minimize_tables(&tables, &["report".to_string()], &options).unwrap();
     assert!(result.moves.is_empty(), "{:?}", result.moves);
     assert_eq!(result.tables["report"], report);
-    assert!(result.excluded_moves.iter().all(|m| m["status"] == "excluded"), "{:?}", result.excluded_moves);
+    assert!(
+        result
+            .excluded_moves
+            .iter()
+            .all(|m| m["status"] == "excluded"),
+        "{:?}",
+        result.excluded_moves
+    );
 }
 
 #[test]
@@ -117,7 +147,11 @@ fn a_state_saved_before_shared_with_tables_is_refused() {
         ..MinimizeOptions::default()
     };
     let error = minimize_tables(&tables, &["report".to_string()], &options).unwrap_err();
-    assert!(error.0.contains("belongs to other tables or options"), "{}", error.0);
+    assert!(
+        error.0.contains("belongs to other tables or options"),
+        "{}",
+        error.0
+    );
     // its own state resumes
     let again = MinimizeOptions {
         sources: sources(),

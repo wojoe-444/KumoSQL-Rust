@@ -395,8 +395,16 @@ fn source_facts(
             let facts = crate::column_origins::ColumnOrigin::of_spec(spec).states_facts();
             Ok((
                 typed(&map["columns"]),
-                if facts { names(map.get("key")) } else { Vec::new() },
-                if facts { names(map.get("not_null")) } else { Vec::new() },
+                if facts {
+                    names(map.get("key"))
+                } else {
+                    Vec::new()
+                },
+                if facts {
+                    names(map.get("not_null"))
+                } else {
+                    Vec::new()
+                },
             ))
         }
         Value::Object(_) | Value::Array(_) => Ok((typed(spec), Vec::new(), Vec::new())),

@@ -80,7 +80,10 @@ fn a_fold_that_needed_a_schema_goes_through_on_columns_an_upstream_script_define
             ..ColumnSources::default()
         }
     );
-    assert_eq!(with.to_json()["column_sources"], json!({"declared": 0, "compiled": 0, "inferred": 1, "unknown": 0}));
+    assert_eq!(
+        with.to_json()["column_sources"],
+        json!({"declared": 0, "compiled": 0, "inferred": 1, "unknown": 0})
+    );
     assert!(
         with.notes.iter().any(|n| n.contains("no declared columns")),
         "{:?}",
@@ -160,7 +163,12 @@ fn minimize_with(spec: Value) -> (Vec<String>, usize, Vec<String>) {
     let assumptions = result
         .proofs
         .values()
-        .flat_map(|p| p.to_json()["assumptions"].as_array().cloned().unwrap_or_default())
+        .flat_map(|p| {
+            p.to_json()["assumptions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
         .filter_map(|a| a.as_str().map(str::to_string))
         .collect();
     (result.moves, result.rejected, assumptions)
@@ -182,7 +190,10 @@ fn names_that_were_not_declared_never_become_a_key_or_a_not_null_column() {
         }));
         assert_eq!(marked, plain, "{}", origin.as_str());
         assert!(
-            marked.2.iter().all(|a| !a.contains("declared key") && !a.contains("NOT NULL")),
+            marked
+                .2
+                .iter()
+                .all(|a| !a.contains("declared key") && !a.contains("NOT NULL")),
             "{:?}",
             marked.2
         );

@@ -2203,6 +2203,10 @@ pub struct MinimizeOutput {
     pub rejections: Rejections,
     /// The cap on one table's SQL the search ran under, in bytes (`--max-sql-bytes`).
     pub max_sql_bytes: usize,
+    /// How many tables the given tables read without being among them had their columns
+    /// `declared` (by `--schema`), taken from the compiled graph (`--compiled`), `inferred`, or
+    /// are `unknown`.
+    pub column_sources: Value,
     pub stopped: String,
     pub seconds: f64,
     pub complexity_unscored_tables: usize,
@@ -2312,6 +2316,7 @@ pub fn minimize_within(
     minimize_with_schema(
         tables,
         tables_json,
+        None,
         protect,
         factor,
         lower_score_only,
@@ -2338,6 +2343,7 @@ fn check_max_sql_bytes(requested: Option<usize>) -> Result<Option<usize>, CliErr
 pub(crate) fn minimize_with_schema(
     tables: Option<&Path>,
     tables_json: Option<&str>,
+    compiled: Option<&Path>,
     protect: &[String],
     factor: bool,
     lower_score_only: bool,
@@ -2370,8 +2376,25 @@ pub(crate) fn minimize_with_schema(
         }
         None => None,
     };
+    let table_pairs: Vec<(String, String)> = map.into_iter().collect();
+    // Columns the tables read but do not define: the caller's schema first, then what the
+    // compiled graph (when given) resolves for them. Names only, never a key or NOT NULL column.
+    let known = match compiled {
+        Some(path) => {
+            let graph = crate::read_compiled_input(path)?;
+            let pipeline = kumosql_pipeline::load_compiled_graph_value(&graph, None)
+                .map_err(|_| bad_input("could not read the compiled graph"))?;
+            kumosql_refactor::column_origins::known_columns(&pipeline, true)
+        }
+        None => BTreeMap::new(),
+    };
+    let (sources, column_sources) = kumosql_refactor::column_origins::complete_for_tables(
+        &table_pairs,
+        &schema_to_sources_map(schema),
+        &known,
+    );
     let options = MinimizeOptions {
-        sources: schema_to_sources_map(schema),
+        sources,
         max_seconds: max_secs,
         max_steps,
         work_budget: limits.work_budget,
@@ -2387,7 +2410,6 @@ pub(crate) fn minimize_with_schema(
         admission: AdmissionPolicy::default(),
         ..MinimizeOptions::default()
     };
-    let table_pairs: Vec<(String, String)> = map.into_iter().collect();
     let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
     let result = minimize_tables(&table_pairs, protect, &options)
         .map_err(|_| bad_input("could not minimize the supplied tables"))?;
@@ -2425,6 +2447,7 @@ pub(crate) fn minimize_with_schema(
             rejected_moves: result.rejected_moves,
             rejections: result.rejections,
             max_sql_bytes: result.max_sql_bytes,
+            column_sources: column_sources.to_json(),
             stopped: result.stopped,
             seconds: json["seconds"].as_f64().unwrap_or(result.seconds),
             complexity_unscored_tables: result.unscored,
@@ -2474,6 +2497,10 @@ pub struct ReduceOutput {
     /// The cap on one table's SQL the rewrite search and the final proof ran under, in bytes
     /// (`--max-sql-bytes`; 200000 unless set).
     pub max_sql_bytes: usize,
+    /// How many tables the search read without rewriting had their columns `declared` (by
+    /// `--schema`), taken from the compiled graph, `inferred` from the project's SQL, or are
+    /// `unknown`. Compiled and inferred lists are names only: never a key or NOT NULL column.
+    pub column_sources: Value,
     pub files: Vec<Value>,
     pub changed_files: Vec<String>,
     pub diff: String,
@@ -2747,6 +2774,7 @@ pub(crate) fn reduce_with_schema(
             rejected: reduction.rejected,
             rejections: reduction.rejections,
             max_sql_bytes: reduction.max_sql_bytes,
+            column_sources: json["column_sources"].take(),
             files: json["files"].as_array().cloned().unwrap_or_default(),
             changed_files: serde_json::from_value(json["changed_files"].take()).unwrap_or_default(),
             diff: json["diff"].as_str().unwrap_or_default().to_string(),

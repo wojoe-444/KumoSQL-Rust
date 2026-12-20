@@ -111,16 +111,18 @@ pub struct KnownColumns {
 ///
 /// A model counts when its outputs are all named (no `*` is left unexpanded). A table no model
 /// writes counts when the analysis expanded a `*` over it from a script's `CREATE TABLE`. An
-/// action the compiled graph resolved gives `compiled` columns; the rest `inferred`. Declared
+/// action the compiled graph resolved gives `compiled` columns (with `all_compiled`, which says
+/// the whole pipeline was loaded from a compiled graph, every action does); the rest `inferred`. Declared
 /// schemas and a warehouse snapshot are the caller's own facts and are left out: they win anyway.
-pub fn known_columns(pipeline: &Pipeline) -> BTreeMap<String, KnownColumns> {
+pub fn known_columns(pipeline: &Pipeline, all_compiled: bool) -> BTreeMap<String, KnownColumns> {
+    let compiled = |key: &str| all_compiled || pipeline.compiled_keys.contains(key);
     let mut out: BTreeMap<String, KnownColumns> = BTreeMap::new();
     for key in pipeline.models.keys() {
         let columns = pipeline.output_columns(key);
         if columns.is_empty() || columns.iter().any(|c| c == "*") {
             continue;
         }
-        let origin = if pipeline.compiled_keys.contains(key) {
+        let origin = if compiled(key) {
             ColumnOrigin::Compiled
         } else {
             ColumnOrigin::Inferred
@@ -140,7 +142,7 @@ pub fn known_columns(pipeline: &Pipeline) -> BTreeMap<String, KnownColumns> {
                 // already a declaration: the caller's schema or the project's own files
                 SchemaOrigin::Declared | SchemaOrigin::Snapshot | SchemaOrigin::Model => continue,
                 SchemaOrigin::Script => {
-                    if pipeline.compiled_keys.contains(reader) {
+                    if compiled(reader) {
                         ColumnOrigin::Compiled
                     } else {
                         ColumnOrigin::Inferred
@@ -164,6 +166,23 @@ fn same_table(specs: &Map<String, Value>, key: &str) -> Option<String> {
     kumosql_core::names::find(specs.keys().map(String::as_str), key).map(str::to_string)
 }
 
+/// The spec of `sources` for `table`: the one spelled the same ignoring case, else the one key
+/// that is a trailing part of the other (`raw.orders` and `p.raw.orders`).
+fn spec_for(sources: &Map<String, Value>, table: &str) -> Option<String> {
+    if let Some(key) = same_table(sources, table) {
+        return Some(key);
+    }
+    let lower = table.to_lowercase();
+    let mut hits = sources.keys().filter(|k| {
+        let k = k.to_lowercase();
+        k.ends_with(&format!(".{lower}")) || lower.ends_with(&format!(".{k}"))
+    });
+    match (hits.next(), hits.next()) {
+        (Some(key), None) => Some(key.clone()),
+        _ => None,
+    }
+}
+
 /// Whether a spec lists columns of its own.
 fn lists_columns(spec: &Value) -> bool {
     match spec {
@@ -172,9 +191,25 @@ fn lists_columns(spec: &Value) -> bool {
             Some(Value::Array(items)) => !items.is_empty(),
             Some(Value::Object(columns)) => !columns.is_empty(),
             Some(_) => false,
-            None => !map.is_empty() && !map.contains_key("key") && !map.contains_key("not_null"),
+            // a bare `{column: type}` map
+            None => map.values().any(Value::is_string),
         },
         _ => false,
+    }
+}
+
+/// The columns `known` holds for a table as the reader spells it: its key folded to lower case,
+/// or the one key it is the trailing part of.
+fn lookup<'a>(known: &'a BTreeMap<String, KnownColumns>, table: &str) -> Option<&'a KnownColumns> {
+    let lower = table.to_lowercase();
+    if let Some(found) = known.get(&lower) {
+        return Some(found);
+    }
+    let suffix = format!(".{lower}");
+    let mut hits = known.iter().filter(|(k, _)| k.ends_with(&suffix));
+    match (hits.next(), hits.next()) {
+        (Some((_, found)), None) => Some(found),
+        _ => None,
     }
 }
 
@@ -192,14 +227,15 @@ pub fn complete_sources(
 ) -> ColumnSources {
     let mut counts = ColumnSources::default();
     for table in reads {
-        if let Some(existing) = same_table(sources, table) {
-            if lists_columns(&sources[&existing]) {
-                counts.note(Some(ColumnOrigin::of_spec(&sources[&existing])));
+        let existing = spec_for(sources, table);
+        if let Some(existing) = &existing {
+            if lists_columns(&sources[existing]) {
+                counts.note(Some(ColumnOrigin::of_spec(&sources[existing])));
                 continue;
             }
         }
-        match known.get(&table.to_lowercase()) {
-            Some(found) if same_table(sources, table).is_none() => {
+        match lookup(known, table) {
+            Some(found) if existing.is_none() => {
                 sources.insert(table.clone(), names_spec(&found.columns, found.origin));
                 counts.note(Some(found.origin));
             }
@@ -207,6 +243,43 @@ pub fn complete_sources(
         }
     }
     counts
+}
+
+/// The tables `tables` (`(name, sql)`) read that are not among them, as the SQL spells them,
+/// in sorted order. A query that does not parse reads nothing.
+pub fn tables_read(tables: &[(String, String)]) -> BTreeSet<String> {
+    let given: BTreeSet<String> = tables.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let mut out = BTreeSet::new();
+    for (_, sql) in tables {
+        let Some(query) = crate::sqltools::single_query(sql) else {
+            continue;
+        };
+        for read in crate::sqltools::physical_reads(&query) {
+            let lower = read.to_lowercase();
+            let is_given = given.iter().any(|g| {
+                *g == lower
+                    || g.ends_with(&format!(".{lower}"))
+                    || lower.ends_with(&format!(".{g}"))
+            });
+            if !is_given {
+                out.insert(read);
+            }
+        }
+    }
+    out
+}
+
+/// The source specs of a standalone minimization of `tables`: the caller's `declared` specs,
+/// completed with the columns `known` holds for the tables read and not given, with how many
+/// tables had each origin.
+pub fn complete_for_tables(
+    tables: &[(String, String)],
+    declared: &Map<String, Value>,
+    known: &BTreeMap<String, KnownColumns>,
+) -> (Map<String, Value>, ColumnSources) {
+    let mut sources = declared.clone();
+    let counts = complete_sources(&mut sources, &tables_read(tables), known);
+    (sources, counts)
 }
 
 #[cfg(test)]

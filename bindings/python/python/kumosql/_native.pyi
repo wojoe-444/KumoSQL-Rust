@@ -500,6 +500,7 @@ def minimize(
     work_budget: int | None = None,
     proof_cache: _Path | None = None,
     max_sql_bytes: int | None = None,
+    compiled: _Path | None = None,
 ) -> tuple[int, str]: ...
 def reduce(
     project_dir: _Path,

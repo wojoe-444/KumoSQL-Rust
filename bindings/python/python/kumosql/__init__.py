@@ -1686,6 +1686,7 @@ def minimize(
     work_budget: int | None = None,
     proof_cache: StrPath | None = None,
     max_sql_bytes: int | None = None,
+    compiled: StrPath | None = None,
 ) -> dict[str, Any]:
     """Dry-run table minimization over a ``{name: sql}`` file or mapping (never writes files).
 
@@ -1697,6 +1698,11 @@ def minimize(
     budget give equal output. ``proof_cache`` is a folder to remember proofs in across runs (the
     only file operation, created if missing); the result then reports ``proof_cache`` with its
     hit rate. Nothing is cached without it.
+
+    ``compiled`` is a ``dataform compile --json`` file: the columns it resolves for the tables the
+    given tables read (and do not define) are used when ``schema`` does not list them. Only names
+    are taken: never a key or NOT NULL column. ``column_sources`` counts the tables whose columns
+    were ``declared``, ``compiled``, ``inferred`` or ``unknown``.
     """
     if isinstance(protect, str):
         raise TypeError("protect must be a sequence of strings")
@@ -1720,6 +1726,7 @@ def minimize(
             work_budget,
             proof_cache,
             _max_sql_bytes(max_sql_bytes),
+            compiled,
         )
     )
 

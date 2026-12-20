@@ -468,7 +468,7 @@ fn shared_models(
 }
 
 #[pyfunction]
-#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, work_budget=None, proof_cache=None, max_sql_bytes=None))]
+#[pyo3(signature = (protect, tables=None, tables_json=None, factor=false, lower_score_only=false, max_seconds=None, max_steps=None, timeout_seconds=None, schema=None, schema_text=None, work_budget=None, proof_cache=None, max_sql_bytes=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn minimize(
     py: Python<'_>,
@@ -485,6 +485,7 @@ fn minimize(
     work_budget: Option<u64>,
     proof_cache: Option<PathBuf>,
     max_sql_bytes: Option<usize>,
+    compiled: Option<PathBuf>,
 ) -> (i32, String) {
     let max_seconds = match opt_float_arg(max_seconds) {
         Ok(v) => v,
@@ -499,6 +500,7 @@ fn minimize(
         Request::Minimize {
             tables,
             tables_json,
+            compiled,
             protect,
             factor,
             lower_score_only,

@@ -552,7 +552,10 @@ mod tests {
         );
         assert_eq!(sql.matches("d.c").count(), 1, "{sql}");
         // a read inside the reader's own WITH table is the shared one too
-        assert!(flat(&sql).contains("first AS ( SELECT 1 AS id FROM b_3 AS b )"), "{sql}");
+        assert!(
+            flat(&sql).contains("first AS ( SELECT 1 AS id FROM b_3 AS b )"),
+            "{sql}"
+        );
     }
 
     #[test]

@@ -21,6 +21,7 @@
     "rejected",
     "rejections",
     "max_sql_bytes",
+    "column_sources",
     "rejected_moves",
     "stopped",
     "seconds",
@@ -46,6 +47,7 @@
     "rejected": { "type": "integer", "minimum": 0 },
     "rejections": { "$ref": "#/$defs/rejections" },
     "max_sql_bytes": { "description": "The most bytes of SQL one table may reach in the rewrite search (--max-sql-bytes; 200000 unless set): a move that makes a table longer is rejected as sql_too_large.", "type": "integer", "minimum": 1, "maximum": 67108864 },
+    "column_sources": { "$ref": "#/$defs/column_sources" },
     "rejected_moves": { "type": "array", "items": { "type": "object" } },
     "stopped": { "type": "string" },
     "seconds": { "type": "number" },
@@ -56,6 +58,18 @@
     "proof_cache": { "$ref": "#/$defs/proof_cache" }
   },
   "$defs": {
+    "column_sources": {
+      "description": "How many tables the search read without rewriting had their columns from each origin, counted once each. declared: the caller's schema (--schema) or a schema the project's files declare. compiled: the columns the project analysis works out for an action the compiled graph (--compiled) resolved, or for a table such an action's script defines (names only). inferred: the columns it works out from the project's SQL when no graph resolved it (reduce only). unknown: no complete list; the search treats those columns as unknown. Precedence is declared, then compiled, then inferred. Compiled and inferred lists carry names only: a unique key or NOT NULL column is never taken from them.",
+      "type": "object",
+      "required": ["declared", "compiled", "inferred", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "declared": { "type": "integer", "minimum": 0 },
+        "compiled": { "type": "integer", "minimum": 0 },
+        "inferred": { "type": "integer", "minimum": 0 },
+        "unknown": { "type": "integer", "minimum": 0 }
+      }
+    },
     "output_record": {
       "description": "What produced a proof of one output, without any SQL. before_fingerprint and after_fingerprint are the SHA-256 of the output's SQL as the project had it and as the candidate has it: if either text changes, the record no longer applies. kumosql replay cannot replay it, because the proof also read the models upstream of the output; a fresh run re-proves it.",
       "type": "object",

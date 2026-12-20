@@ -2192,7 +2192,7 @@ fn plan(
     // declares them: names only, never keys or NOT NULL (see `column_origins`). Added after the
     // facts above, so a name list can never supply one.
     let mut column_sources = {
-        let known = crate::column_origins::known_columns(&project.pipeline);
+        let known = crate::column_origins::known_columns(&project.pipeline, false);
         let table_reads = project.pipeline.table_reads();
         let mut read_tables: BTreeSet<String> = BTreeSet::new();
         for key in &needed {
