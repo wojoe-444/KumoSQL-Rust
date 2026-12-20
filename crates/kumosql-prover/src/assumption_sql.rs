@@ -123,6 +123,7 @@ pub const DATA_CODES: &[&str] = &[
     "declared_columns",
     "declared_type",
     "exact_numeric_type",
+    "exact_value_comparison",
     "not_null",
     "not_nan",
     "unique_key",
@@ -286,6 +287,12 @@ fn generate(
         "declared_columns" => declared_columns(a, schema),
         "declared_type" => declared_type(a, schema, false),
         "exact_numeric_type" => declared_type(a, schema, true),
+        "exact_value_comparison" => Outcome::Explain(
+            "the column's type is not declared or not classified, so the proof assumes its values \
+             compare by exact value (binary collation, no FLOAT64); declare its type in the \
+             schema to verify or replace this assumption"
+                .to_string(),
+        ),
         "star_columns" => Outcome::Explain(
             "the claim is that both queries read one column list for the table, which is about \
              how the two reads relate, not about the table: no query over one table can state \
@@ -738,6 +745,7 @@ mod tests {
             crate::canonical::USING_ASSUMPTION.to_string(),
             crate::canonical::QUALIFIED_ASSUMPTION.to_string(),
             crate::star_columns::star_columns_text("shop.orders"),
+            format!("shop.orders.id {}", crate::schema::EXACT_VALUE_PREMISE),
             "(id) is unique in shop.orders among the rows where x > 0 (declared scoped key)"
                 .to_string(),
         ]);

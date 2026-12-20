@@ -526,6 +526,31 @@ pub(crate) fn resolve_table<'a, T>(
     matches.next().is_none().then_some(first)
 }
 
+/// Resolve a table key strictly first, falling back to an unambiguous case-insensitive exact or
+/// suffix match. Used only for `SELECT *` column expansion where `SchemaFile`-backed catalogs
+/// fold table keys to lowercase. Never matches when two registered tables differ only by case.
+pub(crate) fn resolve_table_ci<'a, T>(
+    tables: &'a IndexMap<String, T>,
+    wanted: &str,
+) -> Option<(&'a String, &'a T)> {
+    if let Some(entry) = resolve_table(tables, wanted) {
+        return Some(entry);
+    }
+    let wanted_lower = wanted.to_lowercase();
+    let mut ci_exact = tables
+        .iter()
+        .filter(|(key, _)| key.to_lowercase() == wanted_lower);
+    if let Some(first) = ci_exact.next() {
+        return ci_exact.next().is_none().then_some(first);
+    }
+    let suffix_lower = format!(".{wanted_lower}");
+    let mut ci_matches = tables
+        .iter()
+        .filter(|(key, _)| key.to_lowercase().ends_with(&suffix_lower));
+    let first = ci_matches.next()?;
+    ci_matches.next().is_none().then_some(first)
+}
+
 /// Columns, types and constraints per table, ready for the prover.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProverSchema {
@@ -927,6 +952,37 @@ mod tests {
         let text = serde_json::to_string(&schema).unwrap();
         let back = ProverSchema::from_json(&text).unwrap();
         assert_eq!(back, schema);
+    }
+
+    #[test]
+    fn resolve_table_ci_handles_case_mismatch_and_refuses_ambiguity() {
+        let schema = ProverSchema::new()
+            .with_table("proj.ds.orders", TableSchema::new(["c0", "c1"]))
+            .with_table("proj.ds.items", TableSchema::new(["id"]));
+        let (key, table) = resolve_table_ci(&schema.tables, "PROJ.DS.ORDERS").unwrap();
+        assert_eq!(key, "proj.ds.orders");
+        assert_eq!(table.columns, vec!["c0", "c1"]);
+        assert_eq!(
+            resolve_table_ci(&schema.tables, "ITEMS").map(|(k, _)| k.as_str()),
+            Some("proj.ds.items")
+        );
+        // Strict lookup remains case-sensitive.
+        assert!(schema.table("PROJ.DS.ORDERS").is_none());
+
+        // Two tables differing only by case: exact matches win, third casing is refused.
+        let ambiguous = ProverSchema::new()
+            .with_table("proj.ds.Orders", TableSchema::new(["a"]))
+            .with_table("proj.ds.orders", TableSchema::new(["b"]));
+        assert_eq!(
+            resolve_table_ci(&ambiguous.tables, "proj.ds.Orders").map(|(k, _)| k.as_str()),
+            Some("proj.ds.Orders")
+        );
+        assert_eq!(
+            resolve_table_ci(&ambiguous.tables, "proj.ds.orders").map(|(k, _)| k.as_str()),
+            Some("proj.ds.orders")
+        );
+        assert!(resolve_table_ci(&ambiguous.tables, "PROJ.DS.ORDERS").is_none());
+        assert!(resolve_table_ci(&ambiguous.tables, "ORDERS").is_none());
     }
 }
 

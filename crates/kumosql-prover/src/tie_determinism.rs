@@ -162,7 +162,7 @@ pub fn check_tie_determinism_with(sql: &str, facts: &TieFacts) -> TieReport {
     let parsed = crate::sqlx::Input::new(sql).and_then(|input| {
         let q = kumosql_sql::parse_query(&input.sql).map_err(|e| format!("parse error: {e}"))?;
         let mut report = check_query_ties_with_keys(&q, facts, &input.output_keys());
-        if input.dynamic {
+        if input.dynamic_for_ties() {
             report.unsupported = Some(crate::sqlx::DYNAMIC.into());
         }
         Ok(report)
@@ -2013,5 +2013,33 @@ mod tests {
         let sql =
             "SELECT a,b,ROW_NUMBER() OVER(ORDER BY a),ROW_NUMBER() OVER(ORDER BY a DESC) FROM t";
         assert!(!check_tie_determinism_with(sql, &facts).deterministic());
+    }
+
+    #[test]
+    fn sqlx_literal_udf_ref_is_analyzed_not_rejected_as_dynamic() {
+        let sql = r#"SELECT ${ref("ds", "my_udf")}(col_a), ROW_NUMBER() OVER (ORDER BY col_a) FROM ${ref("ds", "orders")}"#;
+        let report = check_tie_determinism_with(sql, &TieFacts::default());
+        assert_eq!(report.unsupported, None, "{report:?}");
+        assert_eq!(report.findings.len(), 1, "{report:?}");
+        assert_eq!(report.findings[0].function, "ROW_NUMBER");
+
+        // Keep `Input::dynamic` conservative for other callers.
+        let input = crate::sqlx::Input::new(sql).unwrap();
+        assert!(input.dynamic);
+        assert!(!input.dynamic_for_ties());
+
+        // Non-literal refs, embedded refs, and bare value-position refs stay unsupported.
+        for bad in [
+            r#"SELECT ${ref("ds", "my_" + suffix)}(col_a) FROM ${ref("ds", "orders")}"#,
+            r#"SELECT col_a FROM d.${ref("ds", "orders")}"#,
+            r#"SELECT col_a FROM ${ref("ds", "orders")} WHERE col_a = ${ref("ds", "users")}"#,
+        ] {
+            let report = check_tie_determinism_with(bad, &TieFacts::default());
+            assert_eq!(
+                report.unsupported.as_deref(),
+                Some(crate::sqlx::DYNAMIC),
+                "{bad}: {report:?}"
+            );
+        }
     }
 }

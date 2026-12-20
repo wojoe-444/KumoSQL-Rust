@@ -172,7 +172,13 @@ fn exclusions(
 ) -> Vec<String> {
     let mut lines: Vec<_> = set.claims().iter().map(|c| c.summary()).collect();
     for fact in bridge.excluded() {
-        let codes: Vec<_> = fact.reasons.iter().map(|r| r.code.as_str()).collect();
+        let mut codes: Vec<&str> = Vec::new();
+        for r in &fact.reasons {
+            let code = r.code.as_str();
+            if !codes.contains(&code) {
+                codes.push(code);
+            }
+        }
         lines.push(format!(
             "{} was not admitted ({})",
             fact.fact,
@@ -441,6 +447,43 @@ fn contract_fact_checks(
     out
 }
 
+/// The subset of `set` whose facts mention at least one table referenced by `left` or `right`.
+/// Matches case-insensitively and across abbreviated vs. qualified table paths so unrelated
+/// tables' contracts are neither evaluated nor attached to proof evidence.
+fn relevant_contracts(left: &str, right: &str, set: &ContractSet) -> ContractSet {
+    if set.contracts().is_empty() {
+        return ContractSet::default();
+    }
+    let mut query_keys = std::collections::BTreeSet::new();
+    for sql in [left, right] {
+        if let Ok(query) = kumosql_sql::parse_query(sql) {
+            for table in query.referenced_tables() {
+                let key = table.key();
+                if !key.is_empty() {
+                    query_keys.insert(key);
+                }
+            }
+        }
+    }
+    if query_keys.is_empty() {
+        return ContractSet::default();
+    }
+    let mut filtered = ContractSet::new();
+    for contract in set.contracts() {
+        let relevant = contract.fact.relations().into_iter().any(|rel| {
+            let fk = kumosql_sql::TableName::parse(rel.as_str()).key();
+            !fk.is_empty()
+                && query_keys.iter().any(|qk| {
+                    qk == &fk || qk.ends_with(&format!(".{fk}")) || fk.ends_with(&format!(".{qk}"))
+                })
+        });
+        if relevant {
+            let _ = filtered.add(contract.clone());
+        }
+    }
+    filtered
+}
+
 /// The proof itself, from declarations already loaded: the report and the record of its evidence.
 fn prove_core(
     left: &str,
@@ -453,9 +496,11 @@ fn prove_core(
 ) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
-    let tables = crate::sql::prover_schema_from_schema(schema);
+    let mut tables = crate::sql::prover_schema_from_schema(schema);
+    crate::parity_core::align_prover_schema_to_sqls(&mut tables, &[&l, &r]);
+    let relevant = relevant_contracts(&l, &r, set);
     let bridge = ProverBridge::from_contracts(
-        set,
+        &relevant,
         SelectionPolicy::contractual(),
         &AdmissionContext::new(),
     );
@@ -482,11 +527,17 @@ fn prove_core(
             }
         }
     }
-    let excluded_contracts = exclusions(set, &bridge, &bridged.applied, &consumed_carried);
+    let excluded_contracts = exclusions(&relevant, &bridge, &bridged.applied, &consumed_carried);
+    // The dependencies the contracts add to the schema are part of what the proof used, so
+    // assess assumptions and collect fd rule IDs against the contract-augmented schema.
+    let mut effective = options.clone();
+    let mut with_contracts = options.schema.clone().unwrap_or_default();
+    bridge.apply(&mut with_contracts);
+    effective.schema = (!with_contracts.is_empty()).then_some(with_contracts);
     // a report compares two sources: identical text is the same query (by reflexivity)
     let mut result = kumosql_prover::EquivalenceResult::reflexive(bridged.result, &l, &r);
     let star = kumosql_prover::star_columns::apply(&l, &r, &mut result, options.schema.as_ref());
-    let mut report = kumosql_prover::assess_assumptions(&l, &r, &result, &options);
+    let mut report = kumosql_prover::assess_assumptions(&l, &r, &result, &effective);
     for text in &star {
         report = report.with_data_assumption(text.clone());
     }
@@ -497,7 +548,7 @@ fn prove_core(
         .iter()
         .map(|id| RecordFact {
             id: id.as_str().to_owned(),
-            source: set
+            source: relevant
                 .contracts()
                 .iter()
                 .find(|c| c.fact.id() == *id)
@@ -508,11 +559,6 @@ fn prove_core(
     facts.sort_by(|a, b| a.id.cmp(&b.id));
     facts.dedup();
     let mut evidence = ProofRecord::from_result(&result, facts);
-    // the dependencies the contracts add to the schema are part of what the rewrites used
-    let mut effective = options.clone();
-    let mut with_contracts = options.schema.clone().unwrap_or_default();
-    bridge.apply(&mut with_contracts);
-    effective.schema = (!with_contracts.is_empty()).then_some(with_contracts);
     evidence = evidence.with_fd_rules(kumosql_prover::fd_rule_ids(
         bridged.rewritten_left.as_deref().unwrap_or(&l),
         bridged.rewritten_right.as_deref().unwrap_or(&r),
@@ -1024,5 +1070,221 @@ mod tests {
             !excluded.iter().any(|e| e.contains(ca_fact.id().as_str())),
             "consumed column agreement should not be listed as excluded: {excluded:?}"
         );
+    }
+
+    fn unique_contract(table: &str, col: &str, label: &str) -> Contract {
+        let mut c = Contract::declared(Fact::Unique(kumosql_facts::UniqueFact {
+            scope: kumosql_facts::Scope::all(table),
+            columns: vec![col.into()],
+            matching: kumosql_facts::Matching::NullSafe,
+        }));
+        c.label = Some(label.to_string());
+        c
+    }
+
+    #[test]
+    fn prove_filters_contracts_to_referenced_tables_and_replay_tracks_used_facts() {
+        let mut set = ContractSet::named("filter");
+        let orders_c = unique_contract("proj.ds.orders", "id", "orders_pk");
+        let items_c = unique_contract("proj.ds.items", "item_id", "items_pk");
+        let users_c = unique_contract("proj.ds.users", "user_id", "users_pk");
+        let orders_id = orders_c.fact.id();
+        let items_id = items_c.fact.id();
+        let users_id = users_c.fact.id();
+        set.add(orders_c.clone()).unwrap();
+        set.add(items_c).unwrap();
+        set.add(users_c).unwrap();
+
+        let dir =
+            std::env::temp_dir().join(format!("kumosql_filter_contracts_{}", std::process::id()));
+        kumosql_pipeline::fs_paths::create_dir_all(&dir).unwrap();
+        let contracts_path = dir.join("facts.json");
+        let only_orders_path = dir.join("orders_only.json");
+        let empty_path = dir.join("empty.json");
+        let record_path = dir.join("record.json");
+        kumosql_pipeline::fs_paths::write(&contracts_path, set.to_json().unwrap()).unwrap();
+
+        let mut only_orders = ContractSet::named("orders_only");
+        only_orders.add(orders_c).unwrap();
+        kumosql_pipeline::fs_paths::write(&only_orders_path, only_orders.to_json().unwrap())
+            .unwrap();
+        kumosql_pipeline::fs_paths::write(
+            &empty_path,
+            ContractSet::named("empty").to_json().unwrap(),
+        )
+        .unwrap();
+
+        // Zero tables read: no contracts attached anywhere.
+        let env = prove_with_contracts(
+            "SELECT 1 AS a",
+            "SELECT 1 AS a",
+            false,
+            Some(&contracts_path),
+            None,
+        )
+        .unwrap();
+        let details = env.report.details.as_ref().unwrap();
+        assert!(details.applied_facts.is_empty(), "{details:?}");
+        assert!(details.contract_assumptions.is_empty(), "{details:?}");
+        assert!(
+            !env.report
+                .assumption_details
+                .iter()
+                .any(|a| a.code == "contract_declaration"
+                    || a.category == kumosql_prover::AssumptionCategory::Data),
+            "{:?}",
+            env.report.assumption_details
+        );
+        assert!(
+            env.report.assumption_sql.is_empty(),
+            "{:?}",
+            env.report.assumption_sql
+        );
+        assert!(env.report.record.as_ref().unwrap().facts.is_empty());
+
+        // Only `proj.ds.orders` read: unrelated `items` and `users` facts are excluded.
+        let env = prove_recording(
+            "SELECT DISTINCT id FROM proj.ds.orders",
+            "SELECT id FROM proj.ds.orders",
+            false,
+            Some(&contracts_path),
+            None,
+            Some(&record_path),
+            &AssumptionPolicy::default(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(serde_json::to_value(&env).unwrap()["status"], "proven");
+        let details = env.report.details.as_ref().unwrap();
+        assert_eq!(details.applied_facts, vec![orders_id.clone()]);
+        assert!(!details.applied_facts.contains(&items_id));
+        assert!(!details.applied_facts.contains(&users_id));
+        let rec_fact_ids: Vec<&str> = env
+            .report
+            .record
+            .as_ref()
+            .unwrap()
+            .facts
+            .iter()
+            .map(|f| f.id.as_str())
+            .collect();
+        assert_eq!(rec_fact_ids, vec![orders_id.as_str()]);
+
+        // Replay with full set or with unrelated contracts removed still holds.
+        for path in [&contracts_path, &only_orders_path] {
+            let replayed = replay(&record_path, Some(path), None).unwrap();
+            assert_eq!(replayed.report.verdict, ReplayVerdict::StillHolds);
+            assert_eq!(replayed.report.reason_code, ReplayReason::Reproduced);
+        }
+        // Replay with the genuinely used contract removed is invalidated.
+        let invalidated = replay(&record_path, Some(&empty_path), None).unwrap();
+        assert_eq!(invalidated.report.verdict, ReplayVerdict::Invalidated);
+        assert_eq!(
+            invalidated.report.reason_code,
+            ReplayReason::FactsNotDeclared
+        );
+        assert!(invalidated
+            .report
+            .missing_facts
+            .contains(&orders_id.as_str().to_owned()));
+
+        let _ = kumosql_pipeline::fs_paths::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prove_with_schema_file_expands_uppercase_table_star() {
+        let schema =
+            SchemaFile::parse_ddl("CREATE TABLE `PROJ.DS.ORDERS` (c0 INT64, c1 STRING);").unwrap();
+        let env = prove_with_contracts_and_schema(
+            "SELECT * FROM `PROJ.DS.ORDERS`",
+            "SELECT c0, c1 FROM `PROJ.DS.ORDERS`",
+            false,
+            None,
+            Some(&schema),
+            &AssumptionPolicy::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&env).unwrap()["status"],
+            "proven",
+            "{:?}",
+            env.report
+        );
+    }
+
+    #[test]
+    fn prove_with_policy_classifies_contract_key_and_exact_value_as_data() {
+        let mut set = ContractSet::named("untyped_key");
+        set.add(unique_contract("proj.ds.orders", "id", "orders_pk"))
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("kumosql_policy_data_{}", std::process::id()));
+        kumosql_pipeline::fs_paths::create_dir_all(&dir).unwrap();
+        let path = dir.join("facts.json");
+        kumosql_pipeline::fs_paths::write(&path, set.to_json().unwrap()).unwrap();
+
+        let left = "SELECT DISTINCT id FROM proj.ds.orders";
+        let right = "SELECT id FROM proj.ds.orders";
+        let strict = prove_with_policy(
+            left,
+            right,
+            false,
+            Some(&path),
+            None,
+            &AssumptionPolicy::default(),
+        )
+        .unwrap();
+        assert!(!strict.report.admission.permitted);
+        assert!(!strict.report.assumption_details.iter().any(|a| {
+            a.category == kumosql_prover::AssumptionCategory::User || a.code == "unclassified"
+        }));
+
+        let no_data = prove_with_policy(
+            left,
+            right,
+            false,
+            Some(&path),
+            None,
+            &AssumptionPolicy::parse("universal,execution", None).unwrap(),
+        )
+        .unwrap();
+        assert!(!no_data.report.admission.permitted);
+
+        let with_data = prove_with_policy(
+            left,
+            right,
+            false,
+            Some(&path),
+            None,
+            &AssumptionPolicy::parse("universal,execution,data", None).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            with_data.report.admission.permitted,
+            "{:?}",
+            with_data.report
+        );
+
+        let _ = kumosql_pipeline::fs_paths::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn contracts_admit_deduplicates_reason_codes() {
+        let mut set = ContractSet::named("dup_evidence");
+        set.add(unique_contract("proj.ds.orders", "id", "orders_pk_a"))
+            .unwrap();
+        set.add(unique_contract("proj.ds.orders", "id", "orders_pk_b"))
+            .unwrap();
+        let dir =
+            std::env::temp_dir().join(format!("kumosql_dedup_reasons_{}", std::process::id()));
+        kumosql_pipeline::fs_paths::create_dir_all(&dir).unwrap();
+        let path = dir.join("facts.json");
+        kumosql_pipeline::fs_paths::write(&path, set.to_json().unwrap()).unwrap();
+
+        let env =
+            crate::contracts_admit(&path, crate::AdmitPolicy::Strict, None, None, None).unwrap();
+        assert_eq!(env.report.excluded.len(), 1);
+        assert_eq!(env.report.excluded[0].reason_codes, vec!["not_verified"]);
+
+        let _ = kumosql_pipeline::fs_paths::remove_dir_all(&dir);
     }
 }
