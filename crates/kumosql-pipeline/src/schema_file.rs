@@ -91,7 +91,9 @@ impl SchemaField {
 
 fn find<'f>(fields: &'f [SchemaField], name: &str) -> Option<&'f SchemaField> {
     let name = name.trim_matches('`');
-    fields.iter().find(|f| f.name.eq_ignore_ascii_case(name))
+    fields
+        .iter()
+        .find(|f| kumosql_core::names::same(&f.name, name))
 }
 
 /// Where a field path stops when it does not resolve.
@@ -435,7 +437,7 @@ fn children_unlisted(field: &SchemaField) -> bool {
 }
 
 fn normalize(name: &str) -> String {
-    name.replace('`', "").trim().to_lowercase()
+    kumosql_core::names::fold(name.replace('`', "").trim())
 }
 
 fn starts_with_create_table(text: &str) -> bool {
@@ -511,7 +513,7 @@ pub(crate) fn extract_ddl_constraints(ct: &CreateTable) -> (Vec<Vec<String>>, Ve
         if col.not_null
             && !not_null
                 .iter()
-                .any(|c| c.eq_ignore_ascii_case(&col.name.value))
+                .any(|c| kumosql_core::names::same(c, &col.name.value))
         {
             not_null.push(col.name.value.clone());
         }

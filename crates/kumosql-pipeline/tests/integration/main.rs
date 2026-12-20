@@ -45,3 +45,5 @@ mod warehouse_schema;
 mod git_options;
 mod lean_scanner;
 mod lineage_scale_memory;
+
+mod schema_casing;
