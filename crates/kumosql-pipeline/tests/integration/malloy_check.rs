@@ -298,3 +298,117 @@ fn the_report_renders_as_text_and_json() {
     assert_eq!(json["counts"]["contradicted"], 1);
     assert_eq!(json["findings"][0]["check"], "duplicate_name");
 }
+
+#[test]
+fn synthetic_concat_primary_key_matches_composite_grain_and_join_one() {
+    let pipeline = project();
+    let evidence = Evidence::for_pipeline(&pipeline);
+    let model = r#"
+source: order_lines is bigquery.table('wh.orders') extend {
+  dimension: pk is concat(coalesce(cast(order_id as string), ''), '|', coalesce(cast(line_no as string), ''))
+  primary_key: pk
+}
+source: buyer_orders is bigquery.table('d.customer_dim') extend {
+  primary_key: customer_id
+  dimension: line_key is concat(cast(customer_id as string), '|', '1')
+  join_one: order_lines with line_key
+}
+"#;
+    let report = run(model, &evidence);
+    assert!(
+        contradicted(&report).is_empty(),
+        "unexpected contradicted: {:#?}",
+        contradicted(&report)
+    );
+    let pk = only(&report, "primary_key")
+        .into_iter()
+        .find(|f| f.source == "order_lines")
+        .unwrap();
+    assert_eq!(pk.status, CONFIRMED, "{pk:#?}");
+    assert!(pk.what.contains("order_id, line_no"), "{}", pk.what);
+
+    let join = only(&report, "join_fan_out");
+    assert_eq!(join.len(), 1, "{join:#?}");
+    assert_eq!(join[0].status, CONFIRMED, "{join:#?}");
+    assert!(
+        join[0].what.contains("order_id, line_no"),
+        "{}",
+        join[0].what
+    );
+
+    // Without evidence, the unconfirmed suggestion names the physical columns, not `pk`.
+    let bare = run(model, &Evidence::default());
+    let bare_pk = only(&bare, "primary_key")
+        .into_iter()
+        .find(|f| f.source == "order_lines")
+        .unwrap();
+    assert_eq!(bare_pk.status, UNCONFIRMED);
+    assert!(
+        bare_pk
+            .next
+            .as_deref()
+            .is_some_and(|n| n.contains("order_id,line_no")),
+        "{:?}",
+        bare_pk.next
+    );
+}
+
+#[test]
+fn exports_distinguish_canonical_sources_and_malloy_ignore_skips_folders() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("comparison")).unwrap();
+    std::fs::create_dir_all(root.join("scratch")).unwrap();
+    std::fs::write(
+        root.join("orders.malloy"),
+        "source: orders is bigquery.table('shop.orders') extend { primary_key: order_id }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("index.malloy"),
+        "import \"orders.malloy\"\nexport { orders }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("comparison/orders_alt.malloy"),
+        "source: orders is bigquery.table('shop.orders_alt') extend { primary_key: order_id }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("scratch/draft.malloy"),
+        "source: broken is nope extend { dimension: x is 1 }\n",
+    )
+    .unwrap();
+
+    // Without malloy_ignore: comparison/orders_alt.malloy is noted as a non-exported duplicate,
+    // while canonical orders.malloy is NOT flagged as duplicate_name.
+    let files = kumosql_pipeline::malloy_check::read_files(root).unwrap();
+    let report = check(
+        &files,
+        &Evidence::default(),
+        Some(&kumosql_pipeline::malloy_check::import_loader(root)),
+    );
+    let dups = only(&report, "duplicate_name");
+    assert_eq!(dups.len(), 1, "{dups:#?}");
+    assert_eq!(dups[0].status, UNCONFIRMED);
+    assert!(dups[0].at.starts_with("comparison/orders_alt.malloy:"));
+    assert!(dups[0].why.contains("orders.malloy"), "{}", dups[0].why);
+
+    // With malloy_ignore: both comparison/** and scratch/*.malloy are skipped.
+    let filtered = kumosql_pipeline::malloy_check::check_path_with_root_ignoring(
+        root,
+        None,
+        &["comparison/**".into(), "scratch/*.malloy".into()],
+        &Evidence::default(),
+    )
+    .unwrap();
+    assert!(
+        contradicted(&filtered).is_empty(),
+        "{:#?}",
+        filtered.findings
+    );
+    assert!(only(&filtered, "duplicate_name").is_empty());
+    assert_eq!(filtered.files, vec!["index.malloy", "orders.malloy"]);
+
+    assert!(kumosql_pipeline::malloy_check::read_files_ignoring(root, &["[bad".into()]).is_err());
+}

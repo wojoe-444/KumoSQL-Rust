@@ -643,3 +643,57 @@ run: orders extend {
     let json = serde_json::to_value(&plain).unwrap();
     assert!(json.get("run_joins").is_none());
 }
+
+#[test]
+fn exports_mark_canonical_duplicate_and_dir_ignore_filters_paths() {
+    let dir = TempDir::new().unwrap();
+    fs::create_dir_all(dir.path().join("comparison")).unwrap();
+    fs::create_dir_all(dir.path().join("scratch")).unwrap();
+    fs::write(
+        dir.path().join("orders.malloy"),
+        "source: orders is bigquery.table('shop.orders') extend { primary_key: order_id }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("index.malloy"),
+        "import \"orders.malloy\"\nexport { orders }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("comparison/orders_alt.malloy"),
+        "source: orders is bigquery.table('shop.orders_v2') extend { primary_key: order_id }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("scratch/draft.malloy"),
+        "source: draft is bigquery.table('shop.draft')\n",
+    )
+    .unwrap();
+
+    let all = read_malloy_dir(dir.path());
+    assert!(
+        all.unknown
+            .iter()
+            .any(|u| u.file == "comparison/orders_alt.malloy"
+                && u.what == "orders"
+                && u.reason.contains("exported from orders.malloy")),
+        "{:?}",
+        all.unknown
+    );
+    assert!(
+        all.unknown.iter().any(|u| u.file == "orders.malloy"
+            && u.what == "orders"
+            && u.reason.contains("not exported")),
+        "{:?}",
+        all.unknown
+    );
+
+    let ignored = kumosql_pipeline::malloy_model::read_malloy_dir_ignoring(
+        dir.path(),
+        &["comparison/**".into(), "scratch/*.malloy".into()],
+    );
+    assert_eq!(ignored.files, vec!["index.malloy", "orders.malloy"]);
+    assert!(ignored.unknown.is_empty(), "{:?}", ignored.unknown);
+    assert_eq!(ignored.sources.len(), 1);
+    assert_eq!(ignored.sources[0].name, "orders");
+}

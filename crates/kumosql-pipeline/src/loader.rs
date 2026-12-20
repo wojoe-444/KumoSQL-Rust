@@ -2296,7 +2296,13 @@ pub fn parse_source_schema(value: &Value) -> Result<SourceSchema> {
     };
     let mut out = SourceSchema::new();
     for (table, columns) in map {
-        if table.starts_with("sql:") {
+        if crate::schema_file::is_sql_snapshot_key(table) {
+            continue;
+        }
+        if columns
+            .as_object()
+            .is_some_and(crate::schema_file::is_sql_select_entry)
+        {
             continue;
         }
         let mut cols = IndexMap::new();
@@ -2345,13 +2351,9 @@ fn parse_source_schema_field_list(
                         "{table}: a column must be a name or {{name, type}}"
                     )));
                 };
-                let kind = o
-                    .get("type")
-                    .or_else(|| o.get("data_type"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let kind = crate::schema_file::resolve_field_type(o, 0).unwrap_or_default();
                 // BigQuery spells types several ways (INTEGER, INT64): keep the canonical one
-                let field = kumosql_bq::Field::new(name, kind);
+                let field = kumosql_bq::Field::new(name, &kind);
                 cols.insert(field.name.clone(), field.field_type.clone());
             }
             _ => {
@@ -2529,6 +2531,61 @@ SELECT ${when(incremental(), "2", "1")}"#,
         assert_eq!(flat.get("id").map(String::as_str), Some("INT64"));
         assert_eq!(flat.get("fields").map(String::as_str), Some("STRING"));
         assert!(!s.contains_key("sql:0123456789abcdef"));
+    }
+
+    #[test]
+    fn parse_source_schema_refines_malloy_types_and_skips_sql_select() {
+        let s = parse_source_schema(&serde_json::json!({
+            "shop.orders": {
+                "type": "table",
+                "fields": [
+                    {"name": "order_id", "type": "number", "numberType": "bigint"},
+                    {"name": "rate", "type": "number", "numberType": "float"},
+                    {"name": "amount", "type": "number", "numberType": "decimal"},
+                    {"name": "created_dt", "type": "sql native", "rawType": "datetime"},
+                    {"name": "exact_num", "type": "sql native", "rawType": "numeric(38, 9)"},
+                    {"name": "meta", "type": "sql native", "rawType": "json"},
+                    {"name": "tags", "type": "array", "elementTypeDef": {"type": "string"}},
+                    {"name": "ids", "type": "array", "elementTypeDef": {"type": "number", "numberType": "integer"}},
+                    {"name": "items", "type": "array", "elementTypeDef": {
+                        "type": "record",
+                        "fields": [
+                            {"name": "sku", "type": "string"},
+                            {"name": "qty", "type": "number", "numberType": "bigint"}
+                        ]
+                    }}
+                ]
+            },
+            "SQL:abcdef": {
+                "type": "sql_select",
+                "fields": [{"name": "a", "type": "string"}]
+            },
+            "shop.temp_select": {
+                "type": "sql_select",
+                "fields": [{"name": "b", "type": "string"}]
+            }
+        }))
+        .unwrap();
+        assert_eq!(s.len(), 1);
+        let orders = &s["shop.orders"];
+        assert_eq!(orders.get("order_id").map(String::as_str), Some("INT64"));
+        assert_eq!(orders.get("rate").map(String::as_str), Some("FLOAT64"));
+        assert_eq!(orders.get("amount").map(String::as_str), Some("NUMERIC"));
+        assert_eq!(
+            orders.get("created_dt").map(String::as_str),
+            Some("DATETIME")
+        );
+        assert_eq!(orders.get("exact_num").map(String::as_str), Some("NUMERIC"));
+        assert_eq!(orders.get("meta").map(String::as_str), Some("JSON"));
+        assert_eq!(
+            orders.get("tags").map(String::as_str),
+            Some("ARRAY<STRING>")
+        );
+        assert_eq!(orders.get("ids").map(String::as_str), Some("ARRAY<INT64>"));
+        assert_eq!(
+            orders.get("items").map(String::as_str),
+            Some("ARRAY<STRUCT<sku STRING, qty INT64>>")
+        );
     }
 
     #[test]

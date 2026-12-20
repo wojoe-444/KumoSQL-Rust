@@ -1908,6 +1908,10 @@ fn cli_main() -> ExitCode {
                     .as_ref()
                     .map(|c| c.settings.ignore.clone())
                     .unwrap_or_default(),
+                malloy_ignore: config
+                    .as_ref()
+                    .map(|c| c.settings.malloy_ignore.clone())
+                    .unwrap_or_default(),
                 generated_marker: config
                     .as_ref()
                     .and_then(|c| c.settings.generated_marker.clone()),

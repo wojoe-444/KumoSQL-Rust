@@ -76,7 +76,8 @@ pub const CHECKS: [(&str, &str); 10] = [
     ),
 ];
 
-const MORE_WORDS: [&str; 8] = [
+const MORE_WORDS: [&str; 9] = [
+    "as",
     "case",
     "end",
     "distinct",
@@ -171,6 +172,9 @@ struct Source {
     joins: Vec<Join>,
     table: Option<String>,
     primary_key: Option<String>,
+    /// Physical columns backing `primary_key` (unpacked when `primary_key` references a
+    /// synthetic `concat(...)` dimension on the source).
+    primary_key_columns: Vec<String>,
     /// Index of the source it extends (in [`Models::sources`]).
     parent: Option<usize>,
 }
@@ -203,6 +207,7 @@ struct ModelFile {
     queries: BTreeSet<String>,
     runs: Vec<(String, Option<String>, usize)>,
     imports: Vec<String>,
+    exports: Vec<String>,
     unknown: Vec<(String, String)>,
     /// Imported files by import text: indices into [`Models::files`].
     imported: BTreeMap<String, usize>,
@@ -354,6 +359,12 @@ fn scan(models: &mut Models, name: &str, text: &str) -> usize {
                         .filter(|t| t.kind == "string")
                         .map(|t| t.text.clone()),
                 );
+            } else if keyword == "export" {
+                for exported in reader::parse_export_names(&statement[1.min(statement.len())..]) {
+                    if !model.exports.contains(&exported) {
+                        model.exports.push(exported);
+                    }
+                }
             } else if keyword == "source" || keyword == "explore" {
                 if let Some(source) = scan_source(
                     name,
@@ -408,6 +419,7 @@ fn scan_source(file: &str, tokens: &[Token], line: usize) -> Option<Source> {
         joins: Vec::new(),
         table: None,
         primary_key: None,
+        primary_key_columns: Vec::new(),
         parent: None,
     };
     if tokens.len() < 3 || !tokens[1].is("is") {
@@ -552,10 +564,46 @@ fn read_model(
         let root = &models.sources[*chain.last().expect("chain")];
         let table = (root.base.0 == "table" && root.parent.is_none()).then(|| root.base.1.clone());
         let key = chain.iter().find_map(|&i| models.sources[i].own_key());
+        let key_columns = match key.as_deref() {
+            Some(pk) => resolve_key_columns(&models, &by_name, &chain, pk),
+            None => Vec::new(),
+        };
         models.sources[s].table = table;
         models.sources[s].primary_key = key;
+        models.sources[s].primary_key_columns = key_columns;
     }
     (models, order)
+}
+
+fn resolve_key_columns(
+    models: &Models,
+    by_name: &HashMap<String, usize>,
+    chain: &[usize],
+    pk: &str,
+) -> Vec<String> {
+    for &i in chain {
+        let src = &models.sources[i];
+        if let Some(dim) = src.fields.iter().find(|f| {
+            f.kind == "dimension"
+                && f.name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(pk))
+        }) {
+            if let (Some(first), Some(last), Some(&file_idx)) = (
+                dim.tokens.first(),
+                dim.tokens.last(),
+                by_name.get(&src.file),
+            ) {
+                if let Some(expr) = models.files[file_idx].text.get(first.start..last.end) {
+                    if let Some(unpacked) = reader::unpack_concat_key(expr) {
+                        return unpacked;
+                    }
+                }
+            }
+            break;
+        }
+    }
+    vec![pk.to_string()]
 }
 
 // ------------------------------------------------------------------------------ findings
@@ -988,6 +1036,7 @@ pub fn check(
         );
         findings.extend(structural(&models, file));
     }
+    findings.extend(cross_file_duplicates(&models, &order));
     let own = match (evidence.ratio_context, evidence.pipeline) {
         (None, Some(p)) => Some(crate::ratios::PipelineRatios::new(p)),
         _ => None,
@@ -1058,6 +1107,106 @@ pub fn check(
 }
 
 const BY_TEXT: &str = "contradicted by the model text";
+
+fn exported_sources(models: &Models, order: &[usize]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut exported: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for &file in order {
+        let model = &models.files[file];
+        if model.exports.is_empty() {
+            continue;
+        }
+        let visible = models.visible(file, &BTreeSet::new());
+        for name in &model.exports {
+            let target = visible.get(name).copied().or_else(|| {
+                visible
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, &idx)| idx)
+            });
+            if let Some(src_idx) = target {
+                exported
+                    .entry(name.to_lowercase())
+                    .or_default()
+                    .insert(models.sources[src_idx].file.clone());
+            }
+        }
+    }
+    exported
+}
+
+/// Distinguish exported canonical sources from non-exported duplicate definitions across files.
+fn cross_file_duplicates(models: &Models, order: &[usize]) -> Vec<Finding> {
+    let exported = exported_sources(models, order);
+    if exported.is_empty() {
+        return Vec::new();
+    }
+    let mut by_name: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for &file in order {
+        for s in models.last_definitions(file) {
+            by_name
+                .entry(models.sources[s].name.to_lowercase())
+                .or_default()
+                .push(s);
+        }
+    }
+    let mut found = Vec::new();
+    for (key, defs) in by_name {
+        if defs.len() <= 1 {
+            continue;
+        }
+        let Some(canonical_files) = exported.get(&key) else {
+            continue;
+        };
+        if canonical_files.len() == 1 {
+            let canonical = canonical_files.iter().next().expect("one");
+            for s in defs {
+                let source = &models.sources[s];
+                if &source.file == canonical {
+                    continue;
+                }
+                found.push(finding(
+                    "duplicate_name",
+                    UNCONFIRMED,
+                    &source.name,
+                    source.at(),
+                    format!("source {} duplicates exported source in {canonical}", source.name),
+                    format!(
+                        "unconfirmed: {} is exported as canonical from {canonical}; {} defines a non-exported source of the same name",
+                        source.name, source.file
+                    ),
+                    Some("Ignore comparison/scratch folders with malloy_ignore, or rename the duplicate source.".into()),
+                ));
+            }
+        } else {
+            for s in defs {
+                let source = &models.sources[s];
+                if !canonical_files.contains(&source.file) {
+                    continue;
+                }
+                let others: Vec<&str> = canonical_files
+                    .iter()
+                    .filter(|f| *f != &source.file)
+                    .map(String::as_str)
+                    .collect();
+                found.push(finding(
+                    "duplicate_name",
+                    UNCONFIRMED,
+                    &source.name,
+                    source.at(),
+                    format!("source {} is exported from multiple files", source.name),
+                    format!(
+                        "unconfirmed: {} is exported from both {} and {}",
+                        source.name,
+                        source.file,
+                        others.join(", ")
+                    ),
+                    Some("Export only one canonical definition, or rename one source.".into()),
+                ));
+            }
+        }
+    }
+    found
+}
 
 fn structural(models: &Models, file: usize) -> Vec<Finding> {
     let model = &models.files[file];
@@ -1708,12 +1857,22 @@ impl Checker<'_, '_> {
             return;
         }
         let table = source.table.clone().expect("checked");
-        let (status, why, notes) = self.judge(
-            &table,
-            std::slice::from_ref(&own),
-            self.models.filtered(index),
-        );
-        let mut what = format!("primary_key {own} of {}", self.ev.label(&table));
+        let key_cols: Vec<String> = if source.primary_key_columns.is_empty() {
+            vec![own.clone()]
+        } else {
+            source.primary_key_columns.clone()
+        };
+        let unpacked = !(key_cols.len() == 1 && key_cols[0].eq_ignore_ascii_case(&own));
+        let (status, why, notes) = self.judge(&table, &key_cols, self.models.filtered(index));
+        let mut what = if unpacked {
+            format!(
+                "primary_key {own} ({}) of {}",
+                cols(&key_cols),
+                self.ev.label(&table)
+            )
+        } else {
+            format!("primary_key {own} of {}", self.ev.label(&table))
+        };
         if let Some(p) = source.parent {
             what.push_str(&format!(" (built on {})", self.models.sources[p].name));
         }
@@ -1728,7 +1887,7 @@ impl Checker<'_, '_> {
                 "Use the table's real key as primary_key, or reduce {} to one row per {own} before Malloy reads it; until then measures that cross a join can be wrong.",
                 self.ev.label(&table)
             )),
-            UNCONFIRMED => Some(self.ev.measure_key(&table, std::slice::from_ref(&own), None, &[])),
+            UNCONFIRMED => Some(self.ev.measure_key(&table, &key_cols, None, &[])),
             _ => None,
         };
         let (name, file) = (source.name.clone(), source.file.clone());
@@ -1774,11 +1933,18 @@ impl Checker<'_, '_> {
                 let Some(key) = self.models.sources[t].primary_key.clone() else {
                     return;
                 };
-                (
-                    vec![key.clone()],
-                    vec![(with_text(join), key)],
-                    self.models.filtered(t),
-                )
+                let key_cols: Vec<String> = if self.models.sources[t].primary_key_columns.is_empty()
+                {
+                    vec![key.clone()]
+                } else {
+                    self.models.sources[t].primary_key_columns.clone()
+                };
+                let pairs = if key_cols.len() == 1 {
+                    vec![(with_text(join), key_cols[0].clone())]
+                } else {
+                    Vec::new()
+                };
+                (key_cols, pairs, self.models.filtered(t))
             }
             Some("on") => match equalities(join) {
                 (None, extra) => {
@@ -2671,6 +2837,15 @@ fn read_one(path: &Path) -> Result<String, MalloyInputError> {
 
 /// `(name, text)` of a `.malloy` file, or of every `.malloy` file under a folder.
 pub fn read_files(path: &Path) -> Result<Vec<(String, String)>, MalloyInputError> {
+    read_files_ignoring(path, &[])
+}
+
+/// [`read_files`], skipping paths matching any glob in `ignore`.
+pub fn read_files_ignoring(
+    path: &Path,
+    ignore: &[String],
+) -> Result<Vec<(String, String)>, MalloyInputError> {
+    let patterns = reader::compile_ignore_globs(ignore).map_err(MalloyInputError)?;
     if path.is_file() {
         if !path
             .extension()
@@ -2704,6 +2879,16 @@ pub fn read_files(path: &Path) -> Result<Vec<(String, String)>, MalloyInputError
                     .is_some_and(|x| x.eq_ignore_ascii_case("malloy"))
         })
         .map(|e| e.path().to_path_buf())
+        .filter(|p| {
+            let rel = p
+                .strip_prefix(path)
+                .unwrap_or(p)
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join("/");
+            !reader::path_matches_ignore(&rel, &patterns)
+        })
         .collect();
     files.sort();
     if files.is_empty() {
@@ -2789,6 +2974,17 @@ pub fn read_files_with_root(
     path: &Path,
     explicit_root: Option<&Path>,
 ) -> Result<(Vec<(String, String)>, PathBuf), MalloyInputError> {
+    read_files_with_root_ignoring(path, explicit_root, &[])
+}
+
+/// Like [`read_files_with_root`], skipping files whose path (relative to the root) matches any
+/// glob in `ignore`.
+pub fn read_files_with_root_ignoring(
+    path: &Path,
+    explicit_root: Option<&Path>,
+    ignore: &[String],
+) -> Result<(Vec<(String, String)>, PathBuf), MalloyInputError> {
+    let patterns = reader::compile_ignore_globs(ignore).map_err(MalloyInputError)?;
     let canon_path = path.canonicalize().map_err(|_| {
         MalloyInputError(format!(
             "no such file or folder: {}",
@@ -2829,7 +3025,7 @@ pub fn read_files_with_root(
             }
         }
     };
-    let raw = read_files(path)?;
+    let raw = read_files_ignoring(path, if explicit_root.is_none() { ignore } else { &[] })?;
     if explicit_root.is_none() {
         return Ok((raw, canon_root));
     }
@@ -2838,7 +3034,7 @@ pub fn read_files_with_root(
     } else {
         String::new()
     };
-    let files = raw
+    let files: Vec<(String, String)> = raw
         .into_iter()
         .map(|(name, text)| {
             let rel = if canon_path.is_dir() {
@@ -2852,7 +3048,14 @@ pub fn read_files_with_root(
             };
             (rel, text)
         })
+        .filter(|(rel, _)| !reader::path_matches_ignore(rel, &patterns))
         .collect();
+    if files.is_empty() {
+        return Err(MalloyInputError(format!(
+            "no .malloy files under {}",
+            kumosql_core::fs_paths::display_path(path)
+        )));
+    }
     Ok((files, canon_root))
 }
 
@@ -2867,7 +3070,17 @@ pub fn check_path_with_root(
     models_root: Option<&Path>,
     evidence: &Evidence<'_>,
 ) -> Result<Report, MalloyInputError> {
-    let (files, root) = read_files_with_root(path, models_root)?;
+    check_path_with_root_ignoring(path, models_root, &[], evidence)
+}
+
+/// Like [`check_path_with_root`], skipping files whose path matches any glob in `ignore`.
+pub fn check_path_with_root_ignoring(
+    path: &Path,
+    models_root: Option<&Path>,
+    ignore: &[String],
+    evidence: &Evidence<'_>,
+) -> Result<Report, MalloyInputError> {
+    let (files, root) = read_files_with_root_ignoring(path, models_root, ignore)?;
     let loader = import_loader(&root);
     Ok(check(&files, evidence, Some(&loader)))
 }

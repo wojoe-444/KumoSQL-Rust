@@ -59,7 +59,7 @@ use kumosql_analysis::untangle::{
 use kumosql_analysis::value_containment::{check_containment_in, load_profiles, Containment};
 use kumosql_pipeline::actions::{action_records, read_gaps, ActionUnknown, ActionsReport};
 use kumosql_pipeline::malloy_model::{
-    read_malloy_dir, resolve_fields, FieldResolution, MalloyModel, MalloyUnknown,
+    read_malloy_dir_ignoring, resolve_fields, FieldResolution, MalloyModel, MalloyUnknown,
 };
 use kumosql_pipeline::to_sqlx::Conversion;
 use kumosql_pipeline::transforms::{transform_summary, TableTransforms, UnknownTable};
@@ -818,9 +818,11 @@ fn check_malloy_with_schema(
         surface: "cli".into(),
         ..Default::default()
     };
-    let report = kumosql_pipeline::malloy_check::check_path_with_root(
+    let malloy_ignore = crate::project_scan::configured_malloy_ignore();
+    let report = kumosql_pipeline::malloy_check::check_path_with_root_ignoring(
         path,
         effective_root.as_deref(),
+        &malloy_ignore,
         &evidence,
     )
     .map_err(|e| CliError::new(ErrorKind::BadInput, e.to_string()))?;
@@ -874,7 +876,11 @@ fn check_malloy_with_schema(
 pub fn malloy(models_dir: &Path, schema: Option<&Path>) -> Result<Envelope<MalloyModel>, CliError> {
     load_schema(schema)?;
     require_dir(models_dir, "models folder")?;
-    Ok(Envelope::new(Command::Malloy, read_malloy_dir(models_dir)))
+    let malloy_ignore = crate::project_scan::configured_malloy_ignore();
+    Ok(Envelope::new(
+        Command::Malloy,
+        read_malloy_dir_ignoring(models_dir, &malloy_ignore),
+    ))
 }
 
 /// `kumosql malloy resolve <models-dir> <source> <path>...`: resolve field paths from `source`
@@ -895,7 +901,13 @@ fn malloy_resolve_with_schema(
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MalloyResolveReport>, CliError> {
     require_dir(models_dir, "models folder")?;
-    resolve_model(read_malloy_dir(models_dir), source, paths, schema)
+    let malloy_ignore = crate::project_scan::configured_malloy_ignore();
+    resolve_model(
+        read_malloy_dir_ignoring(models_dir, &malloy_ignore),
+        source,
+        paths,
+        schema,
+    )
 }
 
 fn resolve_model(

@@ -26,6 +26,7 @@
       "properties": {
         "project_dir": { "type": ["string", "null"] },
         "ignore": { "type": "array", "items": { "type": "string" } },
+        "malloy_ignore": { "description": "Globs excluded from Malloy directory discovery and check-malloy; absent when empty.", "type": "array", "items": { "type": "string" } },
         "compiled": { "type": ["string", "null"] },
         "schema": { "type": ["string", "null"] },
         "usage": { "type": "array", "items": { "type": "string" } },
@@ -101,6 +102,7 @@
       "properties": {
         "project_dir": { "$ref": "#/$defs/origin" },
         "ignore": { "$ref": "#/$defs/origin" },
+        "malloy_ignore": { "$ref": "#/$defs/origin" },
         "compiled": { "$ref": "#/$defs/origin" },
         "schema": { "$ref": "#/$defs/origin" },
         "usage": { "$ref": "#/$defs/origin" },
