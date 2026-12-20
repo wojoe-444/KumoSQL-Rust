@@ -100,7 +100,7 @@ What the marker changes:
 When a file was used, every document gets a `config` member right after `kumosql_version`:
 
 ```json
-{"schema":"kumosql/untangle/v1","kumosql_version":"0.4.2","config":{"path":"kumosql.yaml","sha256":"..."},...}
+{"schema":"kumosql/untangle/v1","kumosql_version":"0.4.3","config":{"path":"kumosql.yaml","sha256":"..."},...}
 ```
 
 - `path` is the file's name when it was found by discovery, or the relative path given to
@@ -122,7 +122,7 @@ With `--explain`, `origins` names where each key's value came from: `file`, `fla
 
 ```console
 $ kumosql config --explain --schema other.json
-{"schema":"kumosql/config/v1","kumosql_version":"0.4.2","config":{...},"settings":{...},
+{"schema":"kumosql/config/v1","kumosql_version":"0.4.3","config":{...},"settings":{...},
  "origins":{"compiled":"default","generated_marker":"default","known_differences":"default",
  "project_dir":"file","protected":"default","schema":"flag","score_weights":"file",
  "suppressions":"default","tag_groups":"default","usage":"default","ignore":"default"}}

@@ -1,6 +1,0 @@
-### New
-
-- **Malloy schema snapshot type mapping.** `SchemaFile::parse` and `loader::parse_source_schema` share refined BigQuery type mapping for Malloy schema snapshot metadata (`numberType`, `sql native` `rawType` with precision stripping, recursive `array` `elementTypeDef` including nested `STRUCT` fields, and `record`/`struct` preservation), and consistently ignore `sql:<hash>` and `sql_select` entries during table lookup.
-- **Composite `concat(...)` primary keys.** Malloy parsing unpacks synthetic `concat(...)` `primary_key` dimensions (including `cast`, `safe_cast`, `coalesce`, `ifnull`, and `::type` wrappers) into their underlying physical columns on `MalloySource::primary_key_columns`, and `malloy_check` matches them against multi-column physical grains and `join_one ... with` targets.
-- **`export { ... }` recognition.** The Malloy reader parses top-level `export { ... }` blocks into `MalloySources::exports` (additive and omitted when empty), allowing `malloy_model` and `malloy_check` to distinguish canonical exported sources from non-exported duplicates across files.
-- **`malloy_ignore` glob filtering.** Added `malloy_ignore` glob filtering to Malloy directory discovery (`read_folder_ignoring`, `read_malloy_dir_ignoring`, `check_path_with_root_ignoring`) and optional `malloy_ignore` support in `kumosql.yaml` (`ProjectConfig` and `RunOptions`).
