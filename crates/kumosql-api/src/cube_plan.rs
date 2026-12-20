@@ -20,8 +20,8 @@ use kumosql_analysis::cube_existing::{
     read_existing_cubes, ExistingCube, ExistingSelector, NameContext, UnreadCube,
 };
 use kumosql_analysis::cube_plan::{
-    apply_stats, estimate_plan_cost, plan_cubes_against, CubePlan, CubePlanRequest, JoinKey,
-    JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
+    apply_stats, estimate_plan_cost, plan_cubes_against, CubePlan, CubePlanRequest, CubeSqlx,
+    JoinKey, JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
 };
 use kumosql_analysis::cube_semantic::{
     parse_output_spec, translate_output_spec, MAX_OUTPUT_SPEC_BYTES,
@@ -58,6 +58,22 @@ pub struct ExistingCubeOptions {
     pub names: Vec<String>,
     /// Tags.
     pub tags: Vec<String>,
+    /// Write the plan as SQLX (`--emit-sqlx`); needs `project`.
+    pub emit_sqlx: Option<SqlxEmitOptions>,
+}
+
+/// What `--emit-sqlx` follows: the convention file, the documentation pages, the schema
+/// snapshot and the tag schedules. All are read from local files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SqlxEmitOptions {
+    /// A YAML convention file (tags, naming, schemas, `partition_by`, `cluster_by`).
+    pub conventions: Option<std::path::PathBuf>,
+    /// Documentation pages or folders with documented keys and descriptions.
+    pub documented_keys: Vec<std::path::PathBuf>,
+    /// A table schema snapshot: the types of the source columns.
+    pub schema: Option<std::path::PathBuf>,
+    /// Tag to when it runs (`HH:MM` or a daily cron expression).
+    pub schedules: BTreeMap<String, String>,
 }
 
 impl ExistingCubeOptions {
@@ -92,6 +108,10 @@ impl ExistingCubeOptions {
                 "--existing-schema, --existing-name and --existing-tag need --project, the Dataform project folder",
             ));
         };
+        if selector.is_empty() && self.emit_sqlx.is_some() {
+            // the project is only there to write SQLX for
+            return Ok((Vec::new(), Vec::new()));
+        }
         if selector.is_empty() {
             return Err(CliError::new(
                 ErrorKind::BadArguments,
@@ -547,7 +567,7 @@ pub fn plan_cube_request_against(
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
     let (cubes, unread) = existing.read(request)?;
-    let asked = existing.project.is_some();
+    let asked = existing.project.is_some() && !existing.selector().is_empty();
     let eff_policy = policy.unwrap_or_default();
     let (shortcuts, pre_skipped) = match contracts {
         Some(path) => {
@@ -573,7 +593,54 @@ pub fn plan_cube_request_against(
     if contracts.is_some() && plan.shortcut_savings.is_none() {
         plan.shortcut_savings = Some(0.0);
     }
+    if let Some(emit) = &existing.emit_sqlx {
+        plan.sqlx = Some(emit_sqlx_for(request, &plan, existing, emit)?);
+    }
     Ok(Envelope::new(Command::CubePlan, plan))
+}
+
+/// The plan as SQLX for the project of `existing`: see [`kumosql_refactor::cube_sqlx`]. Reads the
+/// project, the convention file, the documentation pages and the schema snapshot; writes nothing.
+fn emit_sqlx_for(
+    request: &CubePlanRequest,
+    plan: &CubePlan,
+    existing: &ExistingCubeOptions,
+    emit: &SqlxEmitOptions,
+) -> Result<CubeSqlx, CliError> {
+    let Some(project) = &existing.project else {
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--emit-sqlx needs --project, the Dataform project folder to write SQLX for",
+        ));
+    };
+    require_dir(project, "project folder")?;
+    let schema = crate::load_schema(emit.schema.as_deref())?;
+    let pipeline = crate::load_project(project, schema.as_ref())?;
+    let conventions = emit
+        .conventions
+        .as_deref()
+        .map(crate::parity_analysis::load_conventions)
+        .transpose()?;
+    let (docs, keys, descriptions) =
+        crate::assertions::read_documents_with(&emit.documented_keys, true)?;
+    let mut sqlx =
+        kumosql_refactor::cube_sqlx::emit_sqlx(&kumosql_refactor::cube_sqlx::EmitInput {
+            request,
+            plan,
+            pipeline: &pipeline,
+            conventions: conventions.as_ref(),
+            docs: kumosql_refactor::sqlx_project::Documentation {
+                keys: &keys,
+                descriptions: &descriptions,
+            },
+            schedules: &emit.schedules,
+        });
+    sqlx.notes.extend(
+        docs.problems
+            .iter()
+            .map(|p| format!("Documentation page {} was not used: {}.", p.doc, p.problem)),
+    );
+    Ok(sqlx)
 }
 
 /// `kumosql cube-plan -`: plan a v1 request given as JSON text.

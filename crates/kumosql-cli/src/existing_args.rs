@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use clap::Args;
-use kumosql_cli::ExistingCubeOptions;
+use kumosql_cli::{ExistingCubeOptions, SqlxEmitOptions};
 
 /// Which models of a project are existing cubes. The plan starts from them and reports itself
 /// as a delta: outputs that reuse an existing cube, cubes that should be extended, and new
@@ -26,15 +26,52 @@ pub struct ExistingArgs {
     /// A tag selecting existing cubes. Repeatable (default: `existing_cubes.tags`).
     #[arg(long = "existing-tag", value_name = "TAG")]
     pub existing_tag: Vec<String>,
+    /// Write the plan as SQLX for --project: a patch (new files and a unified diff) that adds
+    /// each cube as a table model in the project's conventions and moves the models that read
+    /// the base tables onto the cubes, but only where the rewrite is proved. Every other model
+    /// is left as it is and listed with a reason. Nothing is written to disk or run.
+    #[arg(long = "emit-sqlx", requires = "project")]
+    pub emit_sqlx: bool,
+    /// With --emit-sqlx: a YAML convention file (tags, naming, schemas, partition_by,
+    /// cluster_by). Default: `conventions` of kumosql.yaml.
+    #[arg(long, value_name = "FILE", requires = "emit_sqlx")]
+    pub conventions: Option<PathBuf>,
+    /// With --emit-sqlx: a table schema snapshot (column types of the source tables), used to
+    /// pick the partition and cluster columns. Default: `schema` of kumosql.yaml.
+    #[arg(long, value_name = "FILE", requires = "emit_sqlx")]
+    pub schema: Option<PathBuf>,
+    /// With --emit-sqlx: Markdown or YAML documentation pages (or folders) with documented keys
+    /// and descriptions. Repeatable. Default: `documented_keys` of kumosql.yaml.
+    #[arg(long = "documented-keys", value_name = "PATH", requires = "emit_sqlx")]
+    pub documented_keys: Vec<PathBuf>,
+    /// With --emit-sqlx: when a tag runs, as TAG=HH:MM or TAG="M H * * *" (daily). Repeatable.
+    /// Cubes are built before their earliest consumer. Default: `schedules` of kumosql.yaml.
+    #[arg(long = "schedule", value_name = "TAG=WHEN", requires = "emit_sqlx")]
+    pub schedule: Vec<String>,
 }
 
 impl ExistingArgs {
     pub fn options(self) -> ExistingCubeOptions {
+        let emit_sqlx = self.emit_sqlx.then(|| SqlxEmitOptions {
+            conventions: self.conventions,
+            documented_keys: self.documented_keys,
+            schema: self.schema,
+            schedules: self
+                .schedule
+                .iter()
+                .map(|entry| {
+                    // an entry without = keeps its text as the tag, so the report names it
+                    let (tag, when) = entry.split_once('=').unwrap_or((entry, ""));
+                    (tag.trim().to_string(), when.trim().to_string())
+                })
+                .collect(),
+        });
         ExistingCubeOptions {
             project: self.project,
             schemas: self.existing_schema,
             names: self.existing_name,
             tags: self.existing_tag,
+            emit_sqlx,
         }
     }
 }

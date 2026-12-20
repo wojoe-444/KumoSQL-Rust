@@ -9,6 +9,7 @@ mod command_map;
 mod compiled_input;
 mod config;
 mod cube_plan;
+mod cube_plan_sqlx;
 mod dependency_sql;
 mod external_consumers;
 mod format_files;

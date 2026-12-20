@@ -234,6 +234,88 @@ impl<'a> SqlxProject<'a> {
         )
     }
 
+    /// The `${ref(...)}` a model that does not exist yet is read through, in the project's style.
+    pub fn reference_for_new(&self, schema: &str, name: &str) -> String {
+        let taken = self
+            .declared
+            .iter()
+            .any(|d| d.name.eq_ignore_ascii_case(name));
+        if schema.is_empty() || (!self.two_part && !taken) {
+            return format!("${{ref({})}}", js_string(name));
+        }
+        format!("${{ref({}, {})}}", js_string(schema), js_string(name))
+    }
+
+    /// Whether the project already has a table of this name (in `schema`, when that is not
+    /// empty) that a new model would collide with.
+    pub fn name_in_use(&self, schema: &str, name: &str) -> bool {
+        self.declared.iter().any(|d| {
+            d.name.eq_ignore_ascii_case(name)
+                && (schema.is_empty()
+                    || d.schema.is_empty()
+                    || d.schema.eq_ignore_ascii_case(schema))
+        })
+    }
+
+    /// `sql` (one query) with every table the project declares written as a `ref()` in its
+    /// style. `cubes` pairs the name a table of new models goes by in `sql` with the text to
+    /// write for it. `real` maps a table name as `sql` writes it (lower case, without backticks)
+    /// to the table the project calls it. A table that is neither is kept, so the caller can
+    /// list it as undeclared.
+    ///
+    /// # Errors
+    /// The query is not one readable query.
+    pub fn written_query(
+        &self,
+        sql: &str,
+        cubes: &[(String, String)],
+        real: &BTreeMap<String, String>,
+    ) -> Result<String, String> {
+        let plain = |s: &str| s.replace('`', "").to_lowercase();
+        let mut refs: Vec<String> = Vec::new();
+        let resolve = |name: &str| -> Option<String> {
+            let written = plain(name);
+            if cubes.iter().any(|(t, _)| plain(t) == written) {
+                return Some(format!("cube:{written}"));
+            }
+            match real.get(&written) {
+                Some(real) => Some(
+                    self.key_of(real)
+                        .map(|k| format!("decl:{k}"))
+                        .unwrap_or_else(|| format!("raw:{real}")),
+                ),
+                None => self.key_of(name).map(|k| format!("decl:{k}")),
+            }
+        };
+        let mut swap = |_: &ObjectName, alias: Option<&Ident>, key: &str| {
+            let alias = alias_of(alias, key.split_once(':').map_or(key, |(_, rest)| rest));
+            if let Some(cube) = key.strip_prefix("cube:") {
+                let text = cubes
+                    .iter()
+                    .find(|(t, _)| plain(t) == cube)
+                    .map(|(_, text)| text.clone())
+                    .ok_or_else(|| ReplaceError::Parse(String::new()))?;
+                refs.push(text);
+            } else if let Some(key) = key.strip_prefix("decl:") {
+                let table = self
+                    .declared
+                    .iter()
+                    .find(|d| d.key == key)
+                    .ok_or_else(|| ReplaceError::Parse(String::new()))?;
+                refs.push(self.render(table));
+            } else {
+                return Ok(Some(table_for(key.trim_start_matches("raw:"), &alias)));
+            }
+            let stand_in = format!("{SENTINEL}{}__", refs.len() - 1);
+            Ok(Some(table_for(&stand_in, &alias)))
+        };
+        let mut text = replace_tables(sql, &resolve, &mut swap).map_err(|e| e.to_string())?;
+        for (index, text_ref) in refs.iter().enumerate() {
+            text = text.replace(&format!("{SENTINEL}{index}__"), text_ref);
+        }
+        Ok(text)
+    }
+
     /// The declared tables `sql` reads, and whether it reads anything else.
     fn declared_reads(&self, sql: &str) -> (Vec<&Declared>, bool) {
         let mut found: Vec<&Declared> = Vec::new();

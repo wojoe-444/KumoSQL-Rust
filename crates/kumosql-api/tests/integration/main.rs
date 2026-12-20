@@ -7,6 +7,7 @@ mod cost_estimates;
 mod cross_schema_refs;
 mod cube_plan_existing;
 mod cube_plan_outputs;
+mod cube_plan_sqlx;
 mod external_consumers;
 mod format_files;
 mod git_refs;

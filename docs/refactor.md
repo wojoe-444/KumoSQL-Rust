@@ -129,7 +129,11 @@ naming_pattern: "^int_[a-z0-9_]+$"   # a regular expression every new name must 
 required_tags: [shared]
 require_description: true
 schemas: { int_: analytics_int }     # name prefix -> the schema such a model lives in
+partition_by: sold_on                # cube-plan --emit-sqlx: partition cubes on this grain column
+cluster_by: [channel, store_id]      # cube-plan --emit-sqlx: cluster cubes on these, in order (at most 4)
 ```
+
+`partition_by` and `cluster_by` (a column, or `table.column`) are read by [`cube-plan --emit-sqlx`](cube-plan.md#writing-the-plan-as-sqlx) only: a generated cube is partitioned and clustered on them when its grain has the columns.
 
 The loaded patch is linted: the convention rules are checked on the new model, and the project's own checks ([`project-checks`](cli.md)) are run before and after; `lint.new_findings` lists those the patch introduces. `lint.passed` is true only when both lists are empty. A name given with `--name` is never changed, so a name that breaks `naming_pattern` is reported, not corrected. The file is read once (up to 256 KiB), never written, and an error names the file but never repeats its text.
 
