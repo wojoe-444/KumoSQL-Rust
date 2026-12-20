@@ -344,6 +344,7 @@ fn policy_name(policy: SelectionPolicy) -> &'static str {
         PolicyKind::Analysis => "analysis",
         PolicyKind::Strict => "strict",
         PolicyKind::Contractual => "contractual",
+        PolicyKind::ActiveAssertions => "active_assertions",
         PolicyKind::Snapshot => "snapshot",
         PolicyKind::Exploratory => "exploratory",
     }

@@ -20,6 +20,7 @@ mod git_refs;
 mod malloy_text;
 mod parity_core;
 mod proof_decisions;
+mod refactor_admission;
 mod repo_root;
 mod rewrite_inputs;
 mod semantic_parity;

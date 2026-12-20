@@ -255,6 +255,7 @@ means adding a command or writing down why not.
 | `kumosql_pipeline::workflow_configs` | | Support module: workflow configuration reader for the loader. |
 | `kumosql_pipeline::writers` | | Writes project files. The command line writes no files. |
 | `kumosql_refactor::advisor` | `advisor` | |
+| `kumosql_refactor::assumed_facts` | `reduce`, `verify`, `apply-plan`, `consolidate`, `model-reuse` | |
 | `kumosql_refactor::backtest` | | Compares predicted with measured savings from a ledger an application keeps. |
 | `kumosql_refactor::catalogs` | | Application state: saved catalogs. |
 | `kumosql_refactor::change_report` | `change-report` | |

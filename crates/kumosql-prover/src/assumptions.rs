@@ -498,7 +498,33 @@ impl AssumptionReport {
     /// The admission decision under `policy`: the unchanged [`decide`] on an assessment where the
     /// premises the policy admits are discharged, with the rule named for every reason.
     pub fn decide(&self, policy: &AssumptionPolicy) -> PolicyDecision {
+        self.decide_assuming(policy, &[])
+    }
+
+    /// As [`decide`](Self::decide), also admitting the declared-fact premises whose text is in
+    /// `assumed`: the facts an enabled assertion states, assumed to pass (for example the
+    /// `premise` of an applied, asserted contract fact). Each is named
+    /// with the rule `data.assume_assertion`. The note that declared facts hold in the data is
+    /// admitted with them only when every declared fact the proof consumes is assumed. The
+    /// outcome is unchanged (a proof resting on them stays conditional), nothing is verified, and
+    /// under `require_check_sql` they still need their check.
+    pub fn decide_assuming(&self, policy: &AssumptionPolicy, assumed: &[String]) -> PolicyDecision {
         let mut a = self.adjusted.clone();
+        let consumed: Vec<&Premise> = a
+            .premises
+            .iter()
+            .filter(|p| {
+                p.discharge == Discharge::External
+                    && p.kind == PremiseKind::DeclaredFact
+                    && p.text != DECLARED_FACTS_NOTE
+            })
+            .collect();
+        let note_assumed =
+            !consumed.is_empty() && consumed.iter().all(|p| assumed.contains(&p.text));
+        let is_assumed = |p: &Premise| {
+            p.kind == PremiseKind::DeclaredFact
+                && (assumed.contains(&p.text) || (note_assumed && p.text == DECLARED_FACTS_NOTE))
+        };
         let mut relied: Vec<(String, &'static str)> = Vec::new();
         let mut check_required: Vec<String> = Vec::new();
         let rule_of = |c: AssumptionCategory| match c {
@@ -519,6 +545,7 @@ impl AssumptionReport {
                         check_required.push(p.text.clone());
                         None
                     }
+                    DataRule::Refuse if is_assumed(p) => Some("data.assume_assertion"),
                     DataRule::Refuse => None,
                 },
                 other if policy.admit.contains(other) => Some(rule_of(other)),

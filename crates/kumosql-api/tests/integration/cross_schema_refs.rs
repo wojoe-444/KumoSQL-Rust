@@ -102,6 +102,7 @@ fn reduce(dir: &Dir, keep: &str) -> Value {
             proof_cache: None,
             include_generated: false,
             keep_args: Default::default(),
+            admission: Default::default(),
             schema: None,
         },
         false,

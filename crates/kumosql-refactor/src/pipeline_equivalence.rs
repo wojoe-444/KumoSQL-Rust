@@ -599,7 +599,8 @@ fn same_columns(a: &[String], b: &[String]) -> bool {
 pub fn assertions_denied(contracts: Option<&kumosql_contracts::ProverBridge>) -> Option<String> {
     let name = policy_name(contracts?);
     match name.as_str() {
-        "contractual" => None,
+        // the active-assertions policy admits exactly the live assertions of the project
+        "contractual" | "active_assertions" => None,
         "exploratory" => Some(
             "the exploratory policy never authorizes a proof, so no fact of the project is written to the prover's schema under it"
                 .to_owned(),
@@ -610,9 +611,10 @@ pub fn assertions_denied(contracts: Option<&kumosql_contracts::ProverBridge>) ->
     }
 }
 
-/// The bridge's policy kind in lower case (`strict`, `contractual`, `snapshot`, `exploratory`).
+/// The bridge's policy kind in snake case (`strict`, `contractual`, `active_assertions`,
+/// `snapshot`, `exploratory`).
 pub fn policy_name(bridge: &kumosql_contracts::ProverBridge) -> String {
-    format!("{:?}", bridge.policy().kind).to_lowercase()
+    bridge.policy().kind.as_str().to_string()
 }
 
 /// The facts of `model`'s config a proof may use. `denied` is [`assertions_denied`]'s answer.

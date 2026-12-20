@@ -52,6 +52,7 @@ fn prove(contracts: Option<PathBuf>, schema: Option<PathBuf>, record: Option<Pat
         record,
         admission: Default::default(),
         as_of: None,
+        assume_assertions: false,
     })
 }
 
@@ -371,6 +372,7 @@ fn a_record_is_never_written_through_a_missing_folder_or_over_a_folder() {
                 record: Some(target),
                 admission: Default::default(),
                 as_of: None,
+                assume_assertions: false,
             },
             false,
         );

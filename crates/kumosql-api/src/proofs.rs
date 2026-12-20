@@ -277,6 +277,7 @@ pub(crate) fn prove_with_contracts_and_schema(
         None,
         policy,
         None,
+        false,
     )
 }
 
@@ -306,6 +307,37 @@ pub fn prove_recording(
         record,
         policy,
         as_of,
+        false,
+    )
+}
+
+/// [`prove_recording`] that also assumes the enabled assertion contracts of `contracts` pass
+/// (`--assume-assertions`): a proof may rest on a unique key, NOT NULL column or other fact an
+/// asserted, enabled contract states, admitted under the rule `data.assume_assertion`. The proof
+/// stays conditional and lists each such fact; a declaration alone is still refused unless data
+/// assumptions are authorized, and `require_check_sql` still asks for the check SQL first.
+#[allow(clippy::too_many_arguments)]
+pub fn prove_assuming_assertions(
+    left: &str,
+    right: &str,
+    same_tie_breaking: bool,
+    contracts: Option<&Path>,
+    schema: Option<&Path>,
+    record: Option<&Path>,
+    policy: &AssumptionPolicy,
+    as_of: Option<&str>,
+) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
+    let schema = load_schema(schema)?;
+    prove_recording_with_schema(
+        left,
+        right,
+        same_tie_breaking,
+        contracts,
+        schema.as_ref(),
+        record,
+        policy,
+        as_of,
+        true,
     )
 }
 
@@ -319,6 +351,7 @@ pub(crate) fn prove_recording_with_schema(
     record: Option<&Path>,
     policy: &AssumptionPolicy,
     as_of: Option<&str>,
+    assume_assertions: bool,
 ) -> Result<Envelope<crate::ProofOutput<EquivalenceStatus>>, CliError> {
     let pin = as_of
         .map(kumosql_prover::SnapshotPin::parse)
@@ -339,6 +372,7 @@ pub(crate) fn prove_recording_with_schema(
         schema,
         policy,
         pin.as_ref(),
+        assume_assertions,
     )?;
     if let Some(path) = record {
         let inputs = RecordInputs {
@@ -485,6 +519,7 @@ fn relevant_contracts(left: &str, right: &str, set: &ContractSet) -> ContractSet
 }
 
 /// The proof itself, from declarations already loaded: the report and the record of its evidence.
+#[allow(clippy::too_many_arguments)]
 fn prove_core(
     left: &str,
     right: &str,
@@ -493,6 +528,7 @@ fn prove_core(
     schema: Option<&SchemaFile>,
     policy: &AssumptionPolicy,
     pin: Option<&kumosql_prover::SnapshotPin>,
+    assume_assertions: bool,
 ) -> Result<(Envelope<crate::ProofOutput<EquivalenceStatus>>, ProofRecord), CliError> {
     let l = crate::sql::comparison_input(left)?;
     let r = crate::sql::comparison_input(right)?;
@@ -541,7 +577,27 @@ fn prove_core(
     for text in &star {
         report = report.with_data_assumption(text.clone());
     }
-    let decision = report.decide(policy);
+    // With --assume-assertions: the premises of the applied facts that an enabled assertion
+    // contract states (the contractual bridge already leaves out disabled, expired and failed
+    // contracts) are assumed to pass. Declared-only contracts are not among them.
+    let assumed: Vec<String> = if assume_assertions {
+        bridged
+            .applied
+            .applied
+            .iter()
+            .filter(|a| {
+                relevant
+                    .contracts()
+                    .iter()
+                    .filter(|c| c.fact.id() == a.fact)
+                    .any(|c| c.origin == kumosql_facts::Origin::Asserted && !c.disabled)
+            })
+            .filter_map(|a| a.premise())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let decision = report.decide_assuming(policy, &assumed);
     let admission = decision.admission;
 
     let mut facts: Vec<RecordFact> = applied_facts
@@ -809,6 +865,7 @@ pub(crate) fn replay_with_schema(
         current_schema.as_ref(),
         &AssumptionPolicy::default(),
         None,
+        false,
     )?;
 
     let declared: std::collections::BTreeSet<String> = set

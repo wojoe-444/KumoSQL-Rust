@@ -137,7 +137,8 @@ fn facts_propagate(
 }
 
 #[pyfunction]
-#[pyo3(signature = (contracts, policy="analysis", now=None, max_age_seconds=None, schema=None, schema_text=None))]
+#[pyo3(signature = (contracts, policy="analysis", now=None, max_age_seconds=None, schema=None, schema_text=None, data=None, assume_assertions=false))]
+#[allow(clippy::too_many_arguments)]
 fn contracts_admit(
     py: Python<'_>,
     contracts: PathBuf,
@@ -146,8 +147,21 @@ fn contracts_admit(
     max_age_seconds: Option<i64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
+    data: Option<String>,
+    assume_assertions: bool,
 ) -> (i32, String) {
     let policy = match AdmitPolicy::parse(policy) {
+        Ok(p)
+            if assume_assertions
+                && p != AdmitPolicy::Analysis
+                && p != AdmitPolicy::ActiveAssertions =>
+        {
+            return err(CliError::new(
+                ErrorKind::BadArguments,
+                "assume_assertions is the active_assertions policy: give one or the other",
+            ))
+        }
+        Ok(_) if assume_assertions => AdmitPolicy::ActiveAssertions,
         Ok(p) => p,
         Err(e) => return err(e),
     };
@@ -158,6 +172,7 @@ fn contracts_admit(
             policy,
             now,
             max_age_seconds,
+            data,
             schema,
         }),
         schema_text,

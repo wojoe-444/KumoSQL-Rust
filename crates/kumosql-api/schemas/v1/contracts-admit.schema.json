@@ -19,7 +19,7 @@
     "schema": {"const": "kumosql/contracts-admit/v1"},
     "kumosql_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"},
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
-    "policy": {"enum": ["strict", "analysis", "contractual", "exploratory"]},
+    "policy": {"enum": ["strict", "analysis", "contractual", "active_assertions", "exploratory"]},
     "now": {"type": ["integer", "null"]},
     "max_age_seconds": {"type": ["integer", "null"]},
     "converted": {
@@ -32,7 +32,14 @@
           "fact": {"type": "string"},
           "support": {"enum": ["enforced", "verified", "contract", "derived"]},
           "authorized": {"type": "boolean"},
-          "labels": {"type": "array", "items": {"type": "string"}}
+          "labels": {"type": "array", "items": {"type": "string"}},
+          "check_sql": {
+            "description": "With --data require_check_sql: the read-only check of a unique key or NOT NULL fact that is not authorized.",
+            "type": "object",
+            "required": ["sql", "expect"],
+            "additionalProperties": false,
+            "properties": {"sql": {"type": "string"}, "expect": {"enum": ["no_rows", "zero_violations"]}}
+          }
         }
       }
     },

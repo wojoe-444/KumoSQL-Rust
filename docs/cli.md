@@ -411,7 +411,34 @@ The output lists what happened to each assertion, additively in `kumosql/reduce/
 - `dropped_assertions`: `model`, `path`, `why`, a `code` (`checks_nothing`, `checks_unneeded_tables`, `table_removed`) and the tables it `checks`.
 - `assertion_mode`: `guarding` or `strict`.
 - `migrated_assertions`: one entry per check of the config `assertions` of a removed intermediate: `model`, `path`, `check` (`kind` `uniqueKey` with `columns`, `nonNull` with `column`, `rowConditions` with `condition`), `status` (`subsumed` or `migrated`), `target` (`kind` `config` or `standalone`, `model`, `path`), `why` and `reproved` (the rows the check reads re-proved against the patch). `migrate_assertions` says whether `--migrate-assertions` was in effect. See [project reduction](upstream/docs/project-reduction.md).
-- `fact_dependencies` (when a source declares a key or NOT NULL column): each fact, who supplies it (`supplied_by`: assertions whose mined fact states it, or the declaration alone), the kept outputs whose proofs may rest on it (`used_by_proofs`) and `stripped`. A fact stated by an assertion that is dropped or disabled is removed before the search, so no move rests on it.
+- `fact_dependencies` (when a source declares a key or NOT NULL column): each fact, who supplies it (`supplied_by`: assertions whose mined fact states it, or the declaration alone), the kept outputs whose proofs may rest on it (`used_by_proofs`), `stripped` with the reason it was `withheld`, how a usable fact was admitted (`admitted_as`), and its `check_sql` under `--data require_check_sql`. A fact stated by an assertion that is dropped or disabled is removed before the search, so no move rests on it. See [refactor admission](#refactor-admission-assertions-assumed-to-pass).
+
+### Refactor admission: assertions assumed to pass
+
+`reduce`, `verify`, `apply-plan`, `consolidate` and `model-reuse` may rest a proof on a declared unique key or NOT NULL column when an **enabled, retained** Dataform assertion of the project states it: KumoSQL assumes the assertion passes. This is the default. Such a proof is reported with `proof_outcome: "conditional"`, never as unconditional or verified; every fact it rests on is listed in `fact_dependencies` (`admitted_as: "assumed_passing_assertion"`, with the assertion that states it) and in `assumptions` ("assumed to pass: the enabled assertion ... (not checked by KumoSQL)"). `fact_admission` reports what the run allowed: `assume_assertions`, `authorized_facts`, `accept_error_scope`, the facts `assumed`, and the facts `withheld` with a reason.
+
+A fact is never assumed when:
+
+- its assertion is disabled, or its `disabled` is computed (for example from a project variable): `no_running_assertion`;
+- the change drops the assertion (`reduce`), the head no longer runs it (`verify`, `apply-plan`), or it belongs to a table being folded away (`consolidate`): `no_running_assertion` or `assertion_not_in_head`;
+- only a declaration states it, or the assertion is weaker than the key (a uniqueness check that lets `NULL` keys repeat): `declaration_only`, `weaker_check`;
+- a contract given with `--contracts` records a failed check of it: `failed_observation`. Such a fact is removed from every proof, in every mode.
+
+Because the prover cannot say which fact a proof used, the facts that no enabled assertion states are removed from the proof's schema before the assumption is made, and nothing is assumed at all when no fact qualifies.
+
+| Flag | Effect |
+| --- | --- |
+| (none) | Assume enabled, retained assertions pass (also `refactor_admission: active_assertions` in `kumosql.yaml`). |
+| `--strict-admission`, `--no-assume-assertions` | Assume nothing: only an unconditional proof is accepted (also `refactor_admission: strict`). `--assume-assertions` overrides the config file. |
+| `--data refuse` | Assume nothing. |
+| `--data authorize`, `--admit data` | Admit every declared fact, assertion-backed or not (`admitted_as: "authorized_declaration"`). |
+| `--data require_check_sql` | Assume nothing, and give the read-only check SQL of each declared fact a proof would need (`fact_dependencies[].check_sql`, or `fact_admission.checks`). Run it, then rerun with `--data authorize`. |
+| `--admit universal` | Also accept a proof that holds wherever both sides run without a runtime error (`proof_outcome: "scoped"`). |
+| `--contracts FILE` | A local contract manifest or saved `facts` report: a fact it records a failed check of is never used. `model-reuse` reads no project, so its enabled assertion contracts are the assertions it assumes; a key given only with `--unique-keys` is a declaration. |
+
+`reduce`, `verify` and `apply-plan` also take `--admit execution` (see their `--help`); `consolidate` and `model-reuse` refuse it. `--admit user` is refused everywhere, as are `--strict-admission` with `--data authorize` or `--admit data`. Library callers get the same policy from `kumosql_api::RefactorAdmission` (`Default` assumes, `RefactorAdmission::strict()` does not); `kumosql_refactor::project_reduction::ReduceOptions` stays strict unless `assume_assertions` is set.
+
+`contracts-admit --policy active_assertions` (or `--assume-assertions`) admits enabled assertion contracts as conditional facts (`support: "contract"`, `authorized: false`) where `--policy strict` excludes them as `not_verified`; declarations alone, disabled and failed contracts stay excluded. `--data require_check_sql` adds the check SQL of each such fact. `prove --contracts FILE --assume-assertions` lets a proof rest on the facts of enabled assertion contracts under the rule `data.assume_assertion`: the proof stays `conditional`, a declaration alone is still refused, and `--data require_check_sql` still asks for the check first.
 
 ### Reduce: composed proofs and resuming
 
@@ -689,7 +716,7 @@ Every patch and every `--group-id` check names the route that proved it (`proved
 
 ### `kumosql model-reuse [<query>] [<model>] [--query-file FILE] [--model-file FILE] [--schema FILE] [--unique-keys JSON] [--not-null JSON]`
 
-Looks for a replacement of `query` that reads `model` (named `mv0`, or `--model-name`) and returns it only when the prover proves that it equals the query with the model's own SQL substituted for its name. Pass either inline SQL (or `-` for stdin on one side) or local UTF-8 SQL files with `--query-file` and `--model-file` (useful for large queries that would exceed OS command-line limits); file flags conflict with the positional SQL argument for that side, and errors never echo SQL text. Every candidate goes through that proof, so a shape the reader now accepts only widens what is proposed: a candidate the prover cannot prove stays `no_rewrite`, and a proof that rests on a declared key or on both queries succeeding is reported as `proven_not_admitted` under the default admission policy, with its `assumptions`.
+Looks for a replacement of `query` that reads `model` (named `mv0`, or `--model-name`) and returns it only when the prover proves that it equals the query with the model's own SQL substituted for its name. Pass either inline SQL (or `-` for stdin on one side) or local UTF-8 SQL files with `--query-file` and `--model-file` (useful for large queries that would exceed OS command-line limits); file flags conflict with the positional SQL argument for that side, and errors never echo SQL text. Every candidate goes through that proof, so a shape the reader now accepts only widens what is proposed: a candidate the prover cannot prove stays `no_rewrite`, and a proof that rests on a declared key or on both queries succeeding is reported as `proven_not_admitted`, with its `assumptions`, unless the key is stated by an enabled assertion contract of `--contracts` (assumed to pass, see [refactor admission](#refactor-admission-assertions-assumed-to-pass)) or `--data authorize` / `--admit universal` admits it.
 
 The reader accepts these shapes, in the query and in the model:
 

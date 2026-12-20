@@ -41,6 +41,7 @@ fn prove(
         admission: Default::default(),
         as_of: as_of.map(str::to_string),
         record: None,
+        assume_assertions: false,
     };
     let output = run_with_schema_text(&request, false, schema);
     assert_eq!(output.exit_code, 0, "{}", output.stdout);
@@ -160,6 +161,7 @@ fn an_unparseable_pin_is_a_bad_argument() {
         admission: Default::default(),
         as_of: Some("1; DROP TABLE x".into()),
         record: None,
+        assume_assertions: false,
     };
     let output = run(&request, false);
     assert_eq!(output.exit_code, 2, "{}", output.stdout);

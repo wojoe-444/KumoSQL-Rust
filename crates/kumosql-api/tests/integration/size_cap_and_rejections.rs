@@ -123,6 +123,7 @@ fn reduce_request(dir: &Dir, max_sql_bytes: Option<usize>) -> Request {
         proof_cache: None,
         include_generated: false,
         keep_args: Default::default(),
+        admission: Default::default(),
         schema: None,
     }
 }

@@ -617,5 +617,28 @@ pub(super) fn verify_with_premises(
         actions_base: original.pipeline.models.len(),
         actions_head: second.actions_head,
         timed_out: first.timed_out || second.timed_out,
+        // the facts either part rested on, and what the second (final) part admitted
+        fact_dependencies: {
+            let mut deps = first.fact_dependencies.clone();
+            for d in &second.fact_dependencies {
+                if !deps.contains(d) {
+                    deps.push(d.clone());
+                }
+            }
+            deps
+        },
+        fact_admission: if second.fact_admission.is_null() {
+            first.fact_admission.clone()
+        } else {
+            second.fact_admission.clone()
+        },
+        notes: crate::util::dedup_keep_order(
+            first
+                .notes
+                .iter()
+                .chain(second.notes.iter())
+                .cloned()
+                .collect::<Vec<String>>(),
+        ),
     })
 }

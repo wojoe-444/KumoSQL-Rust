@@ -75,6 +75,8 @@ every command except `schema`, `--help` and `--version`; `--no-config` skips it.
 | `max_axis_worsening` | number, not below 0 | `reduce --max-axis-worsening`, when the flag is absent: the most a move may worsen one of `complexity`, `duplication` and `depth` (weighted by `score_weights`) while improving another; a move beyond it is refused and listed in `move_ranking.refused`. `--allow-worsening` turns the refusal off. Absent: no move is refused for its axes. |
 | `max_sql_bytes` | whole number from 1 to 67108864 | `--max-sql-bytes` of `minimize` and `reduce`, when the flag is absent: the most bytes of SQL one table may reach in the rewrite search (default 200000). A loose value lets a search try moves that first grow a query, at the cost of larger prover inputs; a tight one rejects those moves as `sql_too_large`. The output reports the value in effect as `max_sql_bytes`, and a saved `--resume` state of another value is refused. `kumosql config` prints the key only when the file sets it. |
 
+| `refactor_admission` | `active_assertions` or `strict` | `reduce`, `verify`, `apply-plan`, `consolidate` and `model-reuse`: `active_assertions` (the default) lets a proof rest on a declared key or NOT NULL column that an enabled, retained assertion states, assumed to pass, and reports it as conditional; `strict` accepts only unconditional proofs, as `--strict-admission` does. `--assume-assertions` wins over `strict`. See [refactor admission](cli.md#refactor-admission-assertions-assumed-to-pass). `kumosql config` prints the key only when the file sets it. |
+
 `--abbreviation` replaces the file's whole `metrics.abbreviations` map, as every flag replaces the whole value.
 
 ## Generated files

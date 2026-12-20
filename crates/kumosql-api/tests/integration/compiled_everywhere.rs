@@ -284,6 +284,7 @@ fn consolidate(f: &Fixture, with: bool) -> (i32, Value) {
         stable_selection: false,
         include_generated: false,
         timeout_seconds: None,
+        admission: Default::default(),
         schema: None,
     })
 }

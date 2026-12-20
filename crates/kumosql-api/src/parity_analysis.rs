@@ -934,6 +934,32 @@ pub fn model_reuse(
     not_null: &BTreeMap<String, Vec<String>>,
     schema: Option<&Path>,
 ) -> Result<Envelope<kumosql_analysis::model_reuse::ModelReuse>, CliError> {
+    model_reuse_admitting(
+        query,
+        model,
+        model_name,
+        identity,
+        unique_keys,
+        not_null,
+        schema,
+        &crate::RefactorAdmission::default(),
+    )
+}
+
+/// [`model_reuse`] under an admission policy (see [`crate::RefactorAdmission`]). Model reuse
+/// reads no project: the assertions assumed to pass are the enabled assertion contracts of
+/// `admission.contracts`, and a key or NOT NULL column given only as a flag is a declaration.
+#[allow(clippy::too_many_arguments)]
+pub fn model_reuse_admitting(
+    query: &str,
+    model: &str,
+    model_name: &str,
+    identity: bool,
+    unique_keys: &BTreeMap<String, Vec<Vec<String>>>,
+    not_null: &BTreeMap<String, Vec<String>>,
+    schema: Option<&Path>,
+    admission: &crate::RefactorAdmission,
+) -> Result<Envelope<kumosql_analysis::model_reuse::ModelReuse>, CliError> {
     model_reuse_with_schema(
         query,
         model,
@@ -942,9 +968,154 @@ pub fn model_reuse(
         unique_keys,
         not_null,
         load_schema(schema)?.as_ref(),
+        admission,
     )
 }
 
+/// Narrow the declared facts of a model reuse to those an enabled assertion contract states
+/// (see [`kumosql_refactor::assumed_facts`]), adding the contract facts the flags leave out.
+fn reuse_facts(
+    unique_keys: &mut BTreeMap<String, Vec<Vec<String>>>,
+    not_null: &mut BTreeMap<String, Vec<String>>,
+    admission: &crate::refactor_admission::ResolvedAdmission,
+) -> kumosql_refactor::assumed_facts::AssumedSchema {
+    use kumosql_contracts::{ProverBridge, ProverFact, Support};
+    use kumosql_facts::admission::{AdmissionContext, SelectionPolicy};
+    use kumosql_refactor::assumed_facts::{fact_check_sql, same_table, AssumedSchema, FactOutcome};
+
+    let lower = |v: &[String]| v.iter().map(|c| c.to_lowercase()).collect::<Vec<_>>();
+    let sorted = |v: &[String]| {
+        let mut v = lower(v);
+        v.sort();
+        v
+    };
+    // what the enabled assertion contracts state, by (table, key?, columns)
+    let mut asserted: Vec<(String, bool, Vec<String>, Vec<String>)> = Vec::new();
+    if admission.assume {
+        if let Some(set) = &admission.contracts {
+            let bridge = ProverBridge::from_contracts(
+                set,
+                SelectionPolicy::active_assertions(),
+                &AdmissionContext::new(),
+            );
+            for c in bridge.converted() {
+                if c.support != Support::Contract {
+                    continue;
+                }
+                match &c.target {
+                    ProverFact::UniqueKey { table, columns } => {
+                        asserted.push((table.clone(), true, columns.clone(), c.labels.clone()))
+                    }
+                    ProverFact::NotNull { table, column } => asserted.push((
+                        table.clone(),
+                        false,
+                        vec![column.clone()],
+                        c.labels.clone(),
+                    )),
+                    _ => {}
+                }
+            }
+        }
+    }
+    for (table, key, columns, _) in &asserted {
+        if *key {
+            let keys = unique_keys.entry(table.clone()).or_default();
+            if !keys.iter().any(|k| sorted(k) == sorted(columns)) {
+                keys.push(columns.clone());
+            }
+        } else {
+            let cols = not_null.entry(table.clone()).or_default();
+            if !cols.iter().any(|c| c.eq_ignore_ascii_case(&columns[0])) {
+                cols.push(columns[0].clone());
+            }
+        }
+    }
+    let stated = |table: &str, key: bool, columns: &[String]| -> Vec<String> {
+        asserted
+            .iter()
+            .filter(|(t, k, c, _)| {
+                *k == key && same_table(t, table) && sorted(c) == sorted(columns)
+            })
+            .flat_map(|(_, _, _, labels)| labels.iter().cloned())
+            .collect()
+    };
+    let mut facts = Vec::new();
+    for (table, keys) in unique_keys.iter_mut() {
+        keys.retain(|key| {
+            let failed = admission
+                .withheld
+                .iter()
+                .any(|w| w.matches(table, true, key));
+            facts.push(FactOutcome {
+                fact: format!("{table}: key ({})", key.join(", ")),
+                assertions: stated(table, true, key),
+                premise: format!(
+                    "({}) is unique in {table} (declared key)",
+                    lower(key).join(", ")
+                ),
+                withheld: failed.then_some("failed_observation"),
+                check_sql: None,
+                check: Some((table.clone(), true, key.clone())),
+            });
+            !failed
+        });
+    }
+    for (table, cols) in not_null.iter_mut() {
+        cols.retain(|column| {
+            let one = std::slice::from_ref(column);
+            let failed = admission
+                .withheld
+                .iter()
+                .any(|w| w.matches(table, false, one));
+            facts.push(FactOutcome {
+                fact: format!("{table}: not null {column}"),
+                assertions: stated(table, false, one),
+                premise: format!("{table}.{} is NOT NULL (declared)", column.to_lowercase()),
+                withheld: failed.then_some("failed_observation"),
+                check_sql: None,
+                check: Some((table.clone(), false, one.to_vec())),
+            });
+            !failed
+        });
+    }
+    let mut policy = admission.policy;
+    let backed = |f: &FactOutcome| f.withheld.is_none() && !f.assertions.is_empty();
+    if admission.assume && !policy.authorized_facts && facts.iter().any(backed) {
+        // the authorization covers every fact: keep only what an assertion states
+        for f in facts
+            .iter_mut()
+            .filter(|f| f.withheld.is_none() && f.assertions.is_empty())
+        {
+            f.withheld = Some("declaration_only");
+        }
+        let keep =
+            |table: &str, key: bool, columns: &[String]| !stated(table, key, columns).is_empty();
+        for (table, keys) in unique_keys.iter_mut() {
+            keys.retain(|k| keep(table, true, k));
+        }
+        for (table, cols) in not_null.iter_mut() {
+            cols.retain(|c| keep(table, false, std::slice::from_ref(c)));
+        }
+        policy.authorized_facts = true;
+    }
+    if admission.check_sql && !policy.authorized_facts {
+        for f in facts.iter_mut().filter(|f| f.withheld.is_none()) {
+            f.check_sql = f
+                .check
+                .as_ref()
+                .and_then(|(table, key, columns)| fact_check_sql(table, *key, columns));
+        }
+    }
+    unique_keys.retain(|_, keys| !keys.is_empty());
+    not_null.retain(|_, cols| !cols.is_empty());
+    AssumedSchema {
+        admission: policy,
+        facts,
+        requested: admission.assume,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn model_reuse_with_schema(
     query: &str,
     model: &str,
@@ -953,6 +1124,7 @@ pub(crate) fn model_reuse_with_schema(
     unique_keys: &BTreeMap<String, Vec<Vec<String>>>,
     not_null: &BTreeMap<String, Vec<String>>,
     schema: Option<&SchemaFile>,
+    admission: &crate::RefactorAdmission,
 ) -> Result<Envelope<kumosql_analysis::model_reuse::ModelReuse>, CliError> {
     check_bounded_text(query, "query SQL")?;
     check_bounded_text(model, "model SQL")?;
@@ -967,16 +1139,26 @@ pub(crate) fn model_reuse_with_schema(
     {
         return Err(bad_input("query and model SQL must be valid queries"));
     }
+    let admission = admission.resolve()?;
+    let (mut unique_keys, mut not_null) = (unique_keys.clone(), not_null.clone());
+    let assumed = reuse_facts(&mut unique_keys, &mut not_null, &admission);
     let options = ReuseOptions {
         schema: schema_column_names(schema),
-        not_null: not_null.clone(),
-        unique_keys: unique_keys.clone(),
+        not_null,
+        unique_keys,
         types: schema_column_types(schema),
         model_name: model_name.trim().to_string(),
         identity,
-        admission: AdmissionPolicy::default(),
+        admission: assumed.admission,
     };
-    let result = rewrite_over_model(query, model, &options);
+    let mut result = rewrite_over_model(query, model, &options);
+    let mut fact_admission = assumed.to_json();
+    if result.sql.is_some() {
+        let used = result.assumptions.clone();
+        fact_admission["fact_dependencies"] = json!(assumed.dependencies(&used));
+        result.assumptions.extend(assumed.assumption_lines(&used));
+    }
+    result.fact_admission = Some(fact_admission);
     Ok(Envelope::new(Command::ModelReuse, result))
 }
 
@@ -2061,6 +2243,16 @@ pub struct ConsolidateOutput {
     pub assumptions: Vec<String>,
     pub notes: Vec<String>,
     pub admission: Value,
+    /// `unconditional`, `scoped`, `conditional` (the proof rests on a declared fact, such as one
+    /// an enabled assertion states and is assumed to pass, listed in `fact_dependencies`) or
+    /// `unresolved`.
+    pub proof_outcome: String,
+    /// The assumed facts the proof relied on: `{fact, premise, assertions, admitted_as}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fact_dependencies: Vec<Value>,
+    /// What the run let the proof rest on: `{assume_assertions, authorized_facts,
+    /// accept_error_scope, assumed, withheld: [{fact, reason}], check_sql, checks}`.
+    pub fact_admission: Value,
     /// `proved`, `conditional` or `unknown`. A conditional fold is never applied: its
     /// `admission` stays refused.
     pub tier: Tier,
@@ -2094,6 +2286,27 @@ pub fn consolidate(
     timeout_seconds: Option<f64>,
     schema: Option<&Path>,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
+    consolidate_admitting(
+        project_dir,
+        tables,
+        target,
+        stable_selection,
+        timeout_seconds,
+        schema,
+        &crate::RefactorAdmission::default(),
+    )
+}
+
+/// [`consolidate`] under an admission policy (see [`crate::RefactorAdmission`]).
+pub fn consolidate_admitting(
+    project_dir: &Path,
+    tables: &[String],
+    target: &str,
+    stable_selection: bool,
+    timeout_seconds: Option<f64>,
+    schema: Option<&Path>,
+    admission: &crate::RefactorAdmission,
+) -> Result<Envelope<ConsolidateOutput>, CliError> {
     let timeout = timeout_seconds.map(FloatArg::from_f64).transpose()?;
     consolidate_with_schema(
         project_dir,
@@ -2104,6 +2317,7 @@ pub fn consolidate(
         false,
         timeout,
         load_schema(schema)?.as_ref(),
+        admission,
     )
 }
 
@@ -2117,6 +2331,7 @@ pub(crate) fn consolidate_with_schema(
     include_generated: bool,
     timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
+    admission: &crate::RefactorAdmission,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
     if tables.is_empty() {
         return Err(bad_args("give at least one --table to fold"));
@@ -2125,13 +2340,33 @@ pub(crate) fn consolidate_with_schema(
         return Err(bad_args("--target must not be empty"));
     }
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
+    let admission = admission.resolve()?;
     let pipeline = load_project_with(project_dir, schema, compiled)?;
+    let mut facts = prover_schema(&pipeline);
+    // the folded tables go, and their assertions with them: nothing they state is assumed
+    let target_key = kumosql_refactor::pipeline_equivalence::resolve_model(&pipeline, target).ok();
+    let gone: BTreeSet<String> = tables
+        .iter()
+        .filter_map(|t| kumosql_refactor::pipeline_equivalence::resolve_model(&pipeline, t).ok())
+        .filter(|k| Some(k) != target_key.as_ref())
+        .collect();
+    let mut assumed = kumosql_refactor::assumed_facts::assume_active_assertions(
+        &pipeline,
+        &mut facts,
+        &gone,
+        &admission.withheld,
+        admission.assume,
+        admission.policy,
+    );
+    if admission.check_sql && !assumed.admission.authorized_facts {
+        assumed.attach_checks();
+    }
     let options = ConsolidateOptions {
-        schema: Some(prover_schema(&pipeline)),
+        schema: Some(facts),
         stable_selection,
         include_generated,
         timeout,
-        admission: AdmissionPolicy::default(),
+        admission: assumed.admission,
     };
     let result = consolidate_tables(&pipeline, tables, target, &options).map_err(|error| {
         if error.generated {
@@ -2147,10 +2382,23 @@ pub(crate) fn consolidate_with_schema(
     })?;
     let admission = serde_json::to_value(&result.admission)
         .map_err(|_| CliError::internal("could not serialize admission decision"))?;
+    let proved = result.status == "equivalent";
+    let proof_outcome = assumed
+        .proof_outcome(proved, &result.assumptions)
+        .to_string();
+    let fact_dependencies = if proved {
+        assumed.dependencies(&result.assumptions)
+    } else {
+        Vec::new()
+    };
+    let mut assumptions = result.assumptions;
+    if proved {
+        assumptions.extend(assumed.assumption_lines(&assumptions.clone()));
+    }
     let record = (result.status == "equivalent").then(|| {
         kumosql_prover::output_record(
             "consolidation",
-            &result.assumptions,
+            &assumptions,
             &result.original_sql,
             &result.sql,
         )
@@ -2165,9 +2413,12 @@ pub(crate) fn consolidate_with_schema(
             folded: result.folded,
             sql: result.sql,
             original_sql: result.original_sql,
-            assumptions: result.assumptions,
+            assumptions,
             notes: result.notes,
             admission,
+            proof_outcome,
+            fact_dependencies,
+            fact_admission: assumed.to_json(),
             tier: result.tier,
             proved_by: result.proved_by,
             unknown_reason: result.unknown_reason,
@@ -2687,6 +2938,13 @@ pub struct ReduceOutput {
     /// that supplies each, and the kept outputs whose proofs may use it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fact_dependencies: Vec<Value>,
+    /// `unconditional`, `scoped`, `conditional` (the proofs rest on a declared fact or an
+    /// assertion assumed to pass, listed in `fact_dependencies` and `assumptions`) or
+    /// `unresolved`.
+    pub proof_outcome: String,
+    /// What the run let proofs rest on: `{assume_assertions, authorized_facts,
+    /// accept_error_scope, assumed, withheld: [{fact, reason}], check_sql}`.
+    pub fact_admission: Value,
     pub moves: Vec<String>,
     pub rejected_moves: Vec<Value>,
     pub tried: usize,
@@ -2794,6 +3052,9 @@ pub struct ReduceLimits {
     pub include_generated: bool,
     /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
     pub keep_args: crate::ReduceKeepArgs,
+    /// What the proofs may rest on: by default, the enabled assertions of the project assumed to
+    /// pass (see [`crate::RefactorAdmission`]).
+    pub admission: crate::RefactorAdmission,
 }
 
 /// Dry-run project reduction proposal. Never calls `apply()` and never writes files.
@@ -2895,6 +3156,9 @@ pub(crate) fn reduce_with_schema(
         }
         None => 300.0,
     };
+    let admission = limits
+        .admission
+        .resolve_with(Some(limits.keep_args.admit))?;
     let options = ReduceOptions {
         keep_assertions,
         assertions: if limits.keep_args.strict_assertions {
@@ -2920,8 +3184,11 @@ pub(crate) fn reduce_with_schema(
             .transpose()?,
         timeout,
         progress: None,
-        admission: crate::edit_policy(limits.keep_args.admit).0,
-        admit_execution: crate::edit_policy(limits.keep_args.admit).1,
+        admission: admission.policy,
+        admit_execution: admission.execution,
+        assume_assertions: admission.assume,
+        withheld_facts: admission.withheld.clone(),
+        fact_check_sql: admission.check_sql,
         compiled_graph: compiled.map(crate::read_compiled_input).transpose()?,
         include_generated: limits.include_generated,
         generated_marker: crate::project_scan::configured_generated_marker(),
@@ -2973,6 +3240,11 @@ pub(crate) fn reduce_with_schema(
                 .as_array()
                 .cloned()
                 .unwrap_or_default(),
+            proof_outcome: json["proof_outcome"]
+                .as_str()
+                .unwrap_or("unresolved")
+                .to_string(),
+            fact_admission: json["fact_admission"].take(),
             moves: reduction.moves,
             rejected_moves: json["rejected_moves"]
                 .as_array()

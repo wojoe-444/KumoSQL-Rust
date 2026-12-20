@@ -981,6 +981,7 @@ fn model_reuse_reads_ctes_left_joins_and_qualify() {
             identity: false,
             unique_keys: BTreeMap::new(),
             not_null: BTreeMap::new(),
+            admission: Default::default(),
             schema: Some(schema.clone()),
         },
         false,

@@ -195,6 +195,7 @@ def prove(
     data: str | None = None,
     as_of: str | None = None,
     record: _Path | None = None,
+    assume_assertions: bool = False,
 ) -> tuple[int, str]: ...
 def semantic_parity(
     legacy_sql: str,
@@ -267,6 +268,8 @@ def contracts_admit(
     max_age_seconds: int | None = None,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    data: str | None = None,
+    assume_assertions: bool = False,
 ) -> tuple[int, str]: ...
 def simplify_fd(
     sql: str,
@@ -383,6 +386,10 @@ def model_reuse(
     not_null: dict[str, list[str]] = ...,
     schema: _Path | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
+    data: str | None = None,
+    contracts: _Path | None = None,
+    assume_assertions: bool = True,
 ) -> tuple[int, str]: ...
 def view_candidates(
     project_dir: _Path | None = None,
@@ -474,6 +481,10 @@ def consolidate(
     schema_text: str | None = None,
     include_generated: bool = False,
     compiled: _Path | None = None,
+    admit: str | None = None,
+    data: str | None = None,
+    contracts: _Path | None = None,
+    assume_assertions: bool = True,
 ) -> tuple[int, str]: ...
 def shared_models(
     project_dir: _Path,
@@ -534,6 +545,9 @@ def reduce(
     max_sql_bytes: int | None = None,
     admit: str | None = None,
     migrate_assertions: bool = False,
+    data: str | None = None,
+    contracts: _Path | None = None,
+    assume_assertions: bool = True,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -671,6 +685,9 @@ def verify(
     schema: _Path | None = None,
     schema_text: str | None = None,
     admit: str | None = None,
+    data: str | None = None,
+    contracts: _Path | None = None,
+    assume_assertions: bool = True,
 ) -> tuple[int, str]: ...
 def apply_plan(
     project: _Path,
@@ -688,6 +705,9 @@ def apply_plan(
     schema_text: str | None = None,
     admit: str | None = None,
     stand_ins: list[_Path] | None = None,
+    data: str | None = None,
+    contracts: _Path | None = None,
+    assume_assertions: bool = True,
 ) -> tuple[int, str]: ...
 def plan_refactor(
     project: _Path,

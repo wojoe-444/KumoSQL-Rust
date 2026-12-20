@@ -97,9 +97,17 @@ pub enum ParityCore {
         /// Contract manifest (JSON or YAML) or saved facts report.
         #[arg(value_name = "CONTRACTS")]
         contracts: PathBuf,
-        /// Admission policy (default: analysis).
+        /// Admission policy (default: analysis). `active_assertions` also admits enabled
+        /// assertion contracts, assumed to pass, as conditional (never verified) facts.
         #[arg(long, value_enum, default_value_t = AdmitPolicy::Analysis)]
         policy: AdmitPolicy,
+        /// Shorthand for `--policy active_assertions`.
+        #[arg(long, conflicts_with = "policy")]
+        assume_assertions: bool,
+        /// `require_check_sql`: give the read-only check SQL of each converted unique key and NOT
+        /// NULL fact that is not authorized.
+        #[arg(long, value_name = "RULE")]
+        data: Option<String>,
         /// Caller-supplied Unix timestamp in seconds.
         #[arg(long, value_name = "SECONDS")]
         now: Option<i64>,
@@ -464,15 +472,22 @@ impl ParityCore {
             ParityCore::ContractsAdmit {
                 contracts,
                 policy,
+                assume_assertions,
+                data,
                 now,
                 max_age_seconds,
                 common,
             } => (
                 ParityCoreRequest::ContractsAdmit {
                     contracts,
-                    policy,
+                    policy: if assume_assertions {
+                        AdmitPolicy::ActiveAssertions
+                    } else {
+                        policy
+                    },
                     now,
                     max_age_seconds,
+                    data,
                     schema: common.schema,
                 },
                 common.pretty,

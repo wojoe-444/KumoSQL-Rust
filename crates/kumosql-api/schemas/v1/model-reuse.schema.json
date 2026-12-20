@@ -7,6 +7,7 @@
   "required": ["schema", "kumosql_version", "status", "reason", "sql", "strategy", "assumptions", "model_columns", "candidates_tried", "inlined_sql", "query_sql"],
   "additionalProperties": false,
   "properties": {
+    "fact_admission": { "$ref": "#/$defs/fact_admission" },
     "schema": { "const": "kumosql/model-reuse/v1" },
     "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
     "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
@@ -24,6 +25,57 @@
     "admission": { "$ref": "#/$defs/admission" }
   },
   "$defs": {
+    "fact_admission": {
+      "description": "What the run let proofs rest on. By default the enabled, retained assertions of the project are assumed to pass (assume_assertions): a declared key or NOT NULL column one of them states is admitted, the proof is conditional, and each fact relied on is listed. Nothing admitted this way is reported as verified.",
+      "type": "object",
+      "required": ["assume_assertions", "authorized_facts", "accept_error_scope", "assumed", "withheld", "check_sql"],
+      "additionalProperties": false,
+      "properties": {
+        "assume_assertions": { "type": "boolean" },
+        "authorized_facts": { "description": "Whether declared facts were admitted: assumed on an enabled assertion, or authorized with --data authorize.", "type": "boolean" },
+        "accept_error_scope": { "type": "boolean" },
+        "assumed": { "description": "The facts admitted because an enabled assertion states them (`table: fact`).", "type": "array", "items": { "type": "string" } },
+        "withheld": {
+          "description": "Facts no proof may rest on, and why: failed_observation, no_running_assertion, declaration_only, assertion_not_in_head, weaker_check or not_assertion_backed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["fact", "reason"],
+            "additionalProperties": false,
+            "properties": { "fact": { "type": "string" }, "reason": { "type": "string" } }
+          }
+        },
+        "check_sql": { "description": "Whether read-only check SQL is given for the declared facts (--data require_check_sql).", "type": "boolean" },
+        "checks": {
+          "description": "consolidate and model-reuse: the read-only check of each declared fact, when check_sql is set.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["fact", "check_sql"],
+            "additionalProperties": false,
+            "properties": { "fact": { "type": "string" }, "check_sql": { "$ref": "#/$defs/fact_check_sql" } }
+          }
+        },
+        "fact_dependencies": { "description": "model-reuse: the assumed facts the proof relied on.", "type": "array", "items": { "$ref": "#/$defs/assumed_dependency" } }
+      }
+    },
+    "fact_check_sql": {
+      "type": "object",
+      "required": ["sql", "expect"],
+      "additionalProperties": false,
+      "properties": { "sql": { "type": "string" }, "expect": { "enum": ["no_rows", "zero_violations"] } }
+    },
+    "assumed_dependency": {
+      "type": "object",
+      "required": ["fact", "premise", "assertions", "admitted_as"],
+      "additionalProperties": false,
+      "properties": {
+        "fact": { "type": "string" },
+        "premise": { "type": "string" },
+        "assertions": { "type": "array", "items": { "type": "string" } },
+        "admitted_as": { "const": "assumed_passing_assertion" }
+      }
+    },
     "admission_reason": {
       "type": "object",
       "required": ["code", "detail"],

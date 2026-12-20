@@ -110,6 +110,13 @@ pub struct Verification {
     pub actions_base: usize,
     pub actions_head: usize,
     pub timed_out: bool,
+    /// Each declared key and NOT NULL column the proofs may rest on, as for
+    /// [`ProjectReduction::fact_dependencies`].
+    pub fact_dependencies: Vec<Value>,
+    /// What the proofs were allowed to rest on, as for [`ProjectReduction::fact_admission`].
+    pub fact_admission: Value,
+    /// Why declared facts were left out of the proofs.
+    pub notes: Vec<String>,
 }
 
 impl Verification {
@@ -137,8 +144,42 @@ impl Verification {
         self.verdict() != "unknown"
     }
 
+    /// Every assumption of a proof, then one line per assertion a proof rested on by assuming
+    /// it passes.
     pub fn assumptions(&self) -> Vec<String> {
-        crate::util::dedup_keep_order(self.outputs.iter().flat_map(|o| o.assumptions.clone()))
+        crate::util::dedup_keep_order(
+            self.outputs
+                .iter()
+                .flat_map(|o| o.assumptions.clone())
+                .chain(assumed_assertions(&self.fact_dependencies)),
+        )
+    }
+
+    /// `unconditional`, `scoped` (only inputs on which the queries succeed), `conditional` (a
+    /// proof rests on a declared fact or an assumed assertion) or `unresolved` (the verdict is
+    /// `unknown`).
+    pub fn proof_outcome(&self) -> &'static str {
+        if !self.verified() {
+            return "unresolved";
+        }
+        let assumptions = self.assumptions();
+        let rests_on_fact = self.fact_dependencies.iter().any(|f| {
+            f["stripped"] != json!(true)
+                && f["used_by_proofs"]
+                    .as_array()
+                    .is_some_and(|users| !users.is_empty())
+        });
+        if rests_on_fact {
+            "conditional"
+        } else if self.fact_admission["accept_error_scope"] == json!(true)
+            && assumptions
+                .iter()
+                .any(|a| a == kumosql_prover::canonical::ERRORS_ASSUMPTION)
+        {
+            "scoped"
+        } else {
+            "unconditional"
+        }
     }
 
     /// The patch that turns the base into the head, as one unified diff.
@@ -209,6 +250,13 @@ pub(super) fn verify_loaded(
     keep: &[String],
     options: &ReduceOptions,
 ) -> Result<Verification, ReductionError> {
+    let files = file_changes(&project.files, &head);
+    let loaded = load_project(head, None);
+    // a fact is assumed only when an assertion that states it also runs in the head
+    let head_assertions = match &loaded {
+        Ok(p) => assertions::enabled_suppliers(&p.pipeline),
+        Err(_) => BTreeSet::new(),
+    };
     // Every table with inline assertions the head may have removed is a candidate: whether its
     // checks went is checked against the head below, whatever the run that made the head allowed.
     let planning = ReduceOptions {
@@ -217,11 +265,17 @@ pub(super) fn verify_loaded(
         resume: None,
         ..options.clone()
     };
-    let plan = plan(project, keep, &planning)?;
+    let plan = plan_in(project, keep, &planning, Some(&head_assertions))?;
     let mut out = Verification {
         keep: plan.kept.clone(),
-        files: file_changes(&project.files, &head),
+        files,
         actions_base: project.pipeline.models.len(),
+        fact_admission: fact_admission_json(&plan),
+        notes: plan
+            .stripped_facts
+            .iter()
+            .map(|(fact, why)| why.note(fact))
+            .collect(),
         ..Verification::default()
     };
     let fail_all = |out: &mut Verification, why: String| {
@@ -232,7 +286,7 @@ pub(super) fn verify_loaded(
             .collect();
         out.diagnostics.push(why);
     };
-    let reloaded = match load_project(head, None) {
+    let reloaded = match loaded {
         Ok(p) => p,
         Err(error) => {
             fail_all(&mut out, format!("the head project does not load: {error}"));
@@ -395,6 +449,13 @@ pub(super) fn verify_loaded(
             ));
         }
     }
+    let proof_notes: BTreeMap<String, Vec<String>> = out
+        .outputs
+        .iter()
+        .filter(|o| o.holds())
+        .map(|o| (o.model.clone(), o.assumptions.clone()))
+        .collect();
+    out.fact_dependencies = fact_dependencies(project, &plan, &proof_notes);
     Ok(out)
 }
 

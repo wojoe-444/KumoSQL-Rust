@@ -28,8 +28,9 @@ pub use kumosql_pipeline::analysis_cache::{self, AnalysisCache, AnalysisCacheSta
 pub use kumosql_pipeline::fs_paths;
 pub use kumosql_prover::{AssumptionPolicy, CategorySet};
 pub use proofs::{
-    checks, facts, prove_recording, prove_with_contracts, prove_with_policy, replay, Check,
-    ChecksOutput, FactsOutput, Generated, ProofDetails, ReplayOutput, ReplayReason, ReplayVerdict,
+    checks, facts, prove_assuming_assertions, prove_recording, prove_with_contracts,
+    prove_with_policy, replay, Check, ChecksOutput, FactsOutput, Generated, ProofDetails,
+    ReplayOutput, ReplayReason, ReplayVerdict,
 };
 
 /// An admission policy from the text of a flag: `admit` is a comma-separated list of assumption
@@ -190,6 +191,8 @@ mod ci_render;
 mod parity_analysis;
 pub use ci_render::{OutputFormat, RenderedRequest};
 mod reduce_keep;
+mod refactor_admission;
+pub use refactor_admission::RefactorAdmission;
 mod stack;
 pub use parity_analysis::*;
 pub use reduce_keep::ReduceKeepArgs;
@@ -1590,6 +1593,9 @@ pub enum Request {
         /// `--as-of`: pin every table read of the assumption checks `FOR SYSTEM_TIME AS OF` one
         /// timestamp (`auto`, `@as_of` or a timestamp), as `reconcile-sql` does.
         as_of: Option<String>,
+        /// `--assume-assertions`: assume the enabled assertion contracts pass, admitting the facts
+        /// they state as conditional premises (see [`proofs::prove_assuming_assertions`]).
+        assume_assertions: bool,
     },
     /// Re-check a proof record offline.
     Replay {
@@ -1713,6 +1719,8 @@ pub enum Request {
         identity: bool,
         unique_keys: BTreeMap<String, Vec<Vec<String>>>,
         not_null: BTreeMap<String, Vec<String>>,
+        /// What the proof may rest on: by default, enabled assertions assumed to pass.
+        admission: RefactorAdmission,
         schema: Option<PathBuf>,
     },
     ViewCandidates {
@@ -1809,6 +1817,8 @@ pub enum Request {
         /// Allow folding generated files (see [`kumosql_pipeline::generated_files`]).
         include_generated: bool,
         timeout_seconds: Option<FloatArg>,
+        /// What the proof may rest on: by default, enabled assertions assumed to pass.
+        admission: RefactorAdmission,
         schema: Option<PathBuf>,
     },
     SharedModels {
@@ -1882,6 +1892,8 @@ pub enum Request {
         include_generated: bool,
         /// Usage exports, protected patterns, a saved keep-set, overrides and the preview switch.
         keep_args: ReduceKeepArgs,
+        /// What the proof may rest on: by default, enabled assertions assumed to pass.
+        admission: RefactorAdmission,
         schema: Option<PathBuf>,
     },
     Advisor {
@@ -2558,6 +2570,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             record,
             admission,
             as_of,
+            assume_assertions,
             ..
         } => Output::document(
             proofs::prove_recording_with_schema(
@@ -2569,6 +2582,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 record.as_deref(),
                 admission,
                 as_of.as_deref(),
+                *assume_assertions,
             ),
             pretty,
         ),
@@ -2757,6 +2771,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             identity,
             unique_keys,
             not_null,
+            admission,
             ..
         } => Output::document(
             parity_analysis::model_reuse_with_schema(
@@ -2767,6 +2782,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 unique_keys,
                 not_null,
                 schema,
+                admission,
             ),
             pretty,
         ),
@@ -2941,6 +2957,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             stable_selection,
             timeout_seconds,
             include_generated,
+            admission,
             ..
         } => Output::document(
             parity_analysis::consolidate_with_schema(
@@ -2952,6 +2969,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *include_generated,
                 *timeout_seconds,
                 schema,
+                admission,
             ),
             pretty,
         ),
@@ -3033,6 +3051,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             proof_cache,
             include_generated,
             keep_args,
+            admission,
             ..
         } => Output::document(
             parity_analysis::reduce_with_schema(
@@ -3054,6 +3073,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                     proof_cache: proof_cache.clone(),
                     include_generated: *include_generated,
                     keep_args: keep_args.clone(),
+                    admission: admission.clone(),
                 },
                 schema,
             ),
