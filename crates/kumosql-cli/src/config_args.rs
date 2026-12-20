@@ -81,10 +81,10 @@ const COST_COMMANDS: [&str; 4] = ["untangle", "change-report", "cube-plan", "red
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
     match command {
-        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" | "shared-models"
-        | "overlap" | "rollups" | "consolidate" | "view-candidates" | "repeated-work"
-        | "advisor" | "table-profile" | "duplicate-drift" | "metric-candidates" | "metric-diff"
-        | "incremental" => Some("compiled"),
+        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" | "plan-refactor"
+        | "shared-models" | "overlap" | "rollups" | "consolidate" | "view-candidates"
+        | "repeated-work" | "advisor" | "table-profile" | "duplicate-drift"
+        | "metric-candidates" | "metric-diff" | "incremental" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,
@@ -159,6 +159,32 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
+        if top
+            && matches!(name.as_str(), "apply-plan" | "plan-refactor")
+            && id == "stand_ins"
+            && !settings.stand_ins.is_empty()
+        {
+            let values: Vec<&'static str> = settings
+                .stand_ins
+                .iter()
+                .map(|p| leak(config.resolve_path(p).to_string_lossy().into_owned()))
+                .collect();
+            return arg.default_values(values);
+        }
+        if top && name == "plan-refactor" {
+            if let Some(existing) = &settings.existing_cubes {
+                let globs = match id.as_str() {
+                    "existing_schema" => &existing.schemas,
+                    "existing_name" => &existing.names,
+                    "existing_tag" => &existing.tags,
+                    _ => &Vec::new(),
+                };
+                if !globs.is_empty() {
+                    return arg
+                        .default_values(globs.iter().map(|g| leak(g.clone())).collect::<Vec<_>>());
+                }
+            }
+        }
         if top && name == "cube-plan" {
             if let Some(existing) = &settings.existing_cubes {
                 let globs = match id.as_str() {
@@ -179,7 +205,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
-        if top && name == "cube-plan" && id == "schedule" {
+        if top && matches!(name.as_str(), "cube-plan" | "plan-refactor") && id == "schedule" {
             if let Some(schedules) = &settings.schedules {
                 if !schedules.is_empty() {
                     return arg.default_values(
@@ -191,7 +217,13 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
-        if top && matches!(name.as_str(), "shared-models" | "cube-plan") && id == "conventions" {
+        if top
+            && matches!(
+                name.as_str(),
+                "shared-models" | "cube-plan" | "plan-refactor"
+            )
+            && id == "conventions"
+        {
             if let Some(path) = &settings.conventions {
                 let value = config.resolve_path(path).to_string_lossy().into_owned();
                 return arg.default_value(leak(value));
@@ -259,7 +291,13 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         if top
             && matches!(
                 name.as_str(),
-                "untangle" | "reduce" | "change-report" | "impact" | "verify" | "apply-plan"
+                "untangle"
+                    | "reduce"
+                    | "change-report"
+                    | "impact"
+                    | "verify"
+                    | "apply-plan"
+                    | "plan-refactor"
             )
             && id == "usage"
             && !settings.usage.is_empty()

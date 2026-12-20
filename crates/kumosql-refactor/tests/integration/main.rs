@@ -1,3 +1,4 @@
+mod architectural_plans;
 mod change_reports;
 mod column_origins;
 mod composed_proofs;

@@ -1,5 +1,3 @@
-| `verify(base, head, keep, keep_file=None, usage=None, keep_assertions=False, repo=None, compiled=None, timeout_seconds=None)` | `kumosql verify` (each side a folder or a git revision) |
-| `apply_plan(project, plan, keep=None, ..., write=False)` | `kumosql apply-plan` (`plan` is a `dict` or JSON text; nothing is written unless `write=True`) |
 # Python bindings
 
 The `kumosql` Python package runs the [`kumosql` command](cli.md)'s analyses in-process and returns each JSON document as a `dict`. It is a thin [PyO3](https://pyo3.rs) wrapper in [`bindings/python`](../bindings/python) over the `kumosql_api` library functions that the binary calls. It has the same offline guarantee: the package opens no network connection, sends no telemetry, writes no files, and is built without the BigQuery HTTPS transport.
@@ -78,8 +76,11 @@ for result in paths["results"]:
 | `replay(record, *, contracts=None, schema=None)` | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` |
 | `prove(..., record=PATH)` | `kumosql prove ... --record FILE` (writes a replayable record; opt-in) |
 | `reduce(..., work_budget=, max_attempts=, resume=, proof_cache=)`, `minimize(..., work_budget=, proof_cache=)` | `--work-budget`, `--max-attempts`, `--resume`, `--proof-cache` ([budgets and cache](proof-records.md)) |
-| `minimize(..., admit=)`, `reduce(..., admit=)`, `verify(..., admit=)`, `apply_plan(..., admit=)` | `--admit CATEGORIES` (`"universal,execution"` admits the `stable_query` assumption of `CURRENT_DATE`-style calls; [execution admission](cli.md#reduce-and-minimize-execution-admission)) |
+| `minimize(..., admit=)`, `reduce(..., admit=)`, `verify(..., admit=)`, `apply_plan(..., admit=)`, `plan_refactor(..., admit=)` | `--admit CATEGORIES` (`"universal,execution"` admits the `stable_query` assumption of `CURRENT_DATE`-style calls; [execution admission](cli.md#reduce-and-minimize-execution-admission)) |
 | `reduce(..., migrate_assertions=True)` | `kumosql reduce ... --migrate-assertions` ([inline assertions of an intermediate](upstream/docs/project-reduction.md)) |
+| `verify(base, head, keep, keep_file=None, usage=None, keep_assertions=False, repo=None, compiled=None, timeout_seconds=None)` | `kumosql verify` (each side a folder or a git revision) |
+| `apply_plan(project, plan, keep=None, ..., stand_ins=None, write=False)` | `kumosql apply-plan` (`plan` is a `dict` or JSON text; `stand_ins` are contract files or folders; nothing is written unless `write=True`) |
+| `plan_refactor(project, keep, *, usage=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None, ...)` | `kumosql plan-refactor` (a dry run that never writes; `["plan"]` goes to `apply_plan`, see [plan-refactor](stacked-transformations.md#plan-refactor)) |
 | `check(sql)` | `kumosql check SQL` |
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |

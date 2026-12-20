@@ -1,5 +1,6 @@
-//! `kumosql verify` and `kumosql apply-plan`: re-prove an edited state of a project against its
-//! base, and stack transformations before proving the final state against the original.
+//! `kumosql verify`, `kumosql apply-plan` and `kumosql plan-refactor`: re-prove an edited state of
+//! a project against its base, stack transformations before proving the final state against the
+//! original, and plan such a stack (dry run).
 //!
 //! Both read the project states they are given (a folder, or a committed git revision read with
 //! the read-only subprocess described in [`crate::git_input`]) and write nothing. `apply-plan
@@ -9,9 +10,16 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use kumosql_refactor::project_reduction::stack::{apply_plan as run_plan, parse_plan, PlanRun};
+use kumosql_contracts::stand_in::StandInContract;
+use kumosql_refactor::project_reduction::stack::{
+    apply_plan_with as run_plan, parse_plan, PlanDocument, PlanInputs, PlanRun, PlanStep,
+    StandInContracts,
+};
 use kumosql_refactor::project_reduction::verify::{verify_states, Verification};
-use kumosql_refactor::project_reduction::{AssertionMode, ReduceOptions, ReductionError};
+use kumosql_refactor::project_reduction::{
+    plan_refactor as run_plan_refactor, AssertionMode, PlanRefactorInputs, ReduceOptions,
+    ReductionError,
+};
 use kumosql_refactor::shared_models::{is_project_file, read_project_files};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -48,6 +56,9 @@ pub struct StackArgs {
     pub keep_args: ReduceKeepArgs,
     /// A time limit for each proof, in seconds.
     pub timeout_seconds: Option<FloatArg>,
+    /// `kumosql/stand-in/v1` contract files or folders every `replace_stand_in` step reads
+    /// (`--stand-ins`, the `stand_ins` key of `kumosql.yaml`). `verify` ignores them.
+    pub stand_ins: Vec<PathBuf>,
 }
 
 /// The state of a project: its files, and where they came from.
@@ -149,7 +160,8 @@ fn input_error(error: ReductionError, what: &str) -> CliError {
         || message.starts_with("--pin")
         || message.starts_with("name at least one")
         || message.starts_with("step ")
-        || message.starts_with("the plan");
+        || message.starts_with("the plan")
+        || message.starts_with("two different stand-in");
     if own {
         bad_input(message.chars().take(300).collect::<String>())
     } else {
@@ -257,6 +269,10 @@ pub struct ApplyPlanOutput {
     pub changed_files: Vec<String>,
     pub diff: String,
     pub notes: Vec<String>,
+    /// Every stand-in contract a `replace_stand_in` step refused, with typed reasons and the
+    /// read-only query that would check it (built from the contract alone).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_checks: Vec<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
     pub evidence: String,
@@ -324,7 +340,10 @@ pub(crate) fn apply_plan_with_schema(
             "--write needs a project folder, not a git revision",
         ));
     }
-    let run: PlanRun = run_plan(state.files, &document, &args.keep, &options)
+    let inputs = PlanInputs {
+        stand_ins: plan_stand_ins(&document, &args.stand_ins)?,
+    };
+    let run: PlanRun = run_plan(state.files, &document, &args.keep, &options, &inputs)
         .map_err(|e| input_error(e, "apply the plan"))?;
     let verification = &run.verification;
     let mut notes = Vec::new();
@@ -353,6 +372,268 @@ pub(crate) fn apply_plan_with_schema(
             changed_files: verification.files.iter().map(|f| f.path.clone()).collect(),
             diff: run.patch(),
             notes,
+            stand_in_checks: run.stand_in_checks.clone(),
+            timed_out: verification.timed_out,
+            evidence: EVIDENCE.to_string(),
+        },
+    ))
+}
+
+// ------------------------------------------------------------------------------- stand-ins
+
+/// The most contract files one folder given to `--stand-ins` may hold.
+const MAX_STAND_IN_FILES: usize = 1000;
+
+fn stand_in_files(path: &Path) -> Result<Vec<PathBuf>, CliError> {
+    if path.is_file() {
+        return Ok(vec![path.to_path_buf()]);
+    }
+    if !path.is_dir() {
+        return Err(CliError::new(
+            crate::ErrorKind::NotFound,
+            format!(
+                "the stand-in contract path {} does not exist",
+                display_name(path)
+            ),
+        ));
+    }
+    let entries = kumosql_pipeline::fs_paths::read_dir(path).map_err(|_| {
+        CliError::new(
+            crate::ErrorKind::NotReadable,
+            format!(
+                "the stand-in folder {} could not be read",
+                display_name(path)
+            ),
+        )
+    })?;
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "json" | "yaml" | "yml"))
+        })
+        .collect();
+    files.sort();
+    if files.len() > MAX_STAND_IN_FILES {
+        return Err(bad_input(format!(
+            "the stand-in folder {} holds more than {MAX_STAND_IN_FILES} contract files",
+            display_name(path)
+        )));
+    }
+    Ok(files)
+}
+
+/// Read `kumosql/stand-in/v1` contracts (JSON or YAML, one per file) from files and folders (the
+/// `.json`, `.yaml` and `.yml` files directly inside). An invalid contract is refused with the
+/// field that failed, never a value from it. Reads local files only.
+pub fn load_stand_in_contracts(paths: &[PathBuf]) -> Result<Vec<StandInContract>, CliError> {
+    let mut out = Vec::new();
+    for path in paths {
+        for file in stand_in_files(path)? {
+            let text = crate::reduce_keep::read_text(&file, "stand-in contract")?;
+            let name = file
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let contract = StandInContract::from_str_auto(&name, &text).map_err(|e| {
+                bad_input(format!(
+                    "the stand-in contract {} is not valid: {}",
+                    display_name(&file),
+                    e.to_string().chars().take(200).collect::<String>()
+                ))
+            })?;
+            out.push(contract);
+        }
+    }
+    Ok(out)
+}
+
+/// The contracts the `replace_stand_in` steps of `plan` read: those of `--stand-ins`, and those of
+/// every path a step names (read relative to the current folder).
+fn plan_stand_ins(plan: &PlanDocument, shared: &[PathBuf]) -> Result<StandInContracts, CliError> {
+    let mut contracts = StandInContracts {
+        shared: load_stand_in_contracts(shared)?,
+        ..StandInContracts::default()
+    };
+    for step in &plan.steps {
+        if let PlanStep::ReplaceStandIn { stand_ins, .. } = step {
+            for path in stand_ins {
+                if !contracts.by_path.contains_key(path) {
+                    let loaded = load_stand_in_contracts(&[PathBuf::from(path)])?;
+                    contracts.by_path.insert(path.clone(), loaded);
+                }
+            }
+        }
+    }
+    Ok(contracts)
+}
+
+// ---------------------------------------------------------------------------- plan-refactor
+
+/// What `plan-refactor` takes besides the project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanRefactorArgs {
+    /// The outputs, revision folder, compiled graph, keep rules, admission, proof timeout and
+    /// stand-in contracts (`--stand-ins`), as for `apply-plan`.
+    pub stack: StackArgs,
+    /// A `kumosql/cube-plan-request/v1` file for the cube stage; without one the outputs are the
+    /// project's aggregate models.
+    pub cube_request: Option<PathBuf>,
+    /// Existing cubes by schema glob, name glob or tag.
+    pub existing_schemas: Vec<String>,
+    pub existing_names: Vec<String>,
+    pub existing_tags: Vec<String>,
+    /// A YAML convention file for the new cube models.
+    pub conventions: Option<PathBuf>,
+    /// Tag to when it runs (`HH:MM` or a daily cron expression).
+    pub schedules: BTreeMap<String, String>,
+    /// The wall-clock budget of each reduction step, in seconds.
+    pub max_seconds: Option<FloatArg>,
+}
+
+/// The result of `kumosql plan-refactor`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PlanRefactorOutput {
+    pub source: SnapshotSource,
+    /// Always false: a dry run never writes.
+    pub applied: bool,
+    /// The generated `kumosql/plan/v1` plan (`kumosql apply-plan --plan -` reads it), or null when
+    /// no stage changed the project.
+    pub plan: Option<Value>,
+    pub keep: Vec<String>,
+    /// The tables of the usage exports, kept like outputs.
+    pub usage_exports: Vec<String>,
+    pub verified: bool,
+    pub verdict: String,
+    /// Each stage: whether it went into the plan, and why not.
+    pub stages: Vec<Value>,
+    pub steps: Vec<Value>,
+    pub outputs: Vec<Value>,
+    pub assumptions: Vec<String>,
+    pub diagnostics: Vec<String>,
+    pub actions: Value,
+    pub files: Vec<Value>,
+    pub changed_files: Vec<String>,
+    pub diff: String,
+    pub notes: Vec<String>,
+    /// Every stand-in contract that was not applied, with typed reasons and its read-only check
+    /// query (built from the contract alone).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_checks: Vec<Value>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub timed_out: bool,
+    pub evidence: String,
+}
+
+fn json_of_file(path: &Path, role: &str) -> Result<Value, CliError> {
+    let text = crate::reduce_keep::read_text(path, role)?;
+    let request = crate::cube_plan::parse_cube_plan_request(&text)?;
+    serde_json::to_value(request)
+        .map_err(|_| CliError::new(crate::ErrorKind::Internal, "the request did not serialize"))
+}
+
+/// Plan an architectural refactoring of the project (dry run): stand-in replacement, shared
+/// cubes, shared models and a dead-upstream sweep, each kept only when the final state still
+/// proves every kept output and usage reader against the original. Writes nothing.
+pub fn plan_refactor(
+    project: &Path,
+    args: &PlanRefactorArgs,
+    schema: Option<&Path>,
+) -> Result<Envelope<PlanRefactorOutput>, CliError> {
+    plan_refactor_with_schema(project, args, load_schema(schema)?.as_ref())
+}
+
+pub(crate) fn plan_refactor_with_schema(
+    project: &Path,
+    args: &PlanRefactorArgs,
+    schema: Option<&SchemaFile>,
+) -> Result<Envelope<PlanRefactorOutput>, CliError> {
+    let stack = &args.stack;
+    if stack.keep.is_empty() && stack.keep_args.keep_file.is_none() {
+        return Err(bad_args(
+            "give at least one --keep output (or `--keep auto`, or a --keep-file)",
+        ));
+    }
+    let options = options(stack, schema, args.max_seconds)?;
+    let anchors = Anchors::new(stack.repo.as_deref(), &[project]);
+    let state = read_state(project, &anchors, schema, "project")?;
+    let mut contracts = StandInContracts::default();
+    for path in &stack.stand_ins {
+        let key = path.to_string_lossy().into_owned();
+        if let std::collections::btree_map::Entry::Vacant(entry) = contracts.by_path.entry(key) {
+            entry.insert(load_stand_in_contracts(std::slice::from_ref(path))?);
+        }
+    }
+    let conventions = match &args.conventions {
+        Some(path) => Some(
+            serde_json::to_value(crate::parity_analysis::load_conventions(path)?).map_err(
+                |_| {
+                    CliError::new(
+                        crate::ErrorKind::Internal,
+                        "the conventions did not serialize",
+                    )
+                },
+            )?,
+        ),
+        None => None,
+    };
+    let inputs = PlanRefactorInputs {
+        stand_ins: contracts,
+        cube_request: args
+            .cube_request
+            .as_deref()
+            .map(|p| json_of_file(p, "cube plan request"))
+            .transpose()?,
+        existing_schemas: args.existing_schemas.clone(),
+        existing_names: args.existing_names.clone(),
+        existing_tags: args.existing_tags.clone(),
+        conventions,
+        schedules: args.schedules.clone(),
+    };
+    let planned = run_plan_refactor(state.files, &stack.keep, &options, &inputs)
+        .map_err(|e| input_error(e, "plan a refactoring"))?;
+    let run = &planned.run;
+    let verification = &run.verification;
+    let mut usage_exports: Vec<String> = Vec::new();
+    for usage in &options.keep_policy.usage {
+        if !usage_exports.contains(&usage.table) {
+            usage_exports.push(usage.table.clone());
+        }
+    }
+    let mut notes = planned.notes.clone();
+    if !usage_exports.is_empty() && planned.plan.is_some() {
+        notes.push(
+            "apply-plan reads the same --usage exports again: the plan names the outputs, not the exports"
+                .into(),
+        );
+    }
+    Ok(Envelope::new(
+        Command::PlanRefactor,
+        PlanRefactorOutput {
+            source: state.source,
+            applied: false,
+            plan: planned
+                .plan
+                .as_ref()
+                .map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
+            keep: verification.keep.clone(),
+            usage_exports,
+            verified: verification.verified(),
+            verdict: verification.verdict().to_string(),
+            stages: planned.stages.clone(),
+            steps: run.steps.iter().map(|s| s.to_json()).collect(),
+            outputs: verification.outputs.iter().map(|o| o.to_json()).collect(),
+            assumptions: verification.assumptions(),
+            diagnostics: verification.diagnostics.clone(),
+            actions: json!({"before": verification.actions_base, "after": verification.actions_head}),
+            files: files_json(verification),
+            changed_files: verification.files.iter().map(|f| f.path.clone()).collect(),
+            diff: run.patch(),
+            notes,
+            stand_in_checks: run.stand_in_checks.clone(),
             timed_out: verification.timed_out,
             evidence: EVIDENCE.to_string(),
         },

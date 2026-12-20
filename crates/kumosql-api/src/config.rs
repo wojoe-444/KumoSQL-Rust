@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 23] = [
+pub const KEYS: [&str; 24] = [
     "project_dir",
     "ignore",
     "malloy_ignore",
@@ -53,6 +53,7 @@ pub const KEYS: [&str; 23] = [
     "schedules",
     "max_axis_worsening",
     "max_sql_bytes",
+    "stand_ins",
 ];
 
 /// Outputs and names that must not be rewritten.
@@ -218,6 +219,10 @@ pub struct ProjectConfig {
     /// of [`kumosql_refactor::table_minimizer::MAX_SQL_CHARS`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sql_bytes: Option<usize>,
+    /// `kumosql/stand-in/v1` contract files or folders (`--stand-ins` of `apply-plan` and
+    /// `plan-refactor`). Read locally; a flag replaces the whole list.
+    #[serde(default)]
+    pub stand_ins: Vec<String>,
 }
 
 // Weights are checked finite on load, so equality is reflexive.
@@ -607,6 +612,10 @@ pub fn resolve(file: Option<&LoadedConfig>, overrides: &ConfigOverrides) -> Reso
     origins.insert(
         "documented_keys",
         file_or_default(!from_file.documented_keys.is_empty()),
+    );
+    origins.insert(
+        "stand_ins",
+        file_or_default(!from_file.stand_ins.is_empty()),
     );
     origins.insert("metrics", file_or_default(!from_file.metrics.is_default()));
     origins.insert(

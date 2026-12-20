@@ -20,7 +20,7 @@ pub struct InputFormat {
 }
 
 /// The input formats a command can read, by [`InputFormat::id`].
-pub const INPUT_FORMATS: [InputFormat; 26] = [
+pub const INPUT_FORMATS: [InputFormat; 27] = [
     InputFormat {
         id: "sql",
         description: "SQL or SQLX text, a local file, or - for stdin",
@@ -123,7 +123,11 @@ pub const INPUT_FORMATS: [InputFormat; 26] = [
     },
     InputFormat {
         id: "reduction-plan",
-        description: "A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit) to apply in memory (schema: kumosql schema apply-plan, $defs.plan)",
+        description: "A kumosql/plan/v1 JSON file: the outputs to keep and an ordered list of steps (reduce, extract_shared_model, edit, apply_cube_plan, replace_stand_in) to apply in memory (schema: kumosql schema apply-plan, $defs.plan)",
+    },
+    InputFormat {
+        id: "stand-in-contracts",
+        description: "kumosql/stand-in/v1 contracts (YAML or JSON, one per file), as files or folders: a stand-in table, its canonical table, keys and mapped columns",
     },
 ];
 
@@ -623,6 +627,21 @@ fn entry(command: Command) -> Option<Entry> {
                 "table-schema",
                 "usage-export",
                 "reduction-plan",
+                "stand-in-contracts",
+            ],
+        ),
+        Command::PlanRefactor => e(
+            "plan-refactor",
+            "plan_refactor",
+            "kumosql_refactor::project_reduction",
+            &[
+                "dataform-project",
+                "git-revision",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+                "stand-in-contracts",
+                "request-json",
             ],
         ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),

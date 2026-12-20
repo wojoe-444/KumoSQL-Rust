@@ -1451,6 +1451,7 @@ def test_json_schema_returns_dicts() -> None:
         "actions",
         "malloy",
         "malloy-resolve",
+        "check-malloy",
         "transforms",
         "untangle",
         "serve",
@@ -1518,6 +1519,7 @@ def test_json_schema_returns_dicts() -> None:
         "baseline-update",
         "verify",
         "apply-plan",
+        "plan-refactor",
         "config",
         "assertions",
         "usage",
@@ -1931,6 +1933,103 @@ def test_reduce_migrates_inline_assertions_only_when_asked(
     )
     assert strict["migrate_assertions"] is False
     assert strict["migrated_assertions"] == []
+
+
+def _architectural_project(root: Path) -> tuple[Path, Path, Path]:
+    """A synthetic project with a stand-in table, two rollups over one source, a repeated WITH
+    table and an unused report; its schema; and a folder holding one stand-in contract."""
+    project = root / "project"
+    files = {
+        "workflow_settings.yaml": "defaultProject: acme\ndefaultDataset: analytics\n",
+        "definitions/sources/orders.sqlx": 'config { type: "declaration", schema: "shop", name: "orders" }\n',
+        "definitions/sources/customers.sqlx": 'config { type: "declaration", schema: "shop", name: "customers" }\n',
+        "definitions/sources/events.sqlx": 'config { type: "declaration", schema: "shop", name: "events" }\n',
+        "definitions/marts/sales_by_store.sqlx": 'config { type: "table" }\nSELECT store_id, SUM(amount) AS net_sales\n'
+        'FROM ${ref("shop", "orders")}\nGROUP BY store_id\n',
+        "definitions/marts/sales_by_customer.sqlx": 'config { type: "table" }\nSELECT customer_id, SUM(amount) AS net_sales\n'
+        'FROM ${ref("shop", "orders")}\nGROUP BY customer_id\n',
+        "definitions/staging/stg_payments.sqlx": 'config { type: "view" }\n'
+        "SELECT order_id, amount FROM ${ref(\"shop\", \"events\")} WHERE kind = 'payment'\n",
+        "definitions/legacy/legacy_order_totals.sqlx": 'config { type: "table" }\n'
+        'SELECT order_id, SUM(amount) AS total FROM ${ref("stg_payments")} GROUP BY order_id\n',
+        "definitions/core/order_totals.sqlx": 'config { type: "table" }\n'
+        'SELECT order_id, amount AS order_total FROM ${ref("shop", "orders")}\n',
+        "definitions/marts/big_orders.sqlx": 'config { type: "table" }\n'
+        'SELECT t.order_id, t.total FROM ${ref("legacy_order_totals")} AS t WHERE t.total > 100\n',
+        "definitions/marts/unused_report.sqlx": 'config { type: "view" }\n'
+        'SELECT customer_id FROM ${ref("shop", "customers")}\n',
+    }
+    for path, text in files.items():
+        (project / path).parent.mkdir(parents=True, exist_ok=True)
+        (project / path).write_text(text, encoding="utf-8")
+    schema = root / "schema.json"
+    int64 = lambda *names: [{"name": n, "type": "INT64"} for n in names]  # noqa: E731
+    schema.write_text(
+        json.dumps(
+            {
+                "acme.shop.orders": {
+                    "fields": int64("order_id", "customer_id", "store_id", "amount")
+                    + [{"name": "status", "type": "STRING"}]
+                },
+                "acme.shop.customers": {
+                    "fields": int64("customer_id") + [{"name": "segment", "type": "STRING"}]
+                },
+                "acme.shop.events": {
+                    "fields": int64("event_id", "order_id", "amount")
+                    + [{"name": "kind", "type": "STRING"}]
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    contracts = root / "stand_ins"
+    contracts.mkdir()
+    (contracts / "order_totals.yaml").write_text(
+        "schema: kumosql/stand-in/v1\nid: order-totals\nstand_in: analytics.legacy_order_totals\n"
+        "canonical: analytics.order_totals\nmode: equivalent\nkey_coverage: exact\nkeys: [order_id]\n"
+        "column_map:\n  - stand_in: total\n    canonical: order_total\n",
+        encoding="utf-8",
+    )
+    return project, schema, contracts
+
+
+def test_plan_refactor_matches_the_binary_and_its_plan_round_trips_through_apply_plan(
+    kumosql_bin: Path, tmp_path: Path
+) -> None:
+    project, schema, contracts = _architectural_project(tmp_path)
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    keep = ["sales_by_store", "sales_by_customer", "big_orders"]
+    planned = kumosql.plan_refactor(
+        project, keep, schema=schema, stand_ins=[contracts], admit="universal,data"
+    )
+    assert planned["schema"] == "kumosql/plan-refactor/v1"
+    assert planned["applied"] is False
+    assert planned["verified"] is True
+    assert [(s["stage"], s["included"]) for s in planned["stages"]] == [
+        ("stand_ins", True),
+        ("cube_plan", True),
+        ("shared_models", False),
+        ("dead_upstream", True),
+    ]
+    assert planned["plan"]["schema"] == "kumosql/plan/v1"
+    assert any(a.startswith("stand-in contract order-totals") for a in planned["assumptions"])
+    # a dry run
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+    args: list[Any] = ["plan-refactor", project, "--schema", schema, "--stand-ins", contracts]
+    for name in keep:
+        args += ["--keep", name]
+    assert_same_document(planned, run_cli(kumosql_bin, [*args, "--admit", "universal,data"]).stdout)
+
+    applied = kumosql.apply_plan(project, planned["plan"], schema=schema, admit="universal,data")
+    for key in ("verified", "verdict", "outputs", "assumptions", "files", "changed_files", "diff", "steps"):
+        assert applied[key] == planned[key], key
+    assert applied["applied"] is False
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
+
+    # without data admission the contract is refused with its check query
+    refused = kumosql.plan_refactor(project, keep, schema=schema, stand_ins=[contracts])
+    assert refused["stages"][0]["included"] is False
+    assert refused["stand_in_checks"][0]["reasons"][0]["code"] == "data_not_admitted"
 
 
 def test_sql_size_cap_is_reported_and_every_rejection_is_counted() -> None:

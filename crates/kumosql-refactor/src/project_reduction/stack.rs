@@ -26,12 +26,24 @@
 //!   query group (`group`: its id), or `"all"` for every extractable group, one after the other.
 //! * `edit`: replace, add (text) or delete (`null`) whole files. This is a hand edit written down
 //!   in the plan; nothing about it is trusted, the final proof decides whether it kept the outputs.
+//! * `apply_cube_plan`: plan shared cubes over the current state (the step's own `request`, or
+//!   one derived from the state's aggregate models) and apply the SQLX patch of
+//!   [`crate::cube_sqlx::emit_sqlx`]: the new cube models and the consumers moved onto them.
+//!   Applied when at least one consumer is rewritten and the result loads.
+//! * `replace_stand_in`: move the compliant readers of a stand-in table onto its canonical table
+//!   under an admitted `kumosql/stand-in/v1` contract (see [`StandInContracts`]). Refused, with
+//!   the contract's read-only check SQL, without Data admission or when the contract does not
+//!   state equal rows. The final proof then rests on the contract, which every output that
+//!   reads a rewritten reader lists as an assumption.
 //!
 //! Nothing is written. [`PlanRun::apply`] writes the final state into a copy of the project, only
 //! when the caller asks and only when every kept output is proved (or unchanged) under the admission policy of the run.
 
 use serde::{Deserialize, Serialize};
 
+use super::cube_step::{apply_cube_plan, parse_conventions, parse_request, CubeStepInput};
+pub use super::stand_ins::{premise_text, StandInContracts};
+use super::stand_ins::{replace_stand_ins, verify_with_premises, Premise};
 use super::verify::{file_changes, verify_loaded, Verification};
 use super::*;
 use crate::shared_models::{extract_shared_model, repeated_ctes, ExtractOptions};
@@ -93,10 +105,43 @@ pub enum PlanStep {
         /// Path to the new text, or `null` to delete the file.
         files: BTreeMap<String, Option<String>>,
     },
+    ApplyCubePlan {
+        /// A `kumosql/cube-plan-request/v1` request; without one the outputs are derived from
+        /// the aggregate models of the current state.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<Value>,
+        /// Existing cubes: models whose schema matches one of these globs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        existing_schemas: Vec<String>,
+        /// Existing cubes: models whose name matches one of these globs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        existing_names: Vec<String>,
+        /// Existing cubes: models with one of these tags.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        existing_tags: Vec<String>,
+        /// A convention file's rules, as a JSON object.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conventions: Option<Value>,
+        /// Tag to when it runs (`HH:MM` or a daily cron expression).
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        schedules: BTreeMap<String, String>,
+    },
+    ReplaceStandIn {
+        /// Contract id to apply, or `"all"` (default when omitted) for every loaded stand-in contract.
+        #[serde(default = "all_token")]
+        contract: String,
+        /// Optional stand-in contract file/directory paths (merged with `--stand-ins` / `kumosql.yaml`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        stand_ins: Vec<String>,
+    },
 }
 
 fn yes() -> bool {
     true
+}
+
+fn all_token() -> String {
+    "all".into()
 }
 
 impl PlanStep {
@@ -105,6 +150,8 @@ impl PlanStep {
             PlanStep::Reduce { .. } => "reduce",
             PlanStep::ExtractSharedModel { .. } => "extract_shared_model",
             PlanStep::Edit { .. } => "edit",
+            PlanStep::ApplyCubePlan { .. } => "apply_cube_plan",
+            PlanStep::ReplaceStandIn { .. } => "replace_stand_in",
         }
     }
 }
@@ -166,6 +213,45 @@ pub fn parse_plan(text: &str) -> Result<PlanDocument, ReductionError> {
                         .map_err(|e| bad(&e.to_string()))?;
                 }
             }
+            PlanStep::ApplyCubePlan {
+                request,
+                existing_schemas,
+                existing_names,
+                existing_tags,
+                conventions,
+                schedules,
+            } => {
+                if let Some(request) = request {
+                    parse_request(request).map_err(|e| bad(&e))?;
+                }
+                if let Some(conventions) = conventions {
+                    parse_conventions(conventions).map_err(|e| bad(&e))?;
+                }
+                let texts = existing_schemas
+                    .iter()
+                    .chain(existing_names)
+                    .chain(existing_tags)
+                    .chain(schedules.keys())
+                    .chain(schedules.values());
+                for text in texts {
+                    if text.trim().is_empty() || text.len() > 256 {
+                        return Err(bad(
+                            "existing cube selectors and schedules are 1 to 256 characters",
+                        ));
+                    }
+                }
+            }
+            PlanStep::ReplaceStandIn {
+                contract,
+                stand_ins,
+            } => {
+                if contract.trim().is_empty() || contract.len() > 256 {
+                    return Err(bad("name the stand-in contract to apply, or all"));
+                }
+                if stand_ins.iter().any(|p| p.trim().is_empty()) {
+                    return Err(bad("a stand-in path is empty"));
+                }
+            }
         }
     }
     Ok(plan)
@@ -212,6 +298,9 @@ pub struct PlanRun {
     pub verification: Verification,
     /// The final state's files.
     pub result: BTreeMap<String, String>,
+    /// Every stand-in contract a `replace_stand_in` step refused: why (typed codes) and the
+    /// read-only reconciliation query that would establish it (built from the contract alone).
+    pub stand_in_checks: Vec<Value>,
 }
 
 impl PlanRun {
@@ -259,6 +348,13 @@ fn changed_paths(
         .collect()
 }
 
+/// What a plan reads besides the project: the stand-in contracts its `replace_stand_in` steps
+/// apply. The caller parses them; nothing is read here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PlanInputs {
+    pub stand_ins: StandInContracts,
+}
+
 /// Apply `plan` to `files` (the original project) in memory and prove the final state against
 /// the original. `keep` adds to the plan's own keep list. Nothing is read or written.
 pub fn apply_plan(
@@ -266,6 +362,17 @@ pub fn apply_plan(
     plan: &PlanDocument,
     keep: &[String],
     options: &ReduceOptions,
+) -> Result<PlanRun, ReductionError> {
+    apply_plan_with(files, plan, keep, options, &PlanInputs::default())
+}
+
+/// [`apply_plan`] with the stand-in contracts its `replace_stand_in` steps read.
+pub fn apply_plan_with(
+    files: BTreeMap<String, String>,
+    plan: &PlanDocument,
+    keep: &[String],
+    options: &ReduceOptions,
+    inputs: &PlanInputs,
 ) -> Result<PlanRun, ReductionError> {
     let keep: Vec<String> =
         crate::util::dedup_keep_order(plan.keep.iter().chain(keep.iter()).cloned());
@@ -281,12 +388,64 @@ pub fn apply_plan(
         options.generated_marker.as_deref(),
         options.generated_header_lines,
     )?;
+    let mut runner = Runner {
+        keep: &keep,
+        options,
+        inputs,
+        premises: Vec::new(),
+        checks: Vec::new(),
+    };
     let mut state = original.files.clone();
     let mut steps = Vec::new();
     for (index, step) in plan.steps.iter().enumerate() {
+        steps.push(runner.run(index + 1, step, &mut state)?);
+    }
+    let verification = runner.prove(&original, state.clone())?;
+    Ok(PlanRun {
+        steps,
+        verification,
+        result: state,
+        stand_in_checks: runner.checks,
+    })
+}
+
+/// Runs the steps of a plan on a state, remembering the stand-in premises they applied.
+pub(super) struct Runner<'a> {
+    pub keep: &'a [String],
+    pub options: &'a ReduceOptions,
+    pub inputs: &'a PlanInputs,
+    pub premises: Vec<Premise>,
+    /// The check SQL of every stand-in contract a step refused.
+    pub checks: Vec<Value>,
+}
+
+impl Runner<'_> {
+    /// Prove `state` against `original`: through the applied stand-in premises when there are
+    /// any (see [`super::stand_ins`]).
+    pub fn prove(
+        &self,
+        original: &Project,
+        state: BTreeMap<String, String>,
+    ) -> Result<Verification, ReductionError> {
+        if self.premises.is_empty() {
+            verify_loaded(original, state, self.keep, self.options)
+        } else {
+            verify_with_premises(original, state, &self.premises, self.keep, self.options)
+        }
+    }
+
+    /// Run one step on `state`. A step that is not applied leaves `state` as it was.
+    pub fn run(
+        &mut self,
+        index: usize,
+        step: &PlanStep,
+        state: &mut BTreeMap<String, String>,
+    ) -> Result<StepReport, ReductionError> {
+        let keep = self.keep;
+        let options = self.options;
         let before = state.clone();
         let mut report = StepReport {
-            index: index + 1,
+            index,
             op: step.op(),
             status: "applied",
             step_verdict: None,
@@ -319,11 +478,11 @@ pub fn apply_plan(
                 if max_attempts.is_some() {
                     step_options.max_attempts = *max_attempts;
                 }
-                let reduction = reduce_files(state.clone(), &keep, &step_options)?;
+                let reduction = reduce_files(state.clone(), keep, &step_options)?;
                 report.step_verdict = Some(reduction.verdict().to_string());
                 let json = reduction.to_json();
                 let mut detail = json!({"moves": reduction.moves});
-                for key in ["move_details", "excluded_moves", "pinned"] {
+                for key in ["move_details", "excluded_moves", "pinned", "removed"] {
                     if !json[key].is_null() {
                         detail[key] = json[key].clone();
                     }
@@ -331,7 +490,7 @@ pub fn apply_plan(
                 report.detail = detail;
                 report.notes = reduction.notes.clone();
                 if reduction.verified {
-                    apply_changes(&mut state, &reduction.files);
+                    apply_changes(state, &reduction.files);
                 } else {
                     report.status = "not_applied";
                     report.notes.push(
@@ -352,9 +511,9 @@ pub fn apply_plan(
                 // writes a new repeated shape of its own, which is not for this step to chase
                 let all = group == "all";
                 let ids: Vec<String> = if all {
-                    let pipeline = kumosql_pipeline::load_from_files(&state, None)
+                    let pipeline = kumosql_pipeline::load_from_files(state, None)
                         .map_err(|e| ReductionError(e.to_string()))?;
-                    repeated_ctes(&pipeline, &state, min_nodes.unwrap_or(12))
+                    repeated_ctes(&pipeline, state, min_nodes.unwrap_or(12))
                         .into_iter()
                         .filter(|g| g.extractable())
                         .map(|g| g.id)
@@ -370,7 +529,7 @@ pub fn apply_plan(
                         min_nodes: *min_nodes,
                         ..ExtractOptions::default()
                     };
-                    match extract_shared_model(&state, &id, &opts) {
+                    match extract_shared_model(state, &id, &opts) {
                         Ok(patch) if patch.diagnostics.is_empty() => {
                             extracted.push(json!({"group": id, "model": patch.name,
                                 "file": patch.new_file, "step_verdict": patch.verdict()}));
@@ -406,7 +565,7 @@ pub fn apply_plan(
                 report.detail = json!({"extracted": extracted});
                 if failed {
                     // all or nothing: a half-applied step is not what the plan says
-                    state = before.clone();
+                    *state = before.clone();
                     report.status = "not_applied";
                 } else if extracted.is_empty() {
                     report.status = "no_change";
@@ -428,17 +587,80 @@ pub fn apply_plan(
                 }
                 report.detail = json!({"files": files.keys().collect::<Vec<_>>()});
             }
+            PlanStep::ApplyCubePlan {
+                request,
+                existing_schemas,
+                existing_names,
+                existing_tags,
+                conventions,
+                schedules,
+            } => {
+                let outcome = apply_cube_plan(
+                    state,
+                    &CubeStepInput {
+                        request: request.as_ref(),
+                        existing: kumosql_analysis::cube_existing::ExistingSelector {
+                            schemas: existing_schemas.clone(),
+                            names: existing_names.clone(),
+                            tags: existing_tags.clone(),
+                        },
+                        conventions: conventions.as_ref(),
+                        schedules,
+                    },
+                )?;
+                report.detail = outcome.detail;
+                report.notes = outcome.notes;
+                report.step_verdict = outcome.step_verdict;
+                if outcome.refused {
+                    report.status = "not_applied";
+                } else {
+                    state.extend(outcome.files);
+                }
+            }
+            PlanStep::ReplaceStandIn {
+                contract,
+                stand_ins,
+            } => {
+                let loaded = self
+                    .inputs
+                    .stand_ins
+                    .for_step(stand_ins)
+                    .map_err(|e| ReductionError(format!("step {index}: {e}")))?;
+                let chosen: Vec<_> = if contract == "all" {
+                    loaded
+                } else {
+                    loaded.into_iter().filter(|c| c.id == *contract).collect()
+                };
+                if chosen.is_empty() {
+                    report.status = "not_applied";
+                    report.notes.push(if contract == "all" {
+                        "no stand-in contract was supplied (--stand-ins or the step's stand_ins)"
+                            .into()
+                    } else {
+                        "no stand-in contract with this id was supplied".into()
+                    });
+                    report.detail = json!({"contracts": [], "checks": []});
+                } else {
+                    let outcome =
+                        replace_stand_ins(state, &chosen, options.admission.authorized_facts)?;
+                    report.detail =
+                        json!({"contracts": outcome.contracts, "checks": outcome.checks});
+                    report.notes = outcome.notes;
+                    self.checks.extend(outcome.checks.iter().cloned());
+                    if outcome.applied.is_empty() {
+                        report.status = "not_applied";
+                    } else {
+                        report.step_verdict = Some("proven_with_assumptions".into());
+                        state.extend(outcome.files);
+                        self.premises.extend(outcome.applied);
+                    }
+                }
+            }
         }
-        report.changed_files = changed_paths(&before, &state);
+        report.changed_files = changed_paths(&before, state);
         if report.status == "applied" && report.changed_files.is_empty() {
             report.status = "no_change";
         }
-        steps.push(report);
+        Ok(report)
     }
-    let verification = verify_loaded(&original, state.clone(), &keep, options)?;
-    Ok(PlanRun {
-        steps,
-        verification,
-        result: state,
-    })
 }
