@@ -190,6 +190,52 @@ impl VerdictReason {
         }
     }
 
+    /// A construct the comparison cannot model. `detail` says what to change in the input;
+    /// it names columns or tables at most, never SQL text.
+    pub fn unsupported_syntax(scope: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::revise_input(UnknownReasonCode::UnsupportedSyntax, scope, detail)
+    }
+
+    /// An input that cannot be compared as given (an empty query, a selection that selects
+    /// nothing, a name that matches nothing).
+    pub fn invalid_request(scope: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::revise_input(UnknownReasonCode::InvalidRequest, scope, detail)
+    }
+
+    /// Two units whose statement kind or shape differs, or a unit that is not a single query.
+    pub fn statement_mismatch(scope: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self::revise_input(UnknownReasonCode::StatementMismatch, scope, detail)
+    }
+
+    /// A table or column the comparison needs is absent from the supplied schema.
+    pub fn missing_schema(scope: impl Into<String>, detail: impl Into<String>) -> Self {
+        VerdictReason::new(
+            UnknownReasonCode::MissingSchema,
+            scope,
+            Resolution {
+                kind: ResolutionKind::SchemaColumn,
+                detail: detail.into(),
+                rule_family: None,
+            },
+        )
+    }
+
+    fn revise_input(
+        code: UnknownReasonCode,
+        scope: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        VerdictReason::new(
+            code,
+            scope,
+            Resolution {
+                kind: ResolutionKind::ReviseInput,
+                detail: detail.into(),
+                rule_family: None,
+            },
+        )
+    }
+
     /// Put `prefix` (for example `statement 2`) in front of the location's scope.
     pub fn within(mut self, prefix: &str) -> Self {
         self.location.scope = format!("{prefix}: {}", self.location.scope);
@@ -1268,6 +1314,39 @@ mod tests {
         for c in UnknownReasonCode::ALL {
             assert!(seen.insert(c.as_str()));
             assert_eq!(serde_json::to_value(c).unwrap(), c.as_str());
+        }
+    }
+
+    #[test]
+    fn typed_constructors_set_the_code_and_the_resolution() {
+        let cases = [
+            (
+                VerdictReason::unsupported_syntax("query", "list the columns"),
+                UnknownReasonCode::UnsupportedSyntax,
+                ResolutionKind::ReviseInput,
+            ),
+            (
+                VerdictReason::invalid_request("query", "give a query"),
+                UnknownReasonCode::InvalidRequest,
+                ResolutionKind::ReviseInput,
+            ),
+            (
+                VerdictReason::statement_mismatch("query", "give one query"),
+                UnknownReasonCode::StatementMismatch,
+                ResolutionKind::ReviseInput,
+            ),
+            (
+                VerdictReason::missing_schema("query", "add the column"),
+                UnknownReasonCode::MissingSchema,
+                ResolutionKind::SchemaColumn,
+            ),
+        ];
+        for (reason, code, kind) in cases {
+            assert_eq!(reason.code, code);
+            assert_eq!(reason.resolution.kind, kind);
+            assert_eq!(reason.location.scope, "query");
+            assert!(reason.resolution.rule_family.is_none());
+            assert!(!reason.resolution.detail.is_empty());
         }
     }
 

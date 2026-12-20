@@ -14,9 +14,9 @@ use clap::error::ErrorKind as ClapErrorKind;
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use kumosql_cli::malloy_input::Operation;
 use kumosql_cli::{
-    attach_config_ref, run_with_options, CliError, Command, ConfigOverrides, ErrorKind, GroupBy,
-    LineageView, LoadedConfig, Output, RecordFormat, Request, RunOptions, SqlInput,
-    UntangleOptions,
+    attach_config_ref, run_with_options, AnalysisCache, CliError, Command, ConfigOverrides,
+    ErrorKind, GroupBy, LineageView, LoadedConfig, Output, RecordFormat, Request, RunOptions,
+    SqlInput, UntangleOptions,
 };
 use malloy_args::{bad_args, TextArgs};
 
@@ -36,7 +36,8 @@ Malloy serving, saved data profiles and assets.
 Pass inline queries or use - for stdin. Each command prints one JSON document to stdout. kumosql has no \
 online mode: it never connects to a warehouse or any other service, sends no telemetry and writes \
 no files unless you ask: `prove --record FILE` writes a proof record, `reduce --proof-cache DIR` \
-keeps a cache folder and `reduce --resume FILE` writes a search state file.";
+keeps a cache folder, `--cache` (or --cache-dir) keeps an analysis cache folder that `cache clear` \
+empties, and `reduce --resume FILE` writes a search state file.";
 
 const AFTER_HELP: &str = "Each document starts with \"schema\": \"kumosql/<command>/v1\" and \
 \"kumosql_version\". `kumosql schema <command>` prints its JSON Schema.
@@ -68,6 +69,19 @@ struct Cli {
     /// Ignore kumosql.yaml.
     #[arg(long, global = true)]
     no_config: bool,
+    /// Keep an on-disk cache of script readings and column traces, so a second run re-analyses
+    /// only what changed. Off by default: it writes files, in the --cache-dir folder (default: a
+    /// per-user cache folder, never inside the project). Also the `cache` key of kumosql.yaml.
+    #[arg(long, global = true, conflicts_with = "no_cache")]
+    cache: bool,
+    /// Do not read or write the analysis cache, even when kumosql.yaml turns it on. Nothing is
+    /// written.
+    #[arg(long, global = true)]
+    no_cache: bool,
+    /// The analysis cache folder (turns the cache on; also KUMOSQL_CACHE_DIR names its parent). It
+    /// must not be inside the project. `kumosql cache clear` empties it.
+    #[arg(long, global = true, value_name = "DIR", conflicts_with = "no_cache")]
+    cache_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Cmd,
 }
@@ -525,6 +539,11 @@ enum Cmd {
         #[command(flatten)]
         output: SqlOutput,
     },
+    /// Manage the analysis cache (see --cache).
+    Cache {
+        #[command(subcommand)]
+        action: CacheAction,
+    },
     #[command(flatten)]
     ParityCore(parity_core_args::ParityCore),
     /// Print the settings of kumosql.yaml after flags are applied; --explain shows each origin.
@@ -806,6 +825,18 @@ impl AdmissionArgs {
     }
 }
 
+#[derive(Subcommand, Debug)]
+enum CacheAction {
+    /// Empty the analysis cache folder: remove the entries the cache wrote and nothing else.
+    ///
+    /// The folder is --cache-dir, else the per-user default. A folder that is not empty and holds
+    /// no cache marker file is refused, so a mistyped folder loses nothing.
+    Clear {
+        #[command(flatten)]
+        output: SqlOutput,
+    },
+}
+
 #[derive(Args, Debug)]
 struct SqlOutput {
     /// Run offline (the only mode).
@@ -945,6 +976,7 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
         | Cmd::BusinessChecks { .. }
         | Cmd::CubePlan { .. }
         | Cmd::Config { .. }
+        | Cmd::Cache { .. }
         | Cmd::Capabilities { .. }
         | Cmd::Usage { .. }
         | Cmd::Schema { .. } => return Ok(None),
@@ -969,7 +1001,11 @@ fn parse_group_by(text: &str) -> Result<GroupBy, String> {
     text.parse()
 }
 
-fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool), CliError> {
+fn request(
+    command: Cmd,
+    config: Option<&LoadedConfig>,
+    cache_dir: Option<PathBuf>,
+) -> Result<(Request, bool), CliError> {
     Ok(match command {
         #[cfg(feature = "lsp")]
         Cmd::Lsp => unreachable!("handled before JSON report dispatch"),
@@ -1515,6 +1551,9 @@ fn request(command: Cmd, config: Option<&LoadedConfig>) -> Result<(Request, bool
             },
             output.pretty,
         ),
+        Cmd::Cache {
+            action: CacheAction::Clear { output },
+        } => (Request::CacheClear { dir: cache_dir }, output.pretty),
         Cmd::ParityCore(inner) => inner.request()?,
         Cmd::Config {
             project_dir,
@@ -1586,6 +1625,21 @@ fn main() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// The analysis cache this run uses, if any: off unless `--cache`, `--cache-dir` or `cache: true`
+/// of kumosql.yaml asks for it, and `--no-cache` beats all three.
+fn analysis_cache(
+    cache: bool,
+    no_cache: bool,
+    dir: Option<PathBuf>,
+    config: Option<&LoadedConfig>,
+) -> Option<std::sync::Arc<AnalysisCache>> {
+    if no_cache {
+        return None;
+    }
+    let on = cache || dir.is_some() || config.is_some_and(|c| c.settings.cache == Some(true));
+    on.then(|| AnalysisCache::new(dir.unwrap_or_else(kumosql_cli::analysis_cache::default_dir)))
 }
 
 fn cli_main() -> ExitCode {
@@ -1726,7 +1780,13 @@ fn cli_main() -> ExitCode {
         Ok(schema) => schema,
         Err(output) => return emit(&output),
     };
-    match request(cli.command, config.as_ref()) {
+    let cache = analysis_cache(
+        cli.cache,
+        cli.no_cache,
+        cli.cache_dir.clone(),
+        config.as_ref(),
+    );
+    match request(cli.command, config.as_ref(), cli.cache_dir) {
         Ok((request, pretty)) => {
             let options = RunOptions {
                 ignore: config
@@ -1736,8 +1796,16 @@ fn cli_main() -> ExitCode {
                 generated_marker: config
                     .as_ref()
                     .and_then(|c| c.settings.generated_marker.clone()),
+                cache: cache.clone(),
             };
             let output = run_with_options(&request, pretty, schema.as_deref(), &options);
+            if let Some(cache) = &cache {
+                // what the cache did goes to stderr: the document is the same with or without it
+                let stats = cache.stats();
+                if !stats.is_empty() {
+                    let _ = writeln!(std::io::stderr().lock(), "{}", stats.summary());
+                }
+            }
             emit(&match &config {
                 Some(config) => attach_config_ref(output, &config.reference, pretty),
                 None => output,

@@ -1,4 +1,5 @@
 mod actions_report;
+mod analysis_cache;
 mod assertion_scope;
 mod compiled_input;
 mod context;

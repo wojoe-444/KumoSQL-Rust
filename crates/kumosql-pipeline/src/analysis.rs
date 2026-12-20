@@ -27,6 +27,7 @@ use kumosql_sql::scripts::{
 use kumosql_sql::udf::{inline_query, UdfExpansion, UdfRegistry};
 use regex::Regex;
 
+use crate::analysis_cache::ScriptContext;
 use crate::lineage::{
     is_template_token, trace_query, Catalog, LineageLimits, TraceError, TracedQuery, MISSING_TABLE,
 };
@@ -1043,6 +1044,22 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
     let functions: IndexMap<String, TableFunction> =
         collect_table_functions(texts.iter().copied().filter(|t| function_word.is_match(t)));
     let project_udfs = crate::udf_model::project_registry(pipeline, &texts);
+    // The two expensive steps go through the cache when the pipeline has one (it never changes a
+    // result: see crate::analysis_cache).
+    let cache = pipeline.cache.as_deref();
+    let script_context = cache.and_then(|_| ScriptContext::new(&procedures, &functions));
+    let analyse = |text: &str| -> ScriptAnalysis {
+        match cache {
+            Some(cache) => cache.script(text, script_context.as_ref(), || {
+                analyse_script_with(text, &procedures, &functions)
+            }),
+            None => analyse_script_with(text, &procedures, &functions),
+        }
+    };
+    let trace = |query: &Query, catalog: &SchemaCatalog, deadline: Option<Instant>| match cache {
+        Some(cache) => cache.trace(query, pipeline.limits, catalog, deadline),
+        None => trace_query(query, catalog, deadline),
+    };
 
     let resolve_or_spelled =
         |t: &TableName| pipeline.resolve(&t.dotted()).unwrap_or_else(|| t.dotted());
@@ -1086,7 +1103,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
         let mut analysis: Option<ScriptAnalysis> = None;
         let mut prepared: Option<Prepared> = None;
         if !model.sql.trim().is_empty() {
-            let sa = analyse_script_with(&model.sql, &procedures, &functions);
+            let sa = analyse(&model.sql);
             note_declared(&sa);
             if model.is_query() {
                 prepared = prepare(&sa);
@@ -1292,7 +1309,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
         }
         for (index, script) in model.scripts().enumerate() {
-            let extra = analyse_script_with(script, &procedures, &functions);
+            let extra = analyse(script);
             note_declared(&extra);
             let reads = extra.all_reads();
             a.statement_reads
@@ -1361,7 +1378,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             }
         }
         if let Some(text) = &model.incremental_query {
-            let extra = analyse_script_with(text, &procedures, &functions);
+            let extra = analyse(text);
             let reads = extra.all_reads();
             a.parsed_tables
                 .entry(key.clone())
@@ -1436,7 +1453,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             if !writer.writes_values() {
                 continue;
             }
-            let sa = analyse_script_with(&writer.sql, &procedures, &functions);
+            let sa = analyse(&writer.sql);
             note_declared(&sa);
             let mut reads = sa.all_reads();
             if let Some(found) = prepare(&sa) {
@@ -1642,7 +1659,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
                 pipeline,
                 schema: &schema,
             };
-            let traced = trace_query(&unit.prepared.query, &catalog, deadline);
+            let traced = trace(&unit.prepared.query, &catalog, deadline);
             let writer_model = pipeline.models.get(&unit.writer);
             let mut traced = match traced {
                 Ok(t) => t,
@@ -1710,7 +1727,7 @@ pub(crate) fn run(pipeline: &Pipeline) -> Analysis {
             let mut incremental_reads: Option<(BTreeSet<ColumnRef>, BTreeSet<ColumnRef>)> = None;
             if unit.primary(&key) && unit_index == 0 {
                 if let Some(incremental) = incremental_prepared.get(&key) {
-                    if let Ok(inc) = trace_query(&incremental.query, &catalog, deadline) {
+                    if let Ok(inc) = trace(&incremental.query, &catalog, deadline) {
                         if let (Some(found), Some(inc_filters)) =
                             (filters.as_mut(), extract_model_filters(&inc, &masked))
                         {
