@@ -21,6 +21,11 @@
 //! edited itself, a model with nondeterministic SQL (except as already unchanged along with all
 //! it reads), a model whose proof was not admitted (for instance one resting on a declared key),
 //! and any model touched by table names that differ only by case.
+//!
+//! Under an execution admission ([`MinimizeOptions::admit_execution`]) a model whose only
+//! nondeterminism is stable-per-query calls (`CURRENT_DATE()`) may join `S`: by congruence
+//! resting on [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] (one evaluation time for
+//! both projects), which the link records, or by a local proof that lists the same assumption.
 
 use super::*;
 
@@ -29,14 +34,38 @@ use super::*;
 pub(super) enum Link {
     /// Its SQL and every table it reads are as given.
     Unchanged,
-    /// Its SQL is as given and every model it reads is equal (congruence).
-    Congruent,
+    /// Its SQL is as given and every model it reads is equal (congruence). `stable`: its SQL
+    /// calls stable-per-query functions (`CURRENT_DATE()`), so the equality rests on
+    /// [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`], admitted by an execution admission.
+    Congruent { stable: bool },
     /// Its SQL was edited and is proved equal to the previous version over equal inputs.
     Local {
         reason: String,
         assumptions: Vec<String>,
         admission: Admission,
     },
+}
+
+impl Link {
+    /// The assumptions and admission a proof that reads this model by name inherits: those of a
+    /// local proof, or the stable-per-query assumption of a congruence over stable calls.
+    pub(super) fn reliance(&self) -> Option<(Vec<String>, Admission)> {
+        match self {
+            Link::Local {
+                assumptions,
+                admission,
+                ..
+            } => Some((assumptions.clone(), admission.clone())),
+            Link::Congruent { stable: true } => {
+                let text = kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION;
+                Some((
+                    vec![text.to_string()],
+                    Admission::permit(AdmissionReason::new(AdmissionCode::AuthorizedPremise, text)),
+                ))
+            }
+            Link::Unchanged | Link::Congruent { stable: false } => None,
+        }
+    }
 }
 
 /// How a protected table was proved, as the report records it.
@@ -65,7 +94,7 @@ impl Composition {
     pub(super) fn composes(&self, key: &str) -> bool {
         matches!(
             self.links.get(key),
-            Some(Link::Local { .. } | Link::Congruent)
+            Some(Link::Local { .. } | Link::Congruent { .. })
         )
     }
 
@@ -142,14 +171,15 @@ pub(super) fn compose(
         if setup.touching.contains(&key)
             || setup.ambiguous.contains(&key)
             || sql.len() > setup.max_sql_bytes
-            || volatile(sql)
-            || volatile(original)
+            || setup.volatile(sql)
+            || setup.volatile(original)
         {
             continue;
         }
         if sql == original {
             if setup.reads(sql).iter().all(|r| links.contains_key(r)) {
-                links.insert(key, Link::Congruent);
+                let stable = setup.stable(sql);
+                links.insert(key, Link::Congruent { stable });
             }
             continue;
         }
@@ -178,9 +208,16 @@ pub(super) fn compose(
 pub(super) fn chain_entry(setup: &Setup, model: &str, link: &Link) -> Value {
     let (kind, reason) = match link {
         Link::Unchanged => ("unchanged", String::new()),
-        Link::Congruent => (
+        Link::Congruent { stable: false } => (
             "unchanged_query_over_equal_inputs",
             "its SQL is as given and every model it reads is equal".to_string(),
+        ),
+        Link::Congruent { stable: true } => (
+            "unchanged_query_over_equal_inputs",
+            format!(
+                "its SQL is as given and every model it reads is equal, assuming {}",
+                kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION
+            ),
         ),
         Link::Local { reason, .. } => ("local_proof", reason.clone()),
     };

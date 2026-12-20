@@ -279,6 +279,7 @@ pub(super) fn verify_loaded(
             .collect(),
         timeout: options.timeout,
         admission: plan.admission,
+        admit_execution: plan.admit_execution,
         proof_cache: plan.cache.clone(),
         ..MinimizeOptions::default()
     };

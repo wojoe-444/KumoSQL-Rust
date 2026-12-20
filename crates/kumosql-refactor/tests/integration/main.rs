@@ -30,5 +30,6 @@ mod shared_ctes;
 mod shared_model_advice;
 mod size_cap_and_rejections;
 mod sqlx_project;
+mod stable_query;
 mod stacking;
 mod static_advice;

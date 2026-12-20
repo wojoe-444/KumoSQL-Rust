@@ -443,27 +443,164 @@ pub fn nondeterministic(query: &Query) -> String {
     String::new()
 }
 
-fn volatile_words() -> &'static Regex {
-    static WORDS: OnceLock<Regex> = OnceLock::new();
-    WORDS.get_or_init(|| {
-        Regex::new(r"(?i)\b(GENERATE_UUID|SESSION_USER|_TABLE_SUFFIX|SYSTEM_TIME|ANY_VALUE|ARRAY_AGG|STRING_AGG|LIMIT|RAND|CURRENT_\w+|TABLESAMPLE)\b")
-            .expect("valid regex")
-    })
+/// How a query's rows can change between two evaluations over the same tables, judged on its
+/// syntax tree (identifiers, string literals and comments that merely spell a function name do
+/// not count).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunVolatility {
+    /// The same rows on every evaluation over the same tables (calls of user-defined routines
+    /// are taken as deterministic, as the prover does).
+    Deterministic,
+    /// One value per query run and nothing else that varies: `CURRENT_DATE()`,
+    /// `CURRENT_TIMESTAMP()`, `SESSION_USER()` and the like (`Volatility::StablePerQuery`). Two
+    /// evaluations agree when they run at the same time as the same user, which is the
+    /// execution assumption [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`]. Holds the
+    /// upper-cased function names, never SQL text.
+    StablePerQuery(Vec<String>),
+    /// Rows that can differ between evaluations whatever is assumed about execution: per-row
+    /// volatile calls (`RAND()`, `GENERATE_UUID()`), sampling, system variables, approximate or
+    /// order-dependent aggregates (`ANY_VALUE`, `ARRAY_AGG` without an `ORDER BY` that decides
+    /// it), positional windows, `LIMIT`, wildcard tables and time travel. Holds a short reason
+    /// that names functions but no other SQL, or `unreadable` for text that is not one query.
+    Volatile(String),
 }
 
-/// Whether a query can return different rows when evaluated twice or in another place: random and
-/// time functions, a representative or unordered aggregate, LIMIT, sampling, wildcard suffixes or
-/// time travel. Unreadable text counts as volatile.
-pub fn volatile(sql: &str) -> bool {
-    if volatile_words().is_match(sql) {
-        return true;
-    }
-    match single_query(sql) {
-        Some(q) => {
-            !nondeterministic(&q).is_empty() && !nondeterministic(&q).starts_with("calls routine")
+impl RunVolatility {
+    /// Whether the query stays out of edits: anything but [`RunVolatility::Deterministic`], or,
+    /// when execution assumptions are admitted, anything but a deterministic or
+    /// stable-per-query query.
+    pub fn blocks(&self, admit_execution: bool) -> bool {
+        match self {
+            RunVolatility::Deterministic => false,
+            RunVolatility::StablePerQuery(_) => !admit_execution,
+            RunVolatility::Volatile(_) => true,
         }
-        None => true,
     }
+}
+
+/// Reads whose rows depend on where or when the query runs rather than on its inputs: a
+/// wildcard table (`dataset.events_*`, and the `_TABLE_SUFFIX` it exposes) or a
+/// `FOR SYSTEM_TIME AS OF` read.
+fn placement_dependent(query: &Query) -> Option<&'static str> {
+    struct Reads(Option<&'static str>);
+    impl Visitor for Reads {
+        fn visit_table_factor(&mut self, factor: &TableFactor) {
+            if let TableFactor::Table {
+                name, system_time, ..
+            } = factor
+            {
+                if name.dotted().contains('*') {
+                    self.0
+                        .get_or_insert("a wildcard table reads whichever tables match");
+                }
+                if system_time.is_some() {
+                    self.0
+                        .get_or_insert("FOR SYSTEM_TIME AS OF reads a snapshot that expires");
+                }
+            }
+        }
+        fn visit_expr(&mut self, expr: &Expr) {
+            let suffix = match expr {
+                Expr::Identifier(ident) => ident.value.eq_ignore_ascii_case("_TABLE_SUFFIX"),
+                Expr::CompoundIdentifier(parts) => parts
+                    .last()
+                    .is_some_and(|p| p.value.eq_ignore_ascii_case("_TABLE_SUFFIX")),
+                _ => false,
+            };
+            if suffix {
+                self.0
+                    .get_or_insert("_TABLE_SUFFIX depends on which tables match a wildcard");
+            }
+        }
+    }
+    let mut reads = Reads(None);
+    walk_query(query, &mut reads);
+    reads.0
+}
+
+/// The function names of scanned call sites, upper case, sorted and without repeats.
+fn call_names(sites: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = sites
+        .iter()
+        .map(|s| {
+            s.split(|c: char| c == '(' || c.is_whitespace())
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase()
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The [`RunVolatility`] of one parsed query, from [`kumosql_prover::volatile::scan_query`]:
+/// the same classification the prover's gate uses, so an ordered `ARRAY_AGG(x ORDER BY x)` or
+/// `STRING_AGG(s, ',' ORDER BY s)` is deterministic exactly when the prover decides it
+/// (`ORDER BY` holds the aggregated value, so ties hold equal values).
+pub fn query_volatility(query: &Query) -> RunVolatility {
+    let scan = kumosql_prover::volatile::scan_query(query);
+    let reason = if !scan.per_row.is_empty() {
+        Some(format!(
+            "per-row volatile call {}",
+            call_names(&scan.per_row).join(", ")
+        ))
+    } else if scan.sampling {
+        Some("TABLESAMPLE picks random rows".to_string())
+    } else if !scan.system.is_empty() {
+        Some("a system variable can differ between runs".to_string())
+    } else if !scan.approximate.is_empty() {
+        Some(format!(
+            "approximate aggregate {}",
+            call_names(&scan.approximate).join(", ")
+        ))
+    } else if !scan.order_dependent.is_empty() {
+        Some(format!(
+            "order-dependent aggregate {} without an ORDER BY that decides it",
+            call_names(&scan.order_dependent).join(", ")
+        ))
+    } else if !scan.positional_windows.is_empty() || !scan.row_frames.is_empty() {
+        Some("a window that depends on how ties are broken".to_string())
+    } else if scan.inner_limits > 0
+        || query.limit.is_some()
+        || query
+            .pipes
+            .iter()
+            .any(|p| matches!(p, PipeOperator::Limit(_)))
+    {
+        Some("LIMIT or OFFSET may select different rows on each run".to_string())
+    } else {
+        placement_dependent(query).map(str::to_string)
+    };
+    match reason {
+        Some(reason) => RunVolatility::Volatile(reason),
+        None if !scan.stable.is_empty() => RunVolatility::StablePerQuery(call_names(&scan.stable)),
+        None => RunVolatility::Deterministic,
+    }
+}
+
+/// The [`RunVolatility`] of a query's text. Text that is not exactly one query is
+/// `Volatile("unreadable")`.
+pub fn run_volatility(sql: &str) -> RunVolatility {
+    match single_query(sql) {
+        Some(q) => query_volatility(&q),
+        None => RunVolatility::Volatile("unreadable".into()),
+    }
+}
+
+/// Whether a query can return different rows when evaluated twice or in another place: random
+/// and time functions, a representative or unordered aggregate, LIMIT, sampling, wildcard
+/// suffixes or time travel. Unreadable text counts as volatile. The judgment reads the syntax
+/// tree, so a column, alias, string or comment that only spells such a word does not count.
+pub fn volatile(sql: &str) -> bool {
+    run_volatility(sql).blocks(false)
+}
+
+/// [`volatile`], except that with `admit_execution` a query whose only variation is
+/// stable-per-query calls ([`RunVolatility::StablePerQuery`]) is not volatile: it rests on the
+/// execution assumption [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] instead.
+pub fn volatile_under(sql: &str, admit_execution: bool) -> bool {
+    run_volatility(sql).blocks(admit_execution)
 }
 
 /// The output column names of a query when every one is named (no star).
@@ -604,5 +741,145 @@ mod tests {
         assert!(run_dependent(&single_query("SELECT 1 AS d").unwrap()).is_empty());
         assert!(volatile("SELECT x FROM t LIMIT 1"));
         assert!(!volatile("SELECT x FROM t"));
+    }
+
+    #[test]
+    fn names_that_only_spell_a_volatile_word_are_deterministic() {
+        for sql in [
+            "SELECT rand_seed, current_date_key, uuid_text, tablesample_rate FROM shop.orders",
+            "SELECT o.order_id AS current_timestamp_utc, o.session_user_id FROM shop.orders AS o",
+            "SELECT 'RAND()' AS label, 'CURRENT_DATE' AS note, 'GENERATE_UUID()' AS how FROM shop.events",
+            "SELECT customer_id -- RAND() CURRENT_DATE() TABLESAMPLE LIMIT\nFROM shop.customers",
+            "SELECT customer_id /* ANY_VALUE ARRAY_AGG STRING_AGG */ FROM shop.customers",
+            "SELECT any_value_flag, array_agg_count, string_agg_text, limit_amount FROM shop.orders",
+            "SELECT system_time_col, table_suffix FROM shop.events",
+        ] {
+            assert_eq!(run_volatility(sql), RunVolatility::Deterministic, "{sql}");
+            assert!(!volatile(sql), "{sql}");
+        }
+    }
+
+    #[test]
+    fn stable_per_query_calls_are_admitted_only_with_execution() {
+        for (sql, name) in [
+            (
+                "SELECT order_id, CURRENT_DATE() AS d FROM shop.orders",
+                "CURRENT_DATE",
+            ),
+            (
+                "SELECT order_id FROM shop.orders WHERE created_at < CURRENT_TIMESTAMP()",
+                "CURRENT_TIMESTAMP",
+            ),
+            (
+                "SELECT SESSION_USER() AS who, customer_id FROM shop.customers",
+                "SESSION_USER",
+            ),
+            (
+                "SELECT CURRENT_DATETIME() AS t, CURRENT_TIME() AS c, CURRENT_USER() AS u",
+                "CURRENT_DATETIME",
+            ),
+            (
+                "SELECT order_id FROM shop.orders WHERE order_date = CURRENT_DATE",
+                "CURRENT_DATE",
+            ),
+        ] {
+            let found = run_volatility(sql);
+            let RunVolatility::StablePerQuery(names) = &found else {
+                panic!("{sql}: {found:?}");
+            };
+            assert!(names.iter().any(|n| n == name), "{sql}: {names:?}");
+            assert!(volatile(sql), "{sql}");
+            assert!(!volatile_under(sql, true), "{sql}");
+        }
+    }
+
+    #[test]
+    fn ordered_aggregates_follow_the_prover() {
+        for sql in [
+            "SELECT customer_id, ARRAY_AGG(order_id ORDER BY order_id) AS ids FROM shop.orders GROUP BY customer_id",
+            "SELECT customer_id, STRING_AGG(status, ',' ORDER BY status) AS s FROM shop.orders GROUP BY customer_id",
+            "SELECT customer_id, ARRAY_AGG(DISTINCT order_id ORDER BY order_id DESC) AS ids FROM shop.orders GROUP BY customer_id",
+        ] {
+            assert_eq!(run_volatility(sql), RunVolatility::Deterministic, "{sql}");
+        }
+        // an ordering by another column leaves ties between different values undecided
+        for sql in [
+            "SELECT customer_id, ARRAY_AGG(order_id) AS ids FROM shop.orders GROUP BY customer_id",
+            "SELECT customer_id, STRING_AGG(status, ',') AS s FROM shop.orders GROUP BY customer_id",
+            "SELECT customer_id, ARRAY_AGG(order_id ORDER BY created_at) AS ids FROM shop.orders GROUP BY customer_id",
+            "SELECT customer_id, STRING_AGG(status, ',' ORDER BY created_at) AS s FROM shop.orders GROUP BY customer_id",
+        ] {
+            assert!(
+                matches!(run_volatility(sql), RunVolatility::Volatile(_)),
+                "{sql}"
+            );
+            assert!(volatile_under(sql, true), "{sql}");
+        }
+    }
+
+    #[test]
+    fn truly_nondeterministic_queries_stay_blocked_under_execution_admission() {
+        for sql in [
+            "SELECT RAND() AS r FROM shop.orders",
+            "SELECT GENERATE_UUID() AS id, CURRENT_DATE() AS d FROM shop.orders",
+            "SELECT NEWID() AS id FROM shop.orders",
+            "SELECT * FROM shop.events TABLESAMPLE SYSTEM (10 PERCENT)",
+            "SELECT customer_id, ANY_VALUE(status) AS s FROM shop.orders GROUP BY customer_id",
+            "SELECT APPROX_COUNT_DISTINCT(customer_id) AS n FROM shop.orders",
+            "SELECT AEAD.ENCRYPT(k, status, 'x') AS e FROM shop.orders",
+            "SELECT KEYS.NEW_KEYSET('AEAD_AES_GCM_256') AS k",
+            "SELECT @@current_job_id AS job, order_id FROM shop.orders",
+            "SELECT order_id FROM shop.orders LIMIT 10",
+            "SELECT order_id FROM (SELECT order_id FROM shop.orders ORDER BY order_id LIMIT 5)",
+            "SELECT order_id, ROW_NUMBER() OVER (ORDER BY created_at) AS n FROM shop.orders",
+            "SELECT * FROM shop.events_* WHERE _TABLE_SUFFIX > '2024'",
+            "SELECT * FROM shop.orders FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01'",
+            "SELECT 1 +",
+        ] {
+            assert!(
+                matches!(run_volatility(sql), RunVolatility::Volatile(_)),
+                "{sql}: {:?}",
+                run_volatility(sql)
+            );
+            assert!(volatile(sql), "{sql}");
+            assert!(volatile_under(sql, true), "{sql}");
+        }
+    }
+
+    #[test]
+    fn placement_dependent_reads_are_read_from_the_tree() {
+        for (sql, word) in [
+            ("SELECT order_id FROM `shop.events_*`", "wildcard"),
+            (
+                "SELECT _TABLE_SUFFIX AS day FROM `shop.events_2024`",
+                "_TABLE_SUFFIX",
+            ),
+            (
+                "SELECT order_id FROM shop.orders FOR SYSTEM_TIME AS OF TIMESTAMP '2024-01-01'",
+                "SYSTEM_TIME",
+            ),
+            ("FROM shop.orders |> LIMIT 3", "LIMIT"),
+        ] {
+            match run_volatility(sql) {
+                RunVolatility::Volatile(reason) => {
+                    assert!(reason.contains(word), "{sql}: {reason}")
+                }
+                other => panic!("{sql}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn volatile_reasons_name_functions_not_sql() {
+        let RunVolatility::Volatile(reason) = run_volatility(
+            "SELECT RAND() * secret_amount AS r FROM shop.orders WHERE note = 'pii'",
+        ) else {
+            panic!("expected volatile");
+        };
+        assert!(reason.contains("RAND"), "{reason}");
+        assert!(
+            !reason.contains("secret_amount") && !reason.contains("pii"),
+            "{reason}"
+        );
     }
 }

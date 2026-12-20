@@ -1953,3 +1953,47 @@ def test_minimize_takes_a_compiled_graph_and_matches_the_binary(
     )
     assert out.returncode == 0, out.stderr
     assert_same_document(with_graph, out.stdout)
+
+
+STABLE_QUERY = (
+    "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries"
+    " (evaluated at the same time)"
+)
+
+
+def test_admit_execution_lets_minimize_rely_on_stable_calls_and_matches_the_binary(
+    kumosql_bin: Path, tmp_path: Path
+) -> None:
+    tables = {
+        "recent": (
+            "SELECT order_id, amount, CURRENT_TIMESTAMP() AS seen_at"
+            " FROM shop.orders WHERE amount > 0"
+        ),
+        "report": "SELECT order_id, seen_at FROM recent",
+    }
+    strict = kumosql.minimize(tables, ["report"], admit="universal")
+    assert strict["moves"] == []
+    admitted = kumosql.minimize(tables, ["report"], admit="universal,execution")
+    assert admitted["moves"]
+    assert STABLE_QUERY in admitted["proofs"]["report"]["assumptions"]
+    # a column or literal that only spells a volatile word pins nothing
+    seeded = {
+        "seeded": (
+            "SELECT order_id AS rand_seed, customer_id AS current_date_key,"
+            " 'RAND()' AS label FROM shop.orders WHERE amount > 0"
+        ),
+        "report": "SELECT rand_seed, current_date_key, label FROM seeded",
+    }
+    assert kumosql.minimize(seeded, ["report"], admit="universal")["moves"]
+    for bad in ("user", "nonsense"):
+        with pytest.raises(kumosql.KumoSQLError) as caught:
+            kumosql.minimize(tables, ["report"], admit=bad)
+        assert caught.value.kind == "bad_arguments"
+    tables_path = tmp_path / "tables.json"
+    tables_path.write_text(json.dumps(tables), encoding="utf-8")
+    out = run_cli(
+        kumosql_bin,
+        ["minimize", tables_path, "--protect", "report", "--admit", "universal,execution"],
+    )
+    assert out.returncode == 0, out.stderr
+    assert_same_document(admitted, out.stdout)

@@ -52,6 +52,12 @@ pub struct ReduceKeepArgs {
     /// `--stats`, `--dry-run-bytes` and the rates: add the estimated scan bytes as an axis of each
     /// move.
     pub cost: crate::CostOptions,
+    /// `--admit` (see [`crate::project_edit_admission`]): the assumption categories a rewrite or
+    /// a kept output may rest on. With `execution`, models whose only nondeterminism is
+    /// stable-per-query calls (`CURRENT_DATE()`, `SESSION_USER()`, ...) may be rewritten, and
+    /// outputs proved under the `stable_query` assumption list it. Applies to `reduce`, `verify`
+    /// and `apply-plan` (its reduce steps and its final proof). The default admits none.
+    pub admit: crate::CategorySet,
 }
 
 fn refs_of(tables: impl IntoIterator<Item = String>, source: &str) -> Vec<UsageRef> {

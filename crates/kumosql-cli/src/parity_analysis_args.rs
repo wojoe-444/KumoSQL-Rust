@@ -508,6 +508,17 @@ pub enum ParityAnalysis {
         /// rejected as `sql_too_large`; a larger value tries moves that first grow a query.
         #[arg(long, value_name = "BYTES")]
         max_sql_bytes: Option<usize>,
+        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
+        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
+        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
+        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
+        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
+        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten, and every proof that
+        /// relies on them lists the stable_query assumption (one value per run, shared by both
+        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
+        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
         /// Local JSON output of `dataform compile --json` (also --compiled-graph): the columns it
         /// resolves for the tables the given tables read, when --schema does not list them
         /// (names only: never a key or NOT NULL column). The output counts the origin of each
@@ -627,6 +638,17 @@ pub enum ParityAnalysis {
         /// Take moves --max-axis-worsening would refuse (they stay flagged).
         #[arg(long)]
         allow_worsening: bool,
+        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
+        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
+        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
+        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
+        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
+        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten, and every proof that
+        /// relies on them lists the stable_query assumption (one value per run, shared by both
+        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
+        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
         #[command(flatten)]
@@ -853,6 +875,17 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
+        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
+        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
+        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
+        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
+        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
+        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten, and every proof that
+        /// relies on them lists the stable_query assumption (one value per run, shared by both
+        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
+        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -897,6 +930,17 @@ pub enum ParityAnalysis {
         /// against the original. Without it nothing is written.
         #[arg(long)]
         write: bool,
+        /// Assumption categories a kept step may rest on, comma-separated: universal (runtime
+        /// errors are not modeled), data (declared keys, NOT NULL and foreign keys of --schema)
+        /// and execution (deterministic routines, float aggregation order, same tie-breaking,
+        /// exact arithmetic, and stable_query). With execution, tables whose only nondeterminism
+        /// is stable-per-query calls (CURRENT_DATE, CURRENT_DATETIME, CURRENT_TIME,
+        /// CURRENT_TIMESTAMP, SESSION_USER, CURRENT_USER) may be rewritten by reduce steps and proved by the final proof, and every proof that
+        /// relies on them lists the stable_query assumption (one value per run, shared by both
+        /// sides). RAND, GENERATE_UUID, TABLESAMPLE, ANY_VALUE, unordered ARRAY_AGG/STRING_AGG,
+        /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
+        #[arg(long, value_name = "CATEGORIES")]
+        admit: Option<String>,
         #[command(flatten)]
         common: Common,
     },
@@ -1421,9 +1465,11 @@ impl ParityAnalysis {
                 work_budget,
                 proof_cache,
                 max_sql_bytes,
+                admit,
                 compiled,
                 common,
             } => {
+                let admit = kumosql_api::project_edit_admission(admit.as_deref())?;
                 let (tables, tables_json) = if tables.as_os_str() == "-" {
                     (None, Some(read_stdin("tables JSON")?))
                 } else {
@@ -1443,6 +1489,7 @@ impl ParityAnalysis {
                         work_budget,
                         proof_cache,
                         max_sql_bytes,
+                        admit,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -1476,6 +1523,7 @@ impl ParityAnalysis {
                 score_weights,
                 max_axis_worsening,
                 allow_worsening,
+                admit,
                 cost,
                 common,
             } => (
@@ -1510,6 +1558,7 @@ impl ParityAnalysis {
                         max_axis_worsening: parse_float(max_axis_worsening)?,
                         allow_worsening,
                         cost: cost.options(),
+                        admit: kumosql_api::project_edit_admission(admit.as_deref())?,
                     },
                     schema: common.schema,
                 },
@@ -1673,6 +1722,7 @@ impl ParityAnalysis {
                 repo,
                 base_compiled,
                 timeout_seconds,
+                admit,
                 common,
             } => (
                 Request::Verify {
@@ -1686,6 +1736,7 @@ impl ParityAnalysis {
                             usage,
                             keep_file,
                             strict_assertions: keep_assertions == Some(KeepAssertionsMode::Strict),
+                            admit: kumosql_api::project_edit_admission(admit.as_deref())?,
                             ..kumosql_cli::ReduceKeepArgs::default()
                         },
                         timeout_seconds: parse_float(timeout_seconds)?,
@@ -1706,6 +1757,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 max_seconds,
                 write,
+                admit,
                 common,
             } => {
                 let plan = if plan.as_os_str() == "-" {
@@ -1726,6 +1778,7 @@ impl ParityAnalysis {
                                 keep_file,
                                 strict_assertions: keep_assertions
                                     == Some(KeepAssertionsMode::Strict),
+                                admit: kumosql_api::project_edit_admission(admit.as_deref())?,
                                 ..kumosql_cli::ReduceKeepArgs::default()
                             },
                             timeout_seconds: parse_float(timeout_seconds)?,

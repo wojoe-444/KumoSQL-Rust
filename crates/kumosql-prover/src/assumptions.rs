@@ -10,7 +10,8 @@
 //!
 //! Premise kinds map to categories as follows. `universal`: the successful-results scope
 //! (runtime errors are not modeled). `execution`: float aggregation order, same tie-breaking,
-//! deterministic routines, exact arithmetic. `data`: declared columns, types, keys, NOT NULL,
+//! deterministic routines, exact arithmetic, stable-per-query calls (`stable_query`: both sides
+//! see one value of `CURRENT_DATE`-style calls). `data`: declared columns, types, keys, NOT NULL,
 //! foreign keys, no NaN, name resolution that depends on column types. `user`: a text the
 //! prover does not recognize, which no policy admits unless it lists `user`.
 
@@ -84,7 +85,8 @@ pub fn category_of(kind: PremiseKind) -> AssumptionCategory {
         PremiseKind::FloatAggregationOrder
         | PremiseKind::SameTieBreaking
         | PremiseKind::Routine
-        | PremiseKind::ExactArithmetic => AssumptionCategory::Execution,
+        | PremiseKind::ExactArithmetic
+        | PremiseKind::StableQuery => AssumptionCategory::Execution,
         PremiseKind::DeclaredType
         | PremiseKind::DeclaredFact
         | PremiseKind::NoNan
@@ -190,6 +192,8 @@ pub fn classify_text(text: &str) -> Assumption {
         PremiseKind::SameTieBreaking
     } else if text == ROUTINE_ASSUMPTION {
         PremiseKind::Routine
+    } else if crate::volatile::is_stable_query_assumption(text) {
+        PremiseKind::StableQuery
     } else if text == USING_ASSUMPTION || text == QUALIFIED_ASSUMPTION {
         PremiseKind::NameResolution
     } else if is_prover_data_note(text) || star_columns_subject(text).is_some() {
@@ -217,6 +221,7 @@ fn code_and_subject(kind: PremiseKind, text: &str) -> (&'static str, Option<Stri
         PremiseKind::SameTieBreaking => ("same_tie_breaking", None),
         PremiseKind::Routine => ("deterministic_routines", None),
         PremiseKind::ExactArithmetic => ("exact_arithmetic", None),
+        PremiseKind::StableQuery => ("stable_query", None),
         PremiseKind::NameResolution if text == USING_ASSUMPTION => ("using_column_types", None),
         PremiseKind::NameResolution => ("qualified_name_resolution", None),
         PremiseKind::Unrecognized => match crate::shared_templates::assumption_subject(text) {

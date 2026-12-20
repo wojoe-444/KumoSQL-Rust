@@ -366,7 +366,7 @@ pub(crate) fn render(note: &Note) -> String {
             "LIMIT without ORDER BY can return different rows on each run".to_string()
         }
         Note::Judged(j) => j.clone(),
-        Note::StableQuery => "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)".to_string(),
+        Note::StableQuery => crate::volatile::STABLE_QUERY_ASSUMPTION.to_string(),
         Note::Routine => crate::canonical::ROUTINE_ASSUMPTION.to_string(),
         Note::SameTies(n) => format!(
             "{}: {}",

@@ -28,7 +28,7 @@ use crate::pipeline_equivalence::{
     all_of, decide_proof, pair_options, prove_pair_cached, refusal_of, Admission, AdmissionCode,
     AdmissionPolicy, AdmissionReason, Authority,
 };
-use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, ReplaceError};
+use crate::sqltools::{alias_of, cte_names, print, single_query, ReplaceError};
 
 mod compose;
 mod exclusions;
@@ -341,6 +341,17 @@ pub struct MinimizeOptions {
     /// With `congruence`: state [`kumosql_prover::SHARED_CHOICE_ASSUMPTION`]. A proof resting on
     /// it is reported but refused by every admission policy.
     pub shared_choice: bool,
+    /// Admit execution assumptions (`--admit execution`, see
+    /// [`crate::pipeline_equivalence::Authority::admit_execution`]). A table whose only
+    /// nondeterminism is stable-per-query calls (`CURRENT_DATE()`, `CURRENT_TIMESTAMP()`,
+    /// `SESSION_USER()`, ...) may then be moved, folded, factored or simplified like any other,
+    /// and every proof or composition that relies on it lists
+    /// [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`] in its assumptions and an
+    /// `authorized_premise` reason in its admission. Off by default: such tables stay as written
+    /// and a proof resting on them is refused. Per-row volatile calls (`RAND()`,
+    /// `GENERATE_UUID()`), sampling, unordered or approximate aggregates, `ANY_VALUE`, `LIMIT`
+    /// and the like keep a table fixed either way.
+    pub admit_execution: bool,
     /// Moves the search must not take, by id (see [`move_id`]) or by the exact text of the move.
     /// The search goes on from the state before such a move and takes the best remaining one.
     pub exclude_moves: Vec<String>,
@@ -451,6 +462,22 @@ struct Setup {
 }
 
 impl Setup {
+    /// Whether `sql` stays out of edits: nondeterministic (see [`crate::sqltools::volatile`]),
+    /// except that stable-per-query calls do not count under an execution admission.
+    fn volatile(&self, sql: &str) -> bool {
+        crate::sqltools::volatile_under(sql, self.authority.admit_execution)
+    }
+
+    /// Whether `sql` calls stable-per-query functions that an execution admission lets a proof
+    /// or composition rely on.
+    fn stable(&self, sql: &str) -> bool {
+        self.authority.admit_execution
+            && matches!(
+                crate::sqltools::run_volatility(sql),
+                crate::sqltools::RunVolatility::StablePerQuery(_)
+            )
+    }
+
     /// A rejection of the candidate being checked, with its code and reason text.
     fn reject(&self, code: RejectionCode, why: String) -> (bool, Vec<String>, String) {
         self.rejection.set(Some(code));
@@ -795,6 +822,7 @@ fn prepare(
         authority: Authority {
             congruence: options.congruence,
             shared_choice: options.shared_choice,
+            admit_execution: options.admit_execution,
             ..Authority::from(options.admission)
         },
         timeout: options.timeout,
@@ -878,7 +906,7 @@ fn prepare(
         setup
             .original
             .iter()
-            .filter(|(_, sql)| volatile(sql))
+            .filter(|(_, sql)| setup.volatile(sql))
             .map(|(k, _)| k.clone()),
     );
     setup.pinned = pinned;
@@ -1477,16 +1505,11 @@ fn check_proved(
             // equal by composition: every model on the way is proved locally or unchanged
             let mut entries = Vec::new();
             for (model, link) in composition.chain(setup, state, key) {
-                if let compose::Link::Local {
-                    assumptions: local,
-                    admission,
-                    ..
-                } = link
-                {
+                if let Some((local, admission)) = link.reliance() {
                     for a in local {
-                        crate::util::push_unique(&mut assumptions, a.clone());
+                        crate::util::push_unique(&mut assumptions, a);
                     }
-                    admissions.push(admission.clone());
+                    admissions.push(admission);
                 }
                 entries.push(compose::chain_entry(setup, &model, link));
             }
@@ -1554,16 +1577,11 @@ fn check_proved(
             .collect();
         let mut entries = Vec::new();
         for (model, link) in &used {
-            if let compose::Link::Local {
-                assumptions: local,
-                admission,
-                ..
-            } = link
-            {
+            if let Some((local, admission)) = link.reliance() {
                 for a in local {
-                    crate::util::push_unique(&mut assumptions, a.clone());
+                    crate::util::push_unique(&mut assumptions, a);
                 }
-                admissions.push(admission.clone());
+                admissions.push(admission);
             }
             entries.push(compose::chain_entry(setup, model, link));
         }
@@ -1951,7 +1969,7 @@ fn standalone(
     outer_ctes: &BTreeSet<String>,
 ) -> Option<(String, String)> {
     let sql = print(body);
-    if volatile(&sql) || crate::sqltools::has_recursive_with(body) {
+    if setup.volatile(&sql) || crate::sqltools::has_recursive_with(body) {
         return None;
     }
     let own = cte_names(body);

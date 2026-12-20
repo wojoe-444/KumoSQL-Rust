@@ -87,6 +87,15 @@ pub struct Authority {
     /// ([`PipelineResult::conditions`], status `conditional`). It never changes a verdict that is
     /// proved, and a `conditional` verdict is never admitted. Off by default.
     pub conditional: bool,
+    /// Admit execution assumptions (`--admit execution`): stable-per-query calls
+    /// (`CURRENT_DATE`, `CURRENT_TIMESTAMP()`, `SESSION_USER()`, ... see
+    /// [`kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION`]), deterministic routines, float
+    /// aggregation order, same tie-breaking and exact arithmetic, as
+    /// [`kumosql_prover::assumptions::AssumptionPolicy`] does for `admit.execution`. An admitted
+    /// premise is listed as an `authorized_premise` reason. It never admits a result that
+    /// depends on how ties are broken, a per-row volatile call or any other premise. Off by
+    /// default.
+    pub admit_execution: bool,
 }
 
 impl From<AdmissionPolicy> for Authority {
@@ -97,6 +106,7 @@ impl From<AdmissionPolicy> for Authority {
             congruence: false,
             shared_choice: false,
             conditional: false,
+            admit_execution: false,
         }
     }
 }
@@ -183,9 +193,33 @@ pub fn decide_proof(
             ));
         }
     }
+    // an execution admission discharges the execution premises, as `AssumptionPolicy` does
+    let mut stable_refused = false;
+    for p in &mut judged.premises {
+        if p.discharge != kumosql_prover::admission::Discharge::External
+            || kumosql_prover::assumptions::category_of(p.kind)
+                != kumosql_prover::assumptions::AssumptionCategory::Execution
+        {
+            continue;
+        }
+        if authority.admit_execution {
+            p.discharge = kumosql_prover::admission::Discharge::Input;
+            notes.push(AdmissionReason::new(
+                AdmissionCode::AuthorizedPremise,
+                p.text.clone(),
+            ));
+        } else if p.kind == PremiseKind::StableQuery {
+            stable_refused = true;
+        }
+    }
     let mut admission = kumosql_prover::admission::decide(&judged, &authority.policy);
     if admission.permitted {
         admission.reasons.extend(notes);
+    } else if stable_refused {
+        admission.reasons.push(AdmissionReason::new(
+            AdmissionCode::ExternalPremise,
+            STABLE_QUERY_REFUSAL,
+        ));
     }
     ProofDecision {
         step: step.into(),
@@ -196,6 +230,10 @@ pub fn decide_proof(
         admission,
     }
 }
+
+/// The refusal reason added when a proof rests on stable-per-query calls and execution
+/// assumptions are not admitted. Names no SQL.
+pub const STABLE_QUERY_REFUSAL: &str = "the proof rests on the execution assumption stable_query (CURRENT_DATE-style calls return one value shared by both sides), which requires execution admission (--admit execution)";
 
 /// Premises a consumer adds to a proof (declared equivalences, contract notes): external, so
 /// permitted only when the policy authorizes the caller's declared facts.
@@ -431,6 +469,7 @@ impl ProveModelsOptions {
             congruence: self.congruence,
             shared_choice: self.shared_choice,
             conditional: self.conditional,
+            admit_execution: false,
         }
     }
 }

@@ -70,6 +70,7 @@ fn minimize_request(max_sql_bytes: Option<usize>) -> Request {
         max_sql_bytes,
         work_budget: None,
         proof_cache: None,
+        admit: Default::default(),
         schema: None,
     }
 }

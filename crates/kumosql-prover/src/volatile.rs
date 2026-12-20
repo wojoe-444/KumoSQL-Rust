@@ -14,6 +14,19 @@
 
 use kumosql_sql::ast::*;
 
+/// What a proof whose queries call stable-per-query functions (`CURRENT_DATE`,
+/// `CURRENT_TIMESTAMP()`, `SESSION_USER()`, ...) rests on: both queries see one value of each
+/// call. An execution assumption (`stable_query`), admitted only with `--admit execution`.
+pub const STABLE_QUERY_ASSUMPTION: &str =
+    "CURRENT_DATE/CURRENT_TIMESTAMP-style calls return the same value in both queries (evaluated at the same time)";
+
+/// Whether `text` is the stable-per-query assumption of a query proof
+/// ([`STABLE_QUERY_ASSUMPTION`]) or its statement form ("... in both statements ...").
+pub fn is_stable_query_assumption(text: &str) -> bool {
+    text == STABLE_QUERY_ASSUMPTION
+        || text == crate::statement_premises::STABLE_STATEMENT_ASSUMPTION
+}
+
 /// How a function behaves across evaluations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Volatility {

@@ -1694,6 +1694,7 @@ def minimize(
     proof_cache: StrPath | None = None,
     max_sql_bytes: int | None = None,
     compiled: StrPath | None = None,
+    admit: str | None = None,
 ) -> dict[str, Any]:
     """Dry-run table minimization over a ``{name: sql}`` file or mapping (never writes files).
 
@@ -1710,6 +1711,14 @@ def minimize(
     given tables read (and do not define) are used when ``schema`` does not list them. Only names
     are taken: never a key or NOT NULL column. ``column_sources`` counts the tables whose columns
     were ``declared``, ``compiled``, ``inferred`` or ``unknown``.
+
+    ``admit`` is a comma-separated list of assumption categories a kept step may rest on:
+    ``universal`` (runtime errors are not modeled), ``data`` (declared keys and NOT NULL columns of
+    ``schema``) and ``execution``. With ``execution``, tables whose only nondeterminism is
+    stable-per-query calls (``CURRENT_DATE()``, ``CURRENT_TIMESTAMP()``, ``SESSION_USER()``, ...)
+    may be rewritten, and every proof that relies on them lists the ``stable_query`` assumption.
+    ``RAND()``, ``GENERATE_UUID()``, ``TABLESAMPLE``, ``ANY_VALUE``, unordered ``ARRAY_AGG`` or
+    ``STRING_AGG`` and ``LIMIT`` stay refused. ``user`` is refused; the default admits none.
     """
     if isinstance(protect, str):
         raise TypeError("protect must be a sequence of strings")
@@ -1734,6 +1743,7 @@ def minimize(
             proof_cache,
             _max_sql_bytes(max_sql_bytes),
             compiled,
+            admit,
         )
     )
 
@@ -1766,6 +1776,7 @@ def reduce(
     resume: StrPath | None = None,
     proof_cache: StrPath | None = None,
     max_sql_bytes: int | None = None,
+    admit: str | None = None,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
@@ -1797,6 +1808,14 @@ def reduce(
     ``resume`` (a state file that is read and written), makes an interrupted search resume
     exactly. ``proof_cache`` is a folder to remember proofs in across runs (created if missing;
     the result's ``proof_cache`` has the hit rate). Nothing is cached or written without them.
+
+    ``admit`` is a comma-separated list of assumption categories a kept step may rest on:
+    ``universal`` (runtime errors are not modeled), ``data`` (declared keys and NOT NULL columns of
+    ``schema``) and ``execution``. With ``execution``, tables whose only nondeterminism is
+    stable-per-query calls (``CURRENT_DATE()``, ``CURRENT_TIMESTAMP()``, ``SESSION_USER()``, ...)
+    may be rewritten, and every proof that relies on them lists the ``stable_query`` assumption.
+    ``RAND()``, ``GENERATE_UUID()``, ``TABLESAMPLE``, ``ANY_VALUE``, unordered ``ARRAY_AGG`` or
+    ``STRING_AGG`` and ``LIMIT`` stay refused. ``user`` is refused; the default admits none.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -1840,6 +1859,7 @@ def reduce(
             resume,
             proof_cache,
             _max_sql_bytes(max_sql_bytes),
+            admit,
         )
     )
 
@@ -2161,13 +2181,15 @@ def verify(
     timeout_seconds: float | None = None,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
 ) -> dict[str, Any]:
     """Re-prove every kept output of ``head`` against ``base``, one verdict per output.
 
     Each side is a project folder or a git revision (read read-only from the object store, committed
     files only). ``keep`` takes names, ``"auto"`` and the same ``keep_file`` and ``usage`` exports as
     :func:`reduce`. Each entry of ``outputs`` has a ``label``: ``proven``, ``proven_with_assumptions``,
-    ``unchanged``, ``unknown`` or ``missing``. Nothing is written.
+    ``unchanged``, ``unknown`` or ``missing``. Nothing is written. ``admit`` is as for
+    :func:`reduce`.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2185,6 +2207,7 @@ def verify(
             compiled,
             timeout_seconds,
             *_schema_args(schema, schema_text),
+            admit,
         )
     )
 
@@ -2204,13 +2227,15 @@ def apply_plan(
     write: bool = False,
     schema: Schema | None = None,
     schema_text: str | None = None,
+    admit: str | None = None,
 ) -> dict[str, Any]:
     """Apply a plan of steps (``reduce``, ``extract_shared_model``, ``edit``) in memory and prove the
     final state against the original, one final verdict per kept output.
 
     ``plan`` is a ``kumosql/plan/v1`` document (a ``dict`` or JSON text; see ``kumosql schema
     apply-plan``, ``.plan``). The verdicts of the steps are information only. Nothing is written
-    unless ``write`` is true, and then only when every kept output is proved.
+    unless ``write`` is true, and then only when every kept output is proved. ``admit`` is as for
+    :func:`reduce` and applies to the reduce steps and the final proof.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
@@ -2231,6 +2256,7 @@ def apply_plan(
             max_seconds,
             bool(write),
             *_schema_args(schema, schema_text),
+            admit,
         )
     )
 

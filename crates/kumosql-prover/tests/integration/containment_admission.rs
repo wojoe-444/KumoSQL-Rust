@@ -435,7 +435,8 @@ fn the_same_text_discharges_nothing_for_a_containment() {
     let d = r.decision(drawn, drawn, Some(&schema), &positional(BAG));
     assert!(!d.admission.permitted, "{r:?} {d:?}");
 
-    // a stable-call premise is unrecognized and stays external, identical sides or not
+    // a stable-call premise is typed `stable_query` (an execution assumption) and stays
+    // external, identical sides or not: the default policy never admits it
     for (n, b) in [
         (
             "SELECT a FROM t WHERE a > 10 AND a < UNIX_DATE(CURRENT_DATE())",
@@ -454,7 +455,7 @@ fn the_same_text_discharges_nothing_for_a_containment() {
                 d.assessment
                     .premises
                     .iter()
-                    .any(|p| p.kind == PremiseKind::Unrecognized
+                    .any(|p| p.kind == PremiseKind::StableQuery
                         && p.discharge == Discharge::External),
                 "{d:?}"
             );
