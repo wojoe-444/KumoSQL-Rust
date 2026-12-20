@@ -29,7 +29,7 @@ pub const CONFIG_FILE_NAME: &str = "kumosql.yaml";
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Every key of the file, in the order `kumosql config` prints them.
-pub const KEYS: [&str; 20] = [
+pub const KEYS: [&str; 21] = [
     "project_dir",
     "ignore",
     "compiled",
