@@ -20,21 +20,23 @@
         "base": {
         "description": "How many actions of this snapshot came from a compiled graph and how many from raw files.",
         "type": "object",
-        "required": ["from_compiled_graph", "from_sqlx"],
+        "required": ["from_compiled_graph", "from_sqlx", "assertions"],
         "additionalProperties": false,
         "properties": {
           "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
-          "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
+          "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 },
+          "assertions": { "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": { "from_compiled_graph": { "type": "integer", "minimum": 0 }, "from_sqlx": { "type": "integer", "minimum": 0 } } }
         }
       },
         "head": {
         "description": "How many actions of this snapshot came from a compiled graph and how many from raw files.",
         "type": "object",
-        "required": ["from_compiled_graph", "from_sqlx"],
+        "required": ["from_compiled_graph", "from_sqlx", "assertions"],
         "additionalProperties": false,
         "properties": {
           "from_compiled_graph": { "description": "Actions whose SQL, target, dependencies or declaration came from the compiled Dataform graph (--compiled).", "type": "integer", "minimum": 0 },
-          "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 }
+          "from_sqlx": { "description": "Actions read from the raw SQLX, SQL or JavaScript files.", "type": "integer", "minimum": 0 },
+          "assertions": { "description": "The assertions among those actions: the part of both counts above that is assertions, so the models and declarations are the difference.", "type": "object", "required": ["from_compiled_graph", "from_sqlx"], "additionalProperties": false, "properties": { "from_compiled_graph": { "type": "integer", "minimum": 0 }, "from_sqlx": { "type": "integer", "minimum": 0 } } }
         }
       }
       }
@@ -313,11 +315,25 @@
         },
         "consumers": {
           "type": "object",
-          "required": ["models", "complete"],
+          "required": ["models", "assertions", "complete", "incomplete_reasons"],
           "additionalProperties": false,
           "properties": {
-            "models": { "$ref": "#/$defs/strings" },
-            "complete": { "type": "boolean" }
+            "models": { "description": "The actions that read the changed model, directly or through others, other than assertions. Sorted.", "$ref": "#/$defs/strings" },
+            "assertions": { "description": "The assertions among the readers. Sorted.", "$ref": "#/$defs/strings" },
+            "complete": { "description": "False whenever incomplete_reasons is not empty: the lists may miss a reader.", "type": "boolean" },
+            "incomplete_reasons": {
+              "description": "Why the lists may be incomplete, sorted by code; empty when complete. An action that came from a compiled graph and lists its dependencies there is not a reason by itself, even when its SQL could not be parsed.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["code", "affected"],
+                "additionalProperties": false,
+                "properties": {
+                  "code": { "description": "A diagnostic code that blocks impact analysis (parse_error, no_query, qualify_error, sqlx_parse_error, unsupported_ref, cycle, ...), or unresolved_observed_reads, unattributed_observed_reads, low_confidence_edge (a reader found only by a parse that did not complete) or unknown_model.", "type": "string", "minLength": 1 },
+                  "affected": { "description": "The actions the reason concerns, by name, sorted; empty when it concerns the whole graph. Never SQL.", "$ref": "#/$defs/strings" }
+                }
+              }
+            }
           }
         },
         "cost": {

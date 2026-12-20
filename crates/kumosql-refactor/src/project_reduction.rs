@@ -324,6 +324,10 @@ impl ProjectReduction {
             "resolution": {
                 "from_compiled_graph": self.resolution.from_compiled_graph,
                 "from_sqlx": self.resolution.from_sqlx,
+                "assertions": {
+                    "from_compiled_graph": self.resolution.assertions.from_compiled_graph,
+                    "from_sqlx": self.resolution.assertions.from_sqlx,
+                },
             },
             "evidence": "proof: every kept output of the patched project is re-proved equal to the original",
         });

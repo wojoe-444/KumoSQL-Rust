@@ -31,7 +31,7 @@ use std::sync::atomic::AtomicUsize;
 use kumosql_analysis::overlap::{find_overlaps, OverlapOptions, OverlapTarget};
 use kumosql_pipeline::{
     build_query_graph, AssertionClaimKind, Confidence, ExecutionPathKind, GraphOptions, Model,
-    Pipeline,
+    ModelKind, Pipeline,
 };
 use kumosql_prover::{Resolution, ResolutionKind, UnknownReasonCode, VerdictReason};
 use kumosql_rewrite::verify_rewrite;
@@ -105,11 +105,20 @@ fn source_file(pipeline: &Pipeline, key: &str, model: &Model) -> Option<String> 
         .map(|p| p.replace('\\', "/"))
 }
 
+/// The text of `model` the verifier reads: the raw file where it exists, so template syntax is
+/// masked by the verifier itself. A model whose definition came from a compiled graph
+/// (`Pipeline::compiled_keys`) already holds its fully compiled SQL in `model.sql`; its `.sqlx`
+/// file still holds template syntax, so it is never re-read.
 fn raw_text(
+    pipeline: &Pipeline,
+    key: &str,
     root: Option<&Path>,
     texts: Option<&BTreeMap<String, String>>,
     model: &Model,
 ) -> String {
+    if pipeline.compiled_keys.contains(key) {
+        return model.sql.clone();
+    }
     file_text(root, texts, model).unwrap_or_else(|| model.sql.clone())
 }
 
@@ -306,9 +315,31 @@ pub fn normalize_cost(entry: Option<&Value>) -> Result<Value, String> {
 struct Consumers {
     ids: BTreeMap<String, String>,
     names: BTreeMap<String, String>,
+    /// The ids of the assertions: they read tables but are listed apart from the models.
+    assertions: BTreeSet<String>,
     readers: BTreeMap<String, BTreeSet<String>>,
     low: BTreeSet<String>,
-    gap: bool,
+    /// What makes every answer incomplete: reason code -> the actions it concerns (display
+    /// names), empty when it concerns the graph as a whole.
+    gaps: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// Whether `pipeline` reads the tables of the action `asset` from a compiled graph's dependencies:
+/// the action came from the graph and the graph lists what it depends on. A failure to parse its
+/// SQL then leaves its readers and its reads known, so it does not make an answer incomplete.
+fn reads_declared_by_graph(pipeline: &Pipeline, asset: &str) -> bool {
+    let key = if pipeline.models.contains_key(asset) {
+        Some(asset.to_string())
+    } else {
+        pipeline.resolve(asset)
+    };
+    key.is_some_and(|key| {
+        pipeline.compiled_keys.contains(&key)
+            && pipeline
+                .models
+                .get(&key)
+                .is_some_and(|m| !m.dependencies.is_empty())
+    })
 }
 
 impl Consumers {
@@ -316,9 +347,13 @@ impl Consumers {
         let graph = build_query_graph(pipeline, &[], &GraphOptions::default());
         let mut ids = BTreeMap::new();
         let mut names = BTreeMap::new();
+        let mut assertions = BTreeSet::new();
         for (key, model) in &pipeline.models {
             let id = key.to_lowercase();
             names.insert(id.clone(), display(model));
+            if model.kind == ModelKind::Assertion {
+                assertions.insert(id.clone());
+            }
             ids.insert(key.clone(), id);
         }
         let mut readers: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -332,22 +367,63 @@ impl Consumers {
                 low.insert(edge.downstream.clone());
             }
         }
-        let gap = !pipeline.completeness().view("impact")
-            || pipeline
-                .all_diagnostics()
-                .iter()
-                .any(|d| PARSE_CODES.contains(&d.code.as_str()))
-            || graph.unresolved_observation_count > 0
-            || graph.unattributed_observation_count > 0;
+        let mut gaps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // the action a diagnostic concerns, by its display name
+        let shown = |asset: &str| -> Option<String> {
+            if asset.is_empty() {
+                return None;
+            }
+            let key = if pipeline.models.contains_key(asset) {
+                Some(asset.to_string())
+            } else {
+                pipeline.resolve(asset)
+            };
+            Some(
+                key.and_then(|k| names.get(&k.to_lowercase()).cloned())
+                    .unwrap_or_else(|| asset.to_string()),
+            )
+        };
+        // a failure to read one action's SQL is a gap only where its reads are not declared by a
+        // compiled graph's dependencies
+        for diagnostic in pipeline.all_diagnostics() {
+            if PARSE_CODES.contains(&diagnostic.code.as_str())
+                && !reads_declared_by_graph(pipeline, &diagnostic.model)
+            {
+                gaps.entry(diagnostic.code.clone())
+                    .or_default()
+                    .extend(shown(&diagnostic.model));
+            }
+        }
+        for gap in pipeline.completeness().blocking() {
+            if gap.effect.iter().any(|e| e == "impact")
+                && !(PARSE_CODES.contains(&gap.code.as_str())
+                    && reads_declared_by_graph(pipeline, &gap.asset))
+            {
+                gaps.entry(gap.code.clone())
+                    .or_default()
+                    .extend(shown(&gap.asset));
+            }
+        }
+        if graph.unresolved_observation_count > 0 {
+            gaps.entry("unresolved_observed_reads".into()).or_default();
+        }
+        if graph.unattributed_observation_count > 0 {
+            gaps.entry("unattributed_observed_reads".into())
+                .or_default();
+        }
         Consumers {
             ids,
             names,
+            assertions,
             readers,
             low,
-            gap,
+            gaps,
         }
     }
 
+    /// `{"models", "assertions", "complete", "incomplete_reasons"}`: the transitive readers of
+    /// `key` (models and assertions apart, sorted), and when the list may miss a reader, why:
+    /// reason codes with the actions they concern, sorted, never SQL.
     fn of(&self, key: &str) -> Value {
         let start = self.ids.get(key);
         let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -359,13 +435,31 @@ impl Consumers {
                 }
             }
         }
-        let complete = start.is_some() && !self.gap && seen.is_disjoint(&self.low);
-        let mut models: Vec<String> = seen
-            .iter()
-            .map(|s| self.names.get(s).cloned().unwrap_or_else(|| s.clone()))
-            .collect();
-        models.sort();
-        json!({"models": models, "complete": complete})
+        let name = |id: &String| self.names.get(id).cloned().unwrap_or_else(|| id.clone());
+        let mut reasons = self.gaps.clone();
+        let low: BTreeSet<String> = seen.intersection(&self.low).map(name).collect();
+        if !low.is_empty() {
+            reasons.insert("low_confidence_edge".into(), low);
+        }
+        if start.is_none() {
+            reasons.insert("unknown_model".into(), BTreeSet::from([key.to_string()]));
+        }
+        let (assertions, models): (Vec<&String>, Vec<&String>) =
+            seen.iter().partition(|id| self.assertions.contains(*id));
+        let sorted = |ids: Vec<&String>| -> Vec<String> {
+            let mut names: Vec<String> = ids.into_iter().map(name).collect();
+            names.sort();
+            names
+        };
+        json!({
+            "models": sorted(models),
+            "assertions": sorted(assertions),
+            "complete": reasons.is_empty(),
+            "incomplete_reasons": reasons
+                .into_iter()
+                .map(|(code, affected)| json!({"code": code, "affected": affected}))
+                .collect::<Vec<_>>(),
+        })
     }
 }
 
@@ -588,8 +682,8 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
         let mut contract_only = false;
         match (old, new) {
             (Some(old), Some(new)) => {
-                let before = raw_text(options.base_root, options.base_texts, old);
-                let after = raw_text(options.head_root, options.head_texts, new);
+                let before = raw_text(base, key, options.base_root, options.base_texts, old);
+                let after = raw_text(head, key, options.head_root, options.head_texts, new);
                 delta = contract_delta(&contract(base, key), &contract(head, key));
                 definition = definition_changes(old, new);
                 config = config_only(old, new, &delta, &definition);
