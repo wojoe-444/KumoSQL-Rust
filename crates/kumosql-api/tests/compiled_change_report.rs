@@ -125,6 +125,7 @@ fn report(base: &Path, head: &Path, graphs: Option<(PathBuf, PathBuf)>, schema: 
             schema: Some(schema.to_path_buf()),
             usage: Vec::new(),
             cost: Default::default(),
+            gates: Default::default(),
         },
         false,
     );

@@ -1,0 +1,13 @@
+{
+  "orders": {"fields": [
+    {"name": "id", "type": "INT64"},
+    {"name": "amount", "type": "INT64"},
+    {"name": "region", "type": "INT64"},
+    {"name": "customer", "type": "INT64"}
+  ]},
+  "customers": {"fields": [
+    {"name": "customer", "type": "INT64"},
+    {"name": "name", "type": "STRING"},
+    {"name": "country", "type": "STRING"}
+  ]}
+}

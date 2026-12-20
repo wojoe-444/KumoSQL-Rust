@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/baseline-update.schema.json",
+  "title": "kumosql baseline update",
+  "description": "What `baseline update` found when it scored the project again: the scores that improved or got worse, and the findings that were resolved or are new. The file is rewritten when something changed and nothing got worse (or with --accept-regressions); a refused update has `refused` set and the exit status 3.",
+  "type": "object",
+  "required": ["schema", "kumosql_version", "file", "written", "before", "after", "improved", "regressed", "findings_resolved", "findings_new", "unread"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/baseline-update/v1" },
+    "kumosql_version": { "$ref": "#/$defs/version" },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "file": { "description": "The baseline file, by name only.", "type": "string", "minLength": 1 },
+    "written": { "description": "Whether the file was rewritten.", "type": "boolean" },
+    "refused": { "description": "Present when a regression kept the update from being written (exit status 3).", "type": "string", "minLength": 1 },
+    "before": { "$ref": "#/$defs/baselineSummary" },
+    "after": { "$ref": "#/$defs/baselineSummary" },
+    "improved": { "description": "Scores that fell, the largest improvement first.", "type": "array", "items": { "$ref": "#/$defs/scoreChange" } },
+    "regressed": { "description": "Scores that rose, the largest first.", "type": "array", "items": { "$ref": "#/$defs/scoreChange" } },
+    "findings_resolved": { "type": "array", "items": { "$ref": "#/$defs/baselineFinding" } },
+    "findings_new": { "type": "array", "items": { "$ref": "#/$defs/baselineFinding" } },
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+  },
+  "$defs": {
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": ["folder", "ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "folder": { "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.", "type": "string", "minLength": 1 },
+        "ignored": {
+          "type": "object",
+          "required": ["count", "folders"],
+          "additionalProperties": false,
+          "properties": {
+            "count": { "type": "integer", "minimum": 0 },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": { "type": "object", "required": ["path", "reason"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "reason": { "type": "string", "minLength": 1 } } }
+            }
+          }
+        }
+      }
+    },
+    "unread": { "type": "object", "required": ["file", "code", "reason"], "additionalProperties": false, "properties": { "file": { "type": "string" }, "code": { "type": "string", "minLength": 1 }, "reason": { "type": "string" } } },
+    "scores": { "description": "A weighted score per axis (complexity, duplication, depth, wrappers, filter_drift, orphans).", "type": "object", "additionalProperties": { "type": "number" } },
+    "baselineSummary": {
+      "type": "object",
+      "required": ["total_score", "axes", "group_by", "groups", "findings"],
+      "additionalProperties": false,
+      "properties": {
+        "total_score": { "type": "number" },
+        "axes": { "$ref": "#/$defs/scores" },
+        "group_by": { "type": "array", "items": { "enum": ["tag", "tag-group", "folder", "schema"] } },
+        "groups": { "description": "Groups recorded, over all groupings.", "type": "integer", "minimum": 0 },
+        "findings": { "description": "Finding fingerprints recorded.", "type": "integer", "minimum": 0 }
+      }
+    },
+    "baselineFinding": {
+      "type": "object",
+      "required": ["fingerprint", "kind", "axis", "models"],
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": { "type": "string", "pattern": "^[0-9a-f]{16}$" },
+        "kind": { "type": "string", "minLength": 1 },
+        "axis": { "type": "string", "minLength": 1 },
+        "models": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "scoreChange": {
+      "type": "object",
+      "required": ["subject", "before", "after", "delta"],
+      "additionalProperties": false,
+      "properties": {
+        "subject": { "description": "total_score, axis:NAME or group:BY/GROUP.", "type": "string", "minLength": 1 },
+        "before": { "type": "number" },
+        "after": { "type": "number" },
+        "delta": { "description": "after minus before; negative is better.", "type": "number" }
+      }
+    }
+  }
+}

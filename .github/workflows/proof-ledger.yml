@@ -1,14 +1,16 @@
 name: Proof ledger
 
 # Checks the development-only proof-coverage ledger (experiments/proof-coverage) against the
-# production sources it fingerprints. It is not a required check: a stale ledger never blocks a
-# merge. Refresh it in a follow-up when this workflow reports drift.
+# production sources it fingerprints. It runs on main, on a weekly schedule, and on manual
+# dispatch (not on pull requests) so routine PRs are never disrupted by expected ledger drift
+# before a dedicated ledger refresh.
 
 on:
-  pull_request:
-    paths: ['crates/**', 'bindings/**', 'experiments/**', 'Cargo.toml', 'Cargo.lock', '.github/workflows/proof-ledger.yml']
   push:
     branches: [main]
+  schedule:
+    # Weekly audit every Monday at 06:00 UTC.
+    - cron: '0 6 * * 1'
   workflow_dispatch:
 
 permissions:

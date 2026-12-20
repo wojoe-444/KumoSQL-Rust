@@ -21,6 +21,7 @@ use kumosql_cli::{
 };
 use malloy_args::{bad_args, TextArgs};
 
+mod baseline_args;
 mod local_args;
 mod metrics_args;
 mod parity_analysis_args;
@@ -200,6 +201,8 @@ enum Cmd {
         /// The date suppression expiries are compared with (YYYY-MM-DD; default: today, UTC).
         #[arg(long, value_name = "DATE")]
         today: Option<String>,
+        #[command(flatten)]
+        gates: baseline_args::UntangleGateArgs,
         #[command(flatten)]
         cost: cost_args::CostArgs,
         #[command(flatten)]
@@ -383,6 +386,9 @@ enum Cmd {
     /// Metric consistency: the ranked report of metric clusters and acknowledgements of intended
     /// differences (`metrics consistency`, `metrics acknowledge`).
     Metrics(metrics_args::MetricsArgs),
+    /// The stored quality baseline for CI gates (`baseline write`, `baseline update`); the gates
+    /// themselves are flags of `untangle` and `change-report`.
+    Baseline(baseline_args::BaselineArgs),
     /// Extract Dataform assertion facts and a reusable contract manifest.
     Facts {
         #[arg(value_name = "PROJECT_DIR")]
@@ -995,6 +1001,10 @@ fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
             let common = args.common_mut();
             (&mut common.schema, common.pretty, false)
         }
+        Cmd::Baseline(args) => {
+            let common = args.common_mut();
+            (&mut common.schema, common.pretty, false)
+        }
         #[cfg(feature = "lsp")]
         Cmd::Lsp => return Ok(None),
         Cmd::Format { .. }
@@ -1137,6 +1147,7 @@ fn request(
             suppressions,
             today,
             cost,
+            gates,
             render,
             common,
         } => (
@@ -1163,6 +1174,7 @@ fn request(
                     suppressions,
                     today,
                     cost: cost.options(),
+                    gates: gates.gates(),
                 },
                 schema: common.schema,
             }),
@@ -1401,6 +1413,7 @@ fn request(
             }
             (request, pretty)
         }
+        Cmd::Baseline(args) => args.request(config)?,
         Cmd::Metrics(args) => {
             let (mut request, pretty) = args.request()?;
             if let Request::MetricConsistency { params, .. } = &mut request {

@@ -268,6 +268,34 @@ fn schema_column_names(schema: Option<&SchemaFile>) -> BTreeMap<String, Vec<Stri
         .collect()
 }
 
+/// Declared scalar column types by table, for the prover (`INT64`, `STRING`, ...). Records and
+/// repeated columns, and columns whose type the file leaves out, are left untyped.
+fn schema_column_types(schema: Option<&SchemaFile>) -> BTreeMap<String, BTreeMap<String, String>> {
+    let Some(schema) = schema else {
+        return BTreeMap::new();
+    };
+    schema
+        .tables
+        .iter()
+        .map(|(table, fields)| {
+            let types = fields
+                .iter()
+                .filter(|f| f.fields.is_empty() && f.mode.as_deref() != Some("REPEATED"))
+                .filter_map(|f| {
+                    let written = f.field_type.as_deref()?.trim();
+                    let base: String = written
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    (!base.is_empty() && !written.contains('<'))
+                        .then(|| (f.name.to_lowercase(), base.to_ascii_uppercase()))
+                })
+                .collect();
+            (table.clone(), types)
+        })
+        .collect()
+}
+
 pub(crate) fn schema_to_sources_map(schema: Option<&SchemaFile>) -> Map<String, Value> {
     let Some(schema) = schema else {
         return Map::new();
@@ -826,6 +854,7 @@ pub(crate) fn model_reuse_with_schema(
         schema: schema_column_names(schema),
         not_null: not_null.clone(),
         unique_keys: unique_keys.clone(),
+        types: schema_column_types(schema),
         model_name: model_name.trim().to_string(),
         identity,
         admission: AdmissionPolicy::default(),
@@ -3452,7 +3481,7 @@ pub(crate) fn consistency_output(
     pretty: bool,
 ) -> crate::Output {
     let out = &document.report;
-    let mut output = match format {
+    let output = match format {
         ConsistencyFormat::Json => crate::Output {
             stdout: crate::render(document, pretty),
             stderr: None,
@@ -3479,14 +3508,19 @@ pub(crate) fn consistency_output(
             exit_code: crate::EXIT_OK,
         },
     };
-    if let Some(gate) = out.gate.as_ref().filter(|g| g.enforced && g.tripped) {
-        output.exit_code = crate::EXIT_GATE;
-        output.stderr = Some(format!(
-            "kumosql: gate {FAIL_ON_NEW_DIVERGENCE} failed: {} new metric divergence(s) not in the baseline",
-            gate.new_divergences.len()
-        ));
+    match out.gate.as_ref().filter(|g| g.enforced && g.tripped) {
+        Some(gate) => crate::gates::trip(
+            output,
+            &[(
+                FAIL_ON_NEW_DIVERGENCE.to_string(),
+                format!(
+                    "{} new metric divergence(s) not in the baseline",
+                    gate.new_divergences.len()
+                ),
+            )],
+        ),
+        None => output,
     }
-    output
 }
 
 // ================================================================== metric acknowledge
