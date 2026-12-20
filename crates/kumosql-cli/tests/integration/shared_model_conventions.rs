@@ -178,3 +178,62 @@ fn a_broken_convention_file_is_an_input_error_without_its_text() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn near_duplicates_propose_a_proven_superset_and_validate() {
+    let root = std::env::temp_dir().join(format!("kumosql-near-dup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    write(
+        &root,
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: d\n",
+    );
+    write(
+        &root,
+        "definitions/orders.sqlx",
+        "config { type: \"declaration\", database: \"p\", schema: \"shop\", name: \"orders\" }\n",
+    );
+    write(
+        &root,
+        "definitions/paid_orders.sqlx",
+        "config { type: \"table\" }\nSELECT o.id, o.customer_id, o.amount FROM ${ref(\"shop\", \"orders\")} AS o WHERE o.status = 'paid' AND o.amount > 0\n",
+    );
+    write(
+        &root,
+        "definitions/refunded_orders.sqlx",
+        "config { type: \"table\" }\nSELECT o.id, o.customer_id, o.amount FROM ${ref(\"shop\", \"orders\")} AS o WHERE o.status = 'refunded' AND o.amount > 0\n",
+    );
+    // the default output is unchanged: no near-duplicate groups unless asked
+    let (out, err, code) = run(&root, &["shared-models", ".", "--min-nodes", "6"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = validate(&out);
+    assert!(doc.get("near_duplicate_groups").is_none());
+    let (out, err, code) = run(
+        &root,
+        &[
+            "shared-models",
+            ".",
+            "--min-nodes",
+            "6",
+            "--near-duplicates",
+        ],
+    );
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let doc = validate(&out);
+    let groups = doc["near_duplicate_groups"].as_array().unwrap();
+    let group = groups
+        .iter()
+        .find(|g| g["kind"] == "literal_parameters")
+        .unwrap_or_else(|| panic!("{doc:#}"));
+    assert_eq!(group["status"], "proven", "{doc:#}");
+    assert!(group["columns"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c == "status"));
+    for caller in group["callers"].as_array().unwrap() {
+        assert_eq!(caller["status"], "proven");
+        assert!(caller["sql"].as_str().unwrap().contains("status ="));
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

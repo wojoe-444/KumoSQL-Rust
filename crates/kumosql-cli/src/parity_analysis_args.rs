@@ -467,6 +467,11 @@ pub enum ParityAnalysis {
         /// extractable group, so it costs a proof per group (the first 25).
         #[arg(long)]
         tiers: bool,
+        /// Also propose a shared superset model for each near-duplicate cluster (an extra
+        /// column, an extra filter, a different constant), every thin caller proved equal to its
+        /// variant (`near_duplicate_groups`). Costs a proof per variant.
+        #[arg(long)]
+        near_duplicates: bool,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -1447,6 +1452,7 @@ impl ParityAnalysis {
                 min_nodes,
                 conventions,
                 tiers,
+                near_duplicates,
                 compiled,
                 common,
             } => (
@@ -1459,6 +1465,7 @@ impl ParityAnalysis {
                     min_nodes,
                     conventions,
                     tiers,
+                    near_duplicates,
                     schema: common.schema,
                 },
                 common.pretty,

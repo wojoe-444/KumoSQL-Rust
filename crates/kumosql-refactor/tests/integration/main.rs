@@ -22,6 +22,7 @@ mod long_paths;
 mod metric_proof;
 mod migrate_assertions;
 mod move_ranking;
+mod near_dup_subsumption;
 mod project_admission;
 mod proof_tiers;
 mod refactors;

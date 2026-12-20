@@ -486,6 +486,7 @@ def shared_models(
     schema_text: str | None = None,
     compiled: _Path | None = None,
     tiers: bool = False,
+    near_duplicates: bool = False,
 ) -> tuple[int, str]: ...
 def minimize(
     protect: list[str],

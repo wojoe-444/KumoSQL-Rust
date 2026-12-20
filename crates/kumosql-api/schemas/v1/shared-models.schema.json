@@ -40,9 +40,53 @@
         "unchecked": { "$ref": "#/$defs/strings" }
       }
     },
-    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } }
+    "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } },
+    "near_duplicate_groups": {
+      "description": "With --near-duplicates: a shared superset model for each near-duplicate cluster, proven groups first, then by id. Each variant becomes a thin caller (its columns and its own filters over the superset), proved equal to the variant with the superset inlined. Only a proven group carries SQL; the others keep a reason code and a reason that names no SQL.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/near_duplicate_group" }
+    }
   },
   "$defs": {
+    "near_duplicate_group": {
+      "type": "object",
+      "required": ["id", "kind", "name", "status", "reason", "shared_sql", "columns", "callers"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "description": "near- and a digest of the variants' fingerprints.", "type": "string", "pattern": "^near-[0-9a-f]{12}$" },
+        "kind": { "description": "The cluster kind from duplicates: the four a superset can absorb, or mixed.", "enum": ["extra_columns", "extra_filters", "extra_columns_and_filters", "literal_parameters", "mixed"] },
+        "name": { "description": "The name the shared superset model is proposed under.", "type": "string", "minLength": 1 },
+        "status": { "description": "proven: every caller is proved and admitted. proven_with_assumptions: every caller is proved, one is not admitted. unproven: a caller is not proved. unsupported: no superset was planned.", "enum": ["proven", "proven_with_assumptions", "unproven", "unsupported"] },
+        "reason_code": { "description": "Why a group is not proven.", "enum": ["mixed", "dataform_expression", "volatile", "not_readable", "not_planned", "too_few_variants", "not_single_select", "has_with", "ordered", "not_filterable", "different_sources", "grouped_filters", "unnamed_column", "conflicting_column", "unsupported_filter", "identical", "not_admitted", "differs", "not_proved"] },
+        "reason": { "description": "Empty for a proven group. Names no SQL.", "type": "string" },
+        "shared_sql": { "description": "The shared superset model. Only for a proven group.", "type": ["string", "null"] },
+        "columns": { "description": "The superset's columns: the union of the variants' columns and the columns their own filters read. Empty unless proven.", "$ref": "#/$defs/strings" },
+        "widened_filter": { "description": "The disjunction of the variants' own filters the superset keeps, when every variant has one (a literal_parameters cluster). Only for a proven group.", "type": "string" },
+        "callers": { "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/near_duplicate_caller" } }
+      }
+    },
+    "near_duplicate_caller": {
+      "type": "object",
+      "required": ["fingerprint", "occurrences", "status", "sql", "residual_filters", "assumptions", "admission"],
+      "additionalProperties": false,
+      "properties": {
+        "fingerprint": { "type": "string" },
+        "occurrences": { "description": "model (location) of every copy of this variant.", "$ref": "#/$defs/strings" },
+        "status": { "enum": ["proven", "proven_with_assumptions", "differs", "unknown"] },
+        "sql": { "description": "The thin caller, reading the superset by its name. Only for a proven group.", "type": ["string", "null"] },
+        "residual_filters": { "description": "The variant's own filters as the caller writes them. Empty unless the group is proven.", "$ref": "#/$defs/strings" },
+        "assumptions": { "$ref": "#/$defs/strings" },
+        "admission": {
+          "type": "object",
+          "required": ["permitted", "reasons"],
+          "additionalProperties": false,
+          "properties": {
+            "permitted": { "type": "boolean" },
+            "reasons": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      }
+    },
     "tier": {
       "description": "Where the candidate stands. proved: proved equal and admitted. conditional: provable only under the unlockers, or proved but not admitted; it is never applied. unknown: not proved and nothing known would unlock it. refuted: a checked difference.",
       "enum": ["proved", "conditional", "unknown", "refuted"]
