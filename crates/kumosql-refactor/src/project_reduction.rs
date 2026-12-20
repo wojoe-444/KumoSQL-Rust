@@ -1646,6 +1646,10 @@ pub fn project_score_sqlx(
     Ok(project_score(&pipeline))
 }
 
+fn is_model(pipeline: &Pipeline, key: &str) -> bool {
+    kumosql_core::names::find(pipeline.models.keys().map(String::as_str), key).is_some()
+}
+
 fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Value> {
     let pipeline = &project.pipeline;
     let mut out = Map::new();
@@ -1655,10 +1659,7 @@ fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Valu
         }
     }
     for (key, columns) in &pipeline.source_schema {
-        if !pipeline.models.contains_key(key)
-            && !columns.is_empty()
-            && same_table(&out, key).is_none()
-        {
+        if !is_model(pipeline, key) && !columns.is_empty() && same_table(&out, key).is_none() {
             out.insert(key.clone(), json!({"columns": columns}));
         }
     }
@@ -1670,7 +1671,7 @@ fn sources_of(project: &Project, extra: &Map<String, Value>) -> Map<String, Valu
         out.insert(key.clone(), spec.clone());
     }
     out.into_iter()
-        .filter(|(k, _)| !pipeline.models.contains_key(k))
+        .filter(|(k, _)| !is_model(pipeline, k))
         .collect()
 }
 

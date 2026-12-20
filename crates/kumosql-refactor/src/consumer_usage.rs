@@ -377,6 +377,16 @@ fn seen_of(value: &Value) -> Option<String> {
     kumosql_pipeline::job_sql::normalize_timestamp(value)
 }
 
+fn is_write_role(detail: &Value) -> bool {
+    let Some(m) = detail.as_object() else {
+        return false;
+    };
+    let m = normalized(m);
+    present(&m, &["role", "mode", "access"])
+        .and_then(text_of)
+        .is_some_and(|r| r.eq_ignore_ascii_case("write") || r.eq_ignore_ascii_case("writes"))
+}
+
 /// Add one flat row (or one canonical consumer, whose `reads` items carry the tables).
 fn add_flat(builder: &mut Builder, row: &Row, parent: Option<(&str, &str)>) {
     let name_key = CONSUMER_KEYS
@@ -419,7 +429,13 @@ fn add_flat(builder: &mut Builder, row: &Row, parent: Option<(&str, &str)>) {
     };
     let listed_columns = present(row, COLUMN_KEYS).map(columns_of);
     let single = tables.len() == 1;
+    let mut added_any = false;
+    let mut skipped_writes = 0usize;
     for (table, detail) in tables {
+        if detail.as_ref().is_some_and(is_write_role) {
+            skipped_writes += 1;
+            continue;
+        }
         // an object in a list carries its own columns, time and frequency
         let (own_columns, own_seen, own_frequency) =
             match detail.as_ref().and_then(Value::as_object) {
@@ -467,6 +483,10 @@ fn add_flat(builder: &mut Builder, row: &Row, parent: Option<(&str, &str)>) {
                 frequency: own_frequency.or(frequency),
             },
         );
+        added_any = true;
+    }
+    if !added_any && skipped_writes > 0 {
+        builder.skip("writes");
     }
 }
 
@@ -508,6 +528,7 @@ fn add_job(builder: &mut Builder, row: &Row) {
         .find(|(k, _)| present(&flat, &[k]).is_some());
     let name = name_key
         .and_then(|(k, _)| present(&flat, &[k]).and_then(text_of))
+        .or_else(|| present(&flat, &["name"]).and_then(text_of))
         .unwrap_or_else(|| UNATTRIBUTED.to_string());
     let kind = present(&flat, TYPE_KEYS)
         .and_then(text_of)
@@ -529,9 +550,67 @@ fn add_job(builder: &mut Builder, row: &Row) {
                 .map(str::to_string)
         })
         .unwrap_or_else(|| "warehouse_reader".to_string());
-    let referenced: Vec<String> = present(&flat, &["referenced_tables"])
-        .map(|v| tables_of(v).into_iter().map(|(t, _)| t).collect())
+    let raw_tables: Vec<(String, Option<Value>)> = present(&flat, &["referenced_tables"])
+        .or_else(|| present(&flat, TABLE_LIST_KEYS))
+        .map(tables_of)
         .unwrap_or_default();
+    let mut referenced: Vec<String> = Vec::new();
+    let mut table_details: BTreeMap<
+        String,
+        (Option<BTreeSet<String>>, Option<String>, Option<u64>),
+    > = BTreeMap::new();
+    let mut skipped_writes = 0usize;
+    for (table, detail) in raw_tables {
+        if detail.as_ref().is_some_and(is_write_role) {
+            skipped_writes += 1;
+            continue;
+        }
+        let (own_columns, own_seen, own_frequency) =
+            match detail.as_ref().and_then(Value::as_object) {
+                Some(m) => {
+                    let m = normalized(m);
+                    let freq = match present(&m, FREQUENCY_KEYS).map(frequency_of) {
+                        Some(Ok(f)) => f,
+                        Some(Err(())) => {
+                            builder.skip("invalid_frequency");
+                            continue;
+                        }
+                        None => None,
+                    };
+                    (
+                        present(&m, COLUMN_KEYS).map(|c| columns_of(c).into_iter().collect()),
+                        present(&m, SEEN_KEYS).and_then(seen_of),
+                        freq,
+                    )
+                }
+                None => (None, None, None),
+            };
+        let key = table_key(&table);
+        match table_details.get_mut(&key) {
+            None => {
+                table_details.insert(key, (own_columns, own_seen, own_frequency));
+                referenced.push(table);
+            }
+            Some((cols, seen, freq)) => {
+                *cols = match (cols.take(), own_columns) {
+                    (Some(mut a), Some(b)) => {
+                        a.extend(b);
+                        Some(a)
+                    }
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                if own_seen > *seen {
+                    *seen = own_seen;
+                }
+                *freq = match (*freq, own_frequency) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+                };
+            }
+        }
+    }
     let parsed = if job.query.trim().is_empty() {
         None
     } else {
@@ -561,7 +640,11 @@ fn add_job(builder: &mut Builder, row: &Row) {
             .extend(cols.iter().map(|c| column_name(c)));
     }
     if tables.is_empty() {
-        builder.skip("no_tables");
+        if skipped_writes > 0 {
+            builder.skip("writes");
+        } else {
+            builder.skip("no_tables");
+        }
         return;
     }
     let seen = job
@@ -570,17 +653,29 @@ fn add_job(builder: &mut Builder, row: &Row) {
         .or_else(|| job.start_time.clone())
         .or_else(|| present(&flat, SEEN_KEYS).and_then(seen_of));
     for table in tables {
-        let known = parsed.is_some();
+        let key = table_key(&table);
+        let parsed_cols = parsed
+            .is_some()
+            .then(|| columns.get(&key).cloned())
+            .flatten();
+        let (own_cols, own_seen, own_freq) = table_details.get(&key).cloned().unwrap_or_default();
+        let merged_cols = match (parsed_cols, own_cols) {
+            (Some(mut a), Some(b)) => {
+                a.extend(b);
+                Some(a)
+            }
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
         builder.add(
             &name,
             &kind,
             ConsumerRead {
-                columns: known
-                    .then(|| columns.get(&table_key(&table)).cloned())
-                    .flatten(),
+                columns: merged_cols,
                 table,
-                last_seen: seen.clone(),
-                frequency: Some(1),
+                last_seen: own_seen.or_else(|| seen.clone()),
+                frequency: own_freq.or(Some(1)),
             },
         );
     }
@@ -624,9 +719,29 @@ fn read_rows(text: &str) -> Result<Vec<Row>, UsageFormatError> {
     if head.starts_with('{') {
         return match serde_json::from_str::<Value>(head) {
             Ok(Value::Object(doc)) => {
-                for key in ["rows", "usage", "jobs", "data", "consumers"] {
+                for key in ["rows", "usage", "jobs", "data", "consumers", "dashboards"] {
                     if let Some(Value::Array(items)) = doc.get(key) {
-                        return objects(items.clone());
+                        let mut rows = objects(items.clone())?;
+                        if key == "dashboards" {
+                            for row in &mut rows {
+                                let norm = normalized(row);
+                                let has_consumer =
+                                    CONSUMER_KEYS.iter().any(|(k, _)| norm.contains_key(*k));
+                                if !has_consumer {
+                                    if let Some(name) = norm.get("name").cloned() {
+                                        row.insert("consumer".to_string(), name);
+                                    }
+                                }
+                                let has_type = TYPE_KEYS.iter().any(|k| norm.contains_key(*k));
+                                if !has_type {
+                                    row.insert(
+                                        "consumer_type".to_string(),
+                                        Value::String("dashboard".to_string()),
+                                    );
+                                }
+                            }
+                        }
+                        return Ok(rows);
                     }
                 }
                 Ok(vec![doc])
@@ -1052,5 +1167,67 @@ mod tests {
         let u = usage("consumer,table,frequency\na,shop.orders,many\nb,shop.orders,2\n");
         assert_eq!(u.skipped["invalid_frequency"], 1);
         assert_eq!(u.consumers.len(), 1);
+    }
+
+    #[test]
+    fn job_rows_read_tables_list_and_filter_write_roles() {
+        let u = usage(
+            r#"{
+              "jobs": [
+                {
+                  "job_id": "j1",
+                  "name": "job_a",
+                  "tables": [
+                    {"table": "proj.ds.orders", "role": "read", "columns": ["order_id", "amount"]},
+                    {"table": "proj.ds.summary", "role": "write", "columns": ["total"]},
+                    "proj.ds.users"
+                  ]
+                },
+                {
+                  "job_id": "j2",
+                  "name": "job_b",
+                  "tables": [
+                    {"table": "proj.ds.output", "role": "write"}
+                  ]
+                }
+              ]
+            }"#,
+        );
+        assert_eq!(u.consumers.len(), 1);
+        assert_eq!(u.consumers[0].name, "job_a");
+        assert_eq!(u.consumers[0].reads.len(), 2);
+        assert!(u.readers_of("proj.ds.summary").is_empty());
+        assert!(u.readers_of("proj.ds.output").is_empty());
+        let orders = u.readers_of("proj.ds.orders");
+        assert_eq!(orders.len(), 1);
+        assert_eq!(
+            orders[0].read.columns.as_ref().unwrap(),
+            &BTreeSet::from(["amount".to_string(), "order_id".to_string()])
+        );
+        let users = u.readers_of("proj.ds.users");
+        assert_eq!(users.len(), 1);
+        assert!(users[0].read.columns.is_none());
+        assert_eq!(u.skipped["writes"], 1);
+    }
+
+    #[test]
+    fn dashboards_wrapper_produces_dashboard_consumers() {
+        let u = usage(
+            r#"{
+              "dashboards": [
+                {
+                  "name": "exec_board",
+                  "tables": [
+                    {"table": "proj.ds.orders", "columns": ["amount"]},
+                    "proj.ds.items"
+                  ]
+                }
+              ]
+            }"#,
+        );
+        assert_eq!(u.consumers.len(), 1);
+        assert_eq!(u.consumers[0].name, "exec_board");
+        assert_eq!(u.consumers[0].kind, "dashboard");
+        assert_eq!(u.consumers[0].reads.len(), 2);
     }
 }

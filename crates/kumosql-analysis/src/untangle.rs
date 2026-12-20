@@ -322,13 +322,14 @@ impl UsageTable {
                     arr.as_slice()
                 } else {
                     return Err(UsageError(
-                        "usage JSON object must contain a 'rows' or 'usage' array".to_string(),
+                        "usage JSON object must contain a 'rows' or 'usage' array (consumer exports also accept 'jobs', 'data', 'consumers', or 'dashboards')"
+                            .to_string(),
                     ));
                 }
             }
             _ => {
                 return Err(UsageError(
-                    "usage JSON must be an array of objects or an object with 'rows' or 'usage'"
+                    "usage JSON must be an array of objects or an object with 'rows' or 'usage' (consumer exports also accept 'jobs', 'data', 'consumers', or 'dashboards')"
                         .to_string(),
                 ));
             }
