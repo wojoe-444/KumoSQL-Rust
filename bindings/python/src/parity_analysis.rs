@@ -75,7 +75,7 @@ fn duplicates(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, model=None, sql=None, assume_grain=vec![], schema=None, schema_text=None, compiled=None))]
+#[pyo3(signature = (project_dir, model=None, sql=None, assume_grain=vec![], min_coverage=None, schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn overlap(
     py: Python<'_>,
@@ -83,10 +83,15 @@ fn overlap(
     model: Option<String>,
     sql: Option<String>,
     assume_grain: Vec<String>,
+    min_coverage: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     compiled: Option<PathBuf>,
 ) -> (i32, String) {
+    let min_coverage = match opt_float_arg(min_coverage) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
     run(
         py,
         Request::Overlap {
@@ -95,6 +100,7 @@ fn overlap(
             model,
             sql,
             assume_grain,
+            min_coverage,
             schema,
         },
         schema_text,
@@ -102,7 +108,7 @@ fn overlap(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, model=None, sql=None, mappings=vec![], assume_grain=vec![], schema=None, schema_text=None, compiled=None))]
+#[pyo3(signature = (project_dir, model=None, sql=None, mappings=vec![], assume_grain=vec![], min_coverage=None, schema=None, schema_text=None, compiled=None))]
 #[allow(clippy::too_many_arguments)]
 fn rollups(
     py: Python<'_>,
@@ -111,10 +117,15 @@ fn rollups(
     sql: Option<String>,
     mappings: Vec<String>,
     assume_grain: Vec<String>,
+    min_coverage: Option<f64>,
     schema: Option<PathBuf>,
     schema_text: Option<String>,
     compiled: Option<PathBuf>,
 ) -> (i32, String) {
+    let min_coverage = match opt_float_arg(min_coverage) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
     run(
         py,
         Request::Rollups {
@@ -124,6 +135,7 @@ fn rollups(
             sql,
             mappings,
             assume_grain,
+            min_coverage,
             schema,
         },
         schema_text,

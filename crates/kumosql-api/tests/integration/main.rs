@@ -5,6 +5,7 @@ mod ci_formats;
 mod compiled_change_report;
 mod compiled_everywhere;
 mod cost_estimates;
+mod coverage_fallbacks;
 mod cross_schema_refs;
 mod cube_plan_existing;
 mod cube_plan_outputs;

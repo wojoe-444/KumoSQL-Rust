@@ -252,6 +252,7 @@ fn overlap_lines(shown: &[&Value]) -> Vec<String> {
                     "same_meaning" => "Same meaning".to_string(),
                     "contains" => "Contains".to_string(),
                     "partial" => "Partial".to_string(),
+                    "known_columns_match" => "Known columns only".to_string(),
                     other => other.to_string(),
                 };
                 let checks: Vec<String> = m

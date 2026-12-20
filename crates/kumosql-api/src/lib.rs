@@ -1459,6 +1459,9 @@ pub enum Request {
         model: Option<String>,
         sql: Option<String>,
         assume_grain: Vec<String>,
+        /// `--min-coverage`: the smallest share (`0..=1`) of the target's columns that must be
+        /// comparable with a table; the default is 0.5.
+        min_coverage: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
     Rollups {
@@ -1469,6 +1472,9 @@ pub enum Request {
         sql: Option<String>,
         mappings: Vec<String>,
         assume_grain: Vec<String>,
+        /// `--min-coverage`: the smallest share (`0..=1`) of the target's non-key columns that
+        /// must be comparable with a table; the default is 0 (any comparable column).
+        min_coverage: Option<FloatArg>,
         schema: Option<PathBuf>,
     },
     ModelReuse {
@@ -2442,6 +2448,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             model,
             sql,
             assume_grain,
+            min_coverage,
             ..
         } => Output::document(
             parity_analysis::overlap_with_schema(
@@ -2450,6 +2457,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 model.as_deref(),
                 sql.as_deref(),
                 assume_grain,
+                *min_coverage,
                 schema,
             ),
             pretty,
@@ -2461,6 +2469,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             sql,
             mappings,
             assume_grain,
+            min_coverage,
             ..
         } => Output::document(
             parity_analysis::rollups_with_schema(
@@ -2470,6 +2479,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 sql.as_deref(),
                 mappings,
                 assume_grain,
+                *min_coverage,
                 schema,
             ),
             pretty,

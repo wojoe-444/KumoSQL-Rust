@@ -1,14 +1,25 @@
 //! Detect work that repeats inside one query and across assets.
 //!
 //! Detection only: it reuses the exact and near-duplicate SELECT analyses and adds a
-//! repeated-scan view (the same table read more than once). It never states how many times
-//! something executes or what it costs.
+//! repeated-scan view (the same table read more than once) and a repeated-join view (the same
+//! set of tables joined on the same keys). It never states how many times something executes or
+//! what it costs.
 //!
 //! Every finding carries `certainty` so similarity is never mistaken for identity:
 //!
 //! * `identical_text`: the normalized SELECT is the same and it reads the same tables;
 //! * `similar`: a near-duplicate cluster; the copies differ;
-//! * `same_source`: the same table is referenced in several places.
+//! * `same_source`: the same table, or the same tables joined on the same keys, are referenced
+//!   in several places.
+//!
+//! A repeated join (`repeated_join`) is a SELECT whose FROM is two or more base tables, each read
+//! once, joined with inner or cross joins. Selects cluster on a deterministic key: the sorted
+//! table set plus the sorted join predicates, each normalized to `table.column = table.column`
+//! with aliases resolved and the two sides ordered. Filters, projections and the order of the
+//! joins do not matter. Outer, natural and `USING` joins, derived tables, CTE references, a table
+//! read twice, and equalities whose columns cannot be tied to a table are not clustered. A
+//! cluster needs `min_readers` models, or a repeat inside one model, and is left out when every
+//! place is already part of an identical or similar logic finding.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,7 +48,7 @@ impl Repeat {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepeatedWork {
     pub id: String,
-    /// `identical_logic`, `similar_logic` or `repeated_scan`.
+    /// `identical_logic`, `similar_logic`, `repeated_scan` or `repeated_join`.
     pub kind: String,
     /// `identical_text`, `similar` or `same_source`.
     pub certainty: String,
@@ -47,6 +58,9 @@ pub struct RepeatedWork {
     pub repeats: Vec<Repeat>,
     pub tables: Vec<String>,
     pub sql: Option<String>,
+    /// For `repeated_join`: the normalized `table.column = table.column` join predicates, sorted.
+    /// Empty for every other kind.
+    pub join_keys: Vec<String>,
 }
 
 impl RepeatedWork {
@@ -71,6 +85,9 @@ impl RepeatedWork {
             "tables": self.tables,
             "repeats": self.repeats.iter().map(Repeat::to_json).collect::<Vec<_>>(),
         });
+        if !self.join_keys.is_empty() {
+            v["join_keys"] = json!(self.join_keys);
+        }
         if let Some(sql) = &self.sql {
             v["sql"] = json!(sql);
         }
@@ -103,7 +120,21 @@ pub fn find_repeated_work(pipeline: &Pipeline, options: &RepeatOptions) -> Vec<R
     let signatures = read_signatures(pipeline, parsed, options.min_nodes);
     let mut found = identical(pipeline, signatures, options.min_nodes);
     found.extend(similar(pipeline, options.min_nodes, options.similarity));
+    let covered: BTreeSet<(String, String)> = found
+        .iter()
+        .flat_map(|w| {
+            w.repeats
+                .iter()
+                .map(|r| (r.node.clone(), r.r#where.clone()))
+        })
+        .collect();
     found.extend(repeated_scans(pipeline, parsed, options.min_readers));
+    found.extend(repeated_joins(
+        pipeline,
+        parsed,
+        options.min_readers,
+        &covered,
+    ));
     found
 }
 
@@ -290,6 +321,7 @@ fn identical(
                     .cloned()
                     .collect(),
                 sql: Some(group.sql.clone()),
+                join_keys: Vec::new(),
             });
         }
     }
@@ -330,6 +362,7 @@ fn similar(pipeline: &Pipeline, min_nodes: usize, similarity: f64) -> Vec<Repeat
             repeats,
             tables: Vec::new(),
             sql: Some(cluster.representative.sql.clone()),
+            join_keys: Vec::new(),
         });
     }
     found.sort_by(|a, b| b.repeats.len().cmp(&a.repeats.len()).then(a.id.cmp(&b.id)));
@@ -390,6 +423,194 @@ fn repeated_scans(
             repeats,
             tables: vec![target.clone()],
             sql: None,
+            join_keys: Vec::new(),
+        });
+    }
+    found.sort_by(|a, b| b.repeats.len().cmp(&a.repeats.len()).then(a.id.cmp(&b.id)));
+    found
+}
+
+// ------------------------------------------------------------------------- repeated joins
+
+/// The tables an inner join reads and the column equalities that join them, as written once
+/// aliases are resolved to canonical tables.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct JoinSignature {
+    /// Sorted canonical tables (two or more, each once).
+    tables: Vec<String>,
+    /// Sorted, normalized `table.column = table.column` predicates (at least one).
+    predicates: Vec<String>,
+}
+
+impl JoinSignature {
+    /// The cluster key: the sorted table set and the sorted, normalized join predicates.
+    fn key(&self) -> String {
+        format!("{}|{}", self.tables.join(","), self.predicates.join(";"))
+    }
+}
+
+enum ColumnRef {
+    Qualified(String, String),
+    Unqualified,
+    Other,
+}
+
+fn column_ref(e: &Expr) -> ColumnRef {
+    match e.unnested() {
+        Expr::Identifier(_) => ColumnRef::Unqualified,
+        Expr::CompoundIdentifier(parts) if parts.len() == 2 => {
+            ColumnRef::Qualified(parts[0].value.to_lowercase(), parts[1].value.to_lowercase())
+        }
+        Expr::CompoundIdentifier(_) => ColumnRef::Unqualified,
+        _ => ColumnRef::Other,
+    }
+}
+
+/// The join signature of a select whose FROM is plain base tables joined by inner or cross
+/// joins, or `None` when it is anything else (a derived table, a CTE reference, an outer, natural
+/// or USING join, a table read twice, or a join equality that cannot be tied to its tables).
+fn join_signature(pipeline: &Pipeline, site: &SelectSite<'_>) -> Option<JoinSignature> {
+    let mut aliases: BTreeMap<String, String> = BTreeMap::new();
+    let mut conjuncts: Vec<&Expr> = Vec::new();
+    for t in &site.select.from {
+        let factors = std::iter::once((&t.relation, None))
+            .chain(t.joins.iter().map(|j| (&j.relation, Some(j))));
+        for (factor, join) in factors {
+            if let Some(j) = join {
+                if !matches!(j.kind, JoinKind::Inner | JoinKind::Cross) || j.natural {
+                    return None;
+                }
+                match &j.constraint {
+                    JoinConstraint::Using(_) => return None,
+                    JoinConstraint::On(e) => conjuncts.extend(sqlutil::split_and(e)),
+                    JoinConstraint::None => {}
+                }
+            }
+            let TableFactor::Table { name, alias, .. } = factor else {
+                return None;
+            };
+            let parts = name.parts();
+            if parts.len() == 1 && site.cte_bodies.contains_key(&parts[0].to_lowercase()) {
+                return None;
+            }
+            let table = resolved_name(pipeline, &parts.join("."));
+            let alias = alias
+                .as_ref()
+                .map(|a| a.value.to_lowercase())
+                .unwrap_or_else(|| parts.last().map(|p| p.to_lowercase()).unwrap_or_default());
+            if table.is_empty() || aliases.insert(alias, table).is_some() {
+                return None;
+            }
+        }
+    }
+    if let Some(w) = &site.select.where_clause {
+        conjuncts.extend(sqlutil::split_and(w));
+    }
+    let mut tables: Vec<String> = aliases.values().cloned().collect();
+    tables.sort();
+    if tables.len() < 2 || tables.windows(2).any(|w| w[0] == w[1]) {
+        return None;
+    }
+    let mut predicates = BTreeSet::new();
+    for c in conjuncts {
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = c.unnested()
+        else {
+            continue;
+        };
+        match (column_ref(left), column_ref(right)) {
+            (ColumnRef::Qualified(la, lc), ColumnRef::Qualified(ra, rc)) => {
+                let (lt, rt) = (aliases.get(&la)?, aliases.get(&ra)?);
+                if lt == rt {
+                    continue;
+                }
+                let mut sides = [format!("{lt}.{lc}"), format!("{rt}.{rc}")];
+                sides.sort();
+                predicates.insert(format!("{} = {}", sides[0], sides[1]));
+            }
+            // A column compared with an expression or a literal is a filter, not a join key.
+            (ColumnRef::Other, _) | (_, ColumnRef::Other) => {}
+            // Which table an unqualified column belongs to is not known here.
+            _ => return None,
+        }
+    }
+    if predicates.is_empty() {
+        return None;
+    }
+    Some(JoinSignature {
+        tables,
+        predicates: predicates.into_iter().collect(),
+    })
+}
+
+/// Selects that join the same tables on the same keys. A cluster needs a repeat inside one model
+/// or `min_readers` models; clusters whose every place is already part of an identical or
+/// similar logic finding are left out.
+fn repeated_joins(
+    pipeline: &Pipeline,
+    parsed: &BTreeMap<String, Query>,
+    min_readers: usize,
+    covered: &BTreeSet<(String, String)>,
+) -> Vec<RepeatedWork> {
+    let mut clusters: BTreeMap<JoinSignature, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for (model, query) in parsed {
+        for site in select_sites(query) {
+            if let Some(signature) = join_signature(pipeline, &site) {
+                clusters
+                    .entry(signature)
+                    .or_default()
+                    .entry(model.clone())
+                    .or_default()
+                    .push(site.location.clone());
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for (signature, by_model) in clusters {
+        let across = by_model.len() >= min_readers;
+        let multi: BTreeSet<&String> = by_model
+            .iter()
+            .filter(|(_, places)| places.len() > 1)
+            .map(|(m, _)| m)
+            .collect();
+        if !across && multi.is_empty() {
+            continue;
+        }
+        let places: Vec<(&String, &String)> = by_model
+            .iter()
+            .filter(|(m, _)| across || multi.contains(m))
+            .flat_map(|(m, places)| places.iter().map(move |p| (m, p)))
+            .collect();
+        if places
+            .iter()
+            .all(|(m, p)| covered.contains(&((*m).clone(), (*p).clone())))
+        {
+            continue;
+        }
+        let repeats: Vec<Repeat> = places
+            .into_iter()
+            .map(|(m, p)| Repeat {
+                node: m.clone(),
+                r#where: format!("join of {} ({p})", signature.tables.join(", ")),
+            })
+            .collect();
+        found.push(RepeatedWork {
+            id: format!("rw-join-{}", short(&signature.key())),
+            kind: "repeated_join".into(),
+            certainty: "same_source".into(),
+            scope: scope_of(repeats.iter().map(|r| &r.node)),
+            title: format!(
+                "{} are joined the same way {} times",
+                signature.tables.join(", "),
+                repeats.len()
+            ),
+            repeats,
+            tables: signature.tables.clone(),
+            sql: None,
+            join_keys: signature.predicates.clone(),
         });
     }
     found.sort_by(|a, b| b.repeats.len().cmp(&a.repeats.len()).then(a.id.cmp(&b.id)));

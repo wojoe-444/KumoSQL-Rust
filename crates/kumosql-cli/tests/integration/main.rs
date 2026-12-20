@@ -8,6 +8,7 @@ mod ci_formats;
 mod command_map;
 mod compiled_input;
 mod config;
+mod coverage_fallbacks;
 mod cube_plan;
 mod cube_plan_sqlx;
 mod dependency_sql;

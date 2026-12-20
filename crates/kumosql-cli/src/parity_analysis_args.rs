@@ -137,6 +137,9 @@ pub enum ParityAnalysis {
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
+        /// Smallest share (0 to 1) of the target's columns with known lineage needed to compare a table; below it the table is skipped (default 0.5).
+        #[arg(long = "min-coverage", value_name = "RATIO")]
+        min_coverage: Option<f64>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -159,6 +162,9 @@ pub enum ParityAnalysis {
         /// Assumed table grain as TABLE=col1,col2 (repeatable).
         #[arg(long = "assume-grain", value_name = "SPEC")]
         assume_grain: Vec<String>,
+        /// Smallest share (0 to 1) of the target's non-key columns with known lineage needed to compare a table; below it the table is skipped (default 0, any known column).
+        #[arg(long = "min-coverage", value_name = "RATIO")]
+        min_coverage: Option<f64>,
         #[command(flatten)]
         compiled: CompiledArg,
         #[command(flatten)]
@@ -966,6 +972,7 @@ impl ParityAnalysis {
                 sql,
                 assume_grain,
                 compiled,
+                min_coverage,
                 common,
             } => {
                 let sql = match sql {
@@ -979,6 +986,7 @@ impl ParityAnalysis {
                         model,
                         sql,
                         assume_grain,
+                        min_coverage: parse_float(min_coverage)?,
                         schema: common.schema,
                     },
                     common.pretty,
@@ -991,6 +999,7 @@ impl ParityAnalysis {
                 mappings,
                 assume_grain,
                 compiled,
+                min_coverage,
                 common,
             } => {
                 let sql = match sql {
@@ -1005,6 +1014,7 @@ impl ParityAnalysis {
                         sql,
                         mappings,
                         assume_grain,
+                        min_coverage: parse_float(min_coverage)?,
                         schema: common.schema,
                     },
                     common.pretty,
