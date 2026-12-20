@@ -23,8 +23,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::ast_util::{
-    and_all, collect_refs, conjuncts, expr_is_volatile, for_each_column_mut, for_each_query_mut,
-    has_aggregate, has_subquery, has_window, one_part,
+    and_all, collect_refs, conjuncts, expr_is_volatile, for_each_column_mut, has_aggregate,
+    has_subquery, has_window, one_part,
 };
 use crate::cleanup::factor_name;
 use crate::sqlx::{resolver, Input};
@@ -218,14 +218,7 @@ fn deterministic(expr: &Expr) -> bool {
     if !scan.routines.is_empty() {
         return false; // a user-defined routine could be anything
     }
-    let mut parameter = false;
-    let mut copy = expr.clone();
-    kumosql_sql::walk_expr_mut(&mut copy, false, &mut |e| {
-        if matches!(e, Expr::Parameter(_)) {
-            parameter = true;
-        }
-    });
-    !parameter
+    !kumosql_sql::expr_any(expr, false, |e| matches!(e, Expr::Parameter(_)))
 }
 
 /// The filter conjuncts that apply to each read of `target` inside `query`.
@@ -258,75 +251,67 @@ fn occurrence_conjuncts(
         .count();
     let mut found = 0;
     let mut result = Vec::new();
-    let mut error: Option<Refuse> = None;
-    let mut copy = query.clone();
-    for_each_query_mut(&mut copy, &mut |q| {
-        if error.is_some() {
-            return;
-        }
-        for select in crate::ast_util::body_selects_mut(&mut q.body) {
-            let items: Vec<(bool, Option<JoinKind>, &TableFactor)> = select
-                .from
+    let res = kumosql_sql::visit_selects_cf(query, &mut |select| {
+        let items: Vec<(bool, Option<JoinKind>, &TableFactor)> = select
+            .from
+            .iter()
+            .flat_map(|t| {
+                std::iter::once((true, None, &t.relation))
+                    .chain(t.joins.iter().map(|j| (false, Some(j.kind), &j.relation)))
+            })
+            .collect();
+        let single = items.len() == 1;
+        let right_or_full = select.from.iter().any(|t| {
+            t.joins
                 .iter()
-                .flat_map(|t| {
-                    std::iter::once((true, None, &t.relation))
-                        .chain(t.joins.iter().map(|j| (false, Some(j.kind), &j.relation)))
-                })
-                .collect();
-            let single = items.len() == 1;
-            let right_or_full = select.from.iter().any(|t| {
-                t.joins
-                    .iter()
-                    .any(|j| matches!(j.kind, JoinKind::Right | JoinKind::Full))
-            });
-            for (_, kind, factor) in &items {
-                let TableFactor::Table { name, .. } = factor else {
-                    continue;
-                };
-                if !reads(name) {
-                    continue;
-                }
-                found += 1;
-                if right_or_full {
-                    error = Some(refuse(
-                        "unsupported_read",
-                        "a consumer reads the model beside a right or full join",
-                    ));
-                    return;
-                }
-                if *kind == Some(JoinKind::Left) {
-                    error = Some(refuse(
-                        "unsupported_read",
-                        "a consumer reads the model on the nullable side of an outer join",
-                    ));
-                    return;
-                }
-                let alias = factor_name(factor).unwrap_or_default();
-                let mut kept = Vec::new();
-                for conjunct in select
-                    .where_clause
-                    .as_ref()
-                    .map(conjuncts)
-                    .unwrap_or_default()
-                {
-                    let columns = crate::ast_util::columns_of(&conjunct);
-                    if columns.is_empty() || has_subquery(&conjunct) || !deterministic(&conjunct) {
-                        continue;
-                    }
-                    let own = columns.iter().all(|p| match p.as_slice() {
-                        [t, _] => *t == alias,
-                        [_] => single,
-                        _ => false,
-                    });
-                    if own {
-                        kept.push(conjunct);
-                    }
-                }
-                result.push(kept);
+                .any(|j| matches!(j.kind, JoinKind::Right | JoinKind::Full))
+        });
+        for (_, kind, factor) in &items {
+            let TableFactor::Table { name, .. } = factor else {
+                continue;
+            };
+            if !reads(name) {
+                continue;
             }
+            found += 1;
+            if right_or_full {
+                return std::ops::ControlFlow::Break(refuse(
+                    "unsupported_read",
+                    "a consumer reads the model beside a right or full join",
+                ));
+            }
+            if *kind == Some(JoinKind::Left) {
+                return std::ops::ControlFlow::Break(refuse(
+                    "unsupported_read",
+                    "a consumer reads the model on the nullable side of an outer join",
+                ));
+            }
+            let alias = factor_name(factor).unwrap_or_default();
+            let mut kept = Vec::new();
+            for conjunct in select
+                .where_clause
+                .as_ref()
+                .map(conjuncts)
+                .unwrap_or_default()
+            {
+                let columns = crate::ast_util::columns_of(&conjunct);
+                if columns.is_empty() || has_subquery(&conjunct) || !deterministic(&conjunct) {
+                    continue;
+                }
+                let own = columns.iter().all(|p| match p.as_slice() {
+                    [t, _] => *t == alias,
+                    [_] => single,
+                    _ => false,
+                });
+                if own {
+                    kept.push(conjunct);
+                }
+            }
+            result.push(kept);
         }
+        std::ops::ControlFlow::Continue(())
     });
-    if let Some(e) = error {
+    if let std::ops::ControlFlow::Break(e) = res {
         return Err(e);
     }
     if found != total {
