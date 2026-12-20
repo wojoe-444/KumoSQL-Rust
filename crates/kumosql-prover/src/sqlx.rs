@@ -161,6 +161,15 @@ impl<'a> Input<'a> {
                         }
                     }
                 }
+
+                fn visit_table_factor(&mut self, factor: &kumosql_sql::ast::TableFactor) {
+                    if let kumosql_sql::ast::TableFactor::TableFunction { function, .. } = factor {
+                        if !function.no_parens && function.name.0.len() == 1 {
+                            let key = function.name.dotted();
+                            *self.0.entry(key).or_default() += 1;
+                        }
+                    }
+                }
             }
             let mut counter = UdfCounter(&mut counts);
             for statement in &statements {

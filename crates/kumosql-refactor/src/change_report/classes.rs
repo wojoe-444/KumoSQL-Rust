@@ -262,6 +262,267 @@ fn redact_predicate(expr: &Expr) -> String {
     expr_to_sql(&e)
 }
 
+fn strip_trailing_ellipsis(text: &str) -> (&str, bool) {
+    match text.strip_suffix("...") {
+        Some(rest) => (rest, true),
+        None => (text, false),
+    }
+}
+
+fn is_join_or_from_scope(scope: &str) -> bool {
+    let last = scope.rsplit(['>', ':']).next().unwrap_or(scope).trim();
+    matches!(last, "FROM" | "JOIN")
+}
+
+fn redact_table_fragment(fragment: &str) -> String {
+    let trimmed = fragment.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("(subquery)")
+        || trimmed.starts_with("UNNEST(")
+        || trimmed.starts_with('<')
+        || trimmed.ends_with("relation(s)")
+        || trimmed.ends_with("join(s)")
+    {
+        return trimmed.to_string();
+    }
+    for prefix in [
+        "INNER JOIN ",
+        "LEFT JOIN ",
+        "RIGHT JOIN ",
+        "FULL JOIN ",
+        "CROSS JOIN ",
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return format!("{prefix}{}", redact_table_fragment(rest));
+        }
+    }
+    "redacted_table".to_string()
+}
+
+fn is_dotted_ident(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() >= 2
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+}
+
+fn is_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Lexical fallback for fragments that do not parse as a single SQL expression
+/// (for example comma-separated lists, `expr AS alias`, or clipped fragments).
+fn redact_fragment_lexical(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    let mut expect_table = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Backtick-quoted identifier
+        if b == b'`' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i] != b'`' {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            let inner = &text[start + 1..i.min(bytes.len())];
+            if i < bytes.len() {
+                i += 1;
+            }
+            if expect_table || inner.contains('.') {
+                out.push_str("redacted_table");
+            } else {
+                out.push('`');
+                out.push_str(inner);
+                out.push('`');
+            }
+            expect_table = false;
+            continue;
+        }
+        // Raw/bytes prefixed string literals (r'...', b'...', rb'...', br'...')
+        if matches!(b, b'r' | b'R' | b'b' | b'B') {
+            let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+            if prev_ok {
+                let mut j = i + 1;
+                if j < bytes.len()
+                    && matches!(bytes[j], b'r' | b'R' | b'b' | b'B')
+                    && !bytes[j].eq_ignore_ascii_case(&b)
+                {
+                    j += 1;
+                }
+                if j < bytes.len() && matches!(bytes[j], b'\'' | b'"') {
+                    let quote = bytes[j];
+                    let triple =
+                        j + 2 < bytes.len() && bytes[j + 1] == quote && bytes[j + 2] == quote;
+                    let is_raw = text[i..j].bytes().any(|c| c == b'r' || c == b'R');
+                    i = j + if triple { 3 } else { 1 };
+                    while i < bytes.len() {
+                        if !is_raw && bytes[i] == b'\\' && i + 1 < bytes.len() {
+                            i += 2;
+                            continue;
+                        }
+                        if triple {
+                            if i + 2 < bytes.len()
+                                && bytes[i] == quote
+                                && bytes[i + 1] == quote
+                                && bytes[i + 2] == quote
+                            {
+                                i += 3;
+                                break;
+                            }
+                        } else if bytes[i] == quote {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    out.push('?');
+                    expect_table = false;
+                    continue;
+                }
+            }
+        }
+        // Quoted string literal (single or double quotes, including triple quotes)
+        if b == b'\'' || b == b'"' {
+            let quote = b;
+            let triple = i + 2 < bytes.len() && bytes[i + 1] == quote && bytes[i + 2] == quote;
+            i += if triple { 3 } else { 1 };
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                    continue;
+                }
+                if triple {
+                    if i + 2 < bytes.len()
+                        && bytes[i] == quote
+                        && bytes[i + 1] == quote
+                        && bytes[i + 2] == quote
+                    {
+                        i += 3;
+                        break;
+                    }
+                } else if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push('?');
+            expect_table = false;
+            continue;
+        }
+        // Numeric literal
+        if b.is_ascii_digit() && (i == 0 || !is_ident_char(bytes[i - 1])) {
+            while i < bytes.len()
+                && (bytes[i].is_ascii_digit()
+                    || bytes[i] == b'.'
+                    || bytes[i] == b'_'
+                    || (matches!(bytes[i], b'e' | b'E')
+                        && i + 1 < bytes.len()
+                        && (bytes[i + 1].is_ascii_digit() || matches!(bytes[i + 1], b'+' | b'-'))))
+            {
+                if matches!(bytes[i], b'e' | b'E')
+                    && i + 1 < bytes.len()
+                    && matches!(bytes[i + 1], b'+' | b'-')
+                {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            out.push('?');
+            expect_table = false;
+            continue;
+        }
+        // Word or unbackticked dotted table identifier
+        if is_ident_char(b) {
+            let start = i;
+            while i < bytes.len()
+                && (is_ident_char(bytes[i]) || bytes[i] == b'.' || bytes[i] == b'-')
+            {
+                if bytes[i] == b'-' && !expect_table {
+                    break;
+                }
+                i += 1;
+            }
+            let word = &text[start..i];
+            let upper = word.to_ascii_uppercase();
+            if expect_table && !matches!(upper.as_str(), "UNNEST" | "LATERAL" | "TABLE") {
+                out.push_str("redacted_table");
+                expect_table = false;
+                continue;
+            }
+            if matches!(upper.as_str(), "FROM" | "JOIN") {
+                out.push_str(word);
+                expect_table = true;
+                continue;
+            }
+            out.push_str(word);
+            expect_table = false;
+            continue;
+        }
+        if !b.is_ascii_whitespace() {
+            expect_table = false;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_fragment(fragment: &str, scope: &str) -> String {
+    let trimmed = fragment.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if is_join_or_from_scope(scope) {
+        return redact_table_fragment(trimmed);
+    }
+    let (body, clipped) = strip_trailing_ellipsis(trimmed);
+    let body_trimmed = body.trim();
+    if is_dotted_ident(body_trimmed) && body_trimmed.split('.').count() >= 3 {
+        let suffix = if clipped { "..." } else { "" };
+        return format!("redacted_table{suffix}");
+    }
+    let redacted = if let Ok(expr) = kumosql_sql::parse_expr(body_trimmed) {
+        redact_predicate(&expr)
+    } else if let Some((expr_part, alias_part)) = body_trimmed.rsplit_once(" AS ") {
+        if let Ok(expr) = kumosql_sql::parse_expr(expr_part.trim()) {
+            format!("{} AS {}", redact_predicate(&expr), alias_part.trim())
+        } else {
+            redact_fragment_lexical(body)
+        }
+    } else {
+        redact_fragment_lexical(body)
+    };
+    if clipped {
+        format!("{redacted}...")
+    } else {
+        redacted
+    }
+}
+
+/// Redact table identifiers and literals in `unknown_reason.location` fragments so
+/// change-report JSON, Markdown, and SARIF outputs do not echo private SQL values.
+pub(super) fn redact_unknown_reason(reason: &mut VerdictReason) {
+    let scope = reason.location.scope.clone();
+    if let Some(left) = reason.location.left_fragment.as_deref() {
+        reason.location.left_fragment = Some(redact_fragment(left, &scope));
+    }
+    if let Some(right) = reason.location.right_fragment.as_deref() {
+        reason.location.right_fragment = Some(redact_fragment(right, &scope));
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum ConstVal<'a> {
     Int(i128),

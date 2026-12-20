@@ -11,11 +11,15 @@
 //!   `HAVING`/`QUALIFY` differ), neither query keeps rows by position (`LIMIT`/`OFFSET`, pipe
 //!   `LIMIT`) or by chance (volatile calls), every differing filter of `narrow` implies the one
 //!   of `broad` (via the three-valued predicate procedure, plus sound equality-to-`IN`-list
-//!   implication over uniform non-`NULL` literals), and every other filter keeps the same rows;
+//!   implication over uniform non-`NULL` literals, and literal `IN`-subset to `IN`-superset
+//!   implication), and every other filter keeps the same rows;
 //! * **distinct within bag**: under bag semantics, `SELECT DISTINCT ...` (with no `LIMIT` or
 //!   trailing pipe) is within its un-deduplicated query;
 //! * **limit within unlimited**: a query with `LIMIT` and no `OFFSET` (or trailing pipe) is within
 //!   its unlimited base query in both bag and set semantics;
+//! * **limit bound**: `LIMIT k1` is within `LIMIT k2` (`k1 <= k2`, no `OFFSET` or trailing pipe)
+//!   when the base queries are equivalent and share an identical deterministic `ORDER BY` (or
+//!   `k1 = 0`);
 //! * **set operations**: `A EXCEPT DISTINCT B` is within `A`, `A INTERSECT B` within `A` and `B`,
 //!   a query within one branch of a `UNION ALL` (or, for sets, a `UNION`) is within the union;
 //!   only for a set operation that nothing wraps (no `WITH`, `ORDER BY`, `LIMIT` or pipe);
@@ -392,6 +396,12 @@ fn prove_contained(
             }
         }
     }
+    // `LIMIT k1` <= `LIMIT k2` (k1 <= k2, no OFFSET/pipes) on equivalent base queries with an
+    // identical deterministic ORDER BY (or when k1 == 0). Checked before `distinct_root` so set
+    // semantics does not wrap either LIMIT in a trailing `|> DISTINCT` first.
+    if let Some(r) = limit_within_limit(n, b, semantics, opts) {
+        return Some(r);
+    }
     let (n, b) = match semantics {
         ContainmentSemantics::Set => {
             // queries that return the same bag return the same set, whatever picks their rows
@@ -520,6 +530,83 @@ fn prove_contained(
         }
     }
     None
+}
+
+fn limit_count(limit: &Limit) -> Option<u64> {
+    if limit.offset.is_some() {
+        return None;
+    }
+    match limit.count.unnested() {
+        Expr::Literal(Literal::Int(s)) => s.parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+fn order_by_matches(left: &[OrderByExpr], right: &[OrderByExpr]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    left.iter().zip(right).all(|(a, b)| {
+        a.asc.unwrap_or(true) == b.asc.unwrap_or(true)
+            && a.nulls_first == b.nulls_first
+            && a.collate == b.collate
+            && a.expr.unnested() == b.expr.unnested()
+    })
+}
+
+fn limit_within_limit(
+    n: &Query,
+    b: &Query,
+    semantics: ContainmentSemantics,
+    opts: &SmtOptions,
+) -> Option<ContainmentResult> {
+    if !n.pipes.is_empty() || !b.pipes.is_empty() {
+        return None;
+    }
+    let k1 = limit_count(n.limit.as_ref()?)?;
+    let k2 = limit_count(b.limit.as_ref()?)?;
+    if k1 >= k2 {
+        return None;
+    }
+    let mut n_unlim = n.clone();
+    let mut b_unlim = b.clone();
+    n_unlim.limit = None;
+    b_unlim.limit = None;
+    let eq = prove_queries(&n_unlim, &b_unlim, opts);
+    if eq.status != SmtStatus::Proven {
+        return None;
+    }
+    let mut assumptions = eq.assumptions;
+    if k1 > 0 {
+        if n.order_by.is_empty() || !order_by_matches(&n.order_by, &b.order_by) {
+            return None;
+        }
+        let (b1, j1) = crate::smt::nondeterminism(n, opts.schema, opts.same_tie_breaking);
+        let (b2, j2) = crate::smt::nondeterminism(b, opts.schema, opts.same_tie_breaking);
+        if !b1.is_empty() || !b2.is_empty() {
+            return None;
+        }
+        let tie_facts = opts.schema.map(ProverSchema::tie_facts).unwrap_or_default();
+        for q in [n, b] {
+            let report = crate::tie_determinism::check_query_ties_with(q, &tie_facts);
+            if report.unsupported.is_some()
+                || report
+                    .findings
+                    .iter()
+                    .any(|f| f.kind == crate::tie_determinism::TieKind::Limit)
+            {
+                return None;
+            }
+            assumptions.extend(report.judged_assuming);
+        }
+        assumptions.extend(j1);
+        assumptions.extend(j2);
+    }
+    Some(ContainmentResult::contained_by(
+        semantics,
+        "limit bound",
+        crate::util::dedup(assumptions),
+    ))
 }
 
 fn root_select(q: &Query) -> Option<&Select> {
@@ -704,6 +791,40 @@ fn conjunct_implied(narrow: &Expr, n_parts: &[Expr], bc: &Expr, facts: &Predicat
     }
     let b_lhs = b_lhs.unnested();
     n_parts.iter().any(|nc| {
+        if let Expr::InList {
+            expr: n_lhs,
+            list: n_list,
+            negated: false,
+        } = nc.unnested()
+        {
+            if n_lhs.unnested() != b_lhs || n_list.is_empty() {
+                return false;
+            }
+            let n_non_null: Vec<&Expr> = n_list
+                .iter()
+                .map(|item| item.unnested())
+                .filter(|item| !matches!(item, Expr::Literal(Literal::Null)))
+                .collect();
+            let Some(first) = n_non_null.first() else {
+                return false;
+            };
+            let Some(kind) = uniform_literal_kind(first) else {
+                return false;
+            };
+            // Both lists must share one uniform literal kind (ignoring NULLs, which never match
+            // in a positive IN predicate), and every non-NULL narrow literal must appear in broad.
+            return n_non_null
+                .iter()
+                .all(|item| uniform_literal_kind(item) == Some(kind))
+                && list.iter().all(|item| {
+                    let item = item.unnested();
+                    matches!(item, Expr::Literal(Literal::Null))
+                        || uniform_literal_kind(item) == Some(kind)
+                })
+                && n_non_null
+                    .iter()
+                    .all(|ni| list.iter().any(|bi| bi.unnested() == *ni));
+        }
         let Expr::BinaryOp {
             left,
             op: BinaryOperator::Eq,
@@ -1684,5 +1805,135 @@ mod tests {
         assert!(r.contained(), "{r:?}");
         let rev = check_containment("SELECT a FROM t LIMIT 5", "SELECT DISTINCT a FROM t", None);
         assert!(!rev.contained(), "{rev:?}");
+    }
+
+    #[test]
+    fn limit_bound_holds_with_deterministic_order_by() {
+        let mut unique = ProverSchema::new();
+        unique.add_table(
+            "orders",
+            crate::schema::TableSchema::new(["id", "amount"]).with_unique_key(["id"]),
+        );
+        for sem in [ContainmentSemantics::Bag, ContainmentSemantics::Set] {
+            for (narrow, broad, schema) in [
+                (
+                    "SELECT a FROM t ORDER BY a LIMIT 5",
+                    "SELECT a FROM t ORDER BY a LIMIT 10",
+                    None,
+                ),
+                (
+                    "SELECT a FROM t ORDER BY a DESC LIMIT 5",
+                    "SELECT a FROM t ORDER BY a DESC LIMIT 10",
+                    None,
+                ),
+                (
+                    "SELECT id, amount FROM orders ORDER BY id LIMIT 5",
+                    "SELECT id, amount FROM orders ORDER BY id LIMIT 10",
+                    Some(&unique),
+                ),
+                (
+                    "SELECT DISTINCT a, b FROM t ORDER BY a, b LIMIT 3",
+                    "SELECT DISTINCT a, b FROM t ORDER BY a, b LIMIT 8",
+                    None,
+                ),
+                ("SELECT a FROM t LIMIT 0", "SELECT a FROM t LIMIT 10", None),
+            ] {
+                let r =
+                    check_containment_with(narrow, broad, schema, sem, &SearchConfig::default());
+                assert!(r.contained(), "{sem:?}: {narrow} <= {broad}: {r:?}");
+                assert_eq!(r.method.as_deref(), Some("limit bound"), "{r:?}");
+            }
+            for (narrow, broad, schema) in [
+                // Missing ORDER BY: arbitrary tie choice can pick different rows.
+                ("SELECT a FROM t LIMIT 5", "SELECT a FROM t LIMIT 10", None),
+                // Larger LIMIT is not contained in smaller LIMIT.
+                (
+                    "SELECT a FROM t ORDER BY a LIMIT 10",
+                    "SELECT a FROM t ORDER BY a LIMIT 5",
+                    None,
+                ),
+                // Different sort direction.
+                (
+                    "SELECT a FROM t ORDER BY a ASC LIMIT 5",
+                    "SELECT a FROM t ORDER BY a DESC LIMIT 10",
+                    None,
+                ),
+                // Non-unique ORDER BY without covering all output columns.
+                (
+                    "SELECT id, amount FROM orders ORDER BY id LIMIT 5",
+                    "SELECT id, amount FROM orders ORDER BY id LIMIT 10",
+                    None,
+                ),
+                // OFFSET breaks prefix argument.
+                (
+                    "SELECT a FROM t ORDER BY a LIMIT 5 OFFSET 1",
+                    "SELECT a FROM t ORDER BY a LIMIT 10",
+                    None,
+                ),
+                // Stronger filter under LIMIT is not safe.
+                (
+                    "SELECT a FROM t WHERE a > 10 ORDER BY a LIMIT 5",
+                    "SELECT a FROM t WHERE a > 5 ORDER BY a LIMIT 10",
+                    None,
+                ),
+            ] {
+                let r =
+                    check_containment_with(narrow, broad, schema, sem, &SearchConfig::default());
+                assert!(!r.contained(), "{sem:?}: {narrow} <= {broad}: {r:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn in_list_subset_is_contained_in_superset() {
+        for (narrow, broad) in [
+            (
+                "SELECT a FROM t WHERE x IN ('a', 'b')",
+                "SELECT a FROM t WHERE x IN ('a', 'b', 'c')",
+            ),
+            (
+                "SELECT a FROM t WHERE x IN (1, 2)",
+                "SELECT a FROM t WHERE x IN (3, 2, 1)",
+            ),
+            (
+                "SELECT a FROM t WHERE x IN ('a', 'b')",
+                "SELECT a FROM t WHERE x IN ('a', NULL, 'b', 'c')",
+            ),
+            (
+                "SELECT a FROM t WHERE x IN ('a', NULL)",
+                "SELECT a FROM t WHERE x IN ('a', 'b')",
+            ),
+            (
+                "SELECT a FROM t WHERE x IN (1, 2) AND y > 10",
+                "SELECT a FROM t WHERE x IN (1, 2, 3) AND y > 5",
+            ),
+        ] {
+            let r = check_containment(narrow, broad, None);
+            assert!(r.contained(), "{narrow} <= {broad}: {r:?}");
+        }
+        for (narrow, broad) in [
+            (
+                "SELECT a FROM t WHERE x IN ('a', 'd')",
+                "SELECT a FROM t WHERE x IN ('a', 'b', 'c')",
+            ),
+            // Mixed literal types.
+            (
+                "SELECT a FROM t WHERE x IN (1, 2)",
+                "SELECT a FROM t WHERE x IN ('1', '2', '3')",
+            ),
+            // Different LHS expression.
+            (
+                "SELECT a FROM t WHERE x IN (1, 2)",
+                "SELECT a FROM t WHERE y IN (1, 2, 3)",
+            ),
+            // NOT IN flips direction and is sensitive to NULL.
+            (
+                "SELECT a FROM t WHERE x NOT IN ('a', 'b')",
+                "SELECT a FROM t WHERE x NOT IN ('a')",
+            ),
+        ] {
+            let r = check_containment(narrow, broad, None);
+            assert!(!r.contained(), "{narrow} <= {broad}: {r:?}");
+        }
     }
 }

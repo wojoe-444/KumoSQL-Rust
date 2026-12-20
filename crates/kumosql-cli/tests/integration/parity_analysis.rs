@@ -1520,3 +1520,171 @@ fn consolidate_surfaces_sanitized_error_codes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn reconcile_sql_checks_identical_tables_before_requiring_schema() {
+    let (out, err, code) = cli(&[
+        "reconcile-sql",
+        "--left",
+        "proj.ds.orders",
+        "--right",
+        "proj.ds.orders",
+        "--key",
+        "id",
+    ]);
+    assert_ne!(code, Some(0), "{err}\n{out}");
+    let combined = format!("{out}\n{err}");
+    assert!(
+        combined.contains("--left and --right must name different tables"),
+        "{combined}"
+    );
+}
+
+#[test]
+fn period_calendar_violation_sql_has_zero_tie_findings() {
+    let dir =
+        std::env::temp_dir().join(format!("kumosql_cli_calendar_ties_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let sources = [
+        ("iso_week", serde_json::json!({"type": "iso_week"})),
+        (
+            "fiscal_year_starts",
+            serde_json::json!({
+                "type": "fiscal_year_starts",
+                "year_starts": ["2024-01-01", "2024-12-30", "2025-12-29"]
+            }),
+        ),
+        (
+            "table",
+            serde_json::json!({
+                "type": "table",
+                "table": "proj.ds.calendar",
+                "key": "period_key",
+                "start": "period_start",
+                "end": "period_end",
+                "period_value": "date"
+            }),
+        ),
+    ];
+
+    for (label, calendar) in sources {
+        let spec = serde_json::json!({
+            "request": "kumosql/business-checks-request/v1",
+            "checks": [
+                {
+                    "id": "cov",
+                    "check": "period_calendar",
+                    "rule": "coverage",
+                    "table": "proj.ds.orders",
+                    "period": "order_date",
+                    "calendar": calendar,
+                    "from": "2024-01-01",
+                    "to": "2024-03-31"
+                },
+                {
+                    "id": "dup",
+                    "check": "period_calendar",
+                    "rule": "duplicates",
+                    "table": "proj.ds.orders",
+                    "period": "order_date",
+                    "entity": ["customer_id"],
+                    "calendar": calendar
+                },
+                {
+                    "id": "cont",
+                    "check": "period_calendar",
+                    "rule": "continuity",
+                    "table": "proj.ds.orders",
+                    "period": "order_date",
+                    "entity": ["customer_id"],
+                    "calendar": calendar
+                },
+                {
+                    "id": "fresh",
+                    "check": "period_calendar",
+                    "rule": "freshness",
+                    "table": "proj.ds.orders",
+                    "period": "order_date",
+                    "calendar": calendar,
+                    "max_lag": 2
+                }
+            ]
+        });
+        let spec_path = dir.join(format!("{label}.json"));
+        std::fs::write(&spec_path, spec.to_string()).unwrap();
+        let (out, err, code) = cli(&["business-checks", spec_path.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{label}: {err}\n{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        for check in doc["checks"].as_array().unwrap() {
+            let sql = check["sql"].as_str().unwrap();
+            let (chk_out, chk_err, chk_code) = cli(&["check", sql]);
+            assert_eq!(chk_code, Some(0), "{label}: {chk_err}\n{chk_out}\n{sql}");
+            let chk_doc: Value = serde_json::from_str(&chk_out).unwrap();
+            let findings = chk_doc["ties"]["findings"].as_array().unwrap();
+            assert!(
+                findings.is_empty(),
+                "{label} ({}) produced tie findings: {findings:?}\n{sql}",
+                check["description"]
+            );
+            assert!(
+                chk_doc["ties"]["unsupported"].is_null(),
+                "{label} ({}) was unsupported by tie check: {chk_doc}\n{sql}",
+                check["description"]
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn model_reuse_unsupported_reason_does_not_echo_input_identifiers() {
+    let cases = [
+        (
+            vec![
+                "model-reuse",
+                "WITH secret_cte_alpha AS (SELECT id FROM `proj.ds.orders` GROUP BY id) SELECT id FROM secret_cte_alpha",
+                "WITH secret_cte_beta AS (SELECT id FROM `proj.ds.customers` GROUP BY id) SELECT id FROM secret_cte_beta",
+            ],
+            "unsupported",
+            vec![
+                "secret_cte_alpha",
+                "secret_cte_beta",
+                "proj.ds.orders",
+                "proj.ds.customers",
+            ],
+        ),
+        (
+            vec![
+                "model-reuse",
+                "WITH secret_cte_rand AS (SELECT id, RAND() AS r FROM `proj.ds.orders`) SELECT a.id FROM secret_cte_rand a JOIN secret_cte_rand b ON a.id = b.id",
+                "SELECT id FROM `proj.ds.orders`",
+            ],
+            "no_rewrite",
+            vec!["secret_cte_rand", "proj.ds.orders"],
+        ),
+        (
+            vec![
+                "model-reuse",
+                "--model-name",
+                "secret_tbl_name",
+                "SELECT id FROM `proj.ds.secret_tbl_name`",
+                "SELECT id FROM `proj.ds.secret_tbl_name`",
+            ],
+            "unsupported",
+            vec!["secret_tbl_name"],
+        ),
+    ];
+    for (args, expected_status, forbidden) in cases {
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{args:?}: {err}\n{out}");
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["status"], expected_status, "{args:?}: {doc}");
+        let reason = doc["reason"].as_str().unwrap();
+        for tok in forbidden {
+            assert!(!reason.contains(tok), "reason leaked {tok:?}: {reason}");
+        }
+    }
+}

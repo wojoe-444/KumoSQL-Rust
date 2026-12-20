@@ -321,6 +321,43 @@ impl UsageTable {
                 } else if let Some(arr) = map.get("usage").and_then(Value::as_array) {
                     arr.as_slice()
                 } else {
+                    for key in ["jobs", "dashboards", "consumers", "data"] {
+                        if let Some(arr) = map.get(key).and_then(Value::as_array) {
+                            if !arr.is_empty() {
+                                let has_table_ref = arr.iter().any(|item| {
+                                    item.as_object().is_some_and(|obj| {
+                                        obj.keys().any(|k| {
+                                            let norm = k
+                                                .trim()
+                                                .trim_start_matches('\u{feff}')
+                                                .to_ascii_lowercase()
+                                                .replace([' ', '-'], "_");
+                                            matches!(
+                                                norm.as_str(),
+                                                "table"
+                                                    | "table_name"
+                                                    | "referenced_table"
+                                                    | "target"
+                                                    | "model"
+                                                    | "model_name"
+                                                    | "tables"
+                                                    | "referenced_tables"
+                                                    | "reads"
+                                                    | "query"
+                                                    | "query_text"
+                                                    | "statistics"
+                                            )
+                                        })
+                                    })
+                                });
+                                if !has_table_ref {
+                                    return Err(UsageError(format!(
+                                        "usage JSON '{key}' array is present, but none of its entries contain table references"
+                                    )));
+                                }
+                            }
+                        }
+                    }
                     return Err(UsageError(
                         "usage JSON object must contain a 'rows' or 'usage' array (consumer exports also accept 'jobs', 'data', 'consumers', or 'dashboards')"
                             .to_string(),
@@ -2666,6 +2703,24 @@ missing_table,7,1,1,0.5
             .unwrap_err()
             .to_string();
         assert!(!err3.contains("secret_model"));
+
+        let err4 = UsageTable::from_json(r#"{"jobs":[{"job_id":"j1","schedule":"0 * * * *"}]}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err4.contains("jobs") && err4.contains("table references"),
+            "{err4}"
+        );
+        assert!(!err4.contains("j1"), "{err4}");
+
+        let err5 = UsageTable::from_json(r#"{"dashboards":[{"name":"exec_board","owner":"bi"}]}"#)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err5.contains("dashboards") && err5.contains("table references"),
+            "{err5}"
+        );
+        assert!(!err5.contains("exec_board"), "{err5}");
     }
 
     #[test]

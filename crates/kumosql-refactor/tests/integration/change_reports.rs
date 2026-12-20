@@ -815,6 +815,63 @@ fn predicate_changes_redact_literals_and_subquery_tables() {
     assert!(!serialized.contains("proj.priv.users"), "{serialized}");
     assert!(serialized.contains('?'), "{serialized}");
     assert!(serialized.contains("redacted_table"), "{serialized}");
+
+    let reason_json = change["verification"]["unknown_reason"].to_string();
+    assert!(!reason_json.contains("pending_secret"), "{reason_json}");
+    assert!(!reason_json.contains("closed_secret"), "{reason_json}");
+    assert!(!reason_json.contains("gold"), "{reason_json}");
+    assert!(!reason_json.contains("silver"), "{reason_json}");
+    assert!(!reason_json.contains("proj.priv.users"), "{reason_json}");
+    assert!(
+        reason_json.contains("redacted_table"),
+        "expected redacted table in unknown_reason: {reason_json}"
+    );
+}
+
+#[test]
+fn unknown_reason_location_redacts_table_and_join_fragments() {
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT a.id FROM `proj.ds.tbl_a` a WHERE REGEXP_CONTAINS(a.status, r'^x')",
+    );
+    let head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT a.id FROM `proj.ds.tbl_b` a WHERE REGEXP_CONTAINS(a.status, r'^y')",
+    );
+    let (change, _) = classified(base, head);
+    let reason_json = change["verification"]["unknown_reason"].to_string();
+    assert!(!reason_json.contains("proj.ds.tbl_a"), "{reason_json}");
+    assert!(!reason_json.contains("proj.ds.tbl_b"), "{reason_json}");
+    assert!(!reason_json.contains("tbl_a"), "{reason_json}");
+    assert!(!reason_json.contains("tbl_b"), "{reason_json}");
+    assert!(reason_json.contains("redacted_table"), "{reason_json}");
+    assert_eq!(
+        change["class_evidence"]["unknown_reason"],
+        change["verification"]["unknown_reason"]
+    );
+}
+
+#[test]
+fn unknown_reason_location_redacts_backticked_table_and_literals_in_expr() {
+    let base = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `proj.ds.orders` WHERE `proj.ds.orders`.region = 'secret_region_a' AND amount > 42",
+    );
+    let head = model(
+        "o",
+        ModelKind::Table,
+        "SELECT id FROM `proj.ds.orders` WHERE `proj.ds.orders`.region = 'secret_region_b' AND amount > 99",
+    );
+    let (change, _) = classified(base, head);
+    let reason_json = change["verification"]["unknown_reason"].to_string();
+    assert!(!reason_json.contains("secret_region_a"), "{reason_json}");
+    assert!(!reason_json.contains("secret_region_b"), "{reason_json}");
+    assert!(!reason_json.contains("proj.ds.orders"), "{reason_json}");
+    assert!(!reason_json.contains("42"), "{reason_json}");
+    assert!(!reason_json.contains("99"), "{reason_json}");
 }
 
 #[test]

@@ -42,7 +42,7 @@ use crate::consumer_usage::{table_key, ConsumerUsage};
 
 mod classes;
 pub use classes::CLASSES;
-use classes::{classify, config_only, count, Facts, ProofSummary};
+use classes::{classify, config_only, count, redact_unknown_reason, Facts, ProofSummary};
 
 pub const COST_BASES: &[&str] = &["measured", "estimate", "upper_bound"];
 pub const PARSE_CODES: &[&str] = &[
@@ -799,7 +799,9 @@ pub fn build_change_report(base: &Pipeline, head: &Pipeline, options: &ReportOpt
                 verification["label"].as_str(),
                 Some("unproven" | "planner_checked")
             ) {
-                verification["unknown_reason"] = json!(reason.within(&format!("model {name}")));
+                let mut reason = reason.within(&format!("model {name}"));
+                redact_unknown_reason(&mut reason);
+                verification["unknown_reason"] = json!(reason);
             }
         }
         let cost = match normalize_cost(options.costs.get(&name)) {
