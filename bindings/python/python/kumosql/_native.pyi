@@ -549,6 +549,7 @@ def reduce(
     data: str | None = None,
     contracts: _Path | None = None,
     assume_assertions: bool = True,
+    stand_ins: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def capabilities() -> tuple[int, str]: ...
 def infer_schema(
@@ -689,6 +690,7 @@ def verify(
     data: str | None = None,
     contracts: _Path | None = None,
     assume_assertions: bool = True,
+    stand_ins: list[_Path] | None = None,
 ) -> tuple[int, str]: ...
 def apply_plan(
     project: _Path,

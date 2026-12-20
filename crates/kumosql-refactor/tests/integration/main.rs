@@ -36,4 +36,5 @@ mod size_cap_and_rejections;
 mod sqlx_project;
 mod stable_query;
 mod stacking;
+mod stand_in_moves;
 mod static_advice;

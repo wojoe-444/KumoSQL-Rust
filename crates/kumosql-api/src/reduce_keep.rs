@@ -64,6 +64,15 @@ pub struct ReduceKeepArgs {
     /// outputs proved under the `stable_query` assumption list it. Applies to `reduce`, `verify`
     /// and `apply-plan` (its reduce steps and its final proof). The default admits none.
     pub admit: crate::CategorySet,
+    /// `--stand-ins` (config `stand_ins`, and the stand-in contracts among `semantic.contracts`):
+    /// typed `kumosql/stand-in/v1` contract files or folders of them (see
+    /// [`crate::load_stand_in_contracts`]). A reader of a contract's `stand_in` table that complies with it
+    /// is rewritten onto its `canonical` table through `column_map`, so a stand-in nothing kept
+    /// reads any more is dropped. The rewrite rests on the contract (a `data` assumption): only
+    /// with `data` in [`ReduceKeepArgs::admit`]; otherwise every rewrite is refused and reported
+    /// with the contract's read-only check SQL. Applies to `reduce`; `verify`, `apply-plan` and
+    /// `plan-refactor` take theirs in [`crate::StackArgs::stand_ins`].
+    pub stand_ins: Vec<PathBuf>,
 }
 
 fn refs_of(tables: impl IntoIterator<Item = String>, source: &str) -> Vec<UsageRef> {
@@ -156,6 +165,13 @@ fn usage_refs(path: &Path) -> Result<Vec<UsageRef>, CliError> {
 }
 
 impl ReduceKeepArgs {
+    /// The stand-in contracts of [`ReduceKeepArgs::stand_ins`].
+    pub(crate) fn stand_in_contracts(
+        &self,
+    ) -> Result<Vec<kumosql_refactor::project_reduction::StandInContract>, CliError> {
+        crate::stand_ins::load_stand_ins(&self.stand_ins)
+    }
+
     /// The ranking options these arguments give (the usage tables are added by the reduction).
     pub(crate) fn ranking(
         &self,

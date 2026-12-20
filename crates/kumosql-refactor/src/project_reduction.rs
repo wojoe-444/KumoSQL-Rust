@@ -44,12 +44,17 @@ pub mod keep_set;
 mod migration;
 pub mod resume;
 pub mod stack;
+mod stand_in;
 mod stand_ins;
 pub mod verify;
 
 pub use architect::{plan_refactor, PlanRefactor, PlanRefactorInputs};
 
 pub use assertions::AssertionMode;
+pub use kumosql_contracts::stand_in::StandInContract;
+pub use stand_in::{
+    codes as stand_in_codes, merge_stand_in_contracts, stand_in_assumption, STAND_IN_CATEGORY,
+};
 
 use crate::sqltools::{cte_names, print, single_query};
 use crate::table_minimizer::{
@@ -239,6 +244,14 @@ pub struct ProjectReduction {
     /// Axes, flags, rank and score of each move, the moves refused for their axes and the project
     /// totals (see [`crate::table_minimizer::RankingConfig`]); `Null` when nothing was ranked.
     pub move_ranking: Value,
+    /// The readers rewritten onto a canonical table under a stand-in contract (see
+    /// [`ReduceOptions::stand_ins`]): `{contract, stand_in, canonical, reader, file, columns, id,
+    /// move, category, assumption}`.
+    pub stand_in_rewrites: Vec<Value>,
+    /// The stand-in rewrites refused or left unverified, each with its reason and the contract's
+    /// read-only check SQL: `{contract, stand_in, canonical, mode, key_coverage, reader, file,
+    /// status, code, reason, category, check_sql, ...}`.
+    pub stand_in_checks: Vec<Value>,
 }
 
 impl ProjectReduction {
@@ -471,6 +484,12 @@ impl ProjectReduction {
         }
         if !self.move_ranking.is_null() {
             out["move_ranking"] = self.move_ranking.clone();
+        }
+        if !self.stand_in_rewrites.is_empty() {
+            out["stand_in_rewrites"] = json!(self.stand_in_rewrites);
+        }
+        if !self.stand_in_checks.is_empty() {
+            out["stand_in_checks"] = json!(self.stand_in_checks);
         }
         if let Some(resume) = &self.resume {
             out["resume"] = resume.clone();
@@ -1883,6 +1902,16 @@ pub struct ReduceOptions {
     /// the moves and refuses none. Its `usage` is filled from the usage exports of
     /// [`ReduceOptions::keep_policy`].
     pub ranking: crate::table_minimizer::RankingConfig,
+    /// Typed stand-in contracts (`kumosql/stand-in/v1`, see [`stand_in`]): a reader of a
+    /// contract's `stand_in` table that complies with it is rewritten to read its `canonical`
+    /// table through `column_map`, so a stand-in no kept output reads any more is dropped with
+    /// whatever only it reads. The rewrite rests on the contract, a `data` assumption: it is
+    /// applied only when [`ReduceOptions::admission`] authorizes data assumptions
+    /// (`authorized_facts`, `--admit data`) and otherwise refused with the contract's check SQL.
+    /// Applies to project files ([`reduce_files`], [`reduce_project`], [`reduce_sqlx`]), to
+    /// [`verify::verify_states`] and to the `reduce` steps of [`stack::apply_plan`], whose final
+    /// proof rests on the contracts the steps applied (see [`stack::StandInContracts`]).
+    pub stand_ins: Vec<StandInContract>,
 }
 
 impl Default for ReduceOptions {
@@ -1917,6 +1946,7 @@ impl Default for ReduceOptions {
             exclude_moves: Vec::new(),
             pin: Vec::new(),
             ranking: Default::default(),
+            stand_ins: Vec::new(),
         }
     }
 }
@@ -2054,6 +2084,36 @@ fn ranking_config(options: &ReduceOptions) -> crate::table_minimizer::RankingCon
 }
 
 fn run_reduction(
+    project: &Project,
+    keep: &[String],
+    options: &ReduceOptions,
+    started: Instant,
+    in_memory_pipeline: bool,
+) -> Result<ProjectReduction, ReductionError> {
+    if options.stand_ins.is_empty() {
+        return reduce_state(project, keep, options, started, in_memory_pipeline);
+    }
+    if in_memory_pipeline {
+        let mut result = reduce_state(project, keep, options, started, true)?;
+        result.notes.push(
+            "stand-in contracts rewrite project files: this in-memory pipeline was reduced without them"
+                .into(),
+        );
+        return Ok(result);
+    }
+    let pass = stand_in::run(project, &options.stand_ins, options);
+    if !pass.changed() {
+        let mut result = reduce_state(project, keep, options, started, false)?;
+        result.stand_in_checks = pass.checks;
+        return Ok(result);
+    }
+    let rewritten = stand_in::load_rewritten(&pass, options)?;
+    let mut result = reduce_state(&rewritten, keep, options, started, false)?;
+    stand_in::finish(project, &rewritten, &pass, options, &mut result);
+    Ok(result)
+}
+
+fn reduce_state(
     project: &Project,
     keep: &[String],
     options: &ReduceOptions,

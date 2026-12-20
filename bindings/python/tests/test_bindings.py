@@ -2047,6 +2047,114 @@ def test_plan_refactor_matches_the_binary_and_its_plan_round_trips_through_apply
     assert refused["stand_in_checks"][0]["reasons"][0]["code"] == "data_not_admitted"
 
 
+def _project_with_a_stand_in(tmp_path: Path) -> tuple[Path, Path]:
+    """A synthetic ``shop`` project whose ``mart_revenue`` reads the stand-in
+    ``legacy_orders_mart`` that a ``kumosql/stand-in/v1`` contract maps onto
+    ``canonical_orders``, and the folder holding that contract."""
+    project = tmp_path / "stand_in_project"
+    (project / "definitions" / "sources").mkdir(parents=True)
+    (project / "workflow_settings.yaml").write_text(
+        "defaultProject: p\ndefaultDataset: d\n", encoding="utf-8"
+    )
+    for name in ("orders", "events"):
+        (project / "definitions" / "sources" / f"{name}.sqlx").write_text(
+            f'config {{ type: "declaration", database: "p", schema: "shop", name: "{name}" }}\n',
+            encoding="utf-8",
+        )
+    models = {
+        "stg_legacy_orders": 'config { type: "view" }\n'
+        "SELECT line_id, order_id AS ord_id, amount AS gross_amt, region\n"
+        "FROM ${ref(\"orders\")}\nWHERE status = 'paid'\n",
+        "legacy_orders_mart": 'config { type: "table" }\n'
+        "SELECT line_id, ord_id, gross_amt, region\nFROM ${ref(\"stg_legacy_orders\")}\n",
+        "canonical_orders": 'config { type: "table" }\n'
+        "SELECT line_id, order_id, amount AS total_amount, region\n"
+        "FROM ${ref(\"events\")}\nWHERE event_type = 'order'\n",
+        "mart_revenue": 'config { type: "table" }\n'
+        "SELECT ord_id, SUM(gross_amt) AS revenue\n"
+        "FROM ${ref(\"legacy_orders_mart\")}\nGROUP BY ord_id\n",
+        "customer_report": 'config { type: "table" }\n'
+        "SELECT order_id, total_amount\nFROM ${ref(\"canonical_orders\")}\n",
+    }
+    for name, text in models.items():
+        (project / "definitions" / f"{name}.sqlx").write_text(text, encoding="utf-8")
+    contracts = tmp_path / "stand_in_contracts"
+    contracts.mkdir()
+    (contracts / "legacy_orders.json").write_text(
+        json.dumps(
+            {
+                "schema": "kumosql/stand-in/v1",
+                "id": "legacy_orders",
+                "stand_in": "legacy_orders_mart",
+                "canonical": "canonical_orders",
+                "mode": "equivalent",
+                "key_coverage": "exact",
+                "keys": ["line_id"],
+                "column_map": [
+                    {"stand_in": "ord_id", "canonical": "order_id"},
+                    {"stand_in": "gross_amt", "canonical": "total_amount"},
+                    {"stand_in": "region", "canonical": "region"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    return project, contracts
+
+
+def test_stand_ins_move_readers_only_with_data_admission(kumosql_bin: Path, tmp_path: Path) -> None:
+    project, contracts = _project_with_a_stand_in(tmp_path)
+    keep = ["mart_revenue", "customer_report"]
+    with pytest.raises(TypeError):
+        kumosql.reduce(project, keep, stand_ins=str(contracts))  # type: ignore[arg-type]
+
+    refused = kumosql.reduce(project, keep, no_rewrite=True, stand_ins=[contracts])
+    assert "stand_in_rewrites" not in refused
+    assert [c["reasons"][0]["code"] for c in refused["stand_in_checks"]] == ["data_not_admitted"]
+    assert refused["stand_in_checks"][0]["sql"]
+
+    moved = kumosql.reduce(project, keep, no_rewrite=True, admit="data", stand_ins=[contracts])
+    assert moved["verified"] is True
+    assert [r["contract"] for r in moved["stand_in_rewrites"]] == ["legacy_orders"]
+    removed = {r["model"] for r in moved["removed"]}
+    assert {"p.d.legacy_orders_mart", "p.d.stg_legacy_orders"} <= removed
+    assert_same_document(
+        moved,
+        run_cli(
+            kumosql_bin,
+            [
+                "reduce", project, "--keep", "mart_revenue", "--keep", "customer_report",
+                "--no-rewrite", "--admit", "data", "--stand-ins", contracts,
+            ],
+        ).stdout,
+    )
+
+    plan = {
+        "schema": "kumosql/plan/v1",
+        "steps": [{"op": "replace_stand_in"}, {"op": "reduce"}],
+    }
+    applied = kumosql.apply_plan(project, plan, keep=keep, admit="data", stand_ins=[contracts])
+    assert [s["op"] for s in applied["steps"]] == ["replace_stand_in", "reduce"]
+    assert applied["steps"][0]["detail"]["stand_in_rewrites"]
+    assert [r["contract"] for r in applied["stand_in_rewrites"]] == ["legacy_orders"]
+    assert applied["verdict"] == "proven_with_assumptions"
+    not_applied = kumosql.apply_plan(project, plan, keep=keep, stand_ins=[contracts])
+    assert not_applied["steps"][0]["status"] == "not_applied"
+
+    # verify proves a head whose reader already reads the canonical table, through the contract
+    head = tmp_path / "head"
+    shutil.copytree(project, head)
+    (head / "definitions" / "mart_revenue.sqlx").write_text(
+        'config { type: "table" }\n'
+        "SELECT order_id AS ord_id, SUM(total_amount) AS revenue\n"
+        'FROM ${ref("canonical_orders")}\nGROUP BY order_id\n',
+        encoding="utf-8",
+    )
+    verified = kumosql.verify(project, head, ["mart_revenue"], admit="data", stand_ins=[contracts])
+    assert verified["verified"] is True
+    assert verified["outputs"][0]["label"] == "proven_with_assumptions"
+
+
 def test_sql_size_cap_is_reported_and_every_rejection_is_counted() -> None:
     default = kumosql.minimize(PARITY_TABLES, ["sales_daily"], schema=PARITY_SCHEMA)
     assert default["max_sql_bytes"] == 200000

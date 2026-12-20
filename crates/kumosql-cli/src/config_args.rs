@@ -168,18 +168,6 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 }
             }
         }
-        if top
-            && matches!(name.as_str(), "apply-plan" | "plan-refactor")
-            && id == "stand_ins"
-            && !settings.stand_ins.is_empty()
-        {
-            let values: Vec<&'static str> = settings
-                .stand_ins
-                .iter()
-                .map(|p| leak(config.resolve_path(p).to_string_lossy().into_owned()))
-                .collect();
-            return arg.default_values(values);
-        }
         if top && name == "plan-refactor" {
             if let Some(existing) = &settings.existing_cubes {
                 let globs = match id.as_str() {
@@ -304,6 +292,34 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                 .map(|p| leak(config.resolve_path(p).to_string_lossy().into_owned()))
                 .collect();
             return arg.default_values(values);
+        }
+        if top
+            && matches!(
+                name.as_str(),
+                "reduce" | "verify" | "apply-plan" | "plan-refactor"
+            )
+            && id == "stand_ins"
+        {
+            // the stand-in contracts among `semantic.contracts` are read too (other contract
+            // kinds there are skipped by the loader, and a path that does not exist is left to
+            // the commands that read the semantic layer)
+            let semantic: Vec<String> = settings
+                .semantic
+                .as_ref()
+                .map(|s| s.contracts.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|p| config.resolve_path(p).exists())
+                .collect();
+            let values: Vec<&'static str> = settings
+                .stand_ins
+                .iter()
+                .chain(semantic.iter())
+                .map(|p| leak(config.resolve_path(p).to_string_lossy().into_owned()))
+                .collect();
+            if !values.is_empty() {
+                return arg.default_values(values);
+            }
         }
         if top
             && matches!(

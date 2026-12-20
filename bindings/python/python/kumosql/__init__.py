@@ -1810,6 +1810,7 @@ def reduce(
     data: str | None = None,
     contracts: StrPath | None = None,
     assume_assertions: bool = True,
+    stand_ins: Sequence[StrPath] | None = None,
 ) -> dict[str, Any]:
     """Dry-run project reduction proposal (never calls ``apply()`` and never writes files).
 
@@ -1857,12 +1858,23 @@ def reduce(
     may be rewritten, and every proof that relies on them lists the ``stable_query`` assumption.
     ``RAND()``, ``GENERATE_UUID()``, ``TABLESAMPLE``, ``ANY_VALUE``, unordered ``ARRAY_AGG`` or
     ``STRING_AGG`` and ``LIMIT`` stay refused. ``user`` is refused; the default admits none.
+
+    ``stand_ins`` names ``kumosql/stand-in/v1`` contract files (JSON or YAML) or folders of them
+    (other contract kinds in a folder are skipped). A reader of a contract's ``stand_in`` table
+    that reads only its ``keys`` and ``column_map`` columns is rewritten onto its ``canonical``
+    table (mapped columns renamed, output names kept), so a stand-in nothing kept reads any more is
+    dropped with whatever only it reads. The rewrite rests on the contract, a data assumption: it
+    is applied only with ``data`` in ``admit``, and listed in ``stand_in_rewrites`` and in the
+    ``assumptions`` of the proofs that rest on it. Every refusal (without ``data``, a reader outside
+    the contract, ``subset``/``superset`` key coverage, a tolerance, unverified ``preconditions``) is
+    listed in ``stand_in_checks`` with the contract's read-only check SQL.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
     if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
         raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
     for name, value in (
+        ("stand_ins", stand_ins),
         ("usage", usage),
         ("allow_delete", allow_delete),
         ("protect_schemas", protect_schemas),
@@ -1905,6 +1917,7 @@ def reduce(
             data=data,
             contracts=contracts,
             assume_assertions=bool(assume_assertions),
+            stand_ins=None if stand_ins is None else list(stand_ins),
         )
     )
 
@@ -2230,6 +2243,7 @@ def verify(
     data: str | None = None,
     contracts: StrPath | None = None,
     assume_assertions: bool = True,
+    stand_ins: Sequence[StrPath] | None = None,
 ) -> dict[str, Any]:
     """Re-prove every kept output of ``head`` against ``base``, one verdict per output.
 
@@ -2237,10 +2251,14 @@ def verify(
     files only). ``keep`` takes names, ``"auto"`` and the same ``keep_file`` and ``usage`` exports as
     :func:`reduce`. Each entry of ``outputs`` has a ``label``: ``proven``, ``proven_with_assumptions``,
     ``unchanged``, ``unknown`` or ``missing``. Nothing is written. ``admit`` is as for
-    :func:`reduce`.
+    :func:`reduce`. With ``stand_ins`` (as for :func:`reduce`) and ``data`` in ``admit``, an
+    output that does not hold against ``base`` is proved against ``base`` with its stand-in readers
+    rewritten, and lists the contract as a data assumption.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    if isinstance(stand_ins, str):
+        raise TypeError("stand_ins must be a sequence of paths")
     if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
         raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
     return _document(
@@ -2259,6 +2277,7 @@ def verify(
             data=data,
             contracts=contracts,
             assume_assertions=bool(assume_assertions),
+            stand_ins=None if stand_ins is None else list(stand_ins),
         )
     )
 
@@ -2293,10 +2312,14 @@ def apply_plan(
     unless ``write`` is true, and then only when every kept output is proved. ``admit`` is as for
     :func:`reduce` and applies to the reduce steps and the final proof; ``replace_stand_in`` steps
     apply only with ``"data"``. ``stand_ins`` are ``kumosql/stand-in/v1`` contract files or folders
-    every ``replace_stand_in`` step reads.
+    (as for :func:`reduce`) every ``replace_stand_in`` and reduce step reads; the final proof rests
+    on the ones the plan applied, and ``stand_in_rewrites`` and ``stand_in_checks`` list what moved
+    and what was refused.
     """
     if isinstance(keep, str):
         raise TypeError("keep must be a sequence of strings")
+    if isinstance(stand_ins, str):
+        raise TypeError("stand_ins must be a sequence of paths")
     if isinstance(keep_assertions, str) and keep_assertions not in ("strict", "guarding"):
         raise ValueError('keep_assertions must be a bool, "guarding" or "strict"')
     text = plan if isinstance(plan, str) else json.dumps(plan)

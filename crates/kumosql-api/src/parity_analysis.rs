@@ -3070,6 +3070,14 @@ pub struct ReduceOutput {
     /// totals (see the reduce chapter of the CLI guide). Absent when the search did not run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub move_ranking: Option<Value>,
+    /// The readers rewritten onto a canonical table under a stand-in contract (`--stand-ins`
+    /// with `--admit data`), each with the `data` assumption it rests on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_rewrites: Vec<Value>,
+    /// The stand-in rewrites refused or left unverified, each with a typed code, a reason and
+    /// the contract's read-only check SQL.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_checks: Vec<Value>,
 }
 
 /// Limits that make a reduction reproducible, and the opt-in proof cache.
@@ -3246,6 +3254,7 @@ pub(crate) fn reduce_with_schema(
         exclude_moves: limits.keep_args.exclude_moves.clone(),
         pin: limits.keep_args.pin.clone(),
         ranking: limits.keep_args.ranking()?,
+        stand_ins: limits.keep_args.stand_in_contracts()?,
     };
     // Dry-run only: never invoke `reduction.apply(...)`.
     let reduction = reduce_project(project_dir, keep, &options)
@@ -3334,6 +3343,8 @@ pub(crate) fn reduce_with_schema(
                 .unwrap_or_default(),
             pinned: reduction.pinned,
             move_ranking: json.get_mut("move_ranking").map(Value::take),
+            stand_in_rewrites: reduction.stand_in_rewrites,
+            stand_in_checks: reduction.stand_in_checks,
         },
     ))
 }
