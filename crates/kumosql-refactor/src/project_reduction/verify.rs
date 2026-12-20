@@ -31,6 +31,9 @@ pub struct OutputVerdict {
     /// `direct` or `composed`, for a proved output.
     pub proof: Option<String>,
     pub chain: Vec<Value>,
+    /// For a proved output: what produced the proof and the fingerprints of the base and head
+    /// SQL it relates (see [`kumosql_prover::output_record`]).
+    pub record: Option<Value>,
 }
 
 impl OutputVerdict {
@@ -40,6 +43,9 @@ impl OutputVerdict {
         if let Some(proof) = &self.proof {
             out["proof"] = json!(proof);
             out["chain"] = json!(self.chain);
+        }
+        if let Some(record) = &self.record {
+            out["record"] = record.clone();
         }
         out
     }
@@ -72,6 +78,7 @@ impl OutputVerdict {
             assumptions: proof.assumptions.clone(),
             proof: json["proof"].as_str().map(str::to_string),
             chain: json["chain"].as_array().cloned().unwrap_or_default(),
+            record: json.get("record").cloned(),
         }
     }
 
@@ -84,6 +91,7 @@ impl OutputVerdict {
             assumptions: Vec::new(),
             proof: None,
             chain: Vec::new(),
+            record: None,
         }
     }
 }
@@ -435,5 +443,6 @@ fn upstream_checked(
         assumptions,
         proof: Some("composed".into()),
         chain: Vec::new(),
+        record: None,
     }
 }

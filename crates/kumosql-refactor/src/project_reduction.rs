@@ -295,6 +295,9 @@ impl ProjectReduction {
                     check["proof"] = method.clone();
                     check["chain"] = proof["chain"].clone();
                 }
+                if let Some(record) = proof.get("record") {
+                    check["record"] = record.clone();
+                }
                 out.push(check);
             }
         }

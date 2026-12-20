@@ -1968,6 +1968,10 @@ pub struct ConsolidateOutput {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
     pub unread: Vec<ActionUnknown>,
+    /// With status `equivalent`: what produced the proof, with the fingerprints of
+    /// `original_sql` and `sql` (`kumosql/output-proof-record/v1`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record: Option<Value>,
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
     pub resolution: InputResolution,
@@ -2031,6 +2035,14 @@ pub(crate) fn consolidate_with_schema(
     })?;
     let admission = serde_json::to_value(&result.admission)
         .map_err(|_| CliError::internal("could not serialize admission decision"))?;
+    let record = (result.status == "equivalent").then(|| {
+        kumosql_prover::output_record(
+            "consolidation",
+            &result.assumptions,
+            &result.original_sql,
+            &result.sql,
+        )
+    });
     Ok(Envelope::new(
         Command::Consolidate,
         ConsolidateOutput {
@@ -2046,6 +2058,7 @@ pub(crate) fn consolidate_with_schema(
             admission,
             timed_out: result.timed_out.then_some(true),
             unread: read_gaps(&pipeline),
+            record,
             resolution: pipeline.input_resolution(),
         },
     ))
@@ -2194,6 +2207,37 @@ pub struct MinimizeOutput {
     pub seconds: f64,
     pub complexity_unscored_tables: usize,
     pub evidence: String,
+    /// The deterministic work budget the search ran under, when one was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_budget: Option<u64>,
+    /// Units of prover work the search used, when a budget was given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_units: Option<u64>,
+    /// What the proof cache did, when one was given: `{lookups, hits, misses, stored, hit_rate}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proof_cache: Option<Value>,
+}
+
+/// Limits that make a minimization reproducible, and the opt-in proof cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MinimizeLimits {
+    /// Units of prover work the search may use. Equal inputs and an equal budget give equal
+    /// output.
+    pub work_budget: Option<u64>,
+    /// A folder to remember proofs in across runs. It is created if missing and is the only place
+    /// the command writes; no folder is used unless this is given.
+    pub proof_cache: Option<std::path::PathBuf>,
+}
+
+fn open_proof_cache(dir: &Path) -> Result<std::sync::Arc<kumosql_prover::ProofCache>, CliError> {
+    kumosql_prover::ProofCache::open(crate::proofs::extended_target(dir))
+        .map(std::sync::Arc::new)
+        .map_err(|_| {
+            CliError::new(
+                ErrorKind::NotReadable,
+                format!("cannot use {} as a proof cache folder", display_name(dir)),
+            )
+        })
 }
 
 fn parse_tables_map(text: &str) -> Result<BTreeMap<String, String>, CliError> {
@@ -2274,6 +2318,7 @@ pub fn minimize_within(
         max_seconds.map(FloatArg::from_f64).transpose()?,
         max_steps,
         timeout_seconds.map(FloatArg::from_f64).transpose()?,
+        &MinimizeLimits::default(),
         max_sql_bytes,
         load_schema(schema)?.as_ref(),
     )
@@ -2299,6 +2344,7 @@ pub(crate) fn minimize_with_schema(
     max_seconds: Option<FloatArg>,
     max_steps: Option<usize>,
     timeout_seconds: Option<FloatArg>,
+    limits: &MinimizeLimits,
     max_sql_bytes: Option<usize>,
     schema: Option<&SchemaFile>,
 ) -> Result<Envelope<MinimizeOutput>, CliError> {
@@ -2328,6 +2374,12 @@ pub(crate) fn minimize_with_schema(
         sources: schema_to_sources_map(schema),
         max_seconds: max_secs,
         max_steps,
+        work_budget: limits.work_budget,
+        proof_cache: limits
+            .proof_cache
+            .as_deref()
+            .map(open_proof_cache)
+            .transpose()?,
         factor,
         lower_score_only,
         timeout,
@@ -2336,8 +2388,20 @@ pub(crate) fn minimize_with_schema(
         ..MinimizeOptions::default()
     };
     let table_pairs: Vec<(String, String)> = map.into_iter().collect();
+    let cache_before = options.proof_cache.as_ref().map(|cache| cache.stats());
     let result = minimize_tables(&table_pairs, protect, &options)
         .map_err(|_| bad_input("could not minimize the supplied tables"))?;
+    let proof_cache = options
+        .proof_cache
+        .as_ref()
+        .zip(cache_before)
+        .map(|(cache, before)| {
+            let used = cache.stats().since(&before);
+            serde_json::json!({
+                "lookups": used.lookups, "hits": used.hits, "misses": used.misses,
+                "stored": used.stored, "hit_rate": used.hit_rate(),
+            })
+        });
     let json = result.to_json();
     let proofs = json["proofs"]
         .as_object()
@@ -2365,6 +2429,9 @@ pub(crate) fn minimize_with_schema(
             seconds: json["seconds"].as_f64().unwrap_or(result.seconds),
             complexity_unscored_tables: result.unscored,
             evidence: json["evidence"].as_str().unwrap_or_default().to_string(),
+            work_budget: limits.work_budget,
+            work_units: limits.work_budget.map(|_| result.work_units),
+            proof_cache,
         },
     ))
 }
@@ -2620,16 +2687,7 @@ pub(crate) fn reduce_with_schema(
         proof_cache: limits
             .proof_cache
             .as_deref()
-            .map(|dir| {
-                kumosql_prover::ProofCache::open(crate::proofs::extended_target(dir))
-                    .map(std::sync::Arc::new)
-                    .map_err(|_| {
-                        CliError::new(
-                            ErrorKind::NotReadable,
-                            format!("cannot use {} as a proof cache folder", display_name(dir)),
-                        )
-                    })
-            })
+            .map(open_proof_cache)
             .transpose()?,
         timeout,
         progress: None,

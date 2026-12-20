@@ -76,6 +76,8 @@ for result in paths["results"]:
 | `rewrite(sql, rules=(), *, schema=None, schema_text=None, facts=None, contracts=None)` | `kumosql rewrite SQL [--rule NAME]... [--schema FILE] [--facts FILE] [--contracts FILE]` |
 | `prove(left, right, *, same_tie_breaking=False, contracts=None, schema=None)` | `kumosql prove LEFT RIGHT [--same-tie-breaking] [--contracts FILE] [--schema FILE]` |
 | `replay(record, *, contracts=None, schema=None)` | `kumosql replay RECORD [--contracts FILE] [--schema FILE]` |
+| `prove(..., record=PATH)` | `kumosql prove ... --record FILE` (writes a replayable record; opt-in) |
+| `reduce(..., work_budget=, max_attempts=, resume=, proof_cache=)`, `minimize(..., work_budget=, proof_cache=)` | `--work-budget`, `--max-attempts`, `--resume`, `--proof-cache` ([budgets and cache](proof-records.md)) |
 | `check(sql)` | `kumosql check SQL` |
 | `lineage(sql)` | `kumosql lineage SQL` |
 | `query_containment(narrow, broad, *, set=False, same_tie_breaking=False)` | `kumosql query-containment NARROW BROAD [--set] [--same-tie-breaking]` |

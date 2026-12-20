@@ -552,6 +552,52 @@ fn reduce_under_a_work_budget_is_reproducible_and_reuses_a_proof_cache() {
 }
 
 #[test]
+fn minimize_under_a_work_budget_is_reproducible_and_reuses_a_proof_cache() {
+    let dir = std::env::temp_dir().join(format!("kumosql_cli_minimize_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let tables = dir.join("tables.json");
+    std::fs::write(
+        &tables,
+        r#"{"paid": "SELECT order_id, amount FROM raw_orders WHERE status = 'paid'",
+            "big": "SELECT order_id, amount FROM paid WHERE amount > 10 AND TRUE",
+            "unused": "SELECT order_id FROM raw_orders"}"#,
+    )
+    .unwrap();
+    let t = tables.to_str().unwrap();
+    let cache = dir.join("proofs");
+    let c = cache.to_str().unwrap();
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "minimize",
+            t,
+            "--protect",
+            "big",
+            "--work-budget",
+            "1000000",
+        ];
+        args.extend_from_slice(extra);
+        let (out, err, code) = cli(&args);
+        assert_eq!(code, Some(0), "{err}\n{out}");
+        let mut doc = assert_valid(Command::Minimize, &out);
+        doc.as_object_mut().unwrap().remove("seconds");
+        doc
+    };
+    let first = run(&[]);
+    assert_eq!(first, run(&[]));
+    assert!(first["work_units"].as_u64().unwrap() > 0);
+    assert!(first.get("proof_cache").is_none());
+    assert!(!cache.exists(), "no cache folder without --proof-cache");
+    let cold = run(&["--proof-cache", c]);
+    assert!(cold["proof_cache"]["stored"].as_u64().unwrap() > 0);
+    let warm = run(&["--proof-cache", c]);
+    assert!(warm["proof_cache"]["hits"].as_u64().unwrap() > 0, "{warm}");
+    assert_eq!(warm["tables"], first["tables"]);
+    assert_eq!(warm["work_units"], first["work_units"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn reduce_resumes_from_a_state_file_and_records_how_each_output_was_proved() {
     let project = parity_fixtures().join("project");
     let p = project.to_str().unwrap();

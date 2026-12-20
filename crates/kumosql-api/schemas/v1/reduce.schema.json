@@ -217,6 +217,21 @@
     }
   },
   "$defs": {
+    "output_record": {
+      "description": "What produced a proof of one output, without any SQL. before_fingerprint and after_fingerprint are the SHA-256 of the output's SQL as the project had it and as the candidate has it: if either text changes, the record no longer applies. kumosql replay cannot replay it, because the proof also read the models upstream of the output; a fresh run re-proves it.",
+      "type": "object",
+      "required": ["schema", "kumosql_version", "kumosql_commit", "method", "assumptions", "before_fingerprint", "after_fingerprint"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "const": "kumosql/output-proof-record/v1" },
+        "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+        "kumosql_commit": { "type": ["string", "null"] },
+        "method": { "description": "direct, composed, or consolidation.", "type": "string" },
+        "assumptions": { "type": "array", "items": { "type": "string" } },
+        "before_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "after_fingerprint": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
     "axis_change": {
       "type": "object",
       "required": ["before", "after", "delta"],
@@ -424,6 +439,7 @@
         "label": { "type": "string" },
         "reason": { "type": "string" },
         "assumptions": { "$ref": "#/$defs/strings" },
+        "record": { "description": "With a proved output: what produced the proof (see output_record). Opt-in files are not written; this is part of the report.", "$ref": "#/$defs/output_record" },
         "proof": { "description": "How a proved output was proved: direct (one proof of the output against its original, inlining what it reads) or composed (a proof of each edited model against its previous version over equal inputs, joined by congruence; see chain). Left out for an unchanged output.", "enum": ["direct", "composed"] },
         "chain": {
           "description": "With proof composed: the local proofs the proof rests on, upstream first. Empty for a direct proof.",

@@ -175,6 +175,34 @@ impl ProofRecord {
     }
 }
 
+/// The `schema` value of the record a project-level output proof carries.
+pub const OUTPUT_RECORD_SCHEMA: &str = "kumosql/output-proof-record/v1";
+
+/// The record of one proved output of a project (a `reduce`, `minimize`, `verify` or
+/// `consolidate` result): what produced the proof and which two texts it relates.
+///
+/// `before_fingerprint` and `after_fingerprint` are the SHA-256 of the output's SQL as the
+/// project had it and as the candidate has it. They let anyone holding the SQL check that a proof
+/// still speaks about it: if either text changed, so did a fingerprint and the record no longer
+/// applies. The record holds no SQL. It is not replayable by `kumosql replay`: the proof it
+/// describes also read the models upstream of the output, so only a fresh run re-proves it.
+pub fn output_record(
+    method: &str,
+    assumptions: &[String],
+    before_sql: &str,
+    after_sql: &str,
+) -> Value {
+    serde_json::json!({
+        "schema": OUTPUT_RECORD_SCHEMA,
+        "kumosql_version": KUMOSQL_VERSION,
+        "kumosql_commit": kumosql_commit(),
+        "method": method,
+        "assumptions": assumptions,
+        "before_fingerprint": crate::util::fingerprint(before_sql),
+        "after_fingerprint": crate::util::fingerprint(after_sql),
+    })
+}
+
 /// The prefix of the diagnostic the canonicalizer reports each fired step with.
 const STEP_PREFIX: &str = "step: ";
 /// The prefix of the diagnostic another rewrite reports its stable ID with (`fd/...`).

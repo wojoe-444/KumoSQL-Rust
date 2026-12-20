@@ -3,7 +3,7 @@
 A proof result says what it found. A *record* says what produced it, so that someone else can audit
 it, check it again later, or stop a long search at the same place every time. Everything here runs
 locally and offline. The only files written are the ones you ask for: a record (`prove --record`)
-and a cache folder (`reduce --proof-cache`).
+and a cache folder (`reduce --proof-cache`, `minimize --proof-cache`).
 
 ## What a proof result carries
 
@@ -57,6 +57,24 @@ not the one that made the record (the pair is proved again by this build, so a d
 a note, not a verdict), and `rules_changed` that a different set of rules fired. The report holds no
 query text.
 
+## Records of per-output proofs
+
+A `reduce`, `minimize`, `verify` or `apply-plan` report lists a proof for each output it proved
+(`checks`, `outputs` or `proofs`), and `consolidate` reports one for the folded table. Each proved
+entry carries a `record` (`kumosql/output-proof-record/v1`, `$defs/output_record` in those schemas):
+
+| Field | Meaning |
+| --- | --- |
+| `kumosql_version`, `kumosql_commit` | The build that made the proof, as in a `prove` record. |
+| `method` | `direct`, `composed` or `consolidation`. |
+| `assumptions` | What the proof assumes. |
+| `before_fingerprint`, `after_fingerprint` | SHA-256 of the output's SQL as the project had it and as the candidate has it. |
+
+The record is part of the report: nothing is written for it and it holds no SQL. If either text
+changes, so does a fingerprint and the record no longer applies. It is not replayable with
+`kumosql replay`: the proof also read the models upstream of the output, so only a fresh run
+re-proves it. An output that was not proved (unchanged, unknown) has no record.
+
 ## Deterministic work budgets
 
 A wall-clock limit cuts a long search at a different place on a slower machine. A **work budget**
@@ -66,7 +84,11 @@ equal budget stop at the same step.
 
 ```sh
 kumosql reduce project --keep sales_daily --work-budget 50000
+kumosql minimize tables.json --protect report --work-budget 50000
 ```
+
+`minimize` takes the same two flags; its report adds `work_budget` and `work_units` and, with a
+cache, `proof_cache`.
 
 - The budget covers the rewrite search of `reduce`. The search stops with `stopped: "work limit"`
   and keeps what it had proved. A proof the budget cut short is `unknown`, never a proof, and its
@@ -78,8 +100,8 @@ kumosql reduce project --keep sales_daily --work-budget 50000
   Output is byte-identical except `seconds`, which is wall-clock time. Leave `--max-seconds` at a
   value the search does not reach: a time limit that is reached makes the result depend on the
   machine again.
-- Optional backends that run outside the canonicalizer and the search (an external solver) are not
-  counted. In Rust, `ReduceOptions::work_budget` and `MinimizeOptions::work_budget` do the same, and
+- The counterexample trial loop counts one unit per trial. Optional backends that run outside the
+  canonicalizer and the search (an external solver) are not counted. In Rust, `ReduceOptions::work_budget` and `MinimizeOptions::work_budget` do the same, and
   `work::with_budget` or `work::scope` put a budget around any prover call. Nested scopes draw
   from one budget.
 
@@ -87,6 +109,7 @@ kumosql reduce project --keep sales_daily --work-budget 50000
 
 ```sh
 kumosql reduce project --keep sales_daily --proof-cache ~/.cache/kumosql-proofs
+kumosql minimize tables.json --protect report --proof-cache ~/.cache/kumosql-proofs
 ```
 
 `--proof-cache DIR` remembers *proofs* in `DIR` (created if missing) across runs. Nothing is cached
@@ -107,6 +130,6 @@ A second run on an unchanged project answers from the cache.
 - **Trust.** Entries are not signed. Keep the folder as private as the project: whoever can write
   to it can make a run believe a proof.
 
-The cache is for the `reduce` rewrite search and its verification. In Rust, give
+The cache is for the `reduce` and `minimize` rewrite search and its verification. In Rust, give
 `ReduceOptions::proof_cache` or `MinimizeOptions::proof_cache` an `Arc<ProofCache>`, or call
 `ProofCache::prove` in place of `prove_equivalent`.

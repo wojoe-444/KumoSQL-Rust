@@ -186,3 +186,28 @@ fn a_changed_project_does_not_reuse_stale_proofs() {
     assert!(stats.hit_rate() < 1.0, "{stats:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_proved_output_carries_a_record_and_equal_runs_give_equal_records() {
+    let reduction = run(&options(None));
+    let json = reduction.to_json();
+    let proved: Vec<&Value> = json["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["label"] == "proven" || c["label"] == "proven_with_assumptions")
+        .filter(|c| c["proof"] == "direct" || !c["chain"].as_array().unwrap().is_empty())
+        .collect();
+    assert!(!proved.is_empty(), "{json}");
+    for check in &proved {
+        let record = &check["record"];
+        assert_eq!(
+            record["schema"], "kumosql/output-proof-record/v1",
+            "{check}"
+        );
+        assert_eq!(record["method"], check["proof"]);
+        assert_eq!(record["before_fingerprint"].as_str().unwrap().len(), 64);
+        assert_eq!(record["after_fingerprint"].as_str().unwrap().len(), 64);
+    }
+    assert_eq!(run(&options(None)).to_json()["checks"], json["checks"]);
+}

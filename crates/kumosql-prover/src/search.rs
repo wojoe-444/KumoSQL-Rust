@@ -1076,7 +1076,9 @@ pub fn search(
             || !s.row_conditions.is_empty()
     });
     for trial in 0..cfg.trials.max(1) {
-        if crate::deadline::expired() {
+        // each trial is a unit of work, so a work budget bounds the search the same way every
+        // run; a search the budget cut short found nothing, which is never read as a proof
+        if crate::deadline::expired() || crate::work::tick() {
             return None;
         }
         let max_rows = cfg.max_rows.max(1);

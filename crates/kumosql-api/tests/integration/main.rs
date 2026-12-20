@@ -14,6 +14,7 @@ mod external_consumers;
 mod format_files;
 mod git_refs;
 mod known_differences;
+mod minimize_limits;
 mod model_reuse_shapes;
 mod parity_models;
 mod proof_records;

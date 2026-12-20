@@ -10,7 +10,8 @@
 //! Exhausting the budget stops the loops the way a passed deadline does: they report no answer.
 //! [`prove_equivalent`] adds the guard that makes it a rule: a result reached after the budget ran
 //! out is never reported as a proof (see [`settle`]). Nested scopes draw from one budget.
-//! Optional external backends and the counterexample trial loop are not counted.
+//! The counterexample trial loop counts one unit per trial. Optional external backends are not
+//! counted.
 
 use std::cell::Cell;
 

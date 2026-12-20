@@ -157,8 +157,9 @@ pub use reconcile::{
     ReconcileSqlError, SnapshotPin, ToleranceMode,
 };
 pub use record::{
-    fd_rule_ids, kumosql_commit, rule_id, rule_ids, FactSource, ProofRecord, RecordFact,
-    RecordInputs, RecordStatus, KUMOSQL_VERSION, PROOF_RECORD_SCHEMA,
+    fd_rule_ids, kumosql_commit, output_record, rule_id, rule_ids, FactSource, ProofRecord,
+    RecordFact, RecordInputs, RecordStatus, KUMOSQL_VERSION, OUTPUT_RECORD_SCHEMA,
+    PROOF_RECORD_SCHEMA,
 };
 pub use row_conditions::{RowCondition, RowConditionError};
 pub use schema::{

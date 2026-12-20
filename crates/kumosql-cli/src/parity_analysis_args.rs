@@ -470,6 +470,14 @@ pub enum ParityAnalysis {
         /// Optional per-proof timeout in seconds.
         #[arg(long)]
         timeout_seconds: Option<f64>,
+        /// Limit the search to this many units of prover work. Unlike --max-seconds it does not
+        /// depend on the machine: equal inputs and an equal budget give equal output.
+        #[arg(long, value_name = "UNITS")]
+        work_budget: Option<u64>,
+        /// Remember proofs in this folder across runs (created if missing; the only file
+        /// operation of this command). Without it nothing is cached.
+        #[arg(long, value_name = "DIR")]
+        proof_cache: Option<PathBuf>,
         /// The most bytes of SQL one table may reach in the search (1 to 67108864; default
         /// 200000, also the `max_sql_bytes` config key). A move that makes a table longer is
         /// rejected as `sql_too_large`; a larger value tries moves that first grow a query.
@@ -1326,6 +1334,8 @@ impl ParityAnalysis {
                 max_seconds,
                 max_steps,
                 timeout_seconds,
+                work_budget,
+                proof_cache,
                 max_sql_bytes,
                 common,
             } => {
@@ -1344,6 +1354,8 @@ impl ParityAnalysis {
                         max_seconds: parse_float(max_seconds)?,
                         max_steps,
                         timeout_seconds: parse_float(timeout_seconds)?,
+                        work_budget,
+                        proof_cache,
                         max_sql_bytes,
                         schema: common.schema,
                     },
