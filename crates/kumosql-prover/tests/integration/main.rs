@@ -52,3 +52,4 @@ mod sqlx_inputs;
 mod verdict_reasons;
 mod volatile_identity;
 mod work_budget;
+mod ws5_rules;

@@ -748,6 +748,13 @@ const AUDITED: &[(&str, &str, usize)] = &[
         "EquivalenceStatus::Proven",
         3,
     ),
+    // Only a proven pair of CTE bodies is shared; the reuse result built over it is decided by
+    // `assess` on each body proof, combined with the reuse's own admission (`Shared::apply`).
+    (
+        "kumosql-analysis/src/model_reuse/shared_ctes.rs",
+        "EquivalenceStatus::Proven",
+        1,
+    ),
     (
         "kumosql-analysis/src/shared_logic.rs",
         "EquivalenceStatus::Proven",

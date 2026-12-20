@@ -22,10 +22,13 @@
 //!    (checked integer arithmetic only), `COUNT(1)` to `COUNT(*)`, `COALESCE(x, x)` to `x`,
 //!    function names upper-cased;
 //! 5. normalize relations: `LEFT JOIN` to `INNER JOIN` when the `WHERE` rejects the NULL row or a
-//!    declared foreign key guarantees a match, join elimination on declared keys, inner joins
-//!    flattened into one `FROM` list with their `ON` predicates in `WHERE`, derived tables merged
+//!    declared foreign key guarantees a match, join elimination on declared keys, self joins on a
+//!    declared unique key read once (`aggregate_rules`), inner joins flattened into one `FROM` list with their `ON` predicates in `WHERE`, derived tables merged
 //!    into the query reading them when safe, identity wrappers removed, `GROUP BY` without
-//!    aggregates to `DISTINCT`, redundant `DISTINCT` removed, set operations flattened, sorted and
+//!    aggregates to `DISTINCT`, redundant `DISTINCT` removed (also a `DISTINCT` nested under a
+//!    select that removes duplicates anyway), an aggregate over a grouped derived table rolled up
+//!    into one aggregate when every aggregate is additive, `QUALIFY ROW_NUMBER() = 1` over a
+//!    partition covering a declared non-null unique key dropped, set operations flattened, sorted and
 //!    deduplicated where the algebra allows, `SUM` of branch `COUNT`s over a `UNION ALL` read as
 //!    the aggregate over the union of the rows and unused `UNION ALL` columns dropped
 //!    (`union_rules`), a join with a derived table that only tests for a match read as `EXISTS`
@@ -33,6 +36,7 @@
 //!    change the bag;
 //! 6. rename aliases to `__t0`, `__t1`, ... in canonical order and normalize again.
 
+mod aggregate_rules;
 mod by_name;
 mod dedupe;
 mod group_by_all;
@@ -723,6 +727,7 @@ impl<'a> Canon<'a> {
         // (e.g. IF(TRUE, int_key, float_value)) or inline a computed projection.
         if self.unresolved.is_empty() && !unnest::has_expansion(s) {
             self.left_to_inner_by_foreign_key(s);
+            self.eliminate_self_joins(s, order_by);
             self.eliminate_joins(s, order_by);
             self.derived_joins_to_exists(s, order_by);
         }
@@ -1972,7 +1977,10 @@ impl<'a> Canon<'a> {
         self.flatten_inner_joins(&mut s)?;
         if self.unresolved.is_empty() {
             loop {
-                if self.absorb_one(&mut s, order_by)? || self.absorb_join_operand(&mut s, order_by)
+                if self.collapse_nested_distinct(&mut s)
+                    || self.merge_rollup(&mut s, order_by)?
+                    || self.absorb_one(&mut s, order_by)?
+                    || self.absorb_join_operand(&mut s, order_by)
                 {
                     self.flatten_inner_joins(&mut s)?;
                     self.left_to_inner_by_rejection(&mut s);
@@ -1983,6 +1991,7 @@ impl<'a> Canon<'a> {
         }
         if self.unresolved.is_empty() {
             self.absorb_rank_filter(&mut s, order_by)?;
+            self.unique_partition_qualify(&mut s);
         }
         if self.unresolved.is_empty() {
             self.group_key_rules(&mut s, order_by)?;
