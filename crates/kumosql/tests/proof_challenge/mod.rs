@@ -20,18 +20,7 @@
 // The four-mode harness modules are shared as they are; this target uses part of each.
 #![allow(dead_code)]
 
-#[path = "../four_mode_harness/evidence.rs"]
-mod evidence;
-#[path = "../four_mode_harness/facts.rs"]
-mod facts;
-#[path = "../four_mode_harness/format.rs"]
-mod format;
-#[path = "../four_mode_harness/modes.rs"]
-mod modes;
-#[path = "../four_mode_harness/score.rs"]
-mod score;
-#[path = "../four_mode_harness/shape.rs"]
-mod shape;
+pub(crate) use super::four_mode_harness::{evidence, format, modes, score};
 
 mod challenge;
 mod classify;

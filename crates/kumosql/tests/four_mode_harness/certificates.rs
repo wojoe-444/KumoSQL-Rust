@@ -15,7 +15,7 @@ use kumosql::prover::certificate::{record as record_certificate, replay, Certifi
 use kumosql::prover::{ProveOptions, ProverSchema};
 use serde_json::{json, Value};
 
-use crate::format::{json_files, Case, Expected, Mode};
+use super::format::{json_files, Case, Expected, Mode};
 
 /// Why `cases` are not the complete fixed benchmark, if they are not. The loaded case ids of each
 /// origin must equal the committed `inventory` exactly, so a case file removed from disk, which
@@ -100,8 +100,8 @@ pub fn benchmark_problems<'a>(
     }
     problems
 }
-use crate::modes::{input, ModeInput, RUN_TIMEOUT};
-use crate::score::Record;
+use super::modes::{input, ModeInput, RUN_TIMEOUT};
+use super::score::Record;
 
 /// Which way round a certificate was recorded. `record` only rewrites the more complex query
 /// into the simpler one, so a pair proved as (left, right) may certify as (right, left). Bag

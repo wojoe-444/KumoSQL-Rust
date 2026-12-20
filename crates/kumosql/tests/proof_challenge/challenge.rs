@@ -5,9 +5,9 @@ use std::time::Duration;
 use kumosql::prover::{EquivalenceResult, ProveOptions, ProverSchema};
 use kumosql::rewrite::verify_rewrite_with;
 
-use crate::classify::{check, verdict, Admission, Checked, DbClass, Question, Tally, Verdict};
-use crate::generate::{databases, Bounds, Generated, Shape};
-use crate::premises::{premises, repair, Premise};
+use super::classify::{check, verdict, Admission, Checked, DbClass, Question, Tally, Verdict};
+use super::generate::{databases, Bounds, Generated, Shape};
+use super::premises::{premises, repair, Premise};
 
 /// How long one prover or gate call may take.
 pub const RUN_TIMEOUT: Duration = Duration::from_secs(20);

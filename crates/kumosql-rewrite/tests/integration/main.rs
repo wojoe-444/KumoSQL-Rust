@@ -13,3 +13,6 @@ mod source_preservation;
 mod sql_simplify;
 mod sqlx_adversarial;
 mod verification;
+
+mod lean_ordered;
+mod ternary_partition;

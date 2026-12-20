@@ -11,11 +11,11 @@ use kumosql::prover::eval::Table;
 use kumosql::prover::{Database, EquivalenceStatus, Value};
 use serde_json::{json, Value as Json};
 
-use crate::facts::{check_models, contract_check, ContractCheck, ModelCheck};
-use crate::format::{self, Case, Expected, Mode};
-use crate::modes::{self, run, Facts, Prover, PublicProver};
-use crate::score::{classify, Outcome};
-use crate::witness::{self, Check};
+use super::facts::{check_models, contract_check, ContractCheck, ModelCheck};
+use super::format::{self, Case, Expected, Mode};
+use super::modes::{self, run, Facts, Prover, PublicProver};
+use super::score::{classify, Outcome};
+use super::witness::{self, Check};
 
 const ORDERS_SUM: &str = "SELECT SUM(amount) AS revenue FROM shop.orders";
 

@@ -17,11 +17,11 @@ use kumosql::prover::{
     EXACT_ARITHMETIC_ASSUMPTION,
 };
 
-use crate::evidence::{classify as classify_assumption, Basis, Credit, EvidenceMode};
-use crate::facts::{build_database, contract_check, ContractCheck};
-use crate::format::{Case, Expected, Mode};
-use crate::modes::{ModeInput, Run};
-use crate::shape::{self, Labels};
+use super::evidence::{classify as classify_assumption, Basis, Credit, EvidenceMode};
+use super::facts::{build_database, contract_check, ContractCheck};
+use super::format::{Case, Expected, Mode};
+use super::modes::{ModeInput, Run};
+use super::shape::{self, Labels};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Cause {
@@ -276,7 +276,7 @@ fn counterexample_database(
     let mut tables = Vec::new();
     for (name, columns) in &cex.columns {
         let key = match &input.schema {
-            Some(schema) => crate::shape::table_key(name, schema.tables.keys()).map_err(failed)?,
+            Some(schema) => super::shape::table_key(name, schema.tables.keys()).map_err(failed)?,
             None => name.clone(),
         };
         let declared = input.schema.as_ref().and_then(|s| s.tables.get(&key));

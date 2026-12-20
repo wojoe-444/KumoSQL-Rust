@@ -40,7 +40,7 @@ const PROVEN_FLOOR_EXTENDED: &[(&str, &[u64])] = &[
 ];
 
 fn canary() -> Value {
-    serde_json::from_str(include_str!("fixtures/prover_canary.json")).unwrap()
+    serde_json::from_str(include_str!("../fixtures/prover_canary.json")).unwrap()
 }
 
 /// The family's tables as declared facts: columns with their types, NOT NULL columns, the primary key and every
