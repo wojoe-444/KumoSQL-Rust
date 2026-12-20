@@ -1,4 +1,5 @@
 mod change_reports;
+mod column_origins;
 mod composed_proofs;
 mod congruence;
 mod costs_and_advisor;
@@ -24,6 +25,7 @@ mod project_admission;
 mod refactors;
 mod schema_casing;
 mod scopes_and_catalogs;
+mod shared_ctes;
 mod shared_model_advice;
 mod size_cap_and_rejections;
 mod sqlx_project;

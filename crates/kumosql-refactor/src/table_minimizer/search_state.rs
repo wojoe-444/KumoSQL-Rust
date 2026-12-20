@@ -107,6 +107,10 @@ pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String
         "admission": format!("{:?}", options.admission),
         "congruence": options.congruence,
         "shared_choice": options.shared_choice,
+        // The folds offered to the search: a state saved by a build that offered other folds
+        // (a copy of the body at every read) would replay another candidate list, so it is
+        // refused rather than continued.
+        "folds": "shared-with-1",
     });
     // only with exclusions, so a state saved without any stays valid
     let excluded = super::exclusions::Exclusions::new(&options.exclude_moves).ids();

@@ -40,6 +40,7 @@ pub(crate) mod store;
 pub mod sqltools;
 
 pub mod catalogs;
+pub mod column_origins;
 pub mod data_sources;
 pub mod repositories;
 pub mod scope_queries;

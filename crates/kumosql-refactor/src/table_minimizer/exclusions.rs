@@ -74,6 +74,15 @@ impl Exclusions {
         }
     }
 
+    /// [`Exclusions::skips`], where a fold with a shared WITH table is excluded with the fold it
+    /// varies (excluding `fold a into b` also excludes `fold a into b (shared WITH)`).
+    pub(super) fn skips_variant(&self, label: &str) -> bool {
+        self.skips(label)
+            || label
+                .strip_suffix(super::SHARED_WITH)
+                .is_some_and(|base| self.skips(base))
+    }
+
     /// One entry per exclusion: `{id, move, status}` where status is `excluded` when the search
     /// met the move and left it out, `not_found` when it never came up.
     pub(super) fn report(&self) -> Vec<Value> {
