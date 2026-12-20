@@ -23,6 +23,8 @@ pub(super) struct Model {
     pub config: Vec<String>,
     /// Whether the statement said `OR REPLACE`.
     pub replace: bool,
+    /// The comments that precede the statement, verbatim, or empty.
+    pub header: String,
 }
 
 pub(super) fn model(sql: &str) -> Option<Model> {
@@ -123,6 +125,7 @@ pub(super) fn model(sql: &str) -> Option<Model> {
         query,
         config,
         replace,
+        header: String::new(),
     })
 }
 

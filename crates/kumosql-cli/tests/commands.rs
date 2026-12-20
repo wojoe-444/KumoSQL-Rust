@@ -1105,3 +1105,28 @@ fn output_does_not_depend_on_file_creation_order_or_location() {
         std::fs::remove_dir_all(&b).unwrap();
     }
 }
+
+#[test]
+fn to_sqlx_accepts_dash_banners_and_keeps_header_comments() {
+    let run = kumosql(&["to-sqlx", &fixture("to_sqlx/banners.sql")]);
+    compact(&run);
+    let doc = checked(&run, "to-sqlx");
+    let files = doc["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{}", run.stdout);
+    let first = files[0]["contents"].as_str().unwrap();
+    assert!(first.starts_with("config {"), "{first}");
+    assert!(
+        first.contains("}\n\n-- ------------"),
+        "header comments follow the config block: {first}"
+    );
+    assert!(first.contains("-- Daily orders rollup"), "{first}");
+    let second = files[1]["contents"].as_str().unwrap();
+    assert!(second.contains("-- Totals"), "{second}");
+    assert!(second.contains("SELECT '---' AS marker"), "{second}");
+}
+
+#[test]
+fn to_sqlx_still_rejects_a_bare_separator_line() {
+    let run = kumosql(&["to-sqlx", &fixture("to_sqlx/separator.sql")]);
+    input_error(&run, "bad_input");
+}

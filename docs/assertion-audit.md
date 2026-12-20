@@ -67,6 +67,12 @@ keys:
 
 The value of a table is a list; each item is a column name (a key of that column) or a list of column names (one composite key). The table is resolved like a table reference in SQL (`dataset.table` or `project.dataset.table`). Column names are compared case-insensitively. A file with no `keys` documents none and is fine; a Markdown file without front matter is skipped. A path given to `--documented-keys` (or listed under `documented_keys` in [`kumosql.yaml`](config.md)) may be a file or a folder; a folder is read recursively for `.md`, `.markdown`, `.yaml` and `.yml` (up to 5,000 files of at most 1 MiB, skipping hidden folders and `node_modules`). A file that cannot be read as keys is listed under `docs.problems` with a reason that names no content, and the run continues.
 
+When documents were scanned and none of them holds a `keys:` block (a folder with no keys, a Markdown file without front matter, `keys: {}`), the report carries a `hints` entry with the code `no_documented_keys`. It holds the number of files scanned (`files_scanned`), a fixed message and the expected block shape in `example`; it never quotes a file name or content. The hint is left out, and `hints` with it, when at least one file documents keys, and when no document is given.
+
+```json
+"hints": [{"code": "no_documented_keys", "message": "The scanned files hold no `keys:` block, ...", "files_scanned": 3, "example": "---\nkeys:\n  dataset.orders: [order_id]\n  dataset.order_items: [[order_id, line_no]]\n---"}]
+```
+
 Each documented key gets one of these statuses in `documented_keys`:
 
 | `status` | Meaning |
