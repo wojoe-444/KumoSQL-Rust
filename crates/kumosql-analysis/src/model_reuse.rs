@@ -13,6 +13,23 @@
 //! the answer is `no_rewrite` (or `unsupported` when the query or the model uses a shape the
 //! proposer does not read); a rewrite is never returned on a guess. Every proof carries the
 //! prover's assumptions.
+//!
+//! # Shapes the proposer reads
+//!
+//! * Select-project-join blocks over inner joins, with an optional aggregate.
+//! * Non-recursive `WITH`: each CTE that is a plain select-project-join is spliced into the block
+//!   that reads it, once per reference, so queries that differ only in how they use a CTE are
+//!   read as the same block. `WITH RECURSIVE` and a CTE the reader cannot splice are refused with
+//!   a [`ReasonCode`].
+//! * `LEFT JOIN` spines: a model and a query that join the same tables on the same keys read as
+//!   the same spine. A query may add lookups the model lacks (the replacement joins them over the
+//!   model). A model may carry a lookup the query lacks only when the lookup's key is declared
+//!   unique (`unique_keys`), so it cannot change the row count.
+//! * `QUALIFY`: a query's `QUALIFY` is carried onto the replacement, and a model's `QUALIFY` is
+//!   reused only when the query has the identical `QUALIFY` over the identical rows.
+//!
+//! Proposing is still heuristic: each of these shapes only widens what is *proposed*. The prover
+//! alone accepts, so a proposal it cannot prove stays `no_rewrite`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,9 +45,128 @@ use serde::{Deserialize, Serialize};
 
 use crate::sqlutil::{self, Vars};
 
+mod ctes;
+use ctes::inline_ctes;
+
 /// The assumption added when the query orders its rows.
 pub const ORDER_ASSUMPTION: &str =
     "the rows are compared as a bag; ORDER BY keys are carried over but the order itself is not proven";
+
+/// Why a query or model was not read, or could not answer, as a stable code. The `reason` text
+/// of a [`ModelReuse`] explains it in words and names no SQL beyond identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReasonCode {
+    /// The SQL does not parse.
+    ParseError,
+    /// The SQL is not a single query.
+    NotAQuery,
+    /// The query reads a table named like the model.
+    NameClash,
+    /// A column could not be tied to one source.
+    UnresolvedColumn,
+    /// A set operation, a statement that is not a plain SELECT, pipe syntax or no `FROM`.
+    UnsupportedQueryForm,
+    /// `LIMIT` or `OFFSET`.
+    LimitOrOffset,
+    /// A derived table, table function or `UNNEST` in `FROM`.
+    DerivedTable,
+    /// A `*` that could not be expanded.
+    StarProjection,
+    /// `GROUP BY ALL`, `ROLLUP`, `CUBE` or `TOTALS`.
+    UnsupportedGrouping,
+    /// A subquery, window call or `UNNEST` inside an expression other than `QUALIFY`.
+    UnsupportedExpression,
+    /// A named `WINDOW` clause.
+    NamedWindow,
+    /// `RIGHT`, `FULL` or `NATURAL` join.
+    UnsupportedJoin,
+    /// A `USING` join.
+    UsingJoin,
+    /// `WITH RECURSIVE`.
+    RecursiveCte,
+    /// A CTE that is not a plain select-project-join, or that is used where its shape cannot be
+    /// spliced (a computed column on the nullable side of a `LEFT JOIN`).
+    CteNotInlinable,
+    /// A CTE that calls a nondeterministic function, so two references need not agree.
+    CteNondeterministic,
+    /// An inner join written after a `LEFT JOIN` in the same chain.
+    LeftJoinOrder,
+    /// The model's `LEFT JOIN` lookup is not on a declared unique key, so a query that does not
+    /// read it could see a different row count.
+    LeftJoinNotUnique,
+    /// The model's `LEFT JOIN` lookup filters or groups rows the query does not.
+    LeftJoinUnmatched,
+    /// The query adds a `LEFT JOIN` over a model that aggregates.
+    LeftJoinOverAggregate,
+    /// The query and the model have different `QUALIFY` clauses.
+    QualifyDiffers,
+    /// The model has a `QUALIFY` the query lacks.
+    QualifyMissingInQuery,
+    /// The query filters or joins rows the model's `QUALIFY` has already selected among.
+    QualifyFilterConflict,
+    /// `QUALIFY` together with `GROUP BY` or an aggregate.
+    QualifyOverAggregate,
+}
+
+impl ReasonCode {
+    /// Every code, in the order the JSON schema lists them.
+    pub const ALL: [ReasonCode; 24] = [
+        ReasonCode::ParseError,
+        ReasonCode::NotAQuery,
+        ReasonCode::NameClash,
+        ReasonCode::UnresolvedColumn,
+        ReasonCode::UnsupportedQueryForm,
+        ReasonCode::LimitOrOffset,
+        ReasonCode::DerivedTable,
+        ReasonCode::StarProjection,
+        ReasonCode::UnsupportedGrouping,
+        ReasonCode::UnsupportedExpression,
+        ReasonCode::NamedWindow,
+        ReasonCode::UnsupportedJoin,
+        ReasonCode::UsingJoin,
+        ReasonCode::RecursiveCte,
+        ReasonCode::CteNotInlinable,
+        ReasonCode::CteNondeterministic,
+        ReasonCode::LeftJoinOrder,
+        ReasonCode::LeftJoinNotUnique,
+        ReasonCode::LeftJoinUnmatched,
+        ReasonCode::LeftJoinOverAggregate,
+        ReasonCode::QualifyDiffers,
+        ReasonCode::QualifyMissingInQuery,
+        ReasonCode::QualifyFilterConflict,
+        ReasonCode::QualifyOverAggregate,
+    ];
+
+    /// The code as written in JSON.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ReasonCode::ParseError => "parse_error",
+            ReasonCode::NotAQuery => "not_a_query",
+            ReasonCode::NameClash => "name_clash",
+            ReasonCode::UnresolvedColumn => "unresolved_column",
+            ReasonCode::UnsupportedQueryForm => "unsupported_query_form",
+            ReasonCode::LimitOrOffset => "limit_or_offset",
+            ReasonCode::DerivedTable => "derived_table",
+            ReasonCode::StarProjection => "star_projection",
+            ReasonCode::UnsupportedGrouping => "unsupported_grouping",
+            ReasonCode::UnsupportedExpression => "unsupported_expression",
+            ReasonCode::NamedWindow => "named_window",
+            ReasonCode::UnsupportedJoin => "unsupported_join",
+            ReasonCode::UsingJoin => "using_join",
+            ReasonCode::RecursiveCte => "recursive_cte",
+            ReasonCode::CteNotInlinable => "cte_not_inlinable",
+            ReasonCode::CteNondeterministic => "cte_nondeterministic",
+            ReasonCode::LeftJoinOrder => "left_join_order",
+            ReasonCode::LeftJoinNotUnique => "left_join_not_unique",
+            ReasonCode::LeftJoinUnmatched => "left_join_unmatched",
+            ReasonCode::LeftJoinOverAggregate => "left_join_over_aggregate",
+            ReasonCode::QualifyDiffers => "qualify_differs",
+            ReasonCode::QualifyMissingInQuery => "qualify_missing_in_query",
+            ReasonCode::QualifyFilterConflict => "qualify_filter_conflict",
+            ReasonCode::QualifyOverAggregate => "qualify_over_aggregate",
+        }
+    }
+}
 
 /// The outcome of asking whether a model can answer a query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +174,11 @@ pub struct ModelReuse {
     /// `rewritten`, `proven_not_admitted`, `no_rewrite`, `unsupported` or `error`.
     pub status: String,
     pub reason: String,
+    /// The stable code of `reason` when the query or model was not read, or the model could not
+    /// answer for a known reason (see [`ReasonCode`]). Absent when a candidate was simply not
+    /// proven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
     /// The replacement query, reading the model by its name.
     pub sql: Option<String>,
     pub strategy: Option<String>,
@@ -63,6 +204,7 @@ impl ModelReuse {
         ModelReuse {
             status: status.into(),
             reason: reason.into(),
+            reason_code: None,
             sql: None,
             strategy: None,
             assumptions: Vec::new(),
@@ -72,6 +214,14 @@ impl ModelReuse {
             query_sql: None,
             outcome: None,
             admission: None,
+        }
+    }
+
+    /// A query or model the reader did not accept, with its code.
+    fn rejected(status: &str, reject: &Reject) -> Self {
+        ModelReuse {
+            reason_code: Some(reject.code.as_str().into()),
+            ..ModelReuse::status(status, reject.message.clone())
         }
     }
 
@@ -91,6 +241,10 @@ pub struct ReuseOptions {
     pub not_null: BTreeMap<String, Vec<String>>,
     /// Unique keys, by table.
     pub unique_keys: BTreeMap<String, Vec<Vec<String>>>,
+    /// Declared column types (`INT64`, `STRING`, ...), by table. The prover needs the types of
+    /// both sides of a join key to drop a lookup on a unique key, so a model that carries such a
+    /// lookup answers a query that omits it only when the keys' types are declared.
+    pub types: BTreeMap<String, BTreeMap<String, String>>,
     /// The name the replacement reads the model by.
     pub model_name: String,
     /// Only accept a replacement that returns the model's columns unchanged (a pure row filter).
@@ -108,6 +262,7 @@ impl Default for ReuseOptions {
             schema: BTreeMap::new(),
             not_null: BTreeMap::new(),
             unique_keys: BTreeMap::new(),
+            types: BTreeMap::new(),
             model_name: "mv0".into(),
             identity: false,
             admission: AdmissionPolicy::default(),
@@ -120,6 +275,9 @@ impl ReuseOptions {
         let mut schema = ProverSchema::new();
         for (table, columns) in &self.schema {
             let mut t = TableSchema::new(columns.iter().map(|c| c.to_lowercase()));
+            if let Some(types) = self.types.get(table) {
+                t = t.with_types(types.iter().map(|(c, ty)| (c.to_lowercase(), ty.as_str())));
+            }
             if let Some(nn) = self.not_null.get(table) {
                 t = t.with_not_null(nn.iter().map(|c| c.to_lowercase()));
             }
@@ -151,15 +309,46 @@ impl ReuseOptions {
     }
 }
 
-type Unsupported = String;
+/// Why the reader refused an input: a stable code and an explanation that names no SQL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reject {
+    code: ReasonCode,
+    message: String,
+}
+
+impl Reject {
+    fn new(code: ReasonCode, message: impl Into<String>) -> Self {
+        Reject {
+            code,
+            message: message.into(),
+        }
+    }
+
+    /// The same refusal, said about the model.
+    fn of_model(self) -> Self {
+        Reject {
+            message: format!("model: {}", self.message),
+            ..self
+        }
+    }
+}
+
+impl std::fmt::Display for Reject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+type Unsupported = Reject;
 
 // ------------------------------------------------------------------ preparation
 
 fn parse_one(sql: &str) -> Result<Query, Unsupported> {
-    let statements = kumosql_sql::parse_statements(sql).map_err(|e| format!("parse error: {e}"))?;
+    let statements = kumosql_sql::parse_statements(sql)
+        .map_err(|e| Reject::new(ReasonCode::ParseError, format!("parse error: {e}")))?;
     match <[Statement; 1]>::try_from(statements) {
         Ok([Statement::Query(q)]) => Ok(*q),
-        _ => Err("not a single query".into()),
+        _ => Err(Reject::new(ReasonCode::NotAQuery, "not a single query")),
     }
 }
 
@@ -232,6 +421,16 @@ fn plain(sql: &str) -> Result<Query, Unsupported> {
 /// `plain` with every column qualified by its source and `*` expanded where the schema allows.
 fn prepare(sql: &str, options: &ReuseOptions) -> Result<Query, Unsupported> {
     let mut q = plain(sql)?;
+    inline_ctes(&mut q, options)?;
+    qualify_plain(q, options)
+}
+
+/// `prepare` without splicing CTEs: a query with a `WITH` keeps it.
+fn prepare_unspliced(sql: &str, options: &ReuseOptions) -> Result<Query, Unsupported> {
+    qualify_plain(plain(sql)?, options)
+}
+
+fn qualify_plain(mut q: Query, options: &ReuseOptions) -> Result<Query, Unsupported> {
     if let SetExpr::Select(select) = &mut q.body {
         qualify_select(select, options)?;
         let order: Vec<(String, String)> = source_list(select);
@@ -304,7 +503,10 @@ fn qualify_expr(
         Ok(col.clone())
     });
     match problem {
-        Some(p) => Err(format!("could not resolve the query: {p}")),
+        Some(p) => Err(Reject::new(
+            ReasonCode::UnresolvedColumn,
+            format!("could not resolve the query: {p}"),
+        )),
         None => Ok(()),
     }
 }
@@ -319,10 +521,10 @@ fn qualify_select(select: &mut Select, options: &ReuseOptions) -> Result<(), Uns
                 let mut all = Vec::new();
                 for (alias, table) in &sources {
                     let Some(columns) = options.columns_of(table) else {
-                        return Err(
-                            "could not resolve the query: a * over a table with unknown columns"
-                                .into(),
-                        );
+                        return Err(Reject::new(
+                            ReasonCode::StarProjection,
+                            "could not resolve the query: a * over a table with unknown columns",
+                        ));
                     };
                     for c in columns {
                         all.push(SelectItem::Expr {
@@ -380,16 +582,27 @@ fn qualify_select(select: &mut Select, options: &ReuseOptions) -> Result<(), Uns
 }
 
 // ------------------------------------------------------------------ blocks
+/// A table joined with `LEFT JOIN`: it keeps every row of what precedes it.
+#[derive(Debug, Clone)]
+struct OuterJoin {
+    alias: String,
+    table: String,
+    /// The conjuncts of the `ON` condition.
+    on: Vec<Expr>,
+}
 
 #[derive(Debug, Clone)]
 struct Block {
-    /// `(alias, table)`.
+    /// `(alias, table)` of the base tables and inner-joined tables.
     tables: Vec<(String, String)>,
+    /// `LEFT JOIN`s, in the order written. They follow every inner table.
+    outer: Vec<OuterJoin>,
     conjuncts: Vec<Expr>,
     /// `(expression, alias)`.
     outputs: Vec<(Expr, Option<String>)>,
     group: Vec<Expr>,
     having: Option<Expr>,
+    qualify: Option<Expr>,
     distinct: bool,
     order: Vec<OrderByExpr>,
 }
@@ -400,64 +613,162 @@ impl Block {
             || self.outputs.iter().any(|(o, _)| sqlutil::has_aggregate(o))
             || self.having.is_some()
     }
+
+    fn outer_aliases(&self) -> BTreeSet<String> {
+        self.outer.iter().map(|o| o.alias.clone()).collect()
+    }
 }
 
-fn unsupported_in(e: &Expr) -> Option<String> {
+fn unsupported_in(e: &Expr) -> Option<Reject> {
     if sqlutil::has_subquery(e) {
-        return Some("unsupported construct: Subquery".into());
+        return Some(Reject::new(
+            ReasonCode::UnsupportedExpression,
+            "unsupported construct: Subquery",
+        ));
     }
     if sqlutil::has_window(e) {
-        return Some("unsupported construct: Window".into());
+        return Some(Reject::new(
+            ReasonCode::UnsupportedExpression,
+            "unsupported construct: Window",
+        ));
     }
     let mut found = None;
     sqlutil::walk(e, &mut |n| {
         if matches!(n, Expr::InUnnest { .. }) {
-            found = Some("unsupported construct: Unnest".into());
+            found = Some(Reject::new(
+                ReasonCode::UnsupportedExpression,
+                "unsupported construct: Unnest",
+            ));
+        }
+    });
+    found
+}
+
+/// `QUALIFY` may hold window calls but no subquery or `UNNEST`.
+fn unsupported_in_qualify(e: &Expr) -> Option<Reject> {
+    if sqlutil::has_subquery(e) {
+        return Some(Reject::new(
+            ReasonCode::UnsupportedExpression,
+            "unsupported construct: Subquery",
+        ));
+    }
+    let mut found = None;
+    sqlutil::walk(e, &mut |n| {
+        if matches!(n, Expr::InUnnest { .. }) {
+            found = Some(Reject::new(
+                ReasonCode::UnsupportedExpression,
+                "unsupported construct: Unnest",
+            ));
         }
     });
     found
 }
 
 fn block_of(q: &Query) -> Result<Block, Unsupported> {
-    if q.with.is_some() || q.limit.is_some() || !q.pipes.is_empty() {
-        return Err("WITH, LIMIT, OFFSET or QUALIFY".into());
+    if q.with.is_some() {
+        return Err(Reject::new(
+            ReasonCode::CteNotInlinable,
+            "a WITH that was not spliced into the query",
+        ));
+    }
+    if q.limit.is_some() || !q.pipes.is_empty() {
+        return Err(Reject::new(
+            ReasonCode::LimitOrOffset,
+            "LIMIT, OFFSET or pipe syntax",
+        ));
     }
     let SetExpr::Select(select) = &q.body else {
-        return Err("not a plain SELECT (set operation, CTE or other statement)".into());
+        return Err(Reject::new(
+            ReasonCode::UnsupportedQueryForm,
+            "not a plain SELECT (set operation, CTE or other statement)",
+        ));
     };
-    if select.qualify.is_some() || !select.window.is_empty() {
-        return Err("WITH, LIMIT, OFFSET or QUALIFY".into());
+    if !select.window.is_empty() {
+        return Err(Reject::new(
+            ReasonCode::NamedWindow,
+            "a named WINDOW clause",
+        ));
     }
     if select.from.is_empty() {
-        return Err("no FROM".into());
+        return Err(Reject::new(ReasonCode::UnsupportedQueryForm, "no FROM"));
     }
     let mut tables = Vec::new();
+    let mut outer: Vec<OuterJoin> = Vec::new();
     let mut conjuncts = Vec::new();
     for t in &select.from {
         let factors = std::iter::once((&t.relation, None))
             .chain(t.joins.iter().map(|j| (&j.relation, Some(j))));
+        let mut chain_has_outer = false;
         for (factor, join) in factors {
+            let mut left = false;
             if let Some(j) = join {
-                if !matches!(j.kind, JoinKind::Inner | JoinKind::Cross) || j.natural {
-                    return Err("outer or special join".into());
+                if j.natural
+                    || !matches!(j.kind, JoinKind::Inner | JoinKind::Cross | JoinKind::Left)
+                {
+                    return Err(Reject::new(
+                        ReasonCode::UnsupportedJoin,
+                        "outer or special join: only INNER, CROSS and LEFT joins are read",
+                    ));
+                }
+                left = j.kind == JoinKind::Left;
+                if chain_has_outer && !left {
+                    return Err(Reject::new(
+                        ReasonCode::LeftJoinOrder,
+                        "an inner join written after a LEFT JOIN of the same chain",
+                    ));
                 }
                 match &j.constraint {
-                    JoinConstraint::Using(_) => return Err("USING join not resolved".into()),
-                    JoinConstraint::On(e) => {
+                    JoinConstraint::Using(_) => {
+                        return Err(Reject::new(
+                            ReasonCode::UsingJoin,
+                            "USING join not resolved",
+                        ))
+                    }
+                    JoinConstraint::On(e) if !left => {
                         conjuncts.extend(sqlutil::split_and(e).into_iter().cloned())
                     }
-                    JoinConstraint::None => {}
+                    JoinConstraint::None if left => {
+                        return Err(Reject::new(
+                            ReasonCode::UnsupportedJoin,
+                            "a LEFT JOIN without an ON condition",
+                        ))
+                    }
+                    _ => {}
                 }
             }
-            let TableFactor::Table { name, alias, .. } = factor else {
-                return Err("derived table or table function".into());
+            let TableFactor::Table {
+                name,
+                alias,
+                system_time: None,
+                sample: None,
+            } = factor
+            else {
+                return Err(Reject::new(
+                    ReasonCode::DerivedTable,
+                    "derived table or table function",
+                ));
             };
             let table = name.parts().join(".");
             let a = alias
                 .as_ref()
                 .map(|a| a.value.clone())
                 .unwrap_or_else(|| name.parts().last().cloned().unwrap_or_default());
-            tables.push((a, table));
+            if left {
+                let on = match join.map(|j| &j.constraint) {
+                    Some(JoinConstraint::On(e)) => {
+                        sqlutil::split_and(e).into_iter().cloned().collect()
+                    }
+                    _ => Vec::new(),
+                };
+                chain_has_outer = true;
+                outer.push(OuterJoin {
+                    alias: a,
+                    table,
+                    on,
+                });
+            } else {
+                tables.push((a, table));
+            }
         }
     }
     conjuncts.extend(
@@ -471,18 +782,30 @@ fn block_of(q: &Query) -> Result<Block, Unsupported> {
             SelectItem::Expr { expr, alias } => {
                 outputs.push((expr.clone(), alias.as_ref().map(|a| a.value.clone())))
             }
-            _ => return Err("unsupported construct: Star".into()),
+            _ => {
+                return Err(Reject::new(
+                    ReasonCode::StarProjection,
+                    "unsupported construct: Star",
+                ))
+            }
         }
     }
     let group: Vec<Expr> = match &select.group_by {
         None => Vec::new(),
-        Some(GroupBy::All) => return Err("GROUP BY ALL".into()),
+        Some(GroupBy::All) => {
+            return Err(Reject::new(ReasonCode::UnsupportedGrouping, "GROUP BY ALL"))
+        }
         Some(GroupBy::Items(items)) => {
             let mut g = Vec::new();
             for item in items {
                 match item {
                     GroupByItem::Expr(e) => g.push(e.clone()),
-                    _ => return Err("WITH ROLLUP, WITH CUBE or WITH TOTALS".into()),
+                    _ => {
+                        return Err(Reject::new(
+                            ReasonCode::UnsupportedGrouping,
+                            "WITH ROLLUP, WITH CUBE or WITH TOTALS",
+                        ))
+                    }
                 }
             }
             g
@@ -491,6 +814,7 @@ fn block_of(q: &Query) -> Result<Block, Unsupported> {
     let having = select.having.clone();
     for part in conjuncts
         .iter()
+        .chain(outer.iter().flat_map(|o| o.on.iter()))
         .chain(outputs.iter().map(|(e, _)| e))
         .chain(group.iter())
         .chain(having.iter())
@@ -499,12 +823,17 @@ fn block_of(q: &Query) -> Result<Block, Unsupported> {
             return Err(problem);
         }
     }
+    if let Some(problem) = select.qualify.as_ref().and_then(unsupported_in_qualify) {
+        return Err(problem);
+    }
     Ok(Block {
         tables,
+        outer,
         conjuncts,
         outputs,
         group,
         having,
+        qualify: select.qualify.clone(),
         distinct: select.distinct,
         order: q.order_by.clone(),
     })
@@ -811,10 +1140,19 @@ fn item(expr: Expr, alias: Option<String>) -> SelectItem {
     }
 }
 
-fn propose(query: &Block, model: &Block, names: &[String], model_name: &str) -> Vec<Candidate> {
+fn propose(
+    query: &Block,
+    model: &Block,
+    names: &[String],
+    model_name: &str,
+    options: &ReuseOptions,
+    notes: &mut Vec<Reject>,
+) -> Vec<Candidate> {
     let mut out = Vec::new();
     for mapping in mappings(&model.tables, &query.tables) {
-        out.extend(candidates_for(query, model, names, model_name, &mapping));
+        out.extend(candidates_for(
+            query, model, names, model_name, &mapping, options, notes,
+        ));
     }
     out
 }
@@ -823,23 +1161,186 @@ fn conjunct_keys(e: Option<&Expr>) -> Vec<Expr> {
     sqlutil::split_and_opt(e).into_iter().cloned().collect()
 }
 
+/// The declared unique keys of `table`, lower case.
+fn unique_keys_of(table: &str, options: &ReuseOptions) -> Vec<Vec<String>> {
+    let last = |t: &str| t.rsplit('.').next().unwrap_or(t).to_lowercase();
+    options
+        .unique_keys
+        .iter()
+        .filter(|(t, _)| t.eq_ignore_ascii_case(table) || last(t) == last(table))
+        .flat_map(|(_, keys)| keys.iter())
+        .map(|k| k.iter().map(|c| c.to_lowercase()).collect())
+        .collect()
+}
+
+/// Whether a `LEFT JOIN` can match at most one row per row before it: its `ON` pins every column
+/// of a declared unique key of the table to something that is not the table itself. Such a
+/// lookup neither adds nor drops rows, so a model that carries it answers a query that does not.
+fn is_unique_lookup(outer: &OuterJoin, options: &ReuseOptions) -> bool {
+    let mut pinned: BTreeSet<String> = BTreeSet::new();
+    for c in expand_conjuncts(&outer.on) {
+        let Expr::BinaryOp {
+            left,
+            op: BinaryOperator::Eq,
+            right,
+        } = c.unnested()
+        else {
+            continue;
+        };
+        for (side, other) in [(left, right), (right, left)] {
+            let Expr::CompoundIdentifier(parts) = side.unnested() else {
+                continue;
+            };
+            if parts.len() != 2 || parts[0].value != outer.alias {
+                continue;
+            }
+            let reads_itself = sqlutil::columns_of(other).iter().any(|col| {
+                matches!(col, Expr::CompoundIdentifier(p) if p.first().is_some_and(|q| q.value == outer.alias))
+            });
+            if !reads_itself {
+                pinned.insert(parts[1].value.to_lowercase());
+            }
+        }
+    }
+    unique_keys_of(&outer.table, options)
+        .iter()
+        .any(|key| !key.is_empty() && key.iter().all(|c| pinned.contains(c)))
+}
+
+/// Whether any expression of `model` other than its outputs reads the alias.
+fn reads_alias(e: &Expr, alias: &str) -> bool {
+    sqlutil::columns_of(e).iter().any(
+        |c| matches!(c, Expr::CompoundIdentifier(p) if p.first().is_some_and(|q| q.value == alias)),
+    )
+}
+
+/// How the model's `LEFT JOIN`s sit against the query's: the query alias each matched one maps
+/// to, and the model's lookups the query does not read (which the model may carry only when they
+/// cannot change the row count).
+struct SpineMatch {
+    /// Model alias -> query alias, extended with the matched `LEFT JOIN`s.
+    model_in_query: BTreeMap<String, String>,
+    /// Query `LEFT JOIN`s the model does not carry, in query order.
+    extra_outer: Vec<usize>,
+}
+
+/// Match `LEFT JOIN`s of the model to those of the query: same table, same `ON` once the aliases
+/// are translated. A model lookup with no counterpart is dropped only when it is a unique lookup
+/// that nothing in the model filters, groups or deduplicates on.
+fn match_spine(
+    query: &Block,
+    model: &Block,
+    mut model_in_query: BTreeMap<String, String>,
+    options: &ReuseOptions,
+) -> Result<SpineMatch, Reject> {
+    let mut used: BTreeSet<usize> = BTreeSet::new();
+    let mut dropped: Vec<&OuterJoin> = Vec::new();
+    for mo in &model.outer {
+        let found = query.outer.iter().enumerate().find(|(i, qo)| {
+            if used.contains(i) || qo.table != mo.table {
+                return false;
+            }
+            let mut trial = model_in_query.clone();
+            trial.insert(mo.alias.clone(), qo.alias.clone());
+            let mine: BTreeSet<String> = expand_conjuncts(&mo.on)
+                .iter()
+                .map(|c| key(&rename(c, &trial)))
+                .collect();
+            let theirs: BTreeSet<String> = expand_conjuncts(&qo.on).iter().map(key).collect();
+            mine == theirs
+        });
+        match found {
+            Some((i, qo)) => {
+                used.insert(i);
+                model_in_query.insert(mo.alias.clone(), qo.alias.clone());
+            }
+            None => {
+                // a name no query alias can take, so the lookup's columns never match a query's
+                model_in_query.insert(mo.alias.clone(), format!("__dropped__{}", mo.alias));
+                dropped.push(mo);
+            }
+        }
+    }
+    for mo in dropped {
+        if !is_unique_lookup(mo, options) {
+            return Err(Reject::new(
+                ReasonCode::LeftJoinNotUnique,
+                format!(
+                    "the model LEFT JOINs {} on a key that is not declared unique, so it may repeat rows the query does not",
+                    mo.table
+                ),
+            ));
+        }
+        let alias = &mo.alias;
+        let filters = model.conjuncts.iter().any(|c| reads_alias(c, alias))
+            || model.group.iter().any(|g| reads_alias(g, alias))
+            || model.having.iter().any(|h| reads_alias(h, alias))
+            || model.qualify.iter().any(|h| reads_alias(h, alias))
+            || model
+                .outer
+                .iter()
+                .filter(|o| o.alias != *alias)
+                .any(|o| o.on.iter().any(|c| reads_alias(c, alias)))
+            || (model.distinct && model.outputs.iter().any(|(e, _)| reads_alias(e, alias)));
+        if filters {
+            return Err(Reject::new(
+                ReasonCode::LeftJoinUnmatched,
+                format!(
+                    "the model filters, groups or deduplicates on its LEFT JOIN of {}, which the query does not read",
+                    mo.table
+                ),
+            ));
+        }
+    }
+    let extra_outer = (0..query.outer.len())
+        .filter(|i| !used.contains(i))
+        .collect();
+    Ok(SpineMatch {
+        model_in_query,
+        extra_outer,
+    })
+}
+
 fn candidates_for(
     query: &Block,
     model: &Block,
     names: &[String],
     model_name: &str,
     mapping: &BTreeMap<String, String>,
+    options: &ReuseOptions,
+    notes: &mut Vec<Reject>,
 ) -> Vec<Candidate> {
-    let model_in_query: BTreeMap<String, String> = mapping
+    let inner_in_query: BTreeMap<String, String> = mapping
         .iter()
         .map(|(q, m)| (m.clone(), q.clone()))
         .collect();
-    let extras: BTreeSet<String> = query
+    let spine = match match_spine(query, model, inner_in_query, options) {
+        Ok(spine) => spine,
+        Err(reject) => {
+            notes.push(reject);
+            return Vec::new();
+        }
+    };
+    let model_in_query = spine.model_in_query;
+    let extra_outer: Vec<&OuterJoin> = spine.extra_outer.iter().map(|i| &query.outer[*i]).collect();
+    let extra_inner: BTreeSet<String> = query
         .tables
         .iter()
         .map(|(a, _)| a.clone())
         .filter(|a| !mapping.contains_key(a))
         .collect();
+    let extras: BTreeSet<String> = extra_inner
+        .iter()
+        .cloned()
+        .chain(extra_outer.iter().map(|o| o.alias.clone()))
+        .collect();
+    if !extra_outer.is_empty() && model.is_aggregate() {
+        notes.push(Reject::new(
+            ReasonCode::LeftJoinOverAggregate,
+            "the query LEFT JOINs a lookup the model lacks, and the model aggregates before that lookup could join",
+        ));
+        return Vec::new();
+    }
     let model_conj: Vec<Expr> = expand_conjuncts(&model.conjuncts)
         .iter()
         .map(|c| rename(c, &model_in_query))
@@ -851,6 +1352,45 @@ fn candidates_for(
         .filter(|c| !model_keys.contains(&key(c)))
         .cloned()
         .collect();
+    // QUALIFY keeps the first rows of each window over the rows before it: a model's QUALIFY can
+    // be reused only for the same QUALIFY over the same rows
+    let model_qualify = model.qualify.as_ref().map(|e| rename(e, &model_in_query));
+    if (model_qualify.is_some() || query.qualify.is_some())
+        && (model.is_aggregate() || query.is_aggregate())
+    {
+        notes.push(Reject::new(
+            ReasonCode::QualifyOverAggregate,
+            "QUALIFY together with GROUP BY or an aggregate is not read",
+        ));
+        return Vec::new();
+    }
+    let carry_query_qualify = match (&model_qualify, &query.qualify) {
+        (None, _) => true,
+        (Some(m), Some(q)) if key(m) == key(q) => {
+            if !residual_all.is_empty() || !extras.is_empty() {
+                notes.push(Reject::new(
+                    ReasonCode::QualifyFilterConflict,
+                    "the query filters or joins rows the model's QUALIFY has already selected among",
+                ));
+                return Vec::new();
+            }
+            false
+        }
+        (Some(_), Some(_)) => {
+            notes.push(Reject::new(
+                ReasonCode::QualifyDiffers,
+                "the query and the model have different QUALIFY clauses",
+            ));
+            return Vec::new();
+        }
+        (Some(_), None) => {
+            notes.push(Reject::new(
+                ReasonCode::QualifyMissingInQuery,
+                "the model keeps only the rows its QUALIFY selects, and the query has no QUALIFY",
+            ));
+            return Vec::new();
+        }
+    };
     let renamed_outputs: Vec<(Expr, Option<String>)> = model
         .outputs
         .iter()
@@ -865,10 +1405,30 @@ fn candidates_for(
     let mut rewriter = Rewriter::new(&renamed_outputs, names, model_name, extras.clone());
     rewriter.learn_equalities(&model_conj);
 
+    // lookups the query adds over the model: each joins on its own keys, read from the model
+    let mut outer_joins: Vec<Join> = Vec::new();
+    for qo in &extra_outer {
+        let on: Option<Vec<Expr>> = expand_conjuncts(&qo.on)
+            .iter()
+            .map(|c| rewriter.rewrite(c))
+            .collect();
+        let Some(on) = on.and_then(combine) else {
+            return Vec::new();
+        };
+        outer_joins.push(Join {
+            kind: JoinKind::Left,
+            natural: false,
+            relation: TableFactor::table(
+                ObjectName::new(qo.table.split('.')),
+                Some(Ident::new(qo.alias.clone())),
+            ),
+            constraint: JoinConstraint::On(on),
+        });
+    }
     let build_from = |select: &mut Select| {
         let mut joins = Vec::new();
         for (a, t) in &query.tables {
-            if extras.contains(a) {
+            if extra_inner.contains(a) {
                 joins.push(Join {
                     kind: JoinKind::Cross,
                     natural: false,
@@ -880,6 +1440,7 @@ fn candidates_for(
                 });
             }
         }
+        joins.extend(outer_joins.iter().cloned());
         select.from = vec![TableWithJoins {
             relation: TableFactor::table(ObjectName::new([model_name]), None),
             joins,
@@ -955,6 +1516,15 @@ fn candidates_for(
                     continue;
                 };
                 select.having = Some(h);
+            }
+            if carry_query_qualify {
+                if let Some(q) = &query.qualify {
+                    // QUALIFY runs on the rows the WHERE leaves, which are the query's rows
+                    let Some(q) = rewriter.rewrite(q) else {
+                        continue;
+                    };
+                    select.qualify = Some(q);
+                }
             }
             let Some(order) = ordered(&|e| rewriter.rewrite(e)) else {
                 continue;
@@ -1294,7 +1864,7 @@ fn captures_model_reads(replacement: &Query, named_model: &str) -> bool {
     })
 }
 
-fn name_clash(sqls: &[&str], options: &ReuseOptions) -> Result<String, String> {
+fn name_clash(sqls: &[&str], options: &ReuseOptions) -> Result<String, Reject> {
     let known = options.known_tables();
     let mut spellings: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for sql in sqls {
@@ -1675,36 +2245,45 @@ fn merge_derived(q: &Query) -> Option<Query> {
 pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptions) -> ModelReuse {
     let model_name = options.model_name.to_lowercase();
     match name_clash(&[query_sql, model_sql], options) {
-        Err(e) => return ModelReuse::status("unsupported", e),
-        Ok(clash) if !clash.is_empty() => return ModelReuse::status("unsupported", clash),
+        Err(e) => return ModelReuse::rejected("unsupported", &e),
+        Ok(clash) if !clash.is_empty() => {
+            return ModelReuse::rejected("unsupported", &Reject::new(ReasonCode::NameClash, clash))
+        }
         Ok(_) => {}
     }
-    let model_tree = match prepare(model_sql, options) {
-        Ok(t) => t,
-        Err(e) => return ModelReuse::status("unsupported", format!("model: {e}")),
+    // a model whose CTEs cannot be spliced is still read whole, as an opaque model
+    let (model_tree, spliced_error) = match prepare(model_sql, options) {
+        Ok(t) => (t, None),
+        Err(e) => match prepare_unspliced(model_sql, options) {
+            Ok(t) if t.with.is_some() => (t, Some(e)),
+            _ => return ModelReuse::rejected("unsupported", &e.of_model()),
+        },
     };
-    let (model, names, named_model, opaque) = match block_of(&model_tree) {
-        Ok(block) => {
-            let names = output_names(&block);
-            let named = named_model_sql(&block, &names, &model_tree);
-            (Some(block), names, named, String::new())
-        }
-        Err(error) => {
-            let names = model_tree.output_names().unwrap_or_default();
-            (
-                None,
-                names,
-                query_to_sql_compact(&model_tree),
-                format!("model: {error}"),
-            )
-        }
-    };
+    let (model, names, named_model, opaque) =
+        match spliced_error.map_or_else(|| block_of(&model_tree), Err) {
+            Ok(block) => {
+                let names = output_names(&block);
+                let named = named_model_sql(&block, &names, &model_tree);
+                (Some(block), names, named, None)
+            }
+            Err(error) => {
+                let names = model_tree.output_names().unwrap_or_default();
+                (
+                    None,
+                    names,
+                    query_to_sql_compact(&model_tree),
+                    Some(error.of_model()),
+                )
+            }
+        };
     let plain_query = match plain(query_sql) {
         Ok(q) => q,
-        Err(e) => return ModelReuse::status("unsupported", e),
+        Err(e) => return ModelReuse::rejected("unsupported", &e),
     };
     let plain_query_sql = query_to_sql_compact(&plain_query);
-    let mut whole_reason = String::new();
+    let mut whole_reason: Option<Reject> = None;
+    let mut notes: Vec<Reject> = Vec::new();
+    let mut proposed = 0usize;
     let mut candidates: Vec<Candidate> = Vec::new();
     let explicit_width = sqlutil::single_select(&plain_query)
         .filter(|s| !s.projection.iter().any(SelectItem::is_star))
@@ -1742,9 +2321,18 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
         }
         Some(model_block) => match prepare(query_sql, options).and_then(|q| block_of(&q)) {
             Ok(query_block) => {
-                candidates.extend(propose(&query_block, model_block, &names, &model_name))
+                let found = propose(
+                    &query_block,
+                    model_block,
+                    &names,
+                    &model_name,
+                    options,
+                    &mut notes,
+                );
+                proposed = found.len();
+                candidates.extend(found)
             }
-            Err(e) => whole_reason = e,
+            Err(e) => whole_reason = Some(e),
         },
     }
     if options.identity {
@@ -1786,6 +2374,7 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
                 if refused.is_none() {
                     refused = Some(ModelReuse {
                         status: "proven_not_admitted".into(),
+                        reason_code: None,
                         reason: format!(
                             "candidate `{}` is proven equivalent but not admitted for automatic use: {}",
                             candidate.sql,
@@ -1811,6 +2400,7 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
             }
             return ModelReuse {
                 status: "rewritten".into(),
+                reason_code: None,
                 reason: "proven equivalent to the query with the model's definition substituted"
                     .into(),
                 sql: Some(candidate.sql.clone()),
@@ -1834,11 +2424,43 @@ pub fn rewrite_over_model(query_sql: &str, model_sql: &str, options: &ReuseOptio
         candidates_tried: tried,
         ..ModelReuse::status(status, reason)
     };
-    if !opaque.is_empty() {
-        return base("unsupported", opaque);
+    if let Some(reject) = &opaque {
+        return ModelReuse {
+            model_columns: names.clone(),
+            candidates_tried: tried,
+            ..ModelReuse::rejected("unsupported", reject)
+        };
     }
-    if tried <= 1 && !whole_reason.is_empty() {
-        return base("unsupported", whole_reason);
+    if let Some(reject) = &whole_reason {
+        // the query was not read as one block; only pieces of it could be offered to the prover
+        if tried <= 1 {
+            return ModelReuse {
+                model_columns: names.clone(),
+                candidates_tried: tried,
+                ..ModelReuse::rejected("unsupported", reject)
+            };
+        }
+        return ModelReuse {
+            model_columns: names.clone(),
+            candidates_tried: tried,
+            reason_code: Some(reject.code.as_str().into()),
+            ..ModelReuse::status(
+                "no_rewrite",
+                format!(
+                    "{tried} candidate replacement(s) were not proven equivalent; the query as a whole was not read: {reject}"
+                ),
+            )
+        };
+    }
+    // both were read, and the model cannot answer for a known reason
+    if proposed == 0 {
+        if let Some(reject) = notes.first() {
+            return ModelReuse {
+                model_columns: names.clone(),
+                candidates_tried: tried,
+                ..ModelReuse::rejected("no_rewrite", reject)
+            };
+        }
     }
     base(
         "no_rewrite",
@@ -1871,7 +2493,7 @@ fn nested_pieces(
         let Ok(block) = block_of(&prepared) else {
             continue;
         };
-        let found = propose(&block, model, names, model_name)
+        let found = propose(&block, model, names, model_name, options, &mut Vec::new())
             .into_iter()
             .find(|c| c.strategy.starts_with("spj") || c.strategy.starts_with("aggregate"));
         if let Some(c) = found {
@@ -1976,7 +2598,7 @@ pub fn check_replacement(
     let named = named_model_sql(&block, &names, &model_tree);
     let plain_query = match plain(query_sql) {
         Ok(q) => q,
-        Err(e) => return unsupported(e),
+        Err(e) => return unsupported(e.to_string()),
     };
     let replacement = match plain(replacement_sql) {
         Ok(q) => q,
@@ -2050,9 +2672,18 @@ pub(crate) fn read_query(sql: &str, options: &ReuseOptions) -> Option<ReadQuery>
     roots.extend(block.group.iter().cloned());
     roots.extend(block.order.iter().map(|o| o.expr.clone()));
     roots.extend(block.having.iter().cloned());
+    roots.extend(block.qualify.iter().cloned());
+    // a LEFT JOIN is not part of the inner join a view could hold: its keys are read, and a
+    // condition that reads it is no join edge
+    roots.extend(block.outer.iter().flat_map(|o| o.on.iter().cloned()));
+    let outer = block.outer_aliases();
+    let conjuncts = expand_conjuncts(&block.conjuncts)
+        .into_iter()
+        .filter(|c| !outer.iter().any(|a| reads_alias(c, a)))
+        .collect();
     Some(ReadQuery {
         tables: block.tables,
-        conjuncts: expand_conjuncts(&block.conjuncts),
+        conjuncts,
         roots,
     })
 }
