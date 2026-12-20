@@ -262,7 +262,10 @@ fn a_stand_in_under_data_admission_moves_its_readers_and_the_sweep_drops_its_ups
     );
     let reader = &run.result["definitions/marts/big_orders.sqlx"];
     assert!(reader.contains("${ref(\"order_totals\")}"), "{reader}");
-    assert!(reader.contains("`order_total` AS `total`"), "{reader}");
+    // the column-map rewrite: mapped columns renamed, the output name kept
+    assert!(reader.contains("t.order_total AS total"), "{reader}");
+    assert!(reader.contains("t.order_total > 100"), "{reader}");
+    assert_eq!(run.stand_in_rewrites.len(), 1);
     for gone in [
         "definitions/legacy/legacy_order_totals.sqlx",
         "definitions/staging/stg_payments.sqlx",

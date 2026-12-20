@@ -56,8 +56,10 @@ pub struct StackArgs {
     pub keep_args: ReduceKeepArgs,
     /// A time limit for each proof, in seconds.
     pub timeout_seconds: Option<FloatArg>,
-    /// `kumosql/stand-in/v1` contract files or folders every `replace_stand_in` step reads
-    /// (`--stand-ins`, the `stand_ins` key of `kumosql.yaml`). `verify` ignores them.
+    /// `kumosql/stand-in/v1` contract files or folders (`--stand-ins`, the `stand_ins` key of
+    /// `kumosql.yaml`): every `replace_stand_in` and `reduce` step of `apply-plan` reads them, and
+    /// `verify` proves a head whose readers moved onto a canonical table through them (with
+    /// `--admit data`). [`ReduceKeepArgs::stand_ins`] is for `reduce` only.
     pub stand_ins: Vec<PathBuf>,
     /// What the proofs may rest on: by default, the enabled assertions the head still runs,
     /// assumed to pass (see [`crate::RefactorAdmission`]).
@@ -215,6 +217,13 @@ pub struct VerifyOutput {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
     pub evidence: String,
+    /// With `--stand-ins`: the rewrites of the base a verdict rests on (each a `data`
+    /// assumption, only with `--admit data`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_rewrites: Vec<Value>,
+    /// With `--stand-ins`: every rewrite refused, with typed reasons and the check SQL.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_checks: Vec<Value>,
 }
 
 /// Re-prove every kept output of `head` against `base`. Each side is a project folder or a git
@@ -239,7 +248,8 @@ pub(crate) fn verify_with_schema(
             "give at least one --keep output (or `--keep auto`, or a --keep-file)",
         ));
     }
-    let options = options(args, schema, None)?;
+    let mut options = options(args, schema, None)?;
+    options.stand_ins = load_stand_in_contracts(&args.stand_ins)?;
     let anchors = Anchors::new(args.repo.as_deref(), &[base, head]);
     let base_state = read_state(base, &anchors, schema, "base")?;
     let head_state = read_state(head, &anchors, schema, "head")?;
@@ -266,6 +276,8 @@ pub(crate) fn verify_with_schema(
             notes: verification.notes.clone(),
             timed_out: verification.timed_out,
             evidence: EVIDENCE.to_string(),
+            stand_in_rewrites: verification.stand_in_rewrites.clone(),
+            stand_in_checks: verification.stand_in_checks.clone(),
         },
     ))
 }
@@ -304,6 +316,10 @@ pub struct ApplyPlanOutput {
     /// read-only query that would check it (built from the contract alone).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub stand_in_checks: Vec<Value>,
+    /// Every reader a `replace_stand_in` or `reduce` step moved onto a canonical table, with the
+    /// contract (a `data` assumption) the final proof rests on.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stand_in_rewrites: Vec<Value>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub timed_out: bool,
     pub evidence: String,
@@ -407,6 +423,7 @@ pub(crate) fn apply_plan_with_schema(
             diff: run.patch(),
             notes,
             stand_in_checks: run.stand_in_checks.clone(),
+            stand_in_rewrites: run.stand_in_rewrites.clone(),
             timed_out: verification.timed_out,
             evidence: EVIDENCE.to_string(),
         },
@@ -415,74 +432,13 @@ pub(crate) fn apply_plan_with_schema(
 
 // ------------------------------------------------------------------------------- stand-ins
 
-/// The most contract files one folder given to `--stand-ins` may hold.
-const MAX_STAND_IN_FILES: usize = 1000;
-
-fn stand_in_files(path: &Path) -> Result<Vec<PathBuf>, CliError> {
-    if path.is_file() {
-        return Ok(vec![path.to_path_buf()]);
-    }
-    if !path.is_dir() {
-        return Err(CliError::new(
-            crate::ErrorKind::NotFound,
-            format!(
-                "the stand-in contract path {} does not exist",
-                display_name(path)
-            ),
-        ));
-    }
-    let entries = kumosql_pipeline::fs_paths::read_dir(path).map_err(|_| {
-        CliError::new(
-            crate::ErrorKind::NotReadable,
-            format!(
-                "the stand-in folder {} could not be read",
-                display_name(path)
-            ),
-        )
-    })?;
-    let mut files: Vec<PathBuf> = entries
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "json" | "yaml" | "yml"))
-        })
-        .collect();
-    files.sort();
-    if files.len() > MAX_STAND_IN_FILES {
-        return Err(bad_input(format!(
-            "the stand-in folder {} holds more than {MAX_STAND_IN_FILES} contract files",
-            display_name(path)
-        )));
-    }
-    Ok(files)
-}
-
 /// Read `kumosql/stand-in/v1` contracts (JSON or YAML, one per file) from files and folders (the
-/// `.json`, `.yaml` and `.yml` files directly inside). An invalid contract is refused with the
-/// field that failed, never a value from it. Reads local files only.
+/// `.json`, `.yaml` and `.yml` files directly inside; a file in a folder that declares another
+/// `schema`, or none, is skipped). An invalid contract is refused with the field that failed,
+/// never a value from it. Two different contracts with one id are refused. Reads local files
+/// only.
 pub fn load_stand_in_contracts(paths: &[PathBuf]) -> Result<Vec<StandInContract>, CliError> {
-    let mut out = Vec::new();
-    for path in paths {
-        for file in stand_in_files(path)? {
-            let text = crate::reduce_keep::read_text(&file, "stand-in contract")?;
-            let name = file
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let contract = StandInContract::from_str_auto(&name, &text).map_err(|e| {
-                bad_input(format!(
-                    "the stand-in contract {} is not valid: {}",
-                    display_name(&file),
-                    e.to_string().chars().take(200).collect::<String>()
-                ))
-            })?;
-            out.push(contract);
-        }
-    }
-    Ok(out)
+    crate::stand_ins::load_stand_ins(paths)
 }
 
 /// The contracts the `replace_stand_in` steps of `plan` read: those of `--stand-ins`, and those of

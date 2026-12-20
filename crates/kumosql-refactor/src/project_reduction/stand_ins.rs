@@ -1,21 +1,16 @@
 //! The `replace_stand_in` step of a plan: move the readers of a stand-in table onto its
 //! canonical table, under an admitted [`StandInContract`].
 //!
-//! A `kumosql/stand-in/v1` contract says that `stand_in` can stand in for `canonical`. Only the
-//! strongest form is a premise a rewrite may rest on: `mode: equivalent` with
-//! `key_coverage: exact`, no numeric `tolerance` and no `preconditions`. It then states that the
-//! two tables hold the same rows on the contract's keys and mapped columns, so a reader that
-//! looks at nothing else of `stand_in` returns the same rows when it reads
-//! `(SELECT keys, canonical_column AS stand_in_column, ... FROM canonical)` instead. The premise
-//! is a data fact: it is applied only under Data admission
+//! A `kumosql/stand-in/v1` contract says that `stand_in` can stand in for `canonical`. The
+//! rewrite is the one `reduce --stand-ins` makes ([`super::stand_in`]): a compliant reader
+//! (keys and mapped columns only, never `*`) of an `equivalent` contract with `exact` key
+//! coverage and no tolerance, whose `WHERE` implies the contract's preconditions, reads
+//! `canonical` in place of `stand_in` with each mapped column renamed and its output names
+//! kept. The premise is a data fact: it is applied only under Data admission
 //! ([`kumosql_prover::admission::AdmissionPolicy::authorized_facts`], `--admit data`), and every
-//! output whose proof rests on it lists it as an assumption.
-//!
-//! A reader is rewritten only when
-//! [`check_stand_in_compliance`](kumosql_analysis::semantic_contracts::check_stand_in_compliance)
-//! finds it compliant: it reads only keys and mapped columns of `stand_in`, and never `*`.
-//! Every refused contract comes back with the read-only reconciliation query of
-//! [`StandInContract::violation_sql`] that would establish it.
+//! output whose proof rests on it lists it as an assumption. Every refusal comes back with a
+//! typed reason and the read-only reconciliation query of [`StandInContract::violation_sql`]
+//! that would establish the contract.
 //!
 //! # Soundness
 //!
@@ -24,16 +19,17 @@
 //!
 //! 1. the original against the original with every compliant reader reading the *projection*
 //!    of `stand_in` onto the contract's columns (an ordinary proof: it fails when a reader
-//!    looks at a column the compliance check missed);
-//! 2. the final state against the original with that projection replaced by the contract's
-//!    projection of `canonical` (the premise, applied textually to the original, never taken
-//!    from the step's output).
+//!    looks at a column the compliance check missed). The projection evaluates no expression,
+//!    so this part accepts the runtime-error scope whatever the caller admits;
+//! 2. the final state against the original with those readers rewritten onto `canonical` (the
+//!    premise, applied to the original by the same rewrite, never taken from the step's output).
 //!
 //! An output holds only when both parts hold; the contract is added to its assumptions when it
 //! reads a rewritten reader.
 
 use kumosql_analysis::semantic_contracts::{check_stand_in_compliance, ConsumerComplianceStatus};
-use kumosql_contracts::stand_in::{KeyCoverage, StandInContract, StandInMode};
+use kumosql_contracts::stand_in::StandInContract;
+use kumosql_prover::admission::AdmissionPolicy;
 
 use super::verify::{file_changes, upstream, verify_loaded, OutputVerdict, Verification};
 use super::*;
@@ -96,66 +92,10 @@ pub(super) struct Premise {
     pub contract: StandInContract,
 }
 
-/// The assumption every output that reads a rewritten reader carries.
+/// The assumption every output that reads a rewritten reader carries: the text of
+/// [`super::stand_in_assumption`].
 pub fn premise_text(contract: &StandInContract) -> String {
-    format!(
-        "stand-in contract {}: {} holds the same rows as {} on the keys ({}) and the mapped columns (admitted data fact)",
-        short_id(&contract.id),
-        contract.stand_in,
-        contract.canonical,
-        contract.keys.join(", ")
-    )
-}
-
-/// Why a contract was not applied: a stable code and a sentence (names only, never a value).
-fn refusal(contract: &StandInContract, admitted: bool) -> Vec<(&'static str, &'static str)> {
-    let mut out = Vec::new();
-    if !admitted {
-        out.push((
-            "data_not_admitted",
-            "the contract is a data fact; it is applied only with --admit data",
-        ));
-    }
-    if contract.mode != StandInMode::Equivalent {
-        out.push((
-            "mode_not_equivalent",
-            "only mode equivalent states that the two tables hold the same rows",
-        ));
-    }
-    if contract.key_coverage != KeyCoverage::Exact {
-        out.push((
-            "key_coverage_unverified",
-            "only key_coverage exact states that both tables have the same keys",
-        ));
-    }
-    if contract.column_map.iter().any(|m| m.tolerance.is_some()) {
-        out.push((
-            "tolerance",
-            "a numeric tolerance allows the mapped values to differ",
-        ));
-    }
-    if !contract.preconditions.is_empty() {
-        out.push((
-            "preconditions_unverified",
-            "the preconditions scope the contract to some rows only",
-        ));
-    }
-    out
-}
-
-/// One refused contract: why, and the read-only query that would check it.
-fn check(contract: &StandInContract, reasons: &[(&'static str, &'static str)]) -> Value {
-    let mut out = json!({
-        "contract": contract.id,
-        "stand_in": contract.stand_in,
-        "canonical": contract.canonical,
-        "reasons": reasons.iter().map(|(code, why)| json!({"code": code, "detail": why})).collect::<Vec<_>>(),
-    });
-    match contract.violation_sql() {
-        Ok(sql) => out["sql"] = json!(sql),
-        Err(error) => out["sql_error"] = json!(error.field),
-    }
-    out
+    super::stand_in::stand_in_assumption(contract)
 }
 
 /// What one `replace_stand_in` step did.
@@ -165,6 +105,8 @@ pub(super) struct StandInOutcome {
     pub applied: Vec<Premise>,
     pub contracts: Vec<Value>,
     pub checks: Vec<Value>,
+    /// Every reader moved onto a canonical table (see [`super::stand_in::Applied::to_json`]).
+    pub rewrites: Vec<Value>,
     pub notes: Vec<String>,
 }
 
@@ -195,45 +137,31 @@ fn quote(ident: &str) -> String {
     format!("`{}`", ident.replace('`', ""))
 }
 
-/// Where the rows of a reader's stand-in come from in a rewrite.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Source {
-    /// `stand_in` itself, projected onto the contract's columns.
-    Projection,
-    /// `canonical`, its mapped columns renamed to the stand-in's names: the premise.
-    Canonical,
-}
-
 const SOURCE_MARKER: &str = "kumo_stand_in_source";
 
-/// The derived table a reader reads instead of `stand_in`.
-fn derived(contract: &StandInContract, source: Source) -> Result<Query, String> {
+/// The derived table a reader reads instead of `stand_in`: its projection onto the contract's
+/// columns.
+fn derived(contract: &StandInContract) -> Result<Query, String> {
     let mut items: Vec<String> = contract
         .keys
         .iter()
         .map(|k| format!("{} AS {}", quote(k), quote(k)))
         .collect();
     for m in &contract.column_map {
-        let from = match source {
-            Source::Projection => &m.stand_in,
-            Source::Canonical => &m.canonical,
-        };
-        items.push(format!("{} AS {}", quote(from), quote(&m.stand_in)));
+        items.push(format!("{} AS {}", quote(&m.stand_in), quote(&m.stand_in)));
     }
     crate::sqltools::query_or_error(&format!("SELECT {} FROM {SOURCE_MARKER}", items.join(", ")))
 }
 
-/// Rewrite the readers `consumers` of `stand_key` in `project` to read the derived table of
-/// `source`. Returns the new file texts, by path. A reader that cannot be rewritten (no file,
-/// a time-travel or sampled read of the stand-in, a body that cannot be written back) is left
-/// out and named in the error list.
-pub(super) fn substitute(
+/// Rewrite the readers `consumers` of `stand_key` in `project` to read the projection of
+/// `stand_key` onto the contract's columns. Returns the new file texts, by path. A reader that
+/// cannot be rewritten (no file, a time-travel or sampled read of the stand-in, a body that
+/// cannot be written back) is left out and named in the error list.
+fn project_readers(
     project: &Project,
     contract: &StandInContract,
     stand_key: &str,
-    canonical_key: &str,
     consumers: &[String],
-    source: Source,
 ) -> (BTreeMap<String, String>, Vec<String>) {
     let mut files = BTreeMap::new();
     let mut skipped = Vec::new();
@@ -262,10 +190,7 @@ pub(super) fn substitute(
             .cloned()
             .or_else(|| project.pipeline.resolve(name))
     };
-    let source_name = match source {
-        Source::Projection => stand_key,
-        Source::Canonical => canonical_key,
-    };
+    let source_name = stand_key;
     for consumer in consumers {
         let (Some(model), Some(sql)) = (
             project.pipeline.models.get(consumer),
@@ -282,7 +207,7 @@ pub(super) fn substitute(
             skipped.push(consumer.clone());
             continue;
         };
-        let Ok(inner) = derived(contract, source) else {
+        let Ok(inner) = derived(contract) else {
             skipped.push(consumer.clone());
             continue;
         };
@@ -353,10 +278,9 @@ pub(super) fn substitute(
     (files, skipped)
 }
 
-/// The compliant readers of `contract` in `project`, and how every reader was classified.
-fn readers(project: &Project, contract: &StandInContract) -> (Vec<String>, Vec<Value>) {
+/// How every reader of `contract` in `project` was classified by the compliance check.
+fn readers(project: &Project, contract: &StandInContract) -> Vec<Value> {
     let report = check_stand_in_compliance(std::slice::from_ref(contract), &project.pipeline);
-    let mut compliant = Vec::new();
     let mut listed = Vec::new();
     for finding in report.findings {
         let status = match finding.status {
@@ -364,14 +288,6 @@ fn readers(project: &Project, contract: &StandInContract) -> (Vec<String>, Vec<V
             ConsumerComplianceStatus::NonCompliant => "non_compliant",
             ConsumerComplianceStatus::Unknown => "unknown",
         };
-        if finding.status == ConsumerComplianceStatus::Compliant
-            && project
-                .pipeline
-                .models
-                .contains_key(&finding.consumer_model)
-        {
-            compliant.push(finding.consumer_model.clone());
-        }
         let mut row = json!({"model": finding.consumer_model, "compliance": status});
         if !finding.unmapped_columns.is_empty() {
             row["unmapped_columns"] = json!(finding.unmapped_columns);
@@ -381,83 +297,62 @@ fn readers(project: &Project, contract: &StandInContract) -> (Vec<String>, Vec<V
         }
         listed.push(row);
     }
-    compliant.sort();
-    compliant.dedup();
-    (compliant, listed)
+    listed
 }
 
-/// The keys of the stand-in and canonical tables of `contract` in `project`.
-fn keys_of(project: &Project, contract: &StandInContract) -> Option<(String, String)> {
+/// The key of the stand-in table of `contract` in `project`.
+fn stand_in_key(project: &Project, contract: &StandInContract) -> Option<String> {
     let stand = resolve(&project.pipeline, &contract.stand_in)?;
     let canonical = resolve(&project.pipeline, &contract.canonical)?;
-    (stand != canonical).then_some((stand, canonical))
+    (stand != canonical).then_some(stand)
 }
 
-/// Apply `contracts` (in order) to `state`. `admitted`: Data admission.
+/// Apply `contracts` (in order) to `state` with the rewrite of [`super::stand_in`]. Readers are
+/// moved only when `options` admits data assumptions.
 pub(super) fn replace_stand_ins(
     state: &BTreeMap<String, String>,
     contracts: &[StandInContract],
-    admitted: bool,
+    options: &ReduceOptions,
 ) -> Result<StandInOutcome, ReductionError> {
     let mut out = StandInOutcome::default();
     let mut current = state.clone();
     for contract in contracts {
         let mut entry = json!({"contract": contract.id, "stand_in": contract.stand_in,
                                "canonical": contract.canonical});
-        let reasons = refusal(contract, admitted);
-        if !reasons.is_empty() {
-            entry["status"] = json!("refused");
-            entry["reasons"] = json!(reasons.iter().map(|(c, _)| c).collect::<Vec<_>>());
-            out.checks.push(check(contract, &reasons));
-            out.contracts.push(entry);
-            continue;
-        }
         let project = load_project(current.clone(), None)?;
-        let Some((stand_key, canonical_key)) = keys_of(&project, contract) else {
-            entry["status"] = json!("not_found");
-            out.notes.push(format!(
-                "stand-in contract {}: the stand-in or the canonical table is not in the project",
-                short_id(&contract.id)
-            ));
-            out.contracts.push(entry);
-            continue;
-        };
-        let (compliant, listed) = readers(&project, contract);
-        entry["readers"] = json!(listed);
-        let not_compliant = listed.len() - compliant.len();
-        if compliant.is_empty() {
-            entry["status"] = json!("no_compliant_reader");
-            if not_compliant > 0 {
-                let reasons = [(
-                    "consumer_not_compliant",
-                    "a reader reads columns outside the contract, or reads it with *",
-                )];
-                out.checks.push(check(contract, &reasons));
+        let listed = readers(&project, contract);
+        if !listed.is_empty() {
+            entry["readers"] = json!(listed);
+        }
+        let pass = super::stand_in::run(&project, std::slice::from_ref(contract), options);
+        let mut codes: Vec<String> = pass
+            .checks
+            .iter()
+            .flat_map(|c| c["reasons"].as_array().cloned().unwrap_or_default())
+            .filter_map(|r| r["code"].as_str().map(str::to_string))
+            .collect();
+        codes.sort();
+        codes.dedup();
+        out.checks.extend(pass.checks.iter().cloned());
+        if !pass.changed() {
+            let not_found = codes.iter().any(|c| {
+                c == super::stand_in::codes::STAND_IN_NOT_IN_PROJECT
+                    || c == super::stand_in::codes::CANONICAL_NOT_IN_PROJECT
+            });
+            entry["status"] = json!(if not_found { "not_found" } else { "refused" });
+            if !codes.is_empty() {
+                entry["reasons"] = json!(codes);
+            }
+            if not_found {
+                out.notes.push(format!(
+                    "stand-in contract {}: the stand-in or the canonical table is not in the project",
+                    short_id(&contract.id)
+                ));
             }
             out.contracts.push(entry);
             continue;
         }
-        let (files, skipped) = substitute(
-            &project,
-            contract,
-            &stand_key,
-            &canonical_key,
-            &compliant,
-            Source::Canonical,
-        );
-        if files.is_empty() {
-            entry["status"] = json!("not_rewritten");
-            entry["skipped"] = json!(skipped);
-            out.contracts.push(entry);
-            continue;
-        }
-        let rewritten: Vec<String> = compliant
-            .iter()
-            .filter(|c| !skipped.contains(c))
-            .cloned()
-            .collect();
-        let mut next = current.clone();
-        next.extend(files.clone());
+        let next = pass.files.clone();
         // the rewritten project must load without new problems
         match kumosql_pipeline::load_from_files(&next, None) {
             Ok(p) if p.diagnostics.len() <= project.pipeline.diagnostics.len() => {}
@@ -472,18 +367,24 @@ pub(super) fn replace_stand_ins(
             }
         }
         current = next;
+        let rewritten: Vec<String> = pass.applied.iter().map(|a| a.reader.clone()).collect();
         entry["status"] = json!("applied");
         entry["rewritten"] = json!(rewritten);
+        let skipped: Vec<Value> = pass
+            .checks
+            .iter()
+            .filter_map(|c| c.get("reader").cloned())
+            .collect();
         if !skipped.is_empty() {
+            out.notes.push(format!(
+                "stand-in contract {}: {} reader(s) still read the stand-in (see stand_in_checks)",
+                short_id(&contract.id),
+                skipped.len()
+            ));
             entry["skipped"] = json!(skipped);
         }
-        if not_compliant > 0 {
-            out.notes.push(format!(
-                "stand-in contract {}: {not_compliant} reader(s) outside the contract still read the stand-in",
-                short_id(&contract.id)
-            ));
-        }
         out.contracts.push(entry);
+        out.rewrites.extend(pass.rewrites_json());
         out.applied.push(Premise {
             contract: contract.clone(),
         });
@@ -495,37 +396,49 @@ pub(super) fn replace_stand_ins(
     Ok(out)
 }
 
-/// Apply every premise to `files` with `source`, one after the other. The rewritten readers of
-/// each premise, by contract id.
+/// Apply every premise to `files`: with `canonical`, the rewrite of [`super::stand_in`] (the
+/// premise admitted); otherwise the projection of the stand-in onto the contract's columns,
+/// for the same readers. The rewritten readers of each premise, by contract id.
 fn apply_premises(
     files: &BTreeMap<String, String>,
     premises: &[Premise],
-    source: Source,
+    canonical: bool,
+    options: &ReduceOptions,
 ) -> Result<(BTreeMap<String, String>, BTreeMap<String, Vec<String>>), ReductionError> {
+    let admitted = ReduceOptions {
+        admission: AdmissionPolicy {
+            authorized_facts: true,
+            ..options.admission
+        },
+        stand_ins: Vec::new(),
+        exclude_moves: Vec::new(),
+        ..options.clone()
+    };
     let mut current = files.clone();
     let mut readers_of = BTreeMap::new();
     for premise in premises {
         let project = load_project(current.clone(), None)?;
-        let Some((stand_key, canonical_key)) = keys_of(&project, &premise.contract) else {
-            continue;
-        };
-        let (compliant, _) = readers(&project, &premise.contract);
-        let (changed, skipped) = substitute(
-            &project,
-            &premise.contract,
-            &stand_key,
-            &canonical_key,
-            &compliant,
-            source,
-        );
-        current.extend(changed);
-        readers_of.insert(
-            premise.contract.id.clone(),
-            compliant
-                .into_iter()
-                .filter(|c| !skipped.contains(c))
-                .collect(),
-        );
+        let pass =
+            super::stand_in::run(&project, std::slice::from_ref(&premise.contract), &admitted);
+        let rewritten: Vec<String> = pass.applied.iter().map(|a| a.reader.clone()).collect();
+        if canonical {
+            current = pass.files;
+            readers_of.insert(premise.contract.id.clone(), rewritten);
+        } else {
+            let Some(stand_key) = stand_in_key(&project, &premise.contract) else {
+                continue;
+            };
+            let (changed, skipped) =
+                project_readers(&project, &premise.contract, &stand_key, &rewritten);
+            current.extend(changed);
+            readers_of.insert(
+                premise.contract.id.clone(),
+                rewritten
+                    .into_iter()
+                    .filter(|c| !skipped.contains(c))
+                    .collect(),
+            );
+        }
     }
     Ok((current, readers_of))
 }
@@ -539,9 +452,19 @@ pub(super) fn verify_with_premises(
     keep: &[String],
     options: &ReduceOptions,
 ) -> Result<Verification, ReductionError> {
-    let (projected, readers_of) = apply_premises(&original.files, premises, Source::Projection)?;
-    let first = verify_loaded(original, projected, keep, options)?;
-    let (premised, _) = apply_premises(&original.files, premises, Source::Canonical)?;
+    let (projected, _) = apply_premises(&original.files, premises, false, options)?;
+    // the projection only selects columns of the stand-in, so it evaluates nothing that can fail:
+    // both sides raise an error on exactly the same rows, and the error-scope premise of this
+    // part holds by construction (the second part keeps the caller's policy)
+    let projection_options = ReduceOptions {
+        admission: AdmissionPolicy {
+            accept_error_scope: true,
+            ..options.admission
+        },
+        ..options.clone()
+    };
+    let first = verify_loaded(original, projected, keep, &projection_options)?;
+    let (premised, readers_of) = apply_premises(&original.files, premises, true, options)?;
     let premised = load_project_with_graph(
         premised,
         None,
@@ -640,5 +563,8 @@ pub(super) fn verify_with_premises(
                 .cloned()
                 .collect::<Vec<String>>(),
         ),
+        // the plan reports the rewrites and refusals of its steps itself
+        stand_in_rewrites: Vec::new(),
+        stand_in_checks: Vec::new(),
     })
 }

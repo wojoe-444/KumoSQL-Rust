@@ -117,6 +117,11 @@ pub struct Verification {
     pub fact_admission: Value,
     /// Why declared facts were left out of the proofs.
     pub notes: Vec<String>,
+    /// With stand-in contracts ([`ReduceOptions::stand_ins`]) the head was proved against: the
+    /// rewrites of the base those proofs rest on (see [`ProjectReduction::stand_in_rewrites`]).
+    pub stand_in_rewrites: Vec<Value>,
+    /// The stand-in rewrites of the base refused or left unverified, with the check SQL.
+    pub stand_in_checks: Vec<Value>,
 }
 
 impl Verification {
@@ -244,7 +249,80 @@ pub fn verify_states(
     verify_loaded(&project, head, keep, options)
 }
 
+/// [`verify_states`] on a loaded base. With stand-in contracts, an output that does not hold
+/// against the base is proved again against the base with every admitted stand-in rewrite applied
+/// (see [`ReduceOptions::stand_ins`]); a verdict that holds there rests on the contracts its
+/// output reads through, listed as `data` assumptions. Without data admission nothing is
+/// rewritten and the refusals come back with their check SQL.
 pub(super) fn verify_loaded(
+    project: &Project,
+    head: BTreeMap<String, String>,
+    keep: &[String],
+    options: &ReduceOptions,
+) -> Result<Verification, ReductionError> {
+    let mut direct = verify_base(project, head.clone(), keep, options)?;
+    if options.stand_ins.is_empty() {
+        return Ok(direct);
+    }
+    let pass = stand_in::run(project, &options.stand_ins, options);
+    direct.stand_in_checks = pass.checks.clone();
+    if !pass.changed() || direct.verified() {
+        return Ok(direct);
+    }
+    let Ok(rewritten) = stand_in::load_rewritten(&pass, options) else {
+        return Ok(direct);
+    };
+    let mut alt = verify_base(&rewritten, head, keep, options)?;
+    let by_model = stand_in::assumptions_by_model(project, &pass);
+    for verdict in &mut alt.outputs {
+        let Some(extra) = by_model.get(&verdict.model) else {
+            continue;
+        };
+        if !verdict.holds() {
+            continue;
+        }
+        for a in extra {
+            if !verdict.assumptions.contains(a) {
+                verdict.assumptions.push(a.clone());
+            }
+        }
+        if verdict.label == "unchanged" {
+            verdict.reason =
+                "the same as the base with its stand-in reads rewritten onto the canonical table"
+                    .into();
+        }
+        verdict.label = "proven_with_assumptions";
+    }
+    let rewrites = pass.rewrites_json();
+    if alt.verified() {
+        alt.files = direct.files;
+        alt.actions_base = direct.actions_base;
+        alt.stand_in_rewrites = rewrites;
+        alt.stand_in_checks = pass.checks;
+        return Ok(alt);
+    }
+    // per output: what holds against the base, else what holds against the rewritten base
+    let mut used = false;
+    for verdict in &mut direct.outputs {
+        if verdict.holds() {
+            continue;
+        }
+        if let Some(better) = alt
+            .outputs
+            .iter()
+            .find(|o| o.model == verdict.model && o.role == verdict.role && o.holds())
+        {
+            *verdict = better.clone();
+            used = true;
+        }
+    }
+    if used {
+        direct.stand_in_rewrites = rewrites;
+    }
+    Ok(direct)
+}
+
+fn verify_base(
     project: &Project,
     head: BTreeMap<String, String>,
     keep: &[String],

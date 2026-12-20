@@ -679,6 +679,14 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
+        /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
+        /// a contract's stand_in table that reads only its keys and column_map columns is
+        /// rewritten onto its canonical table, so a stand-in nothing kept reads any more drops.
+        /// The rewrite rests on the contract (a data assumption): only with --admit data;
+        /// otherwise it is refused and stand_in_checks carries the contract's read-only check SQL.
+        #[arg(long = "stand-ins", value_name = "PATH")]
+        stand_ins: Vec<PathBuf>,
         #[command(flatten)]
         cost: crate::cost_args::CostArgs,
         #[command(flatten)]
@@ -918,15 +926,23 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
+        /// A kumosql/stand-in/v1 contract file (JSON or YAML) or a folder of them (repeatable;
+        /// config `stand_ins` and the stand-in contracts among `semantic.contracts`). A reader of
+        /// a contract's stand_in table that reads only its keys and column_map columns is
+        /// rewritten onto its canonical table, so a stand-in nothing kept reads any more drops.
+        /// The rewrite rests on the contract (a data assumption): only with --admit data;
+        /// otherwise it is refused and stand_in_checks carries the contract's read-only check SQL.
+        #[arg(long = "stand-ins", value_name = "PATH")]
+        stand_ins: Vec<PathBuf>,
         #[command(flatten)]
         admission: crate::RefactorAdmissionArgs,
         #[command(flatten)]
         common: Common,
     },
-    /// Apply the steps of a plan (reduce, extract a shared model, edit) to a project in memory, then
-    /// prove every kept output of the final state against the ORIGINAL project in one step. One
-    /// final verdict per kept output; the verdicts of the steps are never combined. Writes nothing
-    /// unless --write.
+    /// Apply the steps of a plan (reduce, extract a shared model, replace a stand-in, edit) to a
+    /// project in memory, then prove every kept output of the final state against the ORIGINAL
+    /// project in one step. One final verdict per kept output; the verdicts of the steps are never
+    /// combined. Writes nothing unless --write.
     ApplyPlan {
         /// The original: a Dataform project folder or a git revision.
         #[arg(value_name = "PROJECT")]
@@ -976,8 +992,10 @@ pub enum ParityAnalysis {
         /// APPROX_* and LIMIT stay refused. user is refused. Default: none.
         #[arg(long, value_name = "CATEGORIES")]
         admit: Option<String>,
-        /// A kumosql/stand-in/v1 contract file or folder that every replace_stand_in step reads
-        /// (repeatable; default: `stand_ins` of kumosql.yaml). Applied only with --admit data.
+        /// A kumosql/stand-in/v1 contract file or folder that every replace_stand_in and reduce
+        /// step reads (repeatable; default: `stand_ins` of kumosql.yaml, and the stand-in
+        /// contracts among `semantic.contracts`). Applied only with --admit data; the final proof
+        /// rests on the contracts the steps applied.
         #[arg(long = "stand-ins", value_name = "PATH")]
         stand_ins: Vec<PathBuf>,
         #[command(flatten)]
@@ -1645,6 +1663,7 @@ impl ParityAnalysis {
                 max_axis_worsening,
                 allow_worsening,
                 admit,
+                stand_ins,
                 cost,
                 admission,
                 common,
@@ -1682,6 +1701,7 @@ impl ParityAnalysis {
                         allow_worsening,
                         cost: cost.options(),
                         admit: kumosql_api::project_edit_admission(admit.as_deref())?,
+                        stand_ins,
                     },
                     admission: admission.admission(None),
                     schema: common.schema,
@@ -1848,6 +1868,7 @@ impl ParityAnalysis {
                 timeout_seconds,
                 admit,
                 admission,
+                stand_ins,
                 common,
             } => (
                 Request::Verify {
@@ -1865,7 +1886,7 @@ impl ParityAnalysis {
                             ..kumosql_cli::ReduceKeepArgs::default()
                         },
                         timeout_seconds: parse_float(timeout_seconds)?,
-                        stand_ins: Vec::new(),
+                        stand_ins,
                         admission: admission.admission(None),
                     },
                     schema: common.schema,

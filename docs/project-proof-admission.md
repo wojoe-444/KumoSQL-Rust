@@ -70,12 +70,21 @@ upstream model. Unrelated edits remain eligible.
 | `consolidate::consolidate_tables` | `ConsolidateOptions::admission`, `stable_selection` | `status = "equivalent"` only when admitted | `status = "unknown"` with the refusal and `admission`. `tier` is `conditional` with `unlockers` when a proof was found and refused (see [tiers](refactor.md#proof-routes-tiers-and-unlockers)) |
 | `table_minimizer::{minimize_tables, verify_tables}` | `MinimizeOptions::admission`, `admit_execution` | a step or kept table only with an admitted proof. `ProtectedProof::holds()` requires it | the step is not taken. `verify_tables` gives `unknown` with `admission` |
 | `project_reduction::reduce_project` | `ReduceOptions::admission`, `admit_execution` | passes the policy to the minimizer for rewrites and re-verification | `verified = false` with the note |
+| `project_reduction` stand-in moves (`ReduceOptions::stand_ins`, `verify`, `replace_stand_in`) | `ReduceOptions::admission.authorized_facts` (`--admit data`) | a reader rewritten onto the contract's `canonical` table only with data admitted, a compliant reader (keys and mapped columns, no `SELECT *`), an `equivalent` contract with `exact` key coverage and no tolerance, and preconditions the reader's `WHERE` implies. The rewritten project is then reduced and proved as usual; the moves, proofs and outputs that rest on the contract list it as a `data` assumption and are `proven_with_assumptions` | no rewrite; `stand_in_checks` with typed `reasons` (code and a redacted detail) and the contract's read-only check `sql` |
 | `shared_models` extraction | `ExtractOptions::admission` | `proven` only when admitted. `SharedModelPatch::admission()` conjoins the checks | `proven_with_assumptions` with `outcome` and `admission`. A caller-supplied `prove` is never admitted |
 | `materialization::{select, upper_bound}` | the evidence's own decision | `Evidence::admitted()`: label `proven` and a permitted admission | the candidate is listed and never counted |
 | `advisor` evidence | freshness check | a deterministic model with no stored inputs | matching schedules or observed build times leave the candidate `conditional` because refresh order and intervening reads remain unknown |
 | `model_reuse::rewrite_over_model` | `ReuseOptions::admission` | `rewritten()` only with an admitted proof. Later candidates are still tried | `status = "proven_not_admitted"`, `sql = None`, with `strategy`, `inlined_sql`, `outcome` and `admission` |
 | `model_reuse::check_replacement` | `ReuseOptions::admission` | `status = "proven"` only when admitted | `proven_with_assumptions` |
 | `shared_logic::verify_consumer` | default | the ready label `proven` only when admitted | `proven_with_assumptions`, which is not ready |
+
+A stand-in contract is a premise the consumer adds, not one the prover
+found. No proof shows that the canonical table returns the stand-in's rows:
+the contract says so, and its check SQL is how to test it. That is why only
+data admission enables it, and why a subset or superset key coverage, a
+tolerance, a `consistent` contract read beyond its keys, or a precondition
+the reader does not imply is refused rather than admitted with a weaker
+claim.
 
 Some premises are added by the consumer rather than by the prover:
 

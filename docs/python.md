@@ -77,6 +77,7 @@ for result in paths["results"]:
 | `prove(..., record=PATH)` | `kumosql prove ... --record FILE` (writes a replayable record; opt-in) |
 | `reduce(..., work_budget=, max_attempts=, resume=, proof_cache=)`, `minimize(..., work_budget=, proof_cache=)` | `--work-budget`, `--max-attempts`, `--resume`, `--proof-cache` ([budgets and cache](proof-records.md)) |
 | `minimize(..., admit=)`, `reduce(..., admit=)`, `verify(..., admit=)`, `apply_plan(..., admit=)`, `plan_refactor(..., admit=)` | `--admit CATEGORIES` (`"universal,execution"` admits the `stable_query` assumption of `CURRENT_DATE`-style calls; [execution admission](cli.md#reduce-and-minimize-execution-admission)) |
+| `reduce(..., stand_ins=[path])`, `verify(..., stand_ins=)`, `apply_plan(..., stand_ins=)`, `plan_refactor(..., stand_ins=)` | `--stand-ins PATH` (`kumosql/stand-in/v1` contract files or folders; readers move only with `admit="data"`; [stand-in contracts](cli.md#reduce-verify-and-apply-plan-stand-in-contracts)) |
 | `reduce(..., migrate_assertions=True)` | `kumosql reduce ... --migrate-assertions` ([inline assertions of an intermediate](upstream/docs/project-reduction.md)) |
 | `verify(base, head, keep, keep_file=None, usage=None, keep_assertions=False, repo=None, compiled=None, timeout_seconds=None)` | `kumosql verify` (each side a folder or a git revision) |
 | `apply_plan(project, plan, keep=None, ..., stand_ins=None, write=False)` | `kumosql apply-plan` (`plan` is a `dict` or JSON text; `stand_ins` are contract files or folders; nothing is written unless `write=True`) |

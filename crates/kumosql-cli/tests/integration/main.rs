@@ -44,4 +44,5 @@ mod parity_analysis;
 mod proof_tiers;
 mod shared_model_conventions;
 mod stack;
+mod stand_in_moves;
 mod to_sqlx_project;

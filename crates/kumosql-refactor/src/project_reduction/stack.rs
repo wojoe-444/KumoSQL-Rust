@@ -21,7 +21,9 @@
 //!
 //! * `reduce`: [`reduce_files`] on the current state with the plan's keep list, applied when it
 //!   verified (otherwise the step reports `not_applied` and the state is unchanged). Takes
-//!   `exclude_moves` and `pin`.
+//!   `exclude_moves` and `pin`. With shared stand-in contracts ([`StandInContracts::shared`]) it
+//!   also moves the readers of their stand-ins, as `reduce --stand-ins` does; the contracts it
+//!   applied become premises of the final proof, as those of `replace_stand_in` do.
 //! * `extract_shared_model`: [`crate::shared_models::extract_shared_model`] for one repeated
 //!   query group (`group`: its id), or `"all"` for every extractable group, one after the other.
 //! * `edit`: replace, add (text) or delete (`null`) whole files. This is a hand edit written down
@@ -31,10 +33,11 @@
 //!   [`crate::cube_sqlx::emit_sqlx`]: the new cube models and the consumers moved onto them.
 //!   Applied when at least one consumer is rewritten and the result loads.
 //! * `replace_stand_in`: move the compliant readers of a stand-in table onto its canonical table
-//!   under an admitted `kumosql/stand-in/v1` contract (see [`StandInContracts`]). Refused, with
-//!   the contract's read-only check SQL, without Data admission or when the contract does not
-//!   state equal rows. The final proof then rests on the contract, which every output that
-//!   reads a rewritten reader lists as an assumption.
+//!   under an admitted `kumosql/stand-in/v1` contract (see [`StandInContracts`]), with the
+//!   column-map rewrite of [`ReduceOptions::stand_ins`]. Refused, with the contract's read-only
+//!   check SQL, without Data admission, when the contract does not state equal rows, or for a
+//!   reader whose `WHERE` does not imply the contract's preconditions. The final proof then rests
+//!   on the contract, which every output that reads a rewritten reader lists as an assumption.
 //!
 //! Nothing is written. [`PlanRun::apply`] writes the final state into a copy of the project, only
 //! when the caller asks and only when every kept output is proved (or unchanged) under the admission policy of the run.
@@ -301,6 +304,9 @@ pub struct PlanRun {
     /// Every stand-in contract a `replace_stand_in` step refused: why (typed codes) and the
     /// read-only reconciliation query that would establish it (built from the contract alone).
     pub stand_in_checks: Vec<Value>,
+    /// Every reader a `replace_stand_in` or `reduce` step moved onto a canonical table, with the
+    /// contract it rests on.
+    pub stand_in_rewrites: Vec<Value>,
 }
 
 impl PlanRun {
@@ -394,6 +400,7 @@ pub fn apply_plan_with(
         inputs,
         premises: Vec::new(),
         checks: Vec::new(),
+        rewrites: Vec::new(),
     };
     let mut state = original.files.clone();
     let mut steps = Vec::new();
@@ -406,6 +413,7 @@ pub fn apply_plan_with(
         verification,
         result: state,
         stand_in_checks: runner.checks,
+        stand_in_rewrites: runner.rewrites,
     })
 }
 
@@ -417,6 +425,8 @@ pub(super) struct Runner<'a> {
     pub premises: Vec<Premise>,
     /// The check SQL of every stand-in contract a step refused.
     pub checks: Vec<Value>,
+    /// Every reader a step moved onto a canonical table.
+    pub rewrites: Vec<Value>,
 }
 
 impl Runner<'_> {
@@ -427,10 +437,15 @@ impl Runner<'_> {
         original: &Project,
         state: BTreeMap<String, String>,
     ) -> Result<Verification, ReductionError> {
+        // the stand-ins a plan applied are its premises; the proof never rewrites on its own
+        let options = ReduceOptions {
+            stand_ins: Vec::new(),
+            ..self.options.clone()
+        };
         if self.premises.is_empty() {
-            verify_loaded(original, state, self.keep, self.options)
+            verify_loaded(original, state, self.keep, &options)
         } else {
-            verify_with_premises(original, state, &self.premises, self.keep, self.options)
+            verify_with_premises(original, state, &self.premises, self.keep, &options)
         }
     }
 
@@ -478,6 +493,14 @@ impl Runner<'_> {
                 if max_attempts.is_some() {
                     step_options.max_attempts = *max_attempts;
                 }
+                step_options.stand_ins = merge_stand_in_contracts(
+                    options
+                        .stand_ins
+                        .iter()
+                        .chain(&self.inputs.stand_ins.shared)
+                        .cloned(),
+                )
+                .map_err(|e| ReductionError(format!("step {index}: {}", e.0)))?;
                 let reduction = reduce_files(state.clone(), keep, &step_options)?;
                 report.step_verdict = Some(reduction.verdict().to_string());
                 let json = reduction.to_json();
@@ -487,10 +510,30 @@ impl Runner<'_> {
                         detail[key] = json[key].clone();
                     }
                 }
+                if !reduction.stand_in_rewrites.is_empty() {
+                    detail["stand_in_rewrites"] = json!(reduction.stand_in_rewrites);
+                }
+                if !reduction.stand_in_checks.is_empty() {
+                    detail["stand_in_checks"] = json!(reduction.stand_in_checks);
+                }
                 report.detail = detail;
                 report.notes = reduction.notes.clone();
                 if reduction.verified {
                     apply_changes(state, &reduction.files);
+                    // the contracts the reduction moved readers under are premises of the final
+                    // proof, as those of a replace_stand_in step are
+                    for rewrite in &reduction.stand_in_rewrites {
+                        let id = rewrite["contract"].as_str().unwrap_or_default();
+                        if let Some(contract) = step_options.stand_ins.iter().find(|c| c.id == id) {
+                            if !self.premises.iter().any(|p| p.contract.id == id) {
+                                self.premises.push(Premise {
+                                    contract: contract.clone(),
+                                });
+                            }
+                        }
+                    }
+                    self.rewrites
+                        .extend(reduction.stand_in_rewrites.iter().cloned());
                 } else {
                     report.status = "not_applied";
                     report.notes.push(
@@ -641,12 +684,12 @@ impl Runner<'_> {
                     });
                     report.detail = json!({"contracts": [], "checks": []});
                 } else {
-                    let outcome =
-                        replace_stand_ins(state, &chosen, options.admission.authorized_facts)?;
-                    report.detail =
-                        json!({"contracts": outcome.contracts, "checks": outcome.checks});
+                    let outcome = replace_stand_ins(state, &chosen, options)?;
+                    report.detail = json!({"contracts": outcome.contracts, "checks": outcome.checks,
+                                           "stand_in_rewrites": outcome.rewrites});
                     report.notes = outcome.notes;
                     self.checks.extend(outcome.checks.iter().cloned());
+                    self.rewrites.extend(outcome.rewrites.iter().cloned());
                     if outcome.applied.is_empty() {
                         report.status = "not_applied";
                     } else {

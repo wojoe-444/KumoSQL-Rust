@@ -94,6 +94,7 @@ pub fn plan_refactor(
         inputs: &plan_inputs,
         premises: Vec::new(),
         checks: Vec::new(),
+        rewrites: Vec::new(),
     };
     let mut state = original.files.clone();
     let mut steps: Vec<PlanStep> = Vec::new();
@@ -236,6 +237,7 @@ pub fn plan_refactor(
                 verification,
                 result: original.files.clone(),
                 stand_in_checks: runner.checks.clone(),
+                stand_in_rewrites: Vec::new(),
             }
         }
     };

@@ -220,8 +220,10 @@ pub struct ProjectConfig {
     /// of [`kumosql_refactor::table_minimizer::MAX_SQL_CHARS`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_sql_bytes: Option<usize>,
-    /// `kumosql/stand-in/v1` contract files or folders (`--stand-ins` of `apply-plan` and
-    /// `plan-refactor`). Read locally; a flag replaces the whole list.
+    /// `kumosql/stand-in/v1` contract files or folders (`--stand-ins` of `reduce`, `verify`,
+    /// `apply-plan` and `plan-refactor`). Read locally; a flag replaces the whole list. The
+    /// stand-in contracts among `semantic.contracts` are read too. A rewrite under one still
+    /// needs `--admit data`.
     #[serde(default)]
     pub stand_ins: Vec<String>,
 
