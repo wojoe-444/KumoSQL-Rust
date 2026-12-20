@@ -22,6 +22,7 @@ mod metric_proof;
 mod move_ranking;
 mod project_admission;
 mod refactors;
+mod schema_casing;
 mod scopes_and_catalogs;
 mod shared_model_advice;
 mod size_cap_and_rejections;

@@ -6,9 +6,9 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use serde_json::{Map, Value};
 
-/// Case-insensitive comparison key (Python's `str.casefold`, approximated by full lower-casing).
+/// Case-insensitive comparison key (see [`kumosql_core::names::fold`]).
 pub fn fold(text: &str) -> String {
-    text.to_lowercase()
+    kumosql_core::names::fold(text)
 }
 
 /// `'text'`: how the Python reference quotes a name in a message (`repr` of a string).
