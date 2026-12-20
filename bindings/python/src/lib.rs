@@ -283,6 +283,7 @@ fn serve(
                 equivalence,
                 synthetic,
                 schema,
+                models_root: None,
             },
             schema_text,
         );
@@ -296,6 +297,7 @@ fn serve(
             equivalence,
             synthetic,
             schema,
+            models_root: None,
         },
         schema_text,
     )

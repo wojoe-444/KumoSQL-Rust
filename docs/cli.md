@@ -20,6 +20,7 @@ Every command below is in the 0.4.2 CLI. The first table lists the commands of t
 | `kumosql actions <project-dir>` | One record per Dataform action: type, file, tags, refs, unresolved refs, and assertions; plus the generated files, their specs and action keys |
 | `kumosql malloy <models-dir>` | One record per Malloy source, with imports followed across files |
 | `kumosql malloy resolve <models-dir> <source> <path>...` | Whether each field path resolves through joins and records |
+| `kumosql check-malloy <path> [--project <dir>] [--schema <file>] [--models-root <dir>]` | Check a Malloy model's primary keys, joins, columns, and ratio measures offline |
 | `kumosql transforms <project-dir> [--table NAME]` | Per-column transform classes and whether each table only reshapes its inputs |
 | `kumosql serve <run-file> --target <TABLE>` | Whether a Malloy file's `run:` statements can serve a target table |
 | `kumosql containment <profiles> <TABLE.COLUMN_A> <TABLE.COLUMN_B>` | Whether every value of column A appears in column B, based on saved profiles |
@@ -508,9 +509,17 @@ For each table built by a query, sorts every output column into a transform clas
 {"schema":"kumosql/transforms/v1","kumosql_version":"0.4.2","tables":[{"table":"proj.staging.stg_orders","name":"stg_orders","schema":"staging","file":"definitions/staging/stg_orders.sqlx","columns":[{"column":"order_id","class":"rename","sources":[{"table":"proj.raw.orders","column":"id"}],"expression":"id","reason":null},{"column":"amount","class":"cast","sources":[{"table":"proj.raw.orders","column":"amount"}],"expression":"CAST(amount AS NUMERIC)","reason":null},...],"reshape_only":true,"breaking_columns":[],"row_filters":{"filters_rows":true,"conditions":[{"kind":"where","condition":"status != 'test'","scope":"main","incremental_only":false}],"complete":true},"inputs":{"data_inputs":["proj.raw.orders"],"label_lookups":[]},"unknown":[]}],"unknown":[],"unread":[]}
 ```
 
-### `kumosql serve <run-file> --target <TABLE> [--project <dir>] [--equivalence] [--synthetic]`
+### `kumosql check-malloy <path> [--project <dir>] [--schema <file>] [--models-root <dir>]`
 
-Compiles the file's `run:` statements to BigQuery SQL, stacks them, and compares the result with the target table. The comparison covers columns, types, grain, additivity, and layout. Imports are resolved relative to the run file and never above its folder. With `--project`, the target is a model of that Dataform project, which supplies its SQL, output columns, and grain. With `--schema`, column types come from the schema file. `--equivalence` attempts a static proof, and `--synthetic` compares results on seeded synthetic data. Only the prover can report `proved`. The report includes the compiled SQL so you can check it.
+Checks a `.malloy` file or folder offline for structural issues (`join_without_key`, `join_many_with`, `join_cycle`, `duplicate_name`, `undefined_source`, `undefined_field`) and checks keys, joins, columns, and ratio measures (`primary_key`, `join_fan_out`, `missing_column`, `ratio_measure`) against optional `--project` and `--schema` evidence. Imports are bounded by `--models-root` when provided, else an enclosing `--project`, else the file or folder itself.
+
+```sh
+kumosql check-malloy models/ --project . --schema schema.json
+```
+
+### `kumosql serve <run-file> [--target <TABLE>] [--target-sql <SQL>] [--project <dir>] [--models-root <dir>] [--equivalence] [--synthetic]`
+
+Compiles the file's `run:` statements (including inline `run: <source> extend { ... } -> { ... }` extensions) to BigQuery SQL, stacks them, and compares the result with the target table. The comparison covers columns, types, grain, additivity, and layout. Imports are resolved relative to the importing file and bounded by `--models-root` when given, else an enclosing `--project` directory, else the run file's own folder (never escaping that boundary). When `--target-sql` is given without `--target`, the target label defaults to `target_sql`. With `--project`, the target is a model of that Dataform project, which supplies its SQL, output columns, and grain. With `--schema`, column types come from the schema file. `--equivalence` attempts a static proof, and `--synthetic` compares results on seeded synthetic data. Only the prover can report `proved`. The report includes the compiled SQL so you can check it.
 
 ```sh
 kumosql serve models/runs.malloy --target proj.core.summary --schema schema.json

@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 pub mod malloy_input;
 
 use kumosql_analysis::malloy_serving::{
-    check_serving_path_with_sql, ServingOptions, ServingReport,
+    check_serving_path_with_root, ServingOptions, ServingReport,
 };
 use kumosql_analysis::untangle::{
     diff_untangle, score_pipeline, UntangleDiff, UntangleReport, UsageTable,
@@ -241,6 +241,7 @@ define_commands! {
     Actions => ("actions", false),
     Malloy => ("malloy", true),
     MalloyResolve => ("malloy-resolve", true),
+    CheckMalloy => ("check-malloy", false),
     Transforms => ("transforms", false),
     Untangle => ("untangle", false),
     Serve => ("serve", true),
@@ -714,6 +715,159 @@ fn actions_with_schema(
     Ok(Envelope::new(Command::Actions, action_records(&pipeline)))
 }
 
+/// Checked counts for `kumosql check-malloy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckMalloyChecked {
+    pub files: Vec<String>,
+    pub sources: usize,
+    pub joins: usize,
+    pub measures: usize,
+}
+
+/// Evidence summary for `kumosql check-malloy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckMalloyEvidence {
+    pub project: Option<String>,
+    pub schema_snapshot: bool,
+    pub saved_measurements: usize,
+}
+
+/// One finding of `kumosql check-malloy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckMalloyFinding {
+    pub check: String,
+    pub status: String,
+    pub source: String,
+    pub at: String,
+    pub what: String,
+    pub why: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
+}
+
+/// Something `kumosql check-malloy` could not read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckMalloyUnknown {
+    pub what: String,
+    pub reason: String,
+}
+
+/// The report of `kumosql check-malloy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CheckMalloyOutput {
+    pub checked: CheckMalloyChecked,
+    pub evidence: CheckMalloyEvidence,
+    pub counts: BTreeMap<String, usize>,
+    pub findings: Vec<CheckMalloyFinding>,
+    pub unknown: Vec<CheckMalloyUnknown>,
+}
+
+/// `kumosql check-malloy <path> [--project DIR] [--schema FILE] [--models-root DIR]`:
+/// check a Malloy file or folder against structural rules and optional local project/schema evidence.
+pub fn check_malloy(
+    path: &Path,
+    project: Option<&Path>,
+    schema: Option<&Path>,
+    models_root: Option<&Path>,
+) -> Result<Envelope<CheckMalloyOutput>, CliError> {
+    check_malloy_with_schema(path, project, load_schema(schema)?.as_ref(), models_root)
+}
+
+fn resolve_import_root(
+    target_path: &Path,
+    models_root: Option<&Path>,
+    project: Option<&Path>,
+) -> Result<Option<PathBuf>, CliError> {
+    if let Some(dir) = models_root {
+        require_dir(dir, "models root")?;
+        return Ok(Some(dir.to_path_buf()));
+    }
+    if let Some(dir) = project {
+        if let (Ok(canon_dir), Ok(canon_target)) = (dir.canonicalize(), target_path.canonicalize())
+        {
+            if canon_dir.is_dir() && canon_target.starts_with(&canon_dir) {
+                return Ok(Some(canon_dir));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn check_malloy_with_schema(
+    path: &Path,
+    project: Option<&Path>,
+    schema: Option<&SchemaFile>,
+    models_root: Option<&Path>,
+) -> Result<Envelope<CheckMalloyOutput>, CliError> {
+    if !path.exists() {
+        return Err(CliError::new(
+            ErrorKind::NotFound,
+            format!("no such file or folder: {}", display_name(path)),
+        ));
+    }
+    let effective_root = resolve_import_root(path, models_root, project)?;
+    let pipeline = match project {
+        Some(dir) => Some(load_project(dir, schema)?),
+        None => None,
+    };
+    let snapshot = schema.map(|s| s.to_snapshot("schema"));
+    let evidence = kumosql_pipeline::malloy_check::Evidence {
+        pipeline: pipeline.as_ref(),
+        project_label: project.map(display_name),
+        snapshot: snapshot.as_ref(),
+        surface: "cli".into(),
+        ..Default::default()
+    };
+    let report = kumosql_pipeline::malloy_check::check_path_with_root(
+        path,
+        effective_root.as_deref(),
+        &evidence,
+    )
+    .map_err(|e| CliError::new(ErrorKind::BadInput, e.to_string()))?;
+    let counts = report.counts();
+    let project_label = evidence.pipeline.map(|_| {
+        evidence
+            .project_label
+            .clone()
+            .unwrap_or_else(|| "loaded".into())
+    });
+    Ok(Envelope::new(
+        Command::CheckMalloy,
+        CheckMalloyOutput {
+            checked: CheckMalloyChecked {
+                files: report.files,
+                sources: report.sources,
+                joins: report.joins,
+                measures: report.measures,
+            },
+            evidence: CheckMalloyEvidence {
+                project: project_label,
+                schema_snapshot: snapshot.is_some(),
+                saved_measurements: evidence.measurements,
+            },
+            counts,
+            findings: report
+                .findings
+                .into_iter()
+                .map(|f| CheckMalloyFinding {
+                    check: f.check,
+                    status: f.status,
+                    source: f.source,
+                    at: f.at,
+                    what: f.what,
+                    why: f.why,
+                    next: f.next,
+                })
+                .collect(),
+            unknown: report
+                .unknown
+                .into_iter()
+                .map(|(what, reason)| CheckMalloyUnknown { what, reason })
+                .collect(),
+        },
+    ))
+}
+
 /// `kumosql malloy <models-dir>`: one record per Malloy source, imports followed across files.
 ///
 /// `schema` is validated; the records do not depend on it.
@@ -957,9 +1111,35 @@ pub fn serve(
         synthetic,
         load_schema(schema)?.as_ref(),
         None,
+        None,
     )
 }
 
+/// Like [`serve`], anchoring relative (`../`) Malloy imports at `models_root` when given
+/// (or at `project` when it encloses `run_file`).
+#[allow(clippy::too_many_arguments)]
+pub fn serve_with_models_root(
+    run_file: &Path,
+    target: &str,
+    project: Option<&Path>,
+    models_root: Option<&Path>,
+    equivalence: bool,
+    synthetic: bool,
+    schema: Option<&Path>,
+) -> Result<Envelope<ServeOutput>, CliError> {
+    serve_with_schema(
+        run_file,
+        target,
+        project,
+        equivalence,
+        synthetic,
+        load_schema(schema)?.as_ref(),
+        None,
+        models_root,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn serve_with_schema(
     run_file: &Path,
     target: &str,
@@ -968,6 +1148,7 @@ fn serve_with_schema(
     synthetic: bool,
     schema: Option<&SchemaFile>,
     target_sql: Option<&str>,
+    models_root: Option<&Path>,
 ) -> Result<Envelope<ServeOutput>, CliError> {
     require_file(run_file, "run file")?;
     if !run_file
@@ -982,7 +1163,8 @@ fn serve_with_schema(
             ),
         ));
     }
-    malloy_input::validate_target(target, target_sql)?;
+    let target = malloy_input::resolve_target(target, target_sql)?;
+    let effective_root = resolve_import_root(run_file, models_root, project)?;
     let pipeline = match project {
         Some(dir) => Some(load_project(dir, schema)?),
         None => None,
@@ -992,23 +1174,16 @@ fn serve_with_schema(
         synthetic,
         ..ServingOptions::default()
     };
-    let report = check_serving_path_with_sql(
+    let report = check_serving_path_with_root(
         run_file,
-        target,
+        &target,
         pipeline.as_ref(),
         schema,
         options,
         target_sql,
+        effective_root.as_deref(),
     )
-    .map_err(|_| {
-        CliError::new(
-            ErrorKind::BadInput,
-            format!(
-                "the run file {} could not be read as Malloy text",
-                display_name(run_file)
-            ),
-        )
-    })?;
+    .map_err(|e| CliError::new(ErrorKind::BadInput, e.to_string()))?;
     Ok(Envelope::new(
         Command::Serve,
         ServeOutput {
@@ -1149,8 +1324,15 @@ pub enum Request {
         run_file: PathBuf,
         target: String,
         target_sql: String,
+        models_root: Option<PathBuf>,
         equivalence: bool,
         synthetic: bool,
+        schema: Option<PathBuf>,
+    },
+    CheckMalloy {
+        path: PathBuf,
+        project: Option<PathBuf>,
+        models_root: Option<PathBuf>,
         schema: Option<PathBuf>,
     },
     Actions {
@@ -1199,6 +1381,7 @@ pub enum Request {
         run_file: PathBuf,
         target: String,
         project: Option<PathBuf>,
+        models_root: Option<PathBuf>,
         equivalence: bool,
         synthetic: bool,
         schema: Option<PathBuf>,
@@ -1933,6 +2116,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::Actions { schema, .. }
         | Request::Malloy { schema, .. }
         | Request::MalloyResolve { schema, .. }
+        | Request::CheckMalloy { schema, .. }
         | Request::Transforms { schema, .. }
         | Request::Untangle { schema, .. }
         | Request::Serve { schema, .. }
@@ -2071,6 +2255,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             run_file,
             target,
             target_sql,
+            models_root,
             equivalence,
             synthetic,
             ..
@@ -2083,7 +2268,17 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *synthetic,
                 schema,
                 Some(target_sql),
+                models_root.as_deref(),
             ),
+            pretty,
+        ),
+        Request::CheckMalloy {
+            path,
+            project,
+            models_root,
+            ..
+        } => Output::document(
+            check_malloy_with_schema(path, project.as_deref(), schema, models_root.as_deref()),
             pretty,
         ),
         Request::Actions {
@@ -2146,6 +2341,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             run_file,
             target,
             project,
+            models_root,
             equivalence,
             synthetic,
             ..
@@ -2158,6 +2354,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *synthetic,
                 schema,
                 None,
+                models_root.as_deref(),
             ),
             pretty,
         ),

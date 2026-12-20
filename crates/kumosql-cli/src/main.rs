@@ -136,6 +136,20 @@ enum Cmd {
     },
     /// One record per Malloy source, imports followed across files; or `malloy resolve`.
     Malloy(MalloyArgs),
+    /// Check a Malloy model's primary keys, joins, columns and ratio measures offline.
+    CheckMalloy {
+        /// A .malloy file or folder of .malloy files to check.
+        #[arg(value_name = "PATH")]
+        path: PathBuf,
+        /// The Dataform project folder providing declared keys, models and column metadata.
+        #[arg(long, value_name = "DIR")]
+        project: Option<PathBuf>,
+        /// Root folder bounding relative (`../`) Malloy imports (defaults to --project when enclosing PATH, else PATH's folder).
+        #[arg(long, value_name = "DIR")]
+        models_root: Option<PathBuf>,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Per-table transform classes and whether each table only reshapes its inputs.
     Transforms {
         /// The Dataform project folder.
@@ -212,7 +226,7 @@ enum Cmd {
     },
     /// Whether a Malloy file's run: statements can serve a target table.
     Serve {
-        /// The .malloy file holding the run: statements; imports are read relative to it.
+        /// The .malloy file holding the run: statements; imports are read relative to it (bounded by --models-root or an enclosing --project).
         #[arg(value_name = "RUN_FILE")]
         run_file: Option<PathBuf>,
         #[command(flatten)]
@@ -221,11 +235,15 @@ enum Cmd {
         #[arg(long, conflicts_with = "project", allow_hyphen_values = true)]
         target_sql: Option<String>,
         /// The table the runs should serve: a model of --project, or a table of --schema.
-        #[arg(long, value_name = "TABLE")]
-        target: String,
+        /// Defaults to `target_sql` when --target-sql is provided.
+        #[arg(long, value_name = "TABLE", required_unless_present = "target_sql")]
+        target: Option<String>,
         /// The Dataform project folder that builds the target.
         #[arg(long, value_name = "DIR")]
         project: Option<PathBuf>,
+        /// Root folder bounding relative (`../`) Malloy imports (defaults to --project when enclosing RUN_FILE, else RUN_FILE's folder).
+        #[arg(long, value_name = "DIR")]
+        models_root: Option<PathBuf>,
         /// Try a static equivalence proof of the stacked runs against the target's SQL.
         #[arg(long)]
         equivalence: bool,
@@ -927,6 +945,7 @@ fn sql_or_file(value: String, role: &str) -> Result<String, CliError> {
 fn stdin_schema(command: &mut Cmd) -> Result<Option<String>, Output> {
     let (schema, pretty, in_use) = match command {
         Cmd::Actions { common, .. }
+        | Cmd::CheckMalloy { common, .. }
         | Cmd::RepeatedWork { common, .. }
         | Cmd::InferSchema { common, .. }
         | Cmd::Transforms { common, .. }
@@ -1182,21 +1201,50 @@ fn request(
             }),
             common.pretty,
         ),
+        Cmd::CheckMalloy {
+            path,
+            project,
+            models_root,
+            common,
+        } => (
+            Request::CheckMalloy {
+                path,
+                project,
+                models_root,
+                schema: common.schema,
+            },
+            common.pretty,
+        ),
         Cmd::Serve {
             run_file,
             input,
             target_sql,
             target,
             project,
+            models_root,
             equivalence,
             synthetic,
             common,
         } => {
             let schema = common.schema;
+            let target = match target {
+                Some(t) => t,
+                None if target_sql.is_some() => {
+                    kumosql_cli::malloy_input::DEFAULT_SQL_TARGET.to_string()
+                }
+                None => {
+                    return Err(bad_args(
+                        "--target is required unless --target-sql is given",
+                    ));
+                }
+            };
             let request = match input.input(run_file.is_some())? {
                 Some(input) => {
                     if project.is_some() {
                         return Err(bad_args("--project requires a run file"));
+                    }
+                    if models_root.is_some() {
+                        return Err(bad_args("--models-root requires a run file"));
                     }
                     Request::MalloyText {
                         input,
@@ -1217,6 +1265,7 @@ fn request(
                             run_file,
                             target,
                             target_sql,
+                            models_root,
                             equivalence,
                             synthetic,
                             schema,
@@ -1225,6 +1274,7 @@ fn request(
                             run_file,
                             target,
                             project,
+                            models_root,
                             equivalence,
                             synthetic,
                             schema,

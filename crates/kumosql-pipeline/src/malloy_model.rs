@@ -52,7 +52,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::malloy::{import_order, read_malloy, MalloySource, RESHAPED};
+use crate::malloy::{import_order, read_malloy, read_run_joins, MalloySource, RESHAPED};
 use crate::schema_file::{walk, SchemaFile};
 
 /// Bytes per file read at most.
@@ -73,6 +73,23 @@ pub struct MalloyModel {
     pub files: Vec<String>,
     /// What could not be read, sorted.
     pub unknown: Vec<MalloyUnknown>,
+    /// Joins declared inside `run: <source> extend { ... }` blocks, sorted by file, line, source, alias.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_joins: Vec<MalloyRunJoinRecord>,
+}
+
+/// A join declared inside an inline `run: <source> extend { ... }` statement.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MalloyRunJoinRecord {
+    pub file: String,
+    pub line: usize,
+    pub source: String,
+    pub alias: String,
+    pub target: String,
+    pub target_type: String,
+    pub target_file: Option<String>,
+    pub kind: String,
+    pub on_columns: Vec<String>,
 }
 
 /// Something of a file that could not be read.
@@ -164,7 +181,7 @@ pub fn read_malloy_dir(models_dir: &Path) -> MalloyModel {
             what: "folder".into(),
             reason: "the models folder does not exist or is not a folder".into(),
         });
-        return finish(Vec::new(), Vec::new(), unknown);
+        return finish(Vec::new(), Vec::new(), unknown, Vec::new());
     }
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in walkdir::WalkDir::new(models_dir).follow_links(false) {
@@ -470,23 +487,60 @@ fn read_with(files: Vec<(String, String)>, mut unknown: Vec<MalloyUnknown>) -> M
             });
         }
     }
-    finish(sources, states.keys().cloned().collect(), unknown)
+    let mut run_joins: Vec<MalloyRunJoinRecord> = Vec::new();
+    for (file, state) in &states {
+        for (source, line, j) in read_run_joins(&state.text) {
+            let (target, target_type, target_file) = match (&j.source, &j.table) {
+                (Some(s), _) => {
+                    let found = world
+                        .file_of(file, &source, s)
+                        .or_else(|| world.source(file, s).map(|_| file.clone()))
+                        .or_else(|| scopes.get(file).and_then(|sc| sc.get(s).cloned()));
+                    (s.clone(), "source", found)
+                }
+                (None, Some(t)) => (t.clone(), "table", None),
+                (None, None) => (String::new(), "unknown", None),
+            };
+            run_joins.push(MalloyRunJoinRecord {
+                file: file.clone(),
+                line,
+                source,
+                alias: j.name,
+                target,
+                target_type: target_type.to_string(),
+                target_file,
+                kind: j.kind,
+                on_columns: j.on_columns,
+            });
+        }
+    }
+    finish(
+        sources,
+        states.keys().cloned().collect(),
+        unknown,
+        run_joins,
+    )
 }
 
 fn finish(
     mut sources: Vec<MalloySourceRecord>,
     mut files: Vec<String>,
     mut unknown: Vec<MalloyUnknown>,
+    mut run_joins: Vec<MalloyRunJoinRecord>,
 ) -> MalloyModel {
     sources.sort_by(|a, b| (&a.name, &a.file).cmp(&(&b.name, &b.file)));
     files.sort();
     files.dedup();
     unknown.sort();
     unknown.dedup();
+    run_joins.sort_by(|a, b| {
+        (&a.file, a.line, &a.source, &a.alias).cmp(&(&b.file, b.line, &b.source, &b.alias))
+    });
     MalloyModel {
         sources,
         files,
         unknown,
+        run_joins,
     }
 }
 

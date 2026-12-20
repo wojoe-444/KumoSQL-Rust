@@ -2738,7 +2738,11 @@ pub fn import_loader(root: &Path) -> impl Fn(&str, &str) -> Option<(String, Stri
     move |importing: &str, spec: &str| {
         static URL: OnceLock<Regex> = OnceLock::new();
         let url = URL.get_or_init(|| Regex::new(r"(?i)^[a-z][a-z0-9+.-]*:").expect("valid"));
-        if url.is_match(spec) {
+        if url.is_match(spec)
+            || spec.starts_with(['/', '\\'])
+            || spec.contains('\0')
+            || Path::new(spec).is_absolute()
+        {
             return None;
         }
         let base = Path::new(importing)
@@ -2764,14 +2768,104 @@ pub fn import_loader(root: &Path) -> impl Fn(&str, &str) -> Option<(String, Stri
     }
 }
 
+/// Forward-slash path of `target` relative to `root`, when `target` lies inside `root`.
+fn relative_inside(root: &Path, target: &Path) -> Option<String> {
+    target.strip_prefix(root).ok().map(|rel| {
+        rel.components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/")
+    })
+}
+
+/// Resolve the canonical import boundary root for `path` and read its `.malloy` files named
+/// relative to that root.
+///
+/// When `explicit_root` is given, it must be an existing directory that canonically encloses
+/// `path`. When `None`, the root is `path` itself (for a folder) or `path.parent()` (for a file).
+pub fn read_files_with_root(
+    path: &Path,
+    explicit_root: Option<&Path>,
+) -> Result<(Vec<(String, String)>, PathBuf), MalloyInputError> {
+    let canon_path = path.canonicalize().map_err(|_| {
+        MalloyInputError(format!(
+            "no such file or folder: {}",
+            kumosql_core::fs_paths::display_path(path)
+        ))
+    })?;
+    let canon_root = match explicit_root {
+        Some(dir) => {
+            if !dir.is_dir() {
+                return Err(MalloyInputError(format!(
+                    "models root {} is not a directory",
+                    kumosql_core::fs_paths::display_path(dir)
+                )));
+            }
+            let r = dir.canonicalize().map_err(|_| {
+                MalloyInputError(format!(
+                    "cannot access models root {}",
+                    kumosql_core::fs_paths::display_path(dir)
+                ))
+            })?;
+            if !canon_path.starts_with(&r) {
+                return Err(MalloyInputError(format!(
+                    "{} is outside models root {}",
+                    kumosql_core::fs_paths::display_path(path),
+                    kumosql_core::fs_paths::display_path(dir)
+                )));
+            }
+            r
+        }
+        None => {
+            if canon_path.is_dir() {
+                canon_path.clone()
+            } else {
+                canon_path
+                    .parent()
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default()
+            }
+        }
+    };
+    let raw = read_files(path)?;
+    if explicit_root.is_none() {
+        return Ok((raw, canon_root));
+    }
+    let prefix = if canon_path.is_dir() {
+        relative_inside(&canon_root, &canon_path).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let files = raw
+        .into_iter()
+        .map(|(name, text)| {
+            let rel = if canon_path.is_dir() {
+                if prefix.is_empty() {
+                    name
+                } else {
+                    format!("{prefix}/{name}")
+                }
+            } else {
+                relative_inside(&canon_root, &canon_path).unwrap_or(name)
+            };
+            (rel, text)
+        })
+        .collect();
+    Ok((files, canon_root))
+}
+
 /// [`check`] the `.malloy` file or folder at `path`, following its imports inside it.
 pub fn check_path(path: &Path, evidence: &Evidence<'_>) -> Result<Report, MalloyInputError> {
-    let files = read_files(path)?;
-    let root = if path.is_dir() {
-        path.to_path_buf()
-    } else {
-        path.parent().map(Path::to_path_buf).unwrap_or_default()
-    };
+    check_path_with_root(path, None, evidence)
+}
+
+/// Like [`check_path`], bounding imports at `models_root` when provided.
+pub fn check_path_with_root(
+    path: &Path,
+    models_root: Option<&Path>,
+    evidence: &Evidence<'_>,
+) -> Result<Report, MalloyInputError> {
+    let (files, root) = read_files_with_root(path, models_root)?;
     let loader = import_loader(&root);
     Ok(check(&files, evidence, Some(&loader)))
 }

@@ -36,20 +36,26 @@ pub enum Operation {
     },
 }
 
-pub(super) fn validate_target(target: &str, sql: Option<&str>) -> Result<(), CliError> {
-    if target.trim().is_empty() {
-        return Err(CliError::new(
-            ErrorKind::BadArguments,
-            "--target names no table",
-        ));
-    }
+/// Default logical target label when `--target-sql` is provided without `--target`.
+pub const DEFAULT_SQL_TARGET: &str = "target_sql";
+
+pub(super) fn resolve_target(target: &str, sql: Option<&str>) -> Result<String, CliError> {
     if sql.is_some_and(|s| s.len() as u64 > MAX_FILE) {
         return Err(CliError::new(
             ErrorKind::BadInput,
             "target SQL exceeds the input size limit",
         ));
     }
-    Ok(())
+    if target.trim().is_empty() {
+        if sql.is_some() {
+            return Ok(DEFAULT_SQL_TARGET.to_string());
+        }
+        return Err(CliError::new(
+            ErrorKind::BadArguments,
+            "--target names no table",
+        ));
+    }
+    Ok(target.to_string())
 }
 
 // Use portable, canonical names as keys. Only import references may use . and ..
@@ -146,9 +152,10 @@ impl MalloyText {
                 equivalence,
                 synthetic,
             } => {
-                if let Err(e) = validate_target(target, target_sql.as_deref()) {
-                    return Output::error(&e, pretty);
-                }
+                let target = match resolve_target(target, target_sql.as_deref()) {
+                    Ok(t) => t,
+                    Err(e) => return Output::error(&e, pretty),
+                };
                 // Supplying every buffer as a preloaded source would make unimported
                 // definitions visible. Only follow imports reachable from the run.
                 let loader = |from: &str, spec: &str| {
@@ -156,7 +163,7 @@ impl MalloyText {
                     let text = files.get(name.as_str())?;
                     Some((name, (*text).to_owned()))
                 };
-                let mut input = ServingInput::new(&self.name, files[self.name.as_str()], target);
+                let mut input = ServingInput::new(&self.name, files[self.name.as_str()], &target);
                 input.load_import = Some(&loader);
                 input.schema = schema;
                 input.options = ServingOptions {
