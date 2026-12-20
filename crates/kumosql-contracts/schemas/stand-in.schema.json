@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/stand-in.schema.json",
+  "title": "kumosql typed stand-in equivalence contract",
+  "description": "A typed equivalence or consistency contract between a stand-in table/model and a canonical table/model. Validated offline; KumoSQL renders read-only BigQuery reconciliation SQL and Dataform assertion SQLX without executing them.",
+  "type": "object",
+  "required": ["schema", "id", "stand_in", "canonical", "mode", "key_coverage", "keys", "column_map"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/stand-in/v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "stand_in": {
+      "$ref": "#/$defs/table_ident"
+    },
+    "canonical": {
+      "$ref": "#/$defs/table_ident"
+    },
+    "mode": {
+      "enum": ["equivalent", "consistent"]
+    },
+    "key_coverage": {
+      "enum": ["exact", "subset", "superset"]
+    },
+    "keys": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/column_ident"
+      }
+    },
+    "column_map": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/column_mapping"
+      }
+    },
+    "preconditions": {
+      "description": "Optional read-only SQL boolean predicates scoping both sides before reconciliation.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 4096
+      }
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "mode": { "const": "equivalent" } },
+        "required": ["mode"]
+      },
+      "then": {
+        "properties": { "key_coverage": { "const": "exact" } }
+      }
+    }
+  ],
+  "$defs": {
+    "table_ident": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 384,
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9_-]*\\.[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)$"
+    },
+    "column_ident": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "column_mapping": {
+      "type": "object",
+      "required": ["stand_in", "canonical"],
+      "additionalProperties": false,
+      "properties": {
+        "stand_in": {
+          "$ref": "#/$defs/column_ident"
+        },
+        "canonical": {
+          "$ref": "#/$defs/column_ident"
+        },
+        "tolerance": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

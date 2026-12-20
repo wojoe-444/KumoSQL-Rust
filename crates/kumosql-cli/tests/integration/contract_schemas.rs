@@ -1,0 +1,200 @@
+//! JSON Schema (Draft 2020-12) validation and `kumosql check` zero-tie sanity for typed FD
+//! and stand-in contracts.
+
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+fn workspace_root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+}
+
+fn load_schema(rel: &str) -> (String, Value) {
+    let text = std::fs::read_to_string(workspace_root().join(rel)).unwrap();
+    let val: Value = serde_json::from_str(&text).unwrap();
+    (text, val)
+}
+
+#[test]
+fn typed_contract_schemas_are_valid_draft_2020_12_and_in_sync() {
+    for (contracts_rel, api_rel, schema_id) in [
+        (
+            "crates/kumosql-contracts/schemas/fd-contract.schema.json",
+            "crates/kumosql-api/schemas/v1/requests/fd-contract.schema.json",
+            "kumosql/fd-contract/v1",
+        ),
+        (
+            "crates/kumosql-contracts/schemas/stand-in.schema.json",
+            "crates/kumosql-api/schemas/v1/requests/stand-in.schema.json",
+            "kumosql/stand-in/v1",
+        ),
+    ] {
+        let (a_text, a_val) = load_schema(contracts_rel);
+        let (b_text, _b_val) = load_schema(api_rel);
+        assert_eq!(a_text, b_text, "{contracts_rel} and {api_rel} drifted");
+        assert_eq!(
+            a_val["$schema"],
+            "https://json-schema.org/draft/2020-12/schema"
+        );
+        assert_eq!(a_val["properties"]["schema"]["const"], schema_id);
+        assert_eq!(a_val["additionalProperties"], false);
+        jsonschema::meta::validate(&a_val).unwrap();
+        jsonschema::validator_for(&a_val).unwrap();
+    }
+}
+
+#[test]
+fn fd_contract_schema_accepts_valid_and_rejects_invalid_documents() {
+    let (_, schema) = load_schema("crates/kumosql-api/schemas/v1/requests/fd-contract.schema.json");
+    let v = jsonschema::validator_for(&schema).unwrap();
+
+    let valid_entity = json!({
+        "schema": "kumosql/fd-contract/v1",
+        "id": "orders_customer_region",
+        "table": "shop.orders",
+        "kind": "entity",
+        "determinant": ["customer_id"],
+        "dependents": ["region"]
+    });
+    assert!(v.is_valid(&valid_entity));
+
+    let valid_pick = json!({
+        "schema": "kumosql/fd-contract/v1",
+        "id": "latest_order",
+        "table": "shop.orders",
+        "kind": "pick",
+        "determinant": ["customer_id"],
+        "dependents": ["revenue"],
+        "tie_breaker": [{"column": "updated_at", "direction": "desc"}]
+    });
+    assert!(v.is_valid(&valid_pick));
+
+    let pick_missing_tb = json!({
+        "schema": "kumosql/fd-contract/v1",
+        "id": "latest_order",
+        "table": "shop.orders",
+        "kind": "pick",
+        "determinant": ["customer_id"],
+        "dependents": ["revenue"]
+    });
+    assert!(!v.is_valid(&pick_missing_tb));
+
+    let as_of_missing_rule = json!({
+        "schema": "kumosql/fd-contract/v1",
+        "id": "price_history",
+        "table": "shop.regions",
+        "kind": "as_of",
+        "determinant": ["region_id"],
+        "dependents": ["tax_rate"]
+    });
+    assert!(!v.is_valid(&as_of_missing_rule));
+
+    let mut extra = valid_entity;
+    extra["extra"] = json!(true);
+    assert!(!v.is_valid(&extra));
+}
+
+#[test]
+fn stand_in_schema_accepts_valid_and_rejects_invalid_documents() {
+    let (_, schema) = load_schema("crates/kumosql-api/schemas/v1/requests/stand-in.schema.json");
+    let v = jsonschema::validator_for(&schema).unwrap();
+
+    let valid_equiv = json!({
+        "schema": "kumosql/stand-in/v1",
+        "id": "orders_daily",
+        "stand_in": "shop.orders_daily",
+        "canonical": "shop.orders",
+        "mode": "equivalent",
+        "key_coverage": "exact",
+        "keys": ["order_id"],
+        "column_map": [{"stand_in": "revenue", "canonical": "revenue", "tolerance": 0.01}]
+    });
+    assert!(v.is_valid(&valid_equiv));
+
+    let valid_consistent = json!({
+        "schema": "kumosql/stand-in/v1",
+        "id": "orders_subset",
+        "stand_in": "shop.orders_recent",
+        "canonical": "shop.orders",
+        "mode": "consistent",
+        "key_coverage": "subset",
+        "keys": ["order_id"],
+        "column_map": [{"stand_in": "revenue", "canonical": "revenue"}]
+    });
+    assert!(v.is_valid(&valid_consistent));
+
+    let mut equiv_subset = valid_equiv.clone();
+    equiv_subset["key_coverage"] = json!("subset");
+    assert!(!v.is_valid(&equiv_subset));
+
+    let mut extra = valid_equiv;
+    extra["extra"] = json!(1);
+    assert!(!v.is_valid(&extra));
+}
+
+#[test]
+fn generated_contract_assertions_pass_kumosql_check_with_zero_ties() {
+    let fd_sql = "\
+WITH _kumosql_base AS (
+  SELECT *
+  FROM `shop.orders`
+)
+SELECT
+  `customer_id`,
+  'multiple_dependent_values' AS violation_reason,
+  COUNT(*) AS row_count
+FROM _kumosql_base
+WHERE `customer_id` IS NOT NULL
+GROUP BY `customer_id`
+HAVING (COUNT(DISTINCT `region`) > 1 OR (LOGICAL_OR(`region` IS NULL) AND COUNT(`region`) > 0))";
+
+    let stand_in_sql = "\
+WITH _kumosql_stand_in AS (
+  SELECT
+    *,
+    TRUE AS _kumosql_present
+  FROM `shop.orders_daily`
+),
+_kumosql_canonical AS (
+  SELECT
+    *,
+    TRUE AS _kumosql_present
+  FROM `shop.orders`
+)
+SELECT
+  COALESCE(s.`order_id`, c.`order_id`) AS `order_id`,
+  CASE
+    WHEN s._kumosql_present IS NULL THEN 'missing_in_stand_in'
+    WHEN c._kumosql_present IS NULL THEN 'missing_in_canonical'
+    ELSE 'column_mismatch'
+  END AS violation_reason
+FROM _kumosql_stand_in AS s
+FULL OUTER JOIN _kumosql_canonical AS c
+  ON s.`order_id` IS NOT DISTINCT FROM c.`order_id`
+WHERE s._kumosql_present IS NULL
+  OR c._kumosql_present IS NULL
+  OR (
+    s.`revenue` IS DISTINCT FROM c.`revenue`
+  )";
+
+    for sql in [fd_sql, stand_in_sql] {
+        let out = kumosql_cli::run(
+            &kumosql_cli::Request::Check {
+                sql: sql.to_owned(),
+            },
+            false,
+        );
+        assert_eq!(
+            out.exit_code, 0,
+            "stderr: {:?}\nstdout: {}",
+            out.stderr, out.stdout
+        );
+        let doc: Value = serde_json::from_str(&out.stdout).unwrap();
+        let ties = doc["ties"].as_array().unwrap_or(&Vec::new()).len();
+        assert_eq!(ties, 0, "unexpected ties: {doc}");
+    }
+}

@@ -1,0 +1,4 @@
+### New
+
+- **Typed functional dependency contracts (`kumosql/fd-contract/v1`).** Added `FdContract` in `kumosql-contracts` with strict JSON/YAML parsing, embedded Draft 2020-12 JSON Schema, required `tie_breaker` validation for `pick` FDs, required `as_of` rule validation for temporal FDs, `entity` conversion to `kumosql_facts::Fact` and `kumosql_prover::FunctionalDependency`, validated read-only BigQuery violation SQL, and Dataform `.sqlx` assertion rendering.
+- **Typed stand-in equivalence contracts (`kumosql/stand-in/v1`).** Added `StandInContract` in `kumosql-contracts` with strict JSON/YAML parsing, embedded Draft 2020-12 JSON Schema, `equivalent`/`consistent` mode and key-coverage validation, optional numeric tolerance and read-only SQL preconditions, validated read-only BigQuery reconciliation SQL, and Dataform `.sqlx` assertion rendering.

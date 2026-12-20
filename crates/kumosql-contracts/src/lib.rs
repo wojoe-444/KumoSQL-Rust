@@ -9,6 +9,11 @@
 //!   and hands the prover only what the policy admits, as `not_null`, `unique_keys` and
 //!   `foreign_keys` of a [`kumosql_prover::ProverSchema`]. Facts the schema cannot express are
 //!   carried with their conditions; everything else is reported as excluded, with the reason.
+//! * [`fd`]: typed functional dependency contracts (`kumosql/fd-contract/v1`) covering `entity`,
+//!   `rollup`, `pick` (requiring deterministic `tie_breaker`), and `as_of` (requiring temporal
+//!   `as_of` rules), with read-only BigQuery violation SQL and Dataform assertion SQLX emission.
+//! * [`stand_in`]: typed stand-in equivalence/consistency contracts (`kumosql/stand-in/v1`), with
+//!   read-only BigQuery reconciliation SQL and Dataform assertion SQLX emission.
 //! * [`withdrawal`]: [`compare_withdrawal`] proves a bounded list of caller-supplied query pairs
 //!   with and without one contract under the same policy, and reports which verdicts change.
 //!
@@ -19,8 +24,11 @@
 pub mod attribution;
 pub mod authorization;
 pub mod bridge;
+pub mod fd;
 pub mod join_shortcut;
 pub mod manifest;
+mod sql_emit;
+pub mod stand_in;
 pub mod withdrawal;
 
 pub use attribution::{ClaimEffect, ClaimRole};
@@ -31,12 +39,24 @@ pub use bridge::{
     AppliedFact, ApplyReport, CarriedFact, CarryReason, ContractNotes, ConvertedFact, ExcludedFact,
     ProverBridge, ProverFact, Support, UnresolvedFact,
 };
+pub use fd::{
+    AsOfRule, FdContract, FdContractError, FdKind, NullSemantics, SortDirection, TieBreakerKey,
+    FD_CONTRACT_JSON_SCHEMA, FD_CONTRACT_SCHEMA,
+};
 pub use join_shortcut::{
     prove_equivalent_with_bridge, AppliedShortcut, ShortcutProofResult, SkippedShortcut,
 };
 pub use manifest::{
     Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,
     MAX_MANIFEST_BYTES,
+};
+pub use sql_emit::{
+    ContractAssertion, MAX_CONTRACT_DOCUMENT_BYTES, MAX_CONTRACT_ID_CHARS, MAX_DESCRIPTION_CHARS,
+    MAX_OWNER_CHARS, MAX_PREDICATE_BYTES,
+};
+pub use stand_in::{
+    ColumnMapping, KeyCoverage, StandInContract, StandInContractError, StandInMode,
+    STAND_IN_JSON_SCHEMA, STAND_IN_SCHEMA,
 };
 pub use withdrawal::{
     compare_withdrawal, ComparisonOutcome, QueryComparison, RuleUse, RunResults, RunSummary,
