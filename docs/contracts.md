@@ -343,6 +343,44 @@ The residual assumptions of the contract facts a proof used are given in the bri
 
 Lifting the project's own facts into the bridge's representation is separate work. `consolidate` and `shared_models` still use `prover_schema(pipeline)` without contracts.
 
+## Typed FD contracts: `kumosql/fd-contract/v1`
+
+`kumosql_contracts::fd::FdContract` parses strict JSON or YAML functional dependency contracts (`#[serde(deny_unknown_fields)]`, Draft 2020-12 schema in `crates/kumosql-contracts/schemas/fd-contract.schema.json` and `crates/kumosql-api/schemas/v1/requests/fd-contract.schema.json`).
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | required, must be `kumosql/fd-contract/v1` |
+| `id` | required contract identifier (non-empty, max 128 chars, no control chars) |
+| `table` | required canonical unquoted identifier (`table`, `dataset.table`, or `project.dataset.table`) |
+| `kind` | required: `entity`, `rollup`, `pick`, or `as_of` |
+| `determinant` | required non-empty list of unique SQL column identifiers |
+| `dependents` | required non-empty list of unique SQL column identifiers, disjoint from `determinant` |
+| `null_semantics` | optional: `ignore_nulls` (default), `distinct_nulls`, or `not_null` |
+| `filter` | optional read-only SQL boolean predicate scoping checked rows |
+| `tie_breaker` | required and non-empty when `kind: pick` (`column`, optional `direction: asc \| desc`, optional `nulls_first`); rejected for other kinds |
+| `as_of` | required when `kind: as_of` (`effective_from`, optional `effective_to`, optional `granularity`, optional `inclusive_end`); rejected for other kinds |
+| `owner`, `description` | optional metadata |
+
+Unfiltered `entity` contracts convert directly to `kumosql_facts::Fact` via `FdContract::to_fact`. `entity` contracts (with or without `filter`) convert to `kumosql_prover::FunctionalDependency` via `FdContract::to_prover_fd`. Every valid contract emits a read-only BigQuery violation query via `violation_sql()` (checked with `kumosql_sql::validate_generated_readonly_query`) and a Dataform `.sqlx` assertion via `dataform_assertion(name)`.
+
+## Typed stand-in contracts: `kumosql/stand-in/v1`
+
+`kumosql_contracts::stand_in::StandInContract` declares that a `stand_in` table/model can substitute for a `canonical` table/model (Draft 2020-12 schema in `crates/kumosql-contracts/schemas/stand-in.schema.json` and `crates/kumosql-api/schemas/v1/requests/stand-in.schema.json`).
+
+| Field | Meaning |
+| --- | --- |
+| `schema` | required, must be `kumosql/stand-in/v1` |
+| `id` | required contract identifier |
+| `stand_in`, `canonical` | required distinct canonical table identifiers |
+| `mode` | required: `equivalent` (null-safe full parity) or `consistent` (non-null agreement on matched keys) |
+| `key_coverage` | required: `exact`, `subset`, or `superset` (`mode: equivalent` requires `key_coverage: exact`) |
+| `keys` | required non-empty list of unique shared join key column identifiers |
+| `column_map` | required non-empty list of `{ stand_in, canonical, tolerance? }` mappings with distinct source and target columns and optional finite non-negative `tolerance` |
+| `preconditions` | optional list of read-only SQL boolean predicates scoping both sides before reconciliation |
+| `owner`, `description` | optional metadata |
+
+`violation_sql()` emits a read-only BigQuery reconciliation query (using `FULL OUTER JOIN` for `exact` coverage and `LEFT JOIN` for `subset` or `superset`, validated via `kumosql_sql::validate_generated_readonly_query`). `dataform_assertion(name)` renders the query as a Dataform `config { type: "assertion", ... }` `.sqlx` file without writing to disk or executing any query.
+
 ## Unsupported
 
 * Manifest v1 has no derivations (every contract is given), a single evidence record per contract (write two contracts with the same fact for more), values beyond `NULL`, `BOOL`, `INT64` and `STRING`, and no YAML or TOML.

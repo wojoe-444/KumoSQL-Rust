@@ -1,0 +1,165 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/fd-contract.schema.json",
+  "title": "kumosql typed functional dependency contract",
+  "description": "A typed functional dependency contract (entity, rollup, pick, or as_of). Validated offline; KumoSQL renders read-only BigQuery violation SQL and Dataform assertion SQLX without executing them.",
+  "type": "object",
+  "required": ["schema", "id", "table", "kind", "determinant", "dependents"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/fd-contract/v1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "table": {
+      "$ref": "#/$defs/table_ident"
+    },
+    "kind": {
+      "enum": ["entity", "rollup", "pick", "as_of"]
+    },
+    "determinant": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/column_ident"
+      }
+    },
+    "dependents": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/column_ident"
+      }
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "null_semantics": {
+      "enum": ["ignore_nulls", "distinct_nulls", "not_null"],
+      "default": "ignore_nulls"
+    },
+    "filter": {
+      "description": "Optional read-only SQL boolean predicate restricting rows checked by the contract.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "tie_breaker": {
+      "description": "Deterministic ordering keys required when kind is pick.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/tie_breaker_key"
+      }
+    },
+    "as_of": {
+      "description": "Temporal effective-window rule required when kind is as_of.",
+      "$ref": "#/$defs/as_of_rule"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "kind": { "const": "pick" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["tie_breaker"],
+        "not": { "required": ["as_of"] }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "const": "as_of" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "required": ["as_of"],
+        "not": { "required": ["tie_breaker"] }
+      }
+    },
+    {
+      "if": {
+        "properties": { "kind": { "enum": ["entity", "rollup"] } },
+        "required": ["kind"]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            { "required": ["tie_breaker"] },
+            { "required": ["as_of"] }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "table_ident": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 384,
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9_-]*\\.[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)$"
+    },
+    "column_ident": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "tie_breaker_key": {
+      "type": "object",
+      "required": ["column"],
+      "additionalProperties": false,
+      "properties": {
+        "column": {
+          "$ref": "#/$defs/column_ident"
+        },
+        "direction": {
+          "enum": ["asc", "desc"],
+          "default": "asc"
+        },
+        "nulls_first": {
+          "type": "boolean"
+        }
+      }
+    },
+    "as_of_rule": {
+      "type": "object",
+      "required": ["effective_from"],
+      "additionalProperties": false,
+      "properties": {
+        "effective_from": {
+          "$ref": "#/$defs/column_ident"
+        },
+        "effective_to": {
+          "$ref": "#/$defs/column_ident"
+        },
+        "granularity": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000-\\u001f\\u007f]+$"
+        },
+        "inclusive_end": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  }
+}
