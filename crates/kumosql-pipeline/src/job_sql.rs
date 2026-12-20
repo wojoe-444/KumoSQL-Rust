@@ -58,6 +58,7 @@
 //! anything.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 
 use kumosql_sql::ast::{CopyKind, ObjectName, Query, Statement, TableFactor, TableName};
@@ -1092,14 +1093,31 @@ fn is_temporary_destination(name: &str) -> bool {
 }
 
 /// Job-history rows as jobs: scripts grouped, repeated runs folded into one writer.
+///
+/// The export (a JSON array, JSON lines or CSV file) is read as a stream, one record at a time,
+/// and never held whole. Each run of a plain job folds on arrival into the writer for its
+/// destination and normalized SQL ([`fingerprint`]): the writer keeps the latest run (by start
+/// time, then end time, then job id, so a tie is decided the same way every time), its id and
+/// text, the number of runs and the first run's time. Memory therefore grows with the number of
+/// distinct (destination, SQL) pairs, not with the number of jobs.
+///
+/// The file is read twice: the first pass only notes which job ids are the parents of script
+/// jobs, so the second pass can tell a script's own row and its child jobs (which are held, with
+/// their query text shared, until the script is read from them) from a plain job. A script is the
+/// one case whose rows are kept until the end of the file; its repeated runs are folded then.
 pub fn read_job_history(path: impl AsRef<Path>) -> R<JobSet> {
     let path = path.as_ref();
-    let jobs = load_jobs(path)?;
-    Ok(job_history_from_jobs(
-        jobs,
+    let where_ = format!("job history {}", file_name(path));
+    let csv = path
+        .extension()
+        .is_some_and(|e| e.to_string_lossy().eq_ignore_ascii_case("csv"));
+    ingest_history(
+        &HistorySource::Path(path),
+        &where_,
+        csv,
         file_name(path),
         vec![path.to_path_buf()],
-    ))
+    )
 }
 
 /// Parse a job-history export (JSON array, JSON lines, or CSV) from text without touching disk.
@@ -1121,10 +1139,631 @@ pub fn parse_job_history_str(text: &str, source: &str) -> R<JobSet> {
     } else {
         !(trimmed.starts_with('[') || trimmed.starts_with('{'))
     };
-    let jobs = load_jobs_str(text, &where_, is_csv)?;
-    Ok(job_history_from_jobs(jobs, source.to_string(), Vec::new()))
+    ingest_history(
+        &HistorySource::Text(text),
+        &where_,
+        is_csv,
+        source.to_string(),
+        Vec::new(),
+    )
 }
 
+/// Where a job-history export is read from: a file or text already in memory.
+enum HistorySource<'a> {
+    Path(&'a Path),
+    Text(&'a str),
+}
+
+impl HistorySource<'_> {
+    fn open(&self, where_: &str) -> R<Box<dyn BufRead + '_>> {
+        match self {
+            HistorySource::Path(path) => {
+                let file = kumosql_core::fs_paths::open_file(path).map_err(|e| {
+                    JobSqlError(format!("{where_} cannot be read ({:?})", e.kind()))
+                })?;
+                Ok(Box::new(BufReader::with_capacity(1 << 20, file)))
+            }
+            HistorySource::Text(text) => Ok(Box::new(text.as_bytes())),
+        }
+    }
+}
+
+/// Hands each row of a JSON array to a callback as the array is read, so the array is never
+/// held whole.
+struct RowStream<'a> {
+    each: &'a mut dyn FnMut(serde_json::Map<String, Value>) -> R<()>,
+    failure: &'a mut Option<JobSqlError>,
+    bad: &'a dyn Fn(String) -> JobSqlError,
+}
+
+impl<'de> serde::de::Visitor<'de> for RowStream<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("an array of job rows")
+    }
+
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+        while let Some(value) = seq.next_element::<Value>()? {
+            let outcome = match value {
+                Value::Object(row) => (self.each)(row),
+                _ => Err((self.bad)("a row is not an object".into())),
+            };
+            if let Err(e) = outcome {
+                *self.failure = Some(e);
+                return Err(serde::de::Error::custom("row rejected"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Call `each` with every row of a JSON array, JSON lines or CSV export, in order, reading the
+/// input once and holding one row at a time. `what` names the expected kind of file in an error,
+/// which carries no row content.
+fn stream_records(
+    reader: &mut dyn BufRead,
+    where_: &str,
+    csv: bool,
+    each: &mut dyn FnMut(serde_json::Map<String, Value>) -> R<()>,
+) -> R<()> {
+    let bad = |e: String| {
+        JobSqlError(format!(
+            "{where_} is not a job-history export (JSON, JSON lines or CSV): {}",
+            e.lines()
+                .next()
+                .unwrap_or("")
+                .chars()
+                .take(120)
+                .collect::<String>()
+        ))
+    };
+    let unicode = || JobSqlError(format!("{where_} cannot be read (UnicodeDecodeError)"));
+    let io = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::InvalidData {
+            unicode()
+        } else {
+            JobSqlError(format!("{where_} cannot be read ({:?})", e.kind()))
+        }
+    };
+    if reader
+        .fill_buf()
+        .map_err(io)?
+        .starts_with(&[0xEF, 0xBB, 0xBF])
+    {
+        reader.consume(3);
+    }
+    if csv {
+        let mut rows = csv::ReaderBuilder::new()
+            .flexible(true)
+            .from_reader(&mut *reader);
+        let csv_error = |e: csv::Error| {
+            if matches!(e.kind(), csv::ErrorKind::Utf8 { .. }) {
+                unicode()
+            } else {
+                bad(e.to_string())
+            }
+        };
+        let headers = rows.headers().map_err(csv_error)?.clone();
+        for row in rows.records() {
+            let row = row.map_err(csv_error)?;
+            let mut map = serde_json::Map::new();
+            for (h, v) in headers.iter().zip(row.iter()) {
+                map.insert(h.to_string(), Value::String(v.to_string()));
+            }
+            each(map)?;
+        }
+        return Ok(());
+    }
+    // the first byte that is not white space tells an array from JSON lines
+    loop {
+        let buf = reader.fill_buf().map_err(io)?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let skip = buf.iter().take_while(|b| b.is_ascii_whitespace()).count();
+        let length = buf.len();
+        reader.consume(skip);
+        if skip < length {
+            break;
+        }
+    }
+    let first = reader.fill_buf().map_err(io)?.first().copied();
+    if first == Some(b'[') {
+        let mut failure: Option<JobSqlError> = None;
+        let mut de = serde_json::Deserializer::from_reader(&mut *reader);
+        let outcome = serde::Deserializer::deserialize_seq(
+            &mut de,
+            RowStream {
+                each,
+                failure: &mut failure,
+                bad: &bad,
+            },
+        );
+        return match outcome {
+            Ok(()) => de.end().map_err(|e| bad(e.to_string())),
+            Err(e) => Err(failure.take().unwrap_or_else(|| bad(e.to_string()))),
+        };
+    }
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).map_err(io)? == 0 {
+            return Ok(());
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(&line).map_err(|e| bad(e.to_string()))? {
+            Value::Object(row) => each(row)?,
+            _ => return Err(bad("a row is not an object".into())),
+        }
+    }
+}
+
+/// Read an export in two streaming passes and fold it into a [`JobSet`].
+fn ingest_history(
+    source: &HistorySource,
+    where_: &str,
+    csv: bool,
+    name: String,
+    paths: Vec<PathBuf>,
+) -> R<JobSet> {
+    // pass 1: the ids of the parents of script jobs
+    let mut parents: HashSet<String> = HashSet::new();
+    stream_records(&mut *source.open(where_)?, where_, csv, &mut |record| {
+        let job = ObservedJob::from_record(&record);
+        if !job.dry_run && !job.failed && !job.parent_job_id.is_empty() {
+            parents.insert(job.parent_job_id);
+        }
+        Ok(())
+    })?;
+    // pass 2: fold
+    let mut ingest = Ingest::new(parents);
+    stream_records(&mut *source.open(where_)?, where_, csv, &mut |record| {
+        ingest.add(ObservedJob::from_record(&record));
+        Ok(())
+    })?;
+    Ok(ingest.finish(name, paths))
+}
+
+/// A job row of a script family (a script's own row or one of its child jobs), kept until the
+/// end of the export, with its query text shared between rows that have the same text.
+struct Held {
+    /// The job with an empty `query`.
+    job: ObservedJob,
+    query: std::sync::Arc<str>,
+}
+
+/// The query text of a run as a hash-keyed cache of its [`fingerprint`], so a text that repeats
+/// is read once.
+#[derive(Default)]
+struct FingerprintCache {
+    seen: HashMap<[u8; 16], String>,
+}
+
+impl FingerprintCache {
+    /// The cache holds at most this many texts (it is emptied when it is full).
+    const LIMIT: usize = 100_000;
+
+    fn of(&mut self, text: &str) -> String {
+        let digest = Sha256::digest(text.as_bytes());
+        let mut key = [0u8; 16];
+        key.copy_from_slice(&digest[..16]);
+        if let Some(found) = self.seen.get(&key) {
+            return found.clone();
+        }
+        let found = fingerprint(text);
+        if self.seen.len() >= Self::LIMIT {
+            self.seen.clear();
+        }
+        self.seen.insert(key, found.clone());
+        found
+    }
+}
+
+/// The runs of one writer folded together as they arrive: the latest run's id and text, the run
+/// count, the first run's time and every table any run wrote.
+struct FoldAcc {
+    latest: Run,
+    runs: usize,
+    first: Option<String>,
+    writes: BTreeSet<String>,
+}
+
+impl FoldAcc {
+    fn new(run: Run) -> Self {
+        FoldAcc {
+            runs: 1,
+            first: run.when.clone(),
+            writes: run.writes.clone(),
+            latest: run,
+        }
+    }
+
+    /// Whether `run` is at least as late as the latest run so far: by start (or creation) time,
+    /// then end time, then job id.
+    fn is_latest(&self, run: &Run) -> bool {
+        (run.when.as_ref(), run.end.as_ref(), &run.id)
+            >= (
+                self.latest.when.as_ref(),
+                self.latest.end.as_ref(),
+                &self.latest.id,
+            )
+    }
+
+    fn add(&mut self, run: Run) {
+        self.runs += 1;
+        if let Some(when) = &run.when {
+            if self.first.as_ref().is_none_or(|first| when < first) {
+                self.first = Some(when.clone());
+            }
+        }
+        self.writes.extend(run.writes.iter().cloned());
+        if self.is_latest(&run) {
+            self.latest = run;
+        }
+    }
+
+    /// The writer as a script. `unnumbered` is the number of runs read before the first row with
+    /// no job id, which `row<N>` ids count on from.
+    fn finish(self, unnumbered: usize) -> JobScript {
+        let run = self.latest;
+        let job_id = match run.ordinal {
+            Some(ordinal) => format!("row{}", unnumbered + ordinal + 1),
+            None => run.id,
+        };
+        JobScript {
+            job_id,
+            text: run.text,
+            path: None,
+            project: run.project,
+            dataset: String::new(),
+            destination: run.destination,
+            steps: None,
+            origin: "history".into(),
+            runs: self.runs,
+            last_run: run.when,
+            first_run: self.first,
+            last_end_time: run.end,
+            observed_writes: self.writes.into_iter().collect(),
+        }
+    }
+}
+
+/// A job-history export being folded: counts, writers by (SQL, destination) and the rows of
+/// script families held until the end.
+struct Ingest {
+    summary: BTreeMap<String, usize>,
+    /// Ids of the parents of script jobs.
+    parents: HashSet<String>,
+    held: Vec<Held>,
+    texts: HashSet<std::sync::Arc<str>>,
+    fingerprints: FingerprintCache,
+    /// Writers by the fingerprint of their SQL and their destination (lower case).
+    groups: BTreeMap<(String, String), FoldAcc>,
+    /// Jobs with no text, by the tables they wrote (lower case).
+    unread: BTreeMap<Vec<String>, FoldAcc>,
+    /// Plain-job runs read so far (those of a job with no id are numbered by their place).
+    pushed: usize,
+    /// Runs and unread jobs read from script families.
+    family_pushed: usize,
+}
+
+impl Ingest {
+    fn new(parents: HashSet<String>) -> Self {
+        Ingest {
+            summary: [
+                "rows",
+                "dry_runs",
+                "failed",
+                "no_query_text",
+                "scripts",
+                "runs_folded",
+                "scripts_from_child_jobs",
+            ]
+            .into_iter()
+            .map(|k| (k.to_string(), 0))
+            .collect(),
+            parents,
+            held: Vec::new(),
+            texts: HashSet::new(),
+            fingerprints: FingerprintCache::default(),
+            groups: BTreeMap::new(),
+            unread: BTreeMap::new(),
+            pushed: 0,
+            family_pushed: 0,
+        }
+    }
+
+    fn count(&mut self, key: &str) {
+        *self.summary.get_mut(key).expect("key") += 1;
+    }
+
+    fn intern(&mut self, text: &str) -> std::sync::Arc<str> {
+        if let Some(found) = self.texts.get(text) {
+            return std::sync::Arc::clone(found);
+        }
+        let shared: std::sync::Arc<str> = std::sync::Arc::from(text);
+        self.texts.insert(std::sync::Arc::clone(&shared));
+        shared
+    }
+
+    fn add(&mut self, job: ObservedJob) {
+        self.count("rows");
+        if job.dry_run {
+            self.count("dry_runs");
+            return;
+        }
+        if job.failed {
+            self.count("failed"); // a failed run wrote nothing
+            return;
+        }
+        if !job.parent_job_id.is_empty() || self.parents.contains(&job.job_id) {
+            let query = self.intern(&job.query);
+            self.held.push(Held {
+                job: ObservedJob {
+                    query: String::new(),
+                    ..job
+                },
+                query,
+            });
+            return;
+        }
+        let writes: BTreeSet<String> = observed_write(&job).into_iter().collect();
+        let unreadable = job.query.trim().is_empty();
+        let (id, ordinal) = if job.job_id.is_empty() {
+            (String::new(), Some(self.pushed))
+        } else {
+            (job.job_id.clone(), None)
+        };
+        let destination = if unreadable {
+            String::new()
+        } else {
+            job.destination_table
+                .as_ref()
+                .filter(|d| !is_temporary_destination(d))
+                .map(|d| dotted_destination(d))
+                .unwrap_or_default()
+        };
+        let is_script = !unreadable && job.statement_type == "SCRIPT";
+        let when = job.run_time().map(str::to_string);
+        let run = Run {
+            id,
+            ordinal,
+            text: job.query,
+            project: job.project,
+            destination,
+            when,
+            end: job.end_time,
+            writes,
+        };
+        if unreadable {
+            self.count("no_query_text");
+            if !run.writes.is_empty() {
+                self.pushed += 1;
+                self.add_unread(run);
+            }
+            return;
+        }
+        if is_script {
+            self.count("scripts");
+        }
+        self.pushed += 1;
+        self.add_run(run);
+    }
+
+    fn add_run(&mut self, run: Run) {
+        let key = (
+            self.fingerprints.of(&run.text),
+            run.destination.to_lowercase(),
+        );
+        match self.groups.get_mut(&key) {
+            Some(group) => group.add(run),
+            None => {
+                self.groups.insert(key, FoldAcc::new(run));
+            }
+        }
+    }
+
+    fn add_unread(&mut self, run: Run) {
+        let key: Vec<String> = run.writes.iter().map(|w| w.to_lowercase()).collect();
+        match self.unread.get_mut(&key) {
+            Some(group) => group.add(run),
+            None => {
+                self.unread.insert(key, FoldAcc::new(run));
+            }
+        }
+    }
+
+    /// Read each script from its own row or its child jobs and fold it. Each script's rows are
+    /// given back before the next is read, so only one script's text is whole at a time.
+    fn fold_families(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        let mut children: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (i, h) in held.iter().enumerate() {
+            if !h.job.parent_job_id.is_empty() {
+                children
+                    .entry(h.job.parent_job_id.as_str())
+                    .or_default()
+                    .push(i);
+            }
+        }
+        let parents: HashMap<&str, usize> = held
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| children.contains_key(h.job.job_id.as_str()))
+            .map(|(i, h)| (h.job.job_id.as_str(), i))
+            .collect();
+        for (parent_id, kids) in &children {
+            let parent_at = parents.get(parent_id).copied();
+            if parent_at.is_some_and(|p| !held[p].job.parent_job_id.is_empty()) {
+                continue; // a child job with children of its own: read as part of its parent
+            }
+            // the rows of this script: the parent, its children and theirs, in file order
+            let mut tree: BTreeSet<usize> = BTreeSet::new();
+            tree.extend(parent_at);
+            let mut pending: Vec<usize> = kids.clone();
+            while let Some(at) = pending.pop() {
+                if tree.insert(at) {
+                    if let Some(inner) = children.get(held[at].job.job_id.as_str()) {
+                        pending.extend(inner.iter().copied());
+                    }
+                }
+            }
+            let owned: Vec<(usize, ObservedJob)> = tree
+                .iter()
+                .map(|&at| {
+                    let h = &held[at];
+                    (
+                        at,
+                        ObservedJob {
+                            query: h.query.to_string(),
+                            ..h.job.clone()
+                        },
+                    )
+                })
+                .collect();
+            let mut nested: BTreeMap<String, Vec<&ObservedJob>> = BTreeMap::new();
+            for (_, job) in &owned {
+                if !job.parent_job_id.is_empty() {
+                    nested
+                        .entry(job.parent_job_id.clone())
+                        .or_default()
+                        .push(job);
+                }
+            }
+            let parent =
+                parent_at.and_then(|p| owned.iter().find(|(at, _)| *at == p).map(|(_, j)| j));
+            let kids_here: Vec<&ObservedJob> = nested.get(*parent_id).cloned().unwrap_or_default();
+            let mut from_children = 0usize;
+            let run = family_run(parent_id, &kids_here, parent, &nested, &mut from_children);
+            *self
+                .summary
+                .get_mut("scripts_from_child_jobs")
+                .expect("key") += from_children;
+            if run.text.trim().is_empty() {
+                self.count("no_query_text");
+                if !run.writes.is_empty() {
+                    self.family_pushed += 1;
+                    self.add_unread(run);
+                }
+                continue;
+            }
+            self.count("scripts");
+            self.family_pushed += 1;
+            self.add_run(run);
+        }
+    }
+
+    fn finish(mut self, source: String, paths: Vec<PathBuf>) -> JobSet {
+        self.fold_families();
+        let family = self.family_pushed;
+        let folded: usize = self.groups.values().map(|g| g.runs - 1).sum();
+        self.summary.insert("runs_folded".into(), folded);
+        let mut scripts: Vec<JobScript> = std::mem::take(&mut self.groups)
+            .into_values()
+            .map(|g| g.finish(family))
+            .collect();
+        scripts.sort_by(|a, b| a.job_id.cmp(&b.job_id));
+        // jobs with no text fold by the tables they wrote: one writer that could not be read
+        let mut unread: Vec<JobScript> = std::mem::take(&mut self.unread)
+            .into_values()
+            .map(|g| g.finish(family))
+            .collect();
+        unread.sort_by(|a, b| a.job_id.cmp(&b.job_id));
+        JobSet {
+            source,
+            scripts,
+            summary: self.summary,
+            paths,
+            unread,
+        }
+    }
+}
+
+/// The script one parent id names, read from its own text or the statements its child jobs ran.
+/// `scripts_from_children` is raised when the child jobs' statements stand in for the parent's
+/// own text.
+fn family_run(
+    parent_id: &str,
+    kids: &[&ObservedJob],
+    parent: Option<&ObservedJob>,
+    children: &BTreeMap<String, Vec<&ObservedJob>>,
+    scripts_from_children: &mut usize,
+) -> Run {
+    let ran = statements_run(kids, children);
+    let from_children = || {
+        let readable: Vec<&ObservedJob> = ran
+            .iter()
+            .copied()
+            .filter(|j| !j.query.trim().is_empty())
+            .collect();
+        // a CALL child adds nothing once the statements it ran are here
+        let work: Vec<&ObservedJob> = readable
+            .iter()
+            .copied()
+            .filter(|j| !hides_work(&j.query))
+            .collect();
+        let chosen = if work.is_empty() { readable } else { work };
+        chosen
+            .iter()
+            .map(|j| j.query.trim().trim_end_matches(';').to_string())
+            .collect::<Vec<_>>()
+            .join(";\n")
+    };
+    let text = match parent {
+        Some(p) if !p.query.trim().is_empty() => {
+            let children_text = if hides_work(&p.query) {
+                from_children()
+            } else {
+                String::new()
+            };
+            if children_text.trim().is_empty() {
+                p.query.clone()
+            } else {
+                *scripts_from_children += 1;
+                children_text
+            }
+        }
+        _ => from_children(),
+    };
+    let writes: BTreeSet<String> = ran.iter().filter_map(|j| observed_write(j)).collect();
+    let when = parent
+        .and_then(|p| p.run_time().map(str::to_string))
+        .or_else(|| {
+            kids.iter()
+                .filter_map(|j| j.run_time())
+                .min()
+                .map(str::to_string)
+        });
+    let end = parent
+        .and_then(|p| p.end_time.clone())
+        .or_else(|| kids.iter().filter_map(|j| j.end_time.clone()).max());
+    let project = parent
+        .map(|p| p.project.clone())
+        .filter(|p| !p.is_empty())
+        .or_else(|| {
+            kids.iter()
+                .map(|j| j.project.clone())
+                .find(|p| !p.is_empty())
+        })
+        .unwrap_or_default();
+    Run {
+        id: parent_id.to_string(),
+        ordinal: None,
+        text,
+        project,
+        destination: String::new(),
+        when,
+        end,
+        writes,
+    }
+}
+
+/// The reference form of [`read_job_history`]: every row held in memory, grouped and folded at
+/// the end. Kept for tests, which check the streaming form against it.
+#[cfg(test)]
 fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<PathBuf>) -> JobSet {
     let mut summary: BTreeMap<String, usize> = [
         "rows",
@@ -1170,72 +1809,9 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
         if parent.is_some_and(|p| !p.parent_job_id.is_empty()) {
             continue; // a child job with children of its own: read as part of its parent
         }
-        let ran = statements_run(kids, &children);
-        let from_children = || {
-            let readable: Vec<&ObservedJob> = ran
-                .iter()
-                .copied()
-                .filter(|j| !j.query.trim().is_empty())
-                .collect();
-            // a CALL child adds nothing once the statements it ran are here
-            let work: Vec<&ObservedJob> = readable
-                .iter()
-                .copied()
-                .filter(|j| !hides_work(&j.query))
-                .collect();
-            let chosen = if work.is_empty() { readable } else { work };
-            chosen
-                .iter()
-                .map(|j| j.query.trim().trim_end_matches(';').to_string())
-                .collect::<Vec<_>>()
-                .join(";\n")
-        };
-        let text = match parent {
-            Some(p) if !p.query.trim().is_empty() => {
-                let children_text = if hides_work(&p.query) {
-                    from_children()
-                } else {
-                    String::new()
-                };
-                if children_text.trim().is_empty() {
-                    p.query.clone()
-                } else {
-                    *summary.get_mut("scripts_from_child_jobs").expect("key") += 1;
-                    children_text
-                }
-            }
-            _ => from_children(),
-        };
-        let writes: BTreeSet<String> = ran.iter().filter_map(|j| observed_write(j)).collect();
-        let when = parent
-            .and_then(|p| p.run_time().map(str::to_string))
-            .or_else(|| {
-                kids.iter()
-                    .filter_map(|j| j.run_time())
-                    .min()
-                    .map(str::to_string)
-            });
-        let end = parent
-            .and_then(|p| p.end_time.clone())
-            .or_else(|| kids.iter().filter_map(|j| j.end_time.clone()).max());
-        let project = parent
-            .map(|p| p.project.clone())
-            .filter(|p| !p.is_empty())
-            .or_else(|| {
-                kids.iter()
-                    .map(|j| j.project.clone())
-                    .find(|p| !p.is_empty())
-            })
-            .unwrap_or_default();
-        let run = Run {
-            id: parent_id.clone(),
-            text,
-            project,
-            destination: String::new(),
-            when,
-            end,
-            writes,
-        };
+        let mut from_children = 0usize;
+        let run = family_run(parent_id, kids, parent, &children, &mut from_children);
+        *summary.get_mut("scripts_from_child_jobs").expect("key") += from_children;
         if run.text.trim().is_empty() {
             *summary.get_mut("no_query_text").expect("key") += 1;
             if !run.writes.is_empty() {
@@ -1258,6 +1834,7 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
         };
         let mut run = Run {
             id,
+            ordinal: None,
             text: job.query.clone(),
             project: job.project.clone(),
             destination: String::new(),
@@ -1298,7 +1875,6 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
         })
         .collect();
     scripts.sort_by(|a, b| a.job_id.cmp(&b.job_id));
-    // jobs with no text fold by the tables they wrote: one writer that could not be read
     let mut unread_groups: BTreeMap<Vec<String>, Vec<usize>> = BTreeMap::new();
     for (i, run) in unread.iter().enumerate() {
         unread_groups
@@ -1323,6 +1899,9 @@ fn job_history_from_jobs(jobs: Vec<ObservedJob>, source: String, paths: Vec<Path
 /// One run of a job history (a script parent or a job of its own) before runs are folded.
 struct Run {
     id: String,
+    /// For a run of a job with no id: the number of runs read before it (its id is `row<N>`,
+    /// numbered once the whole export is read).
+    ordinal: Option<usize>,
     text: String,
     project: String,
     /// Where a scheduled query's result is written.
@@ -1369,8 +1948,9 @@ fn observed_write(job: &ObservedJob) -> Option<String> {
         .filter(|d| !d.is_empty())
 }
 
-/// Runs of one job folded into one script: the latest run's id and text, the run count, the
+/// Runs of one job folded into one script (the reference form kept for tests): the latest run's id and text, the run count, the
 /// first and last run times, the latest run's end time and every table any run wrote.
+#[cfg(test)]
 fn fold_runs(runs: &[Run], members: &[usize]) -> JobScript {
     let latest = members
         .iter()
@@ -4644,5 +5224,417 @@ mod tests {
         assert!(!out.contains("p.d.c") && !out.contains("p.d.tmp"), "{out}");
         assert_eq!(out.matches('\n').count(), 1);
         assert_eq!(qualify_statement("SELECT 1", "", "", &temps), "SELECT 1");
+    }
+
+    // ---------------------------------------------------------------- streaming ingest
+
+    fn history_row(
+        id: &str,
+        start: &str,
+        end: &str,
+        destination: &str,
+        query: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "job_id": id,
+            "project_id": "p",
+            "start_time": start,
+            "end_time": end,
+            "statement_type": "SELECT",
+            "destination_table": destination,
+            "query": query,
+        })
+    }
+
+    fn child(
+        id: &str,
+        parent: &str,
+        at: &str,
+        destination: &str,
+        query: &str,
+    ) -> serde_json::Value {
+        serde_json::json!({
+            "job_id": id,
+            "parent_job_id": parent,
+            "project_id": "p",
+            "creation_time": at,
+            "start_time": at,
+            "end_time": at,
+            "statement_type": "CREATE_TABLE_AS_SELECT",
+            "destination_table": destination,
+            "query": query,
+        })
+    }
+
+    /// Rows with repeated scheduled runs, ties, rows with no id, scripts (also read from their
+    /// children, nested and repeated), dry runs, failed jobs and jobs with no text.
+    fn mixed_history() -> Vec<serde_json::Value> {
+        let sales = |d: &str| format!("SELECT id FROM p.raw.orders WHERE d = '{d}'");
+        let mut rows = vec![
+            history_row(
+                "a1",
+                "2026-11-01T06:00:00Z",
+                "2026-11-01T06:05:00Z",
+                "p.mart.sales",
+                &sales("2026-11-01"),
+            ),
+            history_row(
+                "a3",
+                "2026-11-03T06:00:00Z",
+                "2026-11-03T06:07:00Z",
+                "p.mart.sales",
+                &sales("2026-11-03"),
+            ),
+            history_row(
+                "a2",
+                "2026-11-02T06:00:00Z",
+                "2026-11-02T06:06:00Z",
+                "p.mart.sales",
+                &sales("2026-11-02"),
+            ),
+            // two runs that tie on every time: the larger job id is the latest
+            history_row(
+                "b2",
+                "2026-11-01T01:00:00Z",
+                "2026-11-01T01:01:00Z",
+                "p.mart.tie",
+                "SELECT 1 AS x",
+            ),
+            history_row(
+                "b1",
+                "2026-11-01T01:00:00Z",
+                "2026-11-01T01:01:00Z",
+                "p.mart.tie",
+                "SELECT 1 AS x",
+            ),
+            // the same text for another destination is another writer
+            history_row(
+                "c1",
+                "2026-11-01T02:00:00Z",
+                "2026-11-01T02:01:00Z",
+                "p.mart.other",
+                "SELECT 1 AS x",
+            ),
+            serde_json::json!({"job_id": "d1", "dry_run": true, "query": "SELECT 9", "destination_table": "p.mart.dry"}),
+            serde_json::json!({"job_id": "f1", "error_result": {"reason": "invalidQuery"}, "query": "SELECT 8", "destination_table": "p.mart.failed"}),
+            serde_json::json!({"job_id": "u1", "statement_type": "INSERT", "destination_table": "p.mart.nt", "start_time": "2026-11-01T03:00:00Z"}),
+            serde_json::json!({"job_id": "u2", "statement_type": "INSERT", "destination_table": "p.mart.nt", "start_time": "2026-11-02T03:00:00Z"}),
+            serde_json::json!({"job_id": "u3", "statement_type": "INSERT", "destination_table": "p.mart.other_nt"}),
+            serde_json::json!({"job_id": "n1", "query": ""}),
+            serde_json::json!({"start_time": "2026-11-01T04:00:00Z", "statement_type": "SELECT", "destination_table": "p.mart.noid", "query": "SELECT 3 AS y"}),
+            serde_json::json!({"start_time": "2026-11-02T04:00:00Z", "statement_type": "SELECT", "destination_table": "p.mart.noid", "query": "SELECT 3 AS y"}),
+            serde_json::json!({"start_time": "2026-11-01T04:30:00Z", "statement_type": "SELECT", "destination_table": "p.mart.noid2", "query": "SELECT 4 AS y"}),
+        ];
+        // a script whose own text is the work, run twice
+        for (run, day) in [("s1", "2026-11-01"), ("s2", "2026-11-02")] {
+            rows.push(serde_json::json!({
+                "job_id": run, "project_id": "p", "statement_type": "SCRIPT",
+                "start_time": format!("{day}T05:00:00Z"), "end_time": format!("{day}T05:10:00Z"),
+                "query": format!("CREATE OR REPLACE TABLE p.mart.s_out AS SELECT 1 AS a WHERE d = '{day}'"),
+            }));
+            rows.push(child(
+                &format!("{run}c"),
+                run,
+                &format!("{day}T05:01:00Z"),
+                "p.mart.s_out",
+                "SELECT 1",
+            ));
+        }
+        // a script that hides its work in a CALL: read from its children, run twice, one child
+        // with children of its own
+        for (run, day) in [("t1", "2026-11-01"), ("t2", "2026-11-02")] {
+            rows.push(serde_json::json!({
+                "job_id": run, "project_id": "p", "statement_type": "SCRIPT",
+                "start_time": format!("{day}T07:00:00Z"), "end_time": format!("{day}T07:10:00Z"),
+                "query": "CALL p.procs.build()",
+            }));
+            rows.push(child(
+                &format!("{run}a"),
+                run,
+                &format!("{day}T07:01:00Z"),
+                "p.mart.t_a",
+                "CREATE OR REPLACE TABLE p.mart.t_a AS SELECT id FROM p.raw.orders",
+            ));
+            rows.push(child(
+                &format!("{run}b"),
+                run,
+                &format!("{day}T07:02:00Z"),
+                "p.mart.t_b",
+                "CALL p.procs.inner()",
+            ));
+            rows.push(child(
+                &format!("{run}b1"),
+                &format!("{run}b"),
+                &format!("{day}T07:03:00Z"),
+                "p.mart.t_b",
+                "CREATE OR REPLACE TABLE p.mart.t_b AS SELECT id FROM p.mart.t_a",
+            ));
+        }
+        // child jobs whose parent has no row of its own
+        rows.push(child(
+            "o1",
+            "orphan",
+            "2026-11-01T08:00:00Z",
+            "p.mart.orph",
+            "CREATE OR REPLACE TABLE p.mart.orph AS SELECT 5 AS z",
+        ));
+        rows.push(child(
+            "o2",
+            "orphan",
+            "2026-11-01T08:01:00Z",
+            "p.mart.orph2",
+            "CREATE OR REPLACE TABLE p.mart.orph2 AS SELECT z FROM p.mart.orph",
+        ));
+        rows
+    }
+
+    fn jsonl(rows: &[serde_json::Value]) -> String {
+        rows.iter()
+            .map(|r| r.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn csv_text(rows: &[serde_json::Value]) -> String {
+        let columns = [
+            "job_id",
+            "parent_job_id",
+            "project_id",
+            "creation_time",
+            "start_time",
+            "end_time",
+            "statement_type",
+            "destination_table",
+            "query",
+            "dry_run",
+            "error_result",
+        ];
+        let mut writer = csv::Writer::from_writer(Vec::new());
+        writer.write_record(columns).unwrap();
+        for row in rows {
+            let cells: Vec<String> = columns
+                .iter()
+                .map(|c| match row.get(*c) {
+                    Some(serde_json::Value::String(s)) => s.clone(),
+                    Some(serde_json::Value::Null) | None => String::new(),
+                    Some(other) => other.to_string(),
+                })
+                .collect();
+            writer.write_record(&cells).unwrap();
+        }
+        String::from_utf8(writer.into_inner().unwrap()).unwrap()
+    }
+
+    fn reference(text: &str, source: &str, csv: bool) -> JobSet {
+        let jobs = load_jobs_str(text, "reference", csv).unwrap();
+        job_history_from_jobs(jobs, source.to_string(), Vec::new())
+    }
+
+    #[test]
+    fn streaming_ingest_matches_the_in_memory_fold() {
+        let rows = mixed_history();
+        for (text, source, csv) in [
+            (jsonl(&rows), "jobs.jsonl", false),
+            (
+                serde_json::Value::Array(rows.clone()).to_string(),
+                "jobs.json",
+                false,
+            ),
+            (csv_text(&rows), "jobs.csv", true),
+        ] {
+            let streamed = parse_job_history_str(&text, source).unwrap();
+            assert_eq!(streamed, reference(&text, source, csv), "{source}");
+            assert!(
+                streamed.scripts.len() >= 8,
+                "{source}: {}",
+                streamed.scripts.len()
+            );
+        }
+    }
+
+    #[test]
+    fn json_lines_and_json_arrays_and_csv_read_the_same_jobs() {
+        let rows = mixed_history();
+        let lines = parse_job_history_str(&jsonl(&rows), "jobs.jsonl").unwrap();
+        let array = parse_job_history_str(
+            &serde_json::Value::Array(rows.clone()).to_string(),
+            "jobs.json",
+        )
+        .unwrap();
+        let table = parse_job_history_str(&csv_text(&rows), "jobs.csv").unwrap();
+        for other in [&array, &table] {
+            assert_eq!(lines.scripts, other.scripts);
+            assert_eq!(lines.unread, other.unread);
+            assert_eq!(lines.summary, other.summary);
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_as_a_stream_and_matches_the_text() {
+        let rows = mixed_history();
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("h.jsonl", jsonl(&rows)),
+            (
+                "h.json",
+                serde_json::to_string_pretty(&serde_json::Value::Array(rows.clone())).unwrap(),
+            ),
+            ("h.csv", csv_text(&rows)),
+            ("bom.jsonl", format!("\u{feff}{}", jsonl(&rows))),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, &text).unwrap();
+            let from_file = read_job_history(&path).unwrap();
+            let from_text = parse_job_history_str(&text, name).unwrap();
+            assert_eq!(from_file.scripts, from_text.scripts, "{name}");
+            assert_eq!(from_file.unread, from_text.unread, "{name}");
+            assert_eq!(from_file.summary, from_text.summary, "{name}");
+            assert_eq!(from_file.source, name);
+            assert_eq!(from_file.paths, vec![path.clone()]);
+        }
+    }
+
+    #[test]
+    fn repeated_runs_keep_the_latest_run_and_count_them() {
+        let set = parse_job_history_str(&jsonl(&mixed_history()), "jobs.jsonl").unwrap();
+        let sales = set
+            .scripts
+            .iter()
+            .find(|s| s.destination == "p.mart.sales")
+            .unwrap();
+        // however the rows are ordered, the latest start wins, with its id, text and end time
+        assert_eq!(sales.job_id, "a3");
+        assert_eq!(sales.runs, 3);
+        assert!(sales.text.contains("2026-11-03"), "{}", sales.text);
+        assert_eq!(
+            sales.last_end_time.as_deref(),
+            Some("2026-11-03T06:07:00.000000Z")
+        );
+        assert_eq!(
+            sales.first_run.as_deref(),
+            Some("2026-11-01T06:00:00.000000Z")
+        );
+        assert_eq!(
+            sales.last_run.as_deref(),
+            Some("2026-11-03T06:00:00.000000Z")
+        );
+        // a tie on every time is decided by the job id, not the row order
+        let tie = set
+            .scripts
+            .iter()
+            .find(|s| s.destination == "p.mart.tie")
+            .unwrap();
+        assert_eq!((tie.job_id.as_str(), tie.runs), ("b2", 2));
+        // the same text written to another table is its own writer
+        let other = set
+            .scripts
+            .iter()
+            .find(|s| s.destination == "p.mart.other")
+            .unwrap();
+        assert_eq!((other.job_id.as_str(), other.runs), ("c1", 1));
+        // jobs with no text fold by the tables they wrote
+        let nt = set
+            .unread
+            .iter()
+            .find(|s| s.observed_writes == ["p.mart.nt"])
+            .unwrap();
+        assert_eq!((nt.job_id.as_str(), nt.runs), ("u2", 2));
+        assert_eq!(set.summary["dry_runs"], 1);
+        assert_eq!(set.summary["failed"], 1);
+        assert_eq!(set.summary["rows"], mixed_history().len());
+    }
+
+    #[test]
+    fn the_fold_does_not_depend_on_row_order() {
+        let mut rows: Vec<serde_json::Value> = mixed_history()
+            .into_iter()
+            .filter(|r| r.get("job_id").is_some())
+            .collect();
+        let forward = parse_job_history_str(&jsonl(&rows), "jobs.jsonl").unwrap();
+        rows.reverse();
+        let backward = parse_job_history_str(&jsonl(&rows), "jobs.jsonl").unwrap();
+        assert_eq!(forward, backward);
+        // and the order of equal writers' tied ids
+        rows.rotate_left(7);
+        assert_eq!(
+            forward,
+            parse_job_history_str(&jsonl(&rows), "jobs.jsonl").unwrap()
+        );
+    }
+
+    #[test]
+    fn rows_with_no_job_id_are_numbered_after_the_scripts() {
+        let set = parse_job_history_str(&jsonl(&mixed_history()), "jobs.jsonl").unwrap();
+        let noid: Vec<&JobScript> = set
+            .scripts
+            .iter()
+            .filter(|s| s.destination.starts_with("p.mart.noid"))
+            .collect();
+        assert_eq!(noid.len(), 2);
+        assert!(noid.iter().all(|s| s.job_id.starts_with("row")));
+        // two runs of the first, folded
+        assert_eq!(noid.iter().map(|s| s.runs).max(), Some(2));
+    }
+
+    #[test]
+    fn scripts_are_read_from_their_rows_and_folded_across_runs() {
+        let set = parse_job_history_str(&jsonl(&mixed_history()), "jobs.jsonl").unwrap();
+        // a script's own text
+        let own = set.scripts.iter().find(|s| s.job_id == "s2").unwrap();
+        assert_eq!((own.runs, own.destination.as_str()), (2, ""));
+        assert!(own.text.contains("s_out"));
+        // a script read from its (nested) children
+        let built = set.scripts.iter().find(|s| s.job_id == "t2").unwrap();
+        assert_eq!(built.runs, 2);
+        assert!(
+            built.text.contains("p.mart.t_a") && built.text.contains("p.mart.t_b"),
+            "{}",
+            built.text
+        );
+        assert!(!built.text.contains("CALL"), "{}", built.text);
+        assert_eq!(set.summary["scripts_from_child_jobs"], 2);
+        // child jobs of a parent with no row of its own
+        let orphan = set.scripts.iter().find(|s| s.job_id == "orphan").unwrap();
+        assert!(orphan.text.contains("p.mart.orph2"), "{}", orphan.text);
+    }
+
+    #[test]
+    fn a_bad_row_is_named_without_its_content() {
+        for (text, source) in [
+            (
+                "{\"query\": \"SELECT secret_column FROM t\"}\nnot json at all",
+                "jobs.jsonl",
+            ),
+            (
+                "[{\"query\": \"SELECT secret_column FROM t\"}, 7]",
+                "jobs.json",
+            ),
+            (
+                "[{\"query\": \"SELECT secret_column FROM t\"},",
+                "jobs.json",
+            ),
+            (
+                "[1]\n{\"query\": \"SELECT secret_column FROM t\"}",
+                "jobs.json",
+            ),
+        ] {
+            let error = parse_job_history_str(text, source).unwrap_err();
+            assert!(
+                error.0.contains("is not a job-history export"),
+                "{}",
+                error.0
+            );
+            assert!(!error.0.contains("secret_column"), "{}", error.0);
+        }
+        assert!(parse_job_history_str("", "empty.jsonl")
+            .unwrap()
+            .scripts
+            .is_empty());
+        assert!(parse_job_history_str("[]", "empty.json")
+            .unwrap()
+            .scripts
+            .is_empty());
+        let missing = read_job_history("definitely-missing-history.jsonl").unwrap_err();
+        assert!(missing.0.contains("cannot be read"), "{}", missing.0);
     }
 }

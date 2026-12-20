@@ -1,0 +1,1019 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/warehouse-lineage-records.schema.json",
+  "title": "kumosql warehouse-lineage records",
+  "description": "One line of the JSON-lines form of kumosql warehouse-lineage (--format jsonl). The first line is the header, then inputs, summary, one table record per table row, one column record per column row and one chain_step record per shared chain step. The record shapes are those of the kumosql/warehouse-lineage/v1 document with a record field added.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/header_record"
+    },
+    {
+      "$ref": "#/$defs/inputs_record"
+    },
+    {
+      "$ref": "#/$defs/summary_record"
+    },
+    {
+      "$ref": "#/$defs/table_record"
+    },
+    {
+      "$ref": "#/$defs/column_record"
+    },
+    {
+      "$ref": "#/$defs/chain_step_record"
+    }
+  ],
+  "$defs": {
+    "projectLocation": {
+      "description": "Where a project folder was found under the folder the command was given, and the folders skipped on the way.",
+      "type": "object",
+      "required": [
+        "folder",
+        "ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "folder": {
+          "description": "The project folder relative to the given folder, forward slashes; '.' is the given folder itself.",
+          "type": "string",
+          "minLength": 1
+        },
+        "ignored": {
+          "type": "object",
+          "required": [
+            "count",
+            "folders"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "folders": {
+              "description": "Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "path",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "column_ref": {
+      "type": "object",
+      "required": [
+        "table",
+        "column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "path": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "chain_step": {
+      "type": "object",
+      "required": [
+        "depth",
+        "table",
+        "column",
+        "lifecycle",
+        "status",
+        "transform",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "depth": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "statements": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "lifecycle": {
+          "enum": [
+            "persistent",
+            "temporary",
+            "dropped"
+          ]
+        },
+        "status": {
+          "enum": [
+            "traced",
+            "constant",
+            "unknown"
+          ]
+        },
+        "transform": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_ref"
+          }
+        },
+        "filters_unknown": {
+          "type": "boolean"
+        }
+      }
+    },
+    "chain_ref": {
+      "type": "object",
+      "required": [
+        "step",
+        "depth"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "description": "The id of the step in chain_steps.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "depth": {
+          "description": "Hops upstream of the row's column (1: a direct source).",
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "shared_chain_step": {
+      "type": "object",
+      "required": [
+        "id",
+        "table",
+        "column",
+        "lifecycle",
+        "status",
+        "transform",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "statements": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "lifecycle": {
+          "enum": [
+            "persistent",
+            "temporary",
+            "dropped"
+          ]
+        },
+        "status": {
+          "enum": [
+            "traced",
+            "constant",
+            "unknown"
+          ]
+        },
+        "transform": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_ref"
+          }
+        },
+        "filters_unknown": {
+          "type": "boolean"
+        }
+      }
+    },
+    "end": {
+      "type": "object",
+      "required": [
+        "table",
+        "column",
+        "end"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "end": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      }
+    },
+    "column_filter": {
+      "type": "object",
+      "required": [
+        "kind",
+        "condition",
+        "scope",
+        "columns",
+        "effect",
+        "columns_complete",
+        "incremental_only",
+        "touches"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "condition": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_ref"
+          }
+        },
+        "effect": {
+          "type": "string"
+        },
+        "columns_complete": {
+          "type": "boolean"
+        },
+        "incremental_only": {
+          "type": "boolean"
+        },
+        "touches": {
+          "type": "string"
+        }
+      }
+    },
+    "row_filter": {
+      "type": "object",
+      "required": [
+        "table",
+        "kind",
+        "condition",
+        "scope",
+        "columns",
+        "effect",
+        "columns_complete",
+        "incremental_only",
+        "touches"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "condition": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_ref"
+          }
+        },
+        "effect": {
+          "type": "string"
+        },
+        "columns_complete": {
+          "type": "boolean"
+        },
+        "incremental_only": {
+          "type": "boolean"
+        },
+        "touches": {
+          "type": "string"
+        }
+      }
+    },
+    "expansion": {
+      "type": "object",
+      "required": [
+        "model",
+        "table",
+        "kind",
+        "columns",
+        "origin"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "origin": {
+          "type": "string"
+        },
+        "captured_at": {
+          "type": "string"
+        }
+      }
+    },
+    "gap": {
+      "type": "object",
+      "required": [
+        "kind",
+        "reason",
+        "table",
+        "column",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "producer": {
+      "type": "object",
+      "required": [
+        "model",
+        "traced"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "statement_kind": {
+          "type": "string"
+        },
+        "last_end_time": {
+          "type": "string"
+        },
+        "traced": {
+          "type": "boolean"
+        },
+        "gap": {
+          "type": "string"
+        }
+      }
+    },
+    "header_record": {
+      "type": "object",
+      "required": [
+        "record",
+        "schema",
+        "kumosql_version"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "const": "header"
+        },
+        "schema": {
+          "const": "kumosql/warehouse-lineage-records/v1"
+        },
+        "kumosql_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+        }
+      }
+    },
+    "inputs_record": {
+      "type": "object",
+      "required": [
+        "record",
+        "job_sources",
+        "jobs",
+        "window",
+        "roots",
+        "targets",
+        "snapshot_source",
+        "snapshot_captured_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "const": "inputs"
+        },
+        "job_sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "jobs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "window": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start": {
+              "type": "string"
+            },
+            "end": {
+              "type": "string"
+            }
+          }
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "snapshot_source": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "snapshot_captured_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "summary_record": {
+      "type": "object",
+      "required": [
+        "record",
+        "column_rows",
+        "complete_rows",
+        "incomplete_rows",
+        "rows_by_kind",
+        "tables",
+        "tables_with_rows",
+        "tables_by_status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "const": "summary"
+        },
+        "column_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "incomplete_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rows_by_kind": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "tables": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tables_with_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tables_by_status": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "table_record": {
+      "type": "object",
+      "required": [
+        "record",
+        "table",
+        "status",
+        "lifecycle",
+        "root",
+        "root_pattern",
+        "declared",
+        "writers",
+        "writers_total",
+        "writers_traced",
+        "last_end_time",
+        "readers",
+        "column_rows",
+        "complete_rows",
+        "notes",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "const": "table"
+        },
+        "table": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "lifecycle": {
+          "enum": [
+            "persistent",
+            "temporary",
+            "dropped",
+            null
+          ]
+        },
+        "root": {
+          "type": "boolean"
+        },
+        "root_pattern": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "declared": {
+          "type": "boolean"
+        },
+        "writers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/producer"
+          }
+        },
+        "writers_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "writers_traced": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "last_end_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "readers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "readers_total": {
+          "description": "How many models read the table, present only when readers is cut short (--compact).",
+          "type": "integer",
+          "minimum": 0
+        },
+        "column_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete_rows": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "detail": {
+          "type": "string"
+        }
+      }
+    },
+    "column_record": {
+      "type": "object",
+      "required": [
+        "record",
+        "table",
+        "column",
+        "view",
+        "writer_job_id",
+        "writer_step",
+        "statements",
+        "statement_kind",
+        "writer_last_end_time",
+        "writer_last_run",
+        "writer_first_run",
+        "writer_runs",
+        "writers_total",
+        "writers_traced",
+        "writers_untraced",
+        "lifecycle",
+        "status",
+        "transform",
+        "expression",
+        "aggregation_keys",
+        "sources",
+        "chain",
+        "ends",
+        "roots_reached",
+        "filters",
+        "filters_unknown",
+        "row_scope",
+        "expansions",
+        "complete",
+        "incomplete_kinds",
+        "incomplete"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "const": "column"
+        },
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "writer",
+            "union"
+          ]
+        },
+        "writer_job_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writer_step": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "statements": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "statement_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writer_last_end_time": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writer_last_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writer_first_run": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "writer_runs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "writers_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "writers_traced": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "writers_untraced": {
+          "type": "boolean"
+        },
+        "lifecycle": {
+          "enum": [
+            "persistent",
+            "temporary",
+            "dropped"
+          ]
+        },
+        "status": {
+          "enum": [
+            "traced",
+            "constant",
+            "unknown"
+          ]
+        },
+        "transform": {
+          "type": "string"
+        },
+        "expression": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "aggregation_keys": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_ref"
+          }
+        },
+        "chain": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/chain_step"
+          }
+        },
+        "chain_refs": {
+          "description": "With --chains shared: the chain as references to the top-level chain_steps, in the order of the chain it replaces. Absent otherwise.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/chain_ref"
+          }
+        },
+        "ends": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/end"
+          }
+        },
+        "roots_reached": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "filters": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/row_filter"
+          }
+        },
+        "filters_unknown": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "row_scope": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_filter"
+          }
+        },
+        "expansions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/expansion"
+          }
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "incomplete_kinds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "incomplete": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/gap"
+          }
+        }
+      }
+    },
+    "chain_step_record": {
+      "type": "object",
+      "required": [
+        "record",
+        "id",
+        "table",
+        "column",
+        "lifecycle",
+        "status",
+        "transform",
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "record": {
+          "const": "chain_step"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "job_id": {
+          "type": "string"
+        },
+        "step": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "statements": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "lifecycle": {
+          "enum": [
+            "persistent",
+            "temporary",
+            "dropped"
+          ]
+        },
+        "status": {
+          "enum": [
+            "traced",
+            "constant",
+            "unknown"
+          ]
+        },
+        "transform": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/column_ref"
+          }
+        },
+        "filters_unknown": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

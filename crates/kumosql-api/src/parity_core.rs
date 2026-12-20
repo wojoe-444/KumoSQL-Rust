@@ -23,8 +23,8 @@ use kumosql_pipeline::fact_propagation::propagate_pipeline;
 use kumosql_pipeline::graph::{build_query_graph, GraphEdge, GraphNode, GraphOptions};
 use kumosql_pipeline::impact::{assess_change, ChangeImpact, ChangeKind};
 use kumosql_pipeline::lineage_table::{
-    build_lineage_table, HistoryWindow, LineageTable, LineageTableInputs, LineageTableOptions,
-    RowView, TableFilter,
+    build_lineage_table, ChainOutput, HistoryWindow, LineageTable, LineageTableInputs,
+    LineageTableOptions, RowView, TableFilter, DEFAULT_DETAIL_JOB_IDS,
 };
 use kumosql_pipeline::project_checks::{summarize_findings, CheckSummary, Finding};
 use kumosql_pipeline::schema_change::{
@@ -215,6 +215,91 @@ impl WarehouseRowView {
         }
     }
 }
+
+/// How `warehouse-lineage` writes the chains of its column rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum WarehouseChains {
+    /// Each row carries its own `chain` (the default).
+    #[default]
+    Inline,
+    /// Each distinct step once in the top-level `chain_steps`; a row lists `chain_refs`.
+    Shared,
+    /// No chains (`sources` and `ends` are still given).
+    Omit,
+}
+
+impl WarehouseChains {
+    pub fn parse(text: &str) -> Result<Self, CliError> {
+        match ChainOutput::from_code(text) {
+            Some(ChainOutput::Inline) => Ok(WarehouseChains::Inline),
+            Some(ChainOutput::Shared) => Ok(WarehouseChains::Shared),
+            Some(ChainOutput::Omit) => Ok(WarehouseChains::Omit),
+            None => Err(CliError::new(
+                ErrorKind::BadArguments,
+                "expected chains to be inline, shared, or omit",
+            )),
+        }
+    }
+
+    fn to_pipeline(self) -> ChainOutput {
+        match self {
+            WarehouseChains::Inline => ChainOutput::Inline,
+            WarehouseChains::Shared => ChainOutput::Shared,
+            WarehouseChains::Omit => ChainOutput::Omit,
+        }
+    }
+}
+
+/// The form of the `warehouse-lineage` output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[serde(rename_all = "snake_case")]
+pub enum WarehouseFormat {
+    /// One `kumosql/warehouse-lineage/v1` document (the default).
+    #[default]
+    Json,
+    /// JSON lines: one `kumosql/warehouse-lineage-records/v1` record per line (a header, the
+    /// inputs, the summary, then one line per table, column row and shared chain step).
+    Jsonl,
+}
+
+impl WarehouseFormat {
+    pub fn parse(text: &str) -> Result<Self, CliError> {
+        match text.trim() {
+            "json" => Ok(WarehouseFormat::Json),
+            "jsonl" => Ok(WarehouseFormat::Jsonl),
+            _ => Err(CliError::new(
+                ErrorKind::BadArguments,
+                "expected format to be json or jsonl",
+            )),
+        }
+    }
+}
+
+/// How the output of `warehouse-lineage` is sized and written. The default is the full
+/// `kumosql/warehouse-lineage/v1` document with inline chains and ten job ids in a table's
+/// detail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct WarehouseOutputOptions {
+    pub format: WarehouseFormat,
+    pub chains: WarehouseChains,
+    /// Leave out the detail that grows with the graph rather than the targets (see
+    /// [`LineageTableOptions::compact`]).
+    pub compact: bool,
+    /// How many job ids a table's detail lists before "and K more"
+    /// ([`DEFAULT_DETAIL_JOB_IDS`] when `None`).
+    pub detail_job_ids: Option<usize>,
+}
+
+/// The schema of one record of the JSON-lines form of `warehouse-lineage`
+/// (`kumosql/warehouse-lineage-records/v1`).
+pub const WAREHOUSE_LINEAGE_RECORDS_SCHEMA: &str =
+    include_str!("../schemas/v1/warehouse-lineage-records.schema.json");
+
+/// The `schema` of the header record of the JSON-lines form of `warehouse-lineage`.
+pub const WAREHOUSE_LINEAGE_RECORDS_SCHEMA_ID: &str = "kumosql/warehouse-lineage-records/v1";
 
 /// Source for bounded JSON payloads (inline text or a local file path).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2040,7 +2125,80 @@ pub fn warehouse_lineage(
         window_start,
         window_end,
         load_schema(schema)?.as_ref(),
+        &WarehouseOutputOptions::default(),
     )
+}
+
+/// [`warehouse_lineage`] with the output options (chains, compact output, job ids in a detail).
+/// The `format` of `output` is not used here: it only selects how
+/// [`warehouse_lineage_records`] writes the same table.
+#[allow(clippy::too_many_arguments)]
+pub fn warehouse_lineage_with(
+    jobs: &[PathBuf],
+    project: Option<&Path>,
+    columns: Option<&Path>,
+    roots: &[String],
+    targets: &[String],
+    rows: WarehouseRowView,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    schema: Option<&Path>,
+    output: &WarehouseOutputOptions,
+) -> Result<Envelope<WarehouseLineageOutput>, CliError> {
+    warehouse_lineage_with_schema(
+        jobs,
+        project,
+        columns,
+        roots,
+        targets,
+        rows,
+        window_start,
+        window_end,
+        load_schema(schema)?.as_ref(),
+        output,
+    )
+}
+
+/// The table [`warehouse_lineage_with`] builds, as JSON lines: a `header` record
+/// (`kumosql/warehouse-lineage-records/v1`), `inputs`, `summary`, then one line per table, per
+/// column row and per shared chain step (see [`LineageTable::write_records`]).
+#[allow(clippy::too_many_arguments)]
+pub fn warehouse_lineage_records(
+    jobs: &[PathBuf],
+    project: Option<&Path>,
+    columns: Option<&Path>,
+    roots: &[String],
+    targets: &[String],
+    rows: WarehouseRowView,
+    window_start: Option<&str>,
+    window_end: Option<&str>,
+    schema: Option<&Path>,
+    output: &WarehouseOutputOptions,
+) -> Result<String, CliError> {
+    let document = warehouse_lineage_with(
+        jobs,
+        project,
+        columns,
+        roots,
+        targets,
+        rows,
+        window_start,
+        window_end,
+        schema,
+        output,
+    )?;
+    records_text(&document.report.table)
+}
+
+fn records_text(table: &LineageTable) -> Result<String, CliError> {
+    let mut text = Vec::new();
+    table
+        .write_records(
+            &mut text,
+            Some((WAREHOUSE_LINEAGE_RECORDS_SCHEMA_ID, crate::VERSION)),
+        )
+        .map_err(|_| CliError::internal("could not write the lineage records"))?;
+    String::from_utf8(text).map_err(|_| CliError::internal("could not write the lineage records"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2054,6 +2212,7 @@ pub(crate) fn warehouse_lineage_with_schema(
     window_start: Option<&str>,
     window_end: Option<&str>,
     schema: Option<&SchemaFile>,
+    output: &WarehouseOutputOptions,
 ) -> Result<Envelope<WarehouseLineageOutput>, CliError> {
     if jobs.is_empty() && project.is_none() {
         return Err(CliError::new(
@@ -2120,7 +2279,10 @@ pub(crate) fn warehouse_lineage_with_schema(
             TableFilter::matching(targets)
         })
         .with_window(window)
-        .with_rows(rows.to_pipeline());
+        .with_rows(rows.to_pipeline())
+        .with_chains(output.chains.to_pipeline())
+        .with_compact(output.compact)
+        .with_detail_job_ids(output.detail_job_ids.unwrap_or(DEFAULT_DETAIL_JOB_IDS));
     inputs = inputs.with_options(options);
     let mut table = build_lineage_table(&inputs);
     // Keep reports portable across machines by replacing full paths with file names only.
@@ -2237,6 +2399,7 @@ pub enum ParityCoreRequest {
         window_start: Option<String>,
         window_end: Option<String>,
         schema: Option<PathBuf>,
+        output: WarehouseOutputOptions,
     },
 }
 
@@ -2403,9 +2566,10 @@ impl ParityCoreRequest {
                 rows,
                 window_start,
                 window_end,
+                output,
                 ..
-            } => Output::document(
-                warehouse_lineage_with_schema(
+            } => {
+                let document = warehouse_lineage_with_schema(
                     jobs,
                     project.as_deref(),
                     columns.as_deref(),
@@ -2415,9 +2579,22 @@ impl ParityCoreRequest {
                     window_start.as_deref(),
                     window_end.as_deref(),
                     schema,
-                ),
-                pretty,
-            ),
+                    output,
+                );
+                match (output.format, document) {
+                    (WarehouseFormat::Jsonl, Ok(document)) => {
+                        match records_text(&document.report.table) {
+                            Ok(stdout) => Output {
+                                stdout,
+                                stderr: None,
+                                exit_code: crate::EXIT_OK,
+                            },
+                            Err(e) => Output::error(&e, pretty),
+                        }
+                    }
+                    (_, document) => Output::document(document, pretty),
+                }
+            }
         }
     }
 }

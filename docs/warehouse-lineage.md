@@ -9,6 +9,7 @@ It runs on your machine. KumoSQL never contacts BigQuery or any other service. Y
 3. [List the roots](#3-list-the-roots)
 4. [Build the table](#4-build-the-table)
 5. [Read the rows](#5-read-the-rows)
+6. [Large histories and small outputs](#6-large-histories-and-small-outputs)
 
 A runnable example is in `crates/kumosql-pipeline/examples/warehouse_lineage.rs`:
 
@@ -132,6 +133,9 @@ If you have already loaded a pipeline, call `LineageTable::from_pipeline(&pipeli
 | `window` | unbounded | The `creation_time` range you exported. It names the window in `no_writer_in_window` statuses and `no_producer` gaps, and it adds a `writer_outside_window` note when a writer's end time falls outside it. It does not filter the history. |
 | `targets` | every table | Which tables get column rows. Table rows cover the targets and every table that their rows reach. |
 | `rows` | `RowView::PerWriter` | `PerWriter`: one row per writer and column. `Union`: one row per column with the lineage of every writer. `Both`: both kinds. |
+| `detail_job_ids` | 10 (`DEFAULT_DETAIL_JOB_IDS`) | How many job ids a table's `detail` lists before "and K more". 0 gives the number of jobs only. |
+| `chains` | `ChainOutput::Inline` | How column rows write their upstream chain: `Inline`, `Shared` or `Omit` (see [section 6](#6-large-histories-and-small-outputs)). |
+| `compact` | `false` | Leave out detail that grows with the graph rather than the targets (see [section 6](#6-large-histories-and-small-outputs)). |
 
 ### Writing files
 
@@ -226,10 +230,11 @@ Every table that any loaded SQL reads or writes gets a row, and so does every ro
 | `writers` | list | Every model and job writer, traced or not: `model`, `job_id`, `step`, `statement_kind`, `last_end_time`, `traced`, and `gap` (why an untraced writer is untraced: `no_query_text`, `sql_unread`, `call_not_inlined`, `dynamic_sql`, `not_found_in_sql`, `not_traced`). |
 | `writers_total`, `writers_traced` | integers | As in the column rows. |
 | `last_end_time` | timestamp text | The latest end time of any writer. |
-| `readers` | list of strings | The models that read the table. |
+| `readers` | list of strings | The models that read the table (the first `detail_job_ids` of them in a compact table). |
+| `readers_total` | integer | How many models read the table. Present only when `readers` is cut short (`compact`). |
 | `column_rows`, `complete_rows` | integers | How many column rows the table has, and how many of them are complete. |
 | `notes` | list of strings | Codes behind the status (`source_table_missing`, `job_writer_missing`, `dropped`, …), plus `writers_untraced` and `writer_outside_window`. |
-| `detail` | string | The status in words, with the job ids and the window. |
+| `detail` | string | The status in words, with the job ids (at most `detail_job_ids` of them, then "and K more") and the window. |
 
 | `status` | Meaning |
 | --- | --- |
@@ -248,6 +253,36 @@ Every table that any loaded SQL reads or writes gets a row, and so does every ro
 
 `column_rows`, `complete_rows`, `incomplete_rows`, `rows_by_kind` (rows that have each gap kind), `tables`, `tables_with_rows` and `tables_by_status`. `LineageTable::inputs` records what the table was built from: the job-history sources, the number of jobs, the window, the roots, the targets, and the snapshot's source and capture time.
 
+## 6. Large histories and small outputs
+
+A job history of hundreds of thousands of jobs is mostly repeats of a few thousand scheduled queries. KumoSQL keeps memory in proportion to the distinct queries, not to the jobs, and lets you cut the output down to the tables you care about.
+
+**Streaming read.** `read_job_history` (and `LineageTableInputs::read_job_history`, `--jobs`) reads a JSON-lines, CSV or JSON-array file one record at a time and never holds the file. The array is streamed too, record by record. The file is read twice: the first pass only notes which job ids are parents of script jobs. Nothing is written, and the file is not changed. `parse_job_history_str` does the same over text you already hold.
+
+**Folding as rows arrive.** A plain job folds on arrival into one writer per destination and normalized SQL (literals, layout and letter case set aside). Each writer keeps the run with the latest start (or creation) time, ties broken by end time and then job id, so the result does not depend on the order of the rows. It keeps that run's job id, text and end time, the number of runs (`writer_runs`) and the first run's time. The rows of a script (a parent and its child jobs) are held until the end of the file, because a script is read from its children, and are folded when it is read; their query text is shared between rows that repeat it. Jobs with no text fold by the tables they wrote.
+
+**Targets.** With `targets`, only the targets and the tables upstream of them are column-traced. The table graph stays whole, so a table's `readers` and `writers` do not change, and every row is the row the full table has for that table. Only the work is skipped. A table that is not a target has no column rows, so its `column_rows` is 0, as before.
+
+**Output size.**
+
+| Option | CLI | Python | Effect |
+| --- | --- | --- | --- |
+| `chains` | `--chains inline\|shared\|omit` | `chains=` | `inline` (default): each column row carries its whole upstream `chain`. `shared`: each distinct step is written once in the top-level `chain_steps` (numbered by `id`), and a row lists `chain_refs` (`step`, `depth`) instead. `omit`: no chains; `sources` and `ends` are still given. |
+| `compact` | `--compact` | `compact=True` | No inline chains (unless `shared`), no column lists in `*` expansions, and at most `detail_job_ids` writers and readers per table row (`writers_total` and `readers_total` give the counts). |
+| `detail_job_ids` | `--detail-job-ids N` | `detail_job_ids=` | The job ids a table's `detail` lists. |
+| format | `--format json\|jsonl` | `format=` | `json` (default): one document. `jsonl`: one record per line. |
+
+The default document is unchanged, apart from the job ids in a table's `detail` being capped. A few targets with `--compact` give a small output however large the history is.
+
+**JSON-lines records.** `LineageTable::write_records` (CLI `--format jsonl`, Python `format="jsonl"`, which returns a list of dicts) writes one JSON object per line, in a fixed order: a `header` (`schema` `kumosql/warehouse-lineage-records/v1`, `kumosql_version`), `inputs`, `summary`, one `table` record per table row, one `column` record per column row, then one `chain_step` record per shared chain step. Each record is `{"record": <kind>, ...}` with the fields of the row in the document. The same inputs give the same bytes. The shapes are in `schemas/v1/warehouse-lineage-records.schema.json`. `--pretty` does not apply.
+
+```text
+kumosql warehouse-lineage --jobs jobs.jsonl --root 'my-project.raw.*' \
+    --target 'my-project.mart.sales' --compact --format jsonl > sales.jsonl
+```
+
+`cargo test -p kumosql-pipeline --release --test lineage_scale_memory -- --ignored --nocapture` reads and folds 200,000 generated jobs (2,000 distinct queries, each run 100 times) and prints the time and the peak heap use of each step.
+
 ## Limitations
 
 - **The window is all the analysis sees.** If a table's builder did not run in the window, the table is `no_writer_in_window`, and lineage through it stops with a `no_producer` gap. Export a longer window or add the table to the roots.
@@ -256,4 +291,5 @@ Every table that any loaded SQL reads or writes gets a row, and so does every ro
 - **Untraced writers.** A job with no query text, a `CALL` of a procedure that you did not supply, or `EXECUTE IMMEDIATE` of SQL built at run time is still counted as a writer. Its lineage is missing, so `writers_untraced` is true for the table.
 - **Temporary tables whose columns cannot be listed.** A temporary table built with `SELECT *` from a table whose columns nothing lists stays inside the SQL of the step that reads it. Its columns are still followed by name, but it has no chain step of its own. The columns can come from the snapshot, a `CREATE TABLE t (…)`, the declared schema, or a loaded job step that builds the table with `CREATE … AS SELECT`, a scheduled query or a copy. The `job_temp_table_inlined` diagnostic names these tables.
 - **Row scope applies to the whole table.** A `DELETE` job's condition applies to the rows of every writer. KumoSQL does not know which runs the delete followed.
-- **Size.** Upstream lineage is worked out once per column and shared by every row that reads it. Run time grows with the number of tables and the length of their chains. A synthetic history of 20,000 tables builds in seconds in a release build. Each row lists its whole upstream chain, so very deep chains make large rows. Use `TableFilter` to emit only the tables you need.
+- **Size.** Upstream lineage is worked out once per column and shared by every row that reads it. Run time grows with the number of tables and the length of their chains. A synthetic history of 20,000 tables builds in seconds in a release build. Each row lists its whole upstream chain by default, so very deep chains make large rows: use `TableFilter` to emit only the tables you need, and `chains` and `compact` (see [section 6](#6-large-histories-and-small-outputs)) to shrink what is written. Memory while reading follows the distinct writers, except for scripts, whose rows are held until the end of the file.
+- **The latest run is the latest start.** A writer keeps the run that started last, not the one that ended last; a run that started earlier and ended later is counted but not kept.
