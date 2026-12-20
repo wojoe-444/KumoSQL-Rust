@@ -4,6 +4,7 @@ mod business_common;
 mod assumption_policy;
 mod business_checks;
 mod business_checks_schema;
+mod ci_formats;
 mod command_map;
 mod compiled_input;
 mod config;

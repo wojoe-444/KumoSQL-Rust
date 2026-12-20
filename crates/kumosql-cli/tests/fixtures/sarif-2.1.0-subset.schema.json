@@ -1,0 +1,144 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://example.invalid/kumosql-tests/sarif-2.1.0-subset.schema.json",
+  "title": "A vendored subset of the SARIF 2.1.0 schema",
+  "description": "The members of the OASIS SARIF 2.1.0 schema (sarif-schema-2.1.0.json) that KumoSQL writes, with the same names, types, required lists and constraints, so the tests validate without a network fetch. Members KumoSQL does not write are not listed; the real schema allows them. Open to additional properties exactly as the original.",
+  "type": "object",
+  "required": ["version", "runs"],
+  "properties": {
+    "$schema": { "type": "string", "format": "uri" },
+    "version": { "enum": ["2.1.0"] },
+    "runs": {
+      "type": ["array", "null"],
+      "minItems": 0,
+      "uniqueItems": false,
+      "items": { "$ref": "#/definitions/run" }
+    }
+  },
+  "definitions": {
+    "message": {
+      "type": "object",
+      "anyOf": [{ "required": ["text"] }, { "required": ["id"] }],
+      "properties": {
+        "text": { "type": "string" },
+        "id": { "type": "string" }
+      }
+    },
+    "multiformatMessageString": {
+      "type": "object",
+      "required": ["text"],
+      "properties": { "text": { "type": "string" } }
+    },
+    "artifactLocation": {
+      "type": "object",
+      "properties": {
+        "uri": { "type": "string", "format": "uri-reference" },
+        "uriBaseId": { "type": "string" },
+        "index": { "type": "integer", "minimum": -1, "default": -1 }
+      }
+    },
+    "region": {
+      "type": "object",
+      "properties": {
+        "startLine": { "type": "integer", "minimum": 1 },
+        "startColumn": { "type": "integer", "minimum": 1 },
+        "endLine": { "type": "integer", "minimum": 1 },
+        "endColumn": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "physicalLocation": {
+      "type": "object",
+      "anyOf": [{ "required": ["address"] }, { "required": ["artifactLocation"] }],
+      "properties": {
+        "artifactLocation": { "$ref": "#/definitions/artifactLocation" },
+        "region": { "$ref": "#/definitions/region" }
+      }
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "physicalLocation": { "$ref": "#/definitions/physicalLocation" },
+        "message": { "$ref": "#/definitions/message" }
+      }
+    },
+    "reportingConfiguration": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean", "default": true },
+        "level": { "enum": ["none", "note", "warning", "error"], "default": "warning" }
+      }
+    },
+    "reportingDescriptor": {
+      "type": "object",
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "shortDescription": { "$ref": "#/definitions/multiformatMessageString" },
+        "fullDescription": { "$ref": "#/definitions/multiformatMessageString" },
+        "defaultConfiguration": { "$ref": "#/definitions/reportingConfiguration" }
+      }
+    },
+    "toolComponent": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string" },
+        "version": { "type": "string" },
+        "informationUri": { "type": "string", "format": "uri" },
+        "rules": {
+          "type": ["array", "null"],
+          "minItems": 0,
+          "uniqueItems": false,
+          "items": { "$ref": "#/definitions/reportingDescriptor" }
+        }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "required": ["driver"],
+      "properties": { "driver": { "$ref": "#/definitions/toolComponent" } }
+    },
+    "result": {
+      "type": "object",
+      "required": ["message"],
+      "properties": {
+        "ruleId": { "type": "string" },
+        "level": { "enum": ["none", "note", "warning", "error"], "default": "warning" },
+        "message": { "$ref": "#/definitions/message" },
+        "locations": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 10,
+          "uniqueItems": false,
+          "items": { "$ref": "#/definitions/location" }
+        },
+        "relatedLocations": {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": false,
+          "items": { "$ref": "#/definitions/location" }
+        },
+        "partialFingerprints": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "properties": { "type": "object" }
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["tool"],
+      "properties": {
+        "tool": { "$ref": "#/definitions/tool" },
+        "results": {
+          "type": ["array", "null"],
+          "minItems": 0,
+          "uniqueItems": false,
+          "items": { "$ref": "#/definitions/result" }
+        },
+        "properties": { "type": "object" }
+      }
+    }
+  }
+}

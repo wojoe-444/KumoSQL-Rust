@@ -1,5 +1,8 @@
 //! Markdown for a pull request comment, and SARIF.
 
+use kumosql_core::ci_output::{
+    self, cell as code, json_link_sentence, SarifLocation, SarifResult, SarifRule,
+};
 use serde_json::{json, Value};
 
 use super::{
@@ -9,14 +12,12 @@ use super::{
 
 /// The most characters of a Markdown report. GitHub rejects a comment above 65,536 characters;
 /// this leaves room for text a workflow adds around it.
-pub const MARKDOWN_LIMIT: usize = 60_000;
+pub const MARKDOWN_LIMIT: usize = ci_output::DEFAULT_MAX_CHARS;
 
 /// The most differences listed per cluster, and gate entries listed in the header.
 const MAX_DIFFERENCES: usize = 8;
 const MAX_GATE_ENTRIES: usize = 20;
 const MAX_MEMBER_ROWS: usize = 30;
-/// Room kept for the closing lines.
-const FOOTER_RESERVE: usize = 700;
 
 /// How the Markdown is written.
 #[derive(Debug, Clone)]
@@ -51,38 +52,8 @@ fn short(id: &MetricId) -> String {
     }
 }
 
-/// Text safe inside a code span and a table cell: no backticks, pipes or line breaks, clipped.
-fn code(text: &str, limit: usize) -> String {
-    let flat: String = text
-        .chars()
-        .map(|c| match c {
-            '`' => '\'',
-            '|' => '/',
-            c if c.is_control() => ' ',
-            c => c,
-        })
-        .collect();
-    let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
-    clip(&flat, limit)
-}
-
-fn clip(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(limit.saturating_sub(3)).collect();
-    out.push_str("...");
-    out
-}
-
 fn tick(id: &MetricId) -> String {
     format!("`{}`", code(&short(id), 90))
-}
-
-fn link_target(url: &str) -> String {
-    url.replace(' ', "%20")
-        .replace('(', "%28")
-        .replace(')', "%29")
 }
 
 fn status_label(status: PairStatus) -> &'static str {
@@ -278,44 +249,31 @@ pub fn render_consistency_markdown(
     gate: Option<&GateReport>,
     options: &MarkdownOptions,
 ) -> String {
-    let limit = options.limit.max(200);
-    let mut out = header(report, gate);
-    let reserve = FOOTER_RESERVE.min(limit / 2);
-    let mut shown = 0usize;
-    for cluster in &report.clusters {
-        let section = cluster_section(cluster);
-        if out.chars().count() + section.chars().count() + reserve > limit {
-            break;
-        }
-        out.push_str(&section);
-        shown += 1;
-    }
-    let left_out = report.clusters.len() - shown;
+    let limit = options.limit.max(ci_output::MIN_MAX_CHARS);
+    let sections: Vec<String> = report.clusters.iter().map(cluster_section).collect();
+    let fitted = ci_output::fit_sections(
+        header(report, gate),
+        &sections,
+        limit,
+        ci_output::reserve_for(limit),
+    );
+    let mut out = fitted.text;
+    let left_out = report.clusters.len() - fitted.shown;
     let hidden = report.summary.omitted_by_top + report.summary.omitted_by_min_score;
     if left_out > 0 {
-        out.push_str(&format!(
-            "_Output truncated to fit a pull request comment: {left_out} more cluster(s) are not shown._\n\n"
-        ));
+        out.push_str(&ci_output::truncation_note(left_out, "cluster"));
     }
     if hidden > 0 {
         out.push_str(&format!(
             "_{hidden} further cluster(s) are below the --top or --min-score cut._\n\n"
         ));
     }
-    match &options.json_link {
-        Some(url) => out.push_str(&format!(
-            "Full report: [{METRIC_CONSISTENCY_SCHEMA} JSON]({}).\n",
-            link_target(url)
-        )),
-        None => out.push_str(&format!(
-            "The full report is the `{METRIC_CONSISTENCY_SCHEMA}` JSON document: run `kumosql metrics consistency --format json`.\n"
-        )),
-    }
-    if out.chars().count() > limit {
-        out = out.chars().take(limit.saturating_sub(40)).collect();
-        out.push_str("\n\n_Output truncated._\n");
-    }
-    out
+    out.push_str(&json_link_sentence(
+        METRIC_CONSISTENCY_SCHEMA,
+        "kumosql metrics consistency",
+        options.json_link.as_deref(),
+    ));
+    ci_output::hard_limit(out, limit)
 }
 
 fn sarif_level(severity: Severity) -> &'static str {
@@ -326,13 +284,8 @@ fn sarif_level(severity: Severity) -> &'static str {
     }
 }
 
-fn sarif_location(location: &SourceLocation) -> Value {
-    json!({
-        "physicalLocation": {
-            "artifactLocation": {"uri": location.file.replace('\\', "/"), "uriBaseId": "%SRCROOT%"},
-            "region": {"startLine": location.line.max(1)}
-        }
-    })
+fn sarif_location(location: &SourceLocation) -> SarifLocation {
+    SarifLocation::new(&location.file, Some(location.line.max(1)))
 }
 
 /// The unacknowledged divergences as SARIF 2.1.0: one result per (pair, kind of difference),
@@ -340,7 +293,7 @@ fn sarif_location(location: &SourceLocation) -> Value {
 /// line), with the canonical member as a related location. A divergence with no known location
 /// is still a result, without `locations`. `tool_version` is the KumoSQL version.
 pub fn render_consistency_sarif(report: &MetricConsistencyReport, tool_version: &str) -> Value {
-    let results: Vec<Value> = report
+    let results: Vec<SarifResult> = report
         .divergences
         .iter()
         .filter(|d| d.status.is_open())
@@ -350,54 +303,45 @@ pub fn render_consistency_sarif(report: &MetricConsistencyReport, tool_version: 
             } else {
                 (&d.b_location, &d.a_location, &d.a)
             };
-            let mut result = json!({
-                "ruleId": "metric-divergence",
-                "level": sarif_level(d.severity),
-                "message": {"text": format!(
+            SarifResult {
+                rule_id: "metric-divergence".into(),
+                level: sarif_level(d.severity).into(),
+                message: format!(
                     "{} differs from {} ({}): {}",
                     short(&d.member),
                     short(canonical),
                     d.difference.name(),
                     d.explanation
-                )},
-                "partialFingerprints": {
-                    "kumosqlDivergence/v1": format!("{}|{}|{}", d.a.key(), d.b.key(), d.difference.name())
-                },
-                "properties": {
+                ),
+                fingerprint: Some((
+                    "kumosqlDivergence/v1".into(),
+                    format!("{}|{}|{}", d.a.key(), d.b.key(), d.difference.name()),
+                )),
+                properties: Some(json!({
                     "cluster": d.cluster,
                     "difference": d.difference.name(),
                     "severity": d.severity.name(),
                     "status": d.status.name(),
-                },
-            });
-            if let Some(l) = member_location {
-                result["locations"] = json!([sarif_location(l)]);
+                })),
+                locations: member_location.iter().map(sarif_location).collect(),
+                related: canonical_location
+                    .iter()
+                    .map(|l| {
+                        (
+                            sarif_location(l),
+                            format!("canonical: {}", short(canonical)),
+                        )
+                    })
+                    .collect(),
             }
-            if let Some(l) = canonical_location {
-                let mut related = sarif_location(l);
-                related["message"] = json!({"text": format!("canonical: {}", short(canonical))});
-                result["relatedLocations"] = json!([related]);
-            }
-            result
         })
         .collect();
-    json!({
-        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-        "version": "2.1.0",
-        "runs": [{
-            "tool": {"driver": {
-                "name": "kumosql",
-                "informationUri": "https://github.com/wojoe-444/KumoSQL-Rust",
-                "version": tool_version,
-                "rules": [{
-                    "id": "metric-divergence",
-                    "name": "MetricDivergence",
-                    "shortDescription": {"text": "Two metrics that are probably the same metric are defined differently"},
-                    "fullDescription": {"text": "A member of a metric cluster differs from the cluster's suggested canonical member in a part of its definition. Record an intended difference as a crosswalk `differs` entry."},
-                    "defaultConfiguration": {"level": "warning"}
-                }]
-            }},
-            "results": results
-        }]
-    })
+    let rule = SarifRule {
+        id: "metric-divergence".into(),
+        name: "MetricDivergence".into(),
+        short: "Two metrics that are probably the same metric are defined differently".into(),
+        full: Some("A member of a metric cluster differs from the cluster's suggested canonical member in a part of its definition. Record an intended difference as a crosswalk `differs` entry.".into()),
+        level: "warning".into(),
+    };
+    ci_output::sarif_document(tool_version, &[rule], &results)
 }

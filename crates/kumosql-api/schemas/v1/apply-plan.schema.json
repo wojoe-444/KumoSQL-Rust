@@ -1,0 +1,494 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/apply-plan.schema.json",
+  "title": "kumosql apply-plan",
+  "description": "A plan of transformations (reduce, extract a shared model, edit) applied to a project in memory, then every kept output of the final state proved against the ORIGINAL project in one step. The plan format is $defs.plan. Writes nothing unless --write, and then only when every kept output is proved.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "source",
+    "applied",
+    "keep",
+    "verified",
+    "verdict",
+    "steps",
+    "outputs",
+    "assumptions",
+    "diagnostics",
+    "actions",
+    "files",
+    "changed_files",
+    "diff",
+    "notes",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kumosql/apply-plan/v1"
+    },
+    "kumosql_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+"
+    },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "config": {
+      "type": "object",
+      "required": [
+        "path",
+        "sha256"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "source": {
+      "$ref": "#/$defs/snapshot_source"
+    },
+    "applied": {
+      "description": "True when the final state was written into the project folder (only with --write, only when every kept output is proved).",
+      "type": "boolean"
+    },
+    "keep": {
+      "description": "The outputs proved, as project keys (what auto and a keep file expanded to).",
+      "$ref": "#/$defs/strings"
+    },
+    "verified": {
+      "description": "True unless some final verdict is unknown or missing.",
+      "type": "boolean"
+    },
+    "verdict": {
+      "description": "The weakest final verdict, from the proof of the final state against the original.",
+      "enum": [
+        "proven",
+        "proven_with_assumptions",
+        "unknown"
+      ]
+    },
+    "steps": {
+      "description": "What each step did. step_verdict is that step's own check against its own start; it is information only and never part of the final verdict.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/step"
+      }
+    },
+    "outputs": {
+      "description": "One final verdict per kept output, proved against the original.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/output"
+      }
+    },
+    "assumptions": {
+      "$ref": "#/$defs/strings"
+    },
+    "diagnostics": {
+      "description": "Why nothing could be proved (for instance the head does not load).",
+      "$ref": "#/$defs/strings"
+    },
+    "actions": {
+      "type": "object",
+      "required": [
+        "before",
+        "after"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "after": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "files": {
+      "description": "What turns the base into the head.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/file_action"
+      }
+    },
+    "changed_files": {
+      "$ref": "#/$defs/strings"
+    },
+    "diff": {
+      "description": "The original to final change as one unified diff.",
+      "type": "string"
+    },
+    "notes": {
+      "description": "For example why --write wrote nothing.",
+      "$ref": "#/$defs/strings"
+    },
+    "timed_out": {
+      "description": "Some proof attempt reached --timeout-seconds and counted as not proved.",
+      "type": "boolean"
+    },
+    "evidence": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "projectLocation": {"description":"Where a project folder was found under the folder the command was given, and the folders skipped on the way.","type":"object","required":["folder","ignored"],"additionalProperties":false,"properties":{"folder":{"description":"The project folder relative to the given folder, forward slashes; '.' is the given folder itself.","type":"string","minLength":1},"ignored":{"type":"object","required":["count","folders"],"additionalProperties":false,"properties":{"count":{"type":"integer","minimum":0},"folders":{"description":"Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.","type":"array","items":{"type":"object","required":["path","reason"],"additionalProperties":false,"properties":{"path":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1}}}}}}}},
+    "strings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "snapshot_source": {
+      "description": "Where one side was read from.",
+      "type": "object",
+      "required": [
+        "kind",
+        "working_tree_ignored"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "folder",
+            "git"
+          ]
+        },
+        "ref": {
+          "description": "The git revision as given (kind git).",
+          "type": "string",
+          "minLength": 1
+        },
+        "commit": {
+          "description": "The full commit id the revision resolved to (kind git).",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "working_tree_ignored": {
+          "description": "True when only committed files were read (kind git).",
+          "type": "boolean"
+        }
+      }
+    },
+    "output": {
+      "description": "The verdict of one output.",
+      "type": "object",
+      "required": [
+        "model",
+        "role",
+        "label",
+        "reason",
+        "assumptions"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "role": {
+          "description": "kept: a requested output. checked: a surviving table with assertions. read_as_written: a table an action kept as written reads (listed only when it fails). retained_assertion: an assertion that guards a kept input (listed only when the head lacks it).",
+          "enum": [
+            "kept",
+            "checked",
+            "read_as_written",
+            "retained_assertion"
+          ]
+        },
+        "label": {
+          "description": "proven: proved equal to the base. proven_with_assumptions: proved, resting on the assumptions listed. unchanged: its SQL and everything it reads are as in the base. unknown: nothing is claimed, see reason. missing: the head has no such action.",
+          "enum": [
+            "proven",
+            "proven_with_assumptions",
+            "unchanged",
+            "unknown",
+            "missing"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "assumptions": {
+          "$ref": "#/$defs/strings"
+        },
+        "proof": {
+          "description": "How a proved output was proved: direct (one proof against the base) or composed (local proofs of each edited model joined by congruence, see chain).",
+          "enum": [
+            "direct",
+            "composed"
+          ]
+        },
+        "chain": {
+          "description": "With proof composed: the local proofs it rests on, upstream first.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "model",
+              "link",
+              "reason"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "link": {
+                "enum": [
+                  "local_proof",
+                  "unchanged_query_over_equal_inputs"
+                ]
+              },
+              "reason": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "file_action": {
+      "type": "object",
+      "required": [
+        "path",
+        "action"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "action": {
+          "enum": [
+            "add",
+            "modify",
+            "delete"
+          ]
+        }
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": [
+        "index",
+        "op",
+        "status",
+        "changed_files",
+        "notes",
+        "detail"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "index": {
+          "description": "1-based position in the plan.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "op": {
+          "enum": [
+            "reduce",
+            "extract_shared_model",
+            "edit"
+          ]
+        },
+        "status": {
+          "description": "applied; no_change (the step changed nothing); not_applied (a reduction that did not verify, or an extraction that did not load: the state is as before the step).",
+          "enum": [
+            "applied",
+            "no_change",
+            "not_applied"
+          ]
+        },
+        "step_verdict": {
+          "description": "The step's own verdict against its own start state. Never combined into the final verdict.",
+          "enum": [
+            "proven",
+            "proven_with_assumptions",
+            "unknown",
+            "differs"
+          ]
+        },
+        "changed_files": {
+          "$ref": "#/$defs/strings"
+        },
+        "notes": {
+          "$ref": "#/$defs/strings"
+        },
+        "detail": {
+          "description": "Step-specific: moves with ids, excluded moves and pinned actions of a reduce; the groups extracted; the files edited.",
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "plan": {
+      "title": "kumosql plan",
+      "description": "A plan for kumosql apply-plan: the outputs to keep, and an ordered list of transformations applied to the project in memory. The final state's kept outputs are proved against the ORIGINAL project in one step; the proofs of the steps are never combined. Nothing is written unless apply-plan is run with --write.",
+      "type": "object",
+      "required": [
+        "steps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "description": "The plan format.",
+          "const": "kumosql/plan/v1"
+        },
+        "keep": {
+          "description": "Outputs that must stay, by name or path (`auto` as for reduce --keep). Joined with the --keep given on the command line.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "steps": {
+          "description": "The transformations, in the order they are applied. At most 32.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/plan/$defs/reduce_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/extract_shared_model_step"
+              },
+              {
+                "$ref": "#/$defs/plan/$defs/edit_step"
+              }
+            ]
+          }
+        }
+      },
+      "$defs": {
+        "reduce_step": {
+          "description": "Reduce the current state around the kept outputs (see kumosql reduce). Applied only when the reduction verified against the state it started from; otherwise the step reports not_applied and the state is unchanged.",
+          "type": "object",
+          "required": [
+            "op"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "reduce"
+            },
+            "exclude_moves": {
+              "description": "Moves the rewrite search must not take: an id from `move_details` of a reduce document (`m-` and ten hex digits) or the exact text of the move. The search goes on without them.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "pin": {
+              "description": "Actions that stay exactly as written, with everything they read (names or paths, as for keep).",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "rewrite": {
+              "description": "false: only delete what no kept output needs. Default true.",
+              "type": "boolean"
+            },
+            "factor": {
+              "description": "Move repeated queries into a shared table. Default true.",
+              "type": "boolean"
+            },
+            "new_table_type": {
+              "description": "view or table for a new shared table.",
+              "enum": [
+                "view",
+                "table"
+              ]
+            },
+            "max_seconds": {
+              "description": "Wall-clock budget of the rewrite search, 1 to 3600.",
+              "type": "number",
+              "minimum": 1,
+              "maximum": 3600
+            },
+            "max_attempts": {
+              "description": "A deterministic limit on the rewrite search, in prover checks.",
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "extract_shared_model_step": {
+          "description": "Move a repeated WITH table into a model of its own (see kumosql shared-models). Applied when the patch loads; its own check is reported as step_verdict and never used for the final answer.",
+          "type": "object",
+          "required": [
+            "op",
+            "group"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "extract_shared_model"
+            },
+            "group": {
+              "description": "A group id from kumosql shared-models, or `all` for every extractable group in turn.",
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "description": "The new model's name (a single group only).",
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "kind": {
+              "enum": [
+                "view",
+                "table"
+              ]
+            },
+            "min_nodes": {
+              "description": "The smallest repeated query, in syntax nodes (default 12).",
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        },
+        "edit_step": {
+          "description": "A hand edit written down in the plan: whole files replaced, added or deleted. Nothing about it is trusted: the final proof decides whether the kept outputs survived it.",
+          "type": "object",
+          "required": [
+            "op",
+            "files"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "op": {
+              "const": "edit"
+            },
+            "files": {
+              "description": "Project-relative path (forward slashes, no ..) to the new text, or null to delete the file.",
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

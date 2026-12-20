@@ -718,10 +718,33 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
         };
     let legacy_trimmed = legacy_text.as_str();
 
-    let target_model = match build_target_model(&request.target, request.schema.as_ref()) {
-        Ok(t) => t,
-        Err(problem) => return ParityReport::unknown_with(problem.within("replacement target")),
+    // A single-query replacement that is the legacy query itself needs no derivation: decide it
+    // before the projection, the mask and the synthesis are built. The replacement is parsed once;
+    // a parse failure is left for `build_target_model`, which reports it as before.
+    let parsed_single = match &request.target {
+        ParityTarget::Single { sql, .. } => parse_and_expand(sql, request.schema.as_ref()).ok(),
+        ParityTarget::Star { .. } => None,
     };
+    if let (ParityTarget::Single { name, .. }, Some((target_query, target_text))) =
+        (&request.target, &parsed_single)
+    {
+        if let Some(report) = identical_report(
+            request,
+            name,
+            (&legacy_query, legacy_trimmed),
+            (target_query, target_text),
+        ) {
+            return report;
+        }
+    }
+
+    let target_model =
+        match build_target_model(&request.target, request.schema.as_ref(), parsed_single) {
+            Ok(t) => t,
+            Err(problem) => {
+                return ParityReport::unknown_with(problem.within("replacement target"))
+            }
+        };
 
     let legacy_select = match outer_select(&legacy_query) {
         Some(s) => s,
@@ -1265,6 +1288,161 @@ pub fn check_semantic_parity(request: &ParityRequest) -> ParityReport {
     }
 }
 
+// ================================================================================ identical inputs
+
+/// Why a pair of identical queries is `proven`: the replacement query is the legacy query, so
+/// reading it back returns the legacy result however the query is written.
+const IDENTICAL_TEXT_REASON: &str =
+    "the two sources are identical: the replacement query is the legacy query";
+const IDENTICAL_AST_REASON: &str = "the two sources are identical after parsing: the replacement query is the legacy query up to layout, comments and keyword case";
+const IDENTICAL_ERRORS_REASON: &str =
+    "the two queries are the same query, so they fail on exactly the same inputs";
+const IDENTICAL_CONGRUENCE_NOTE: &str = "the two queries are identical, so no subtree differs";
+
+/// The verdict for a single-query replacement that is the legacy query, or `None` when the full
+/// derivation has to decide.
+///
+/// Identity is read from the parsed queries after wildcard expansion, which also covers equal
+/// text (equal text parses and expands to equal queries, with or without a schema). Layout,
+/// comments and keyword case are not part of a parsed query, so they never matter; identifier
+/// and literal spellings do. Equal queries are the same function of the database, so reading the
+/// replacement back through `SELECT <columns> FROM <replacement>` returns the legacy result, and
+/// a column mask only chooses which of those columns to read.
+///
+/// Wildcards are expanded first, as everywhere else in this module, so a `SELECT *` that cannot
+/// be expanded (no schema declares its columns) is not decided here: the report needs named
+/// columns, and the full path says which schema is missing.
+///
+/// This returns `None`, and the full path runs unchanged, wherever the shortcut would claim more
+/// than the full path models:
+/// * a set operation, pipe shape, `QUALIFY` or `LIMIT` (the full path declines these);
+/// * a query whose result is not fixed by its inputs: per-row volatile calls, values that differ
+///   between runs (`CURRENT_TIMESTAMP`), order-dependent aggregates and windows, sampling, routine
+///   calls and inner `LIMIT`s. The prover proves byte-identical text of this kind only through its
+///   reporting step ([`kumosql_prover::EquivalenceResult::reflexive`]), under a premise that
+///   admission never accepts; this shortcut claims nothing beyond what the proof path says;
+/// * an output column without a name of its own, or a name that repeats;
+/// * a `column_mask` that names a column the query does not output, or selects none.
+fn identical_report(
+    request: &ParityRequest,
+    target_name: &str,
+    legacy: (&Query, &str),
+    target: (&Query, &str),
+) -> Option<ParityReport> {
+    let (legacy_query, legacy_text) = legacy;
+    let (target_query, target_text) = target;
+    if !legacy_query.pipes.is_empty()
+        || (legacy_query != target_query && !same_after_function_case(legacy_query, target_query))
+    {
+        return None;
+    }
+    let select = outer_select(legacy_query)?;
+    if select.qualify.is_some() || legacy_query.limit.is_some() {
+        return None;
+    }
+    if kumosql_prover::volatile::scan_query(legacy_query)
+        != kumosql_prover::volatile::Nondeterminism::default()
+    {
+        return None;
+    }
+    let named = select.projection.iter().all(|item| match item {
+        SelectItem::Expr { expr, alias } => alias.is_some() || expr.implicit_name().is_some(),
+        _ => false,
+    });
+    if !named {
+        return None;
+    }
+    let single_alias = single_table_alias(select);
+    let aliases = table_alias_map(select);
+    let columns = extract_legacy_columns(select, single_alias.as_deref(), &aliases).ok()?;
+    let distinct: BTreeSet<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+    if distinct.len() != columns.len() {
+        return None;
+    }
+    let (required, masked_columns, ignored_columns, mask_unknown) =
+        apply_column_mask(&columns, request.column_mask.as_deref());
+    if required.is_empty() || !mask_unknown.is_empty() {
+        return None;
+    }
+
+    let projection = required
+        .iter()
+        .map(|c| quote_ident(&c.name))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let derivation_sql = format!(
+        "SELECT {projection} FROM {}",
+        quote_table_display(target_name)
+    );
+    let derivations = required
+        .iter()
+        .map(|c| DerivationStep {
+            kind: DerivationKind::RenameOrCast,
+            column: Some(c.name.clone()),
+            source_columns: vec![c.name.clone()],
+            expression: quote_ident(&c.name),
+            detail: format!(
+                "column '{}' is read unchanged from the identical replacement",
+                c.name
+            ),
+        })
+        .collect();
+    let reason = if legacy_text == target_text {
+        IDENTICAL_TEXT_REASON
+    } else {
+        IDENTICAL_AST_REASON
+    };
+    Some(ParityReport {
+        status: ParityStatus::Equivalent,
+        derivation_sql: Some(derivation_sql),
+        derivations,
+        masked_columns,
+        ignored_columns,
+        breaks: Vec::new(),
+        proof_status: Some("proven".to_string()),
+        proof_reason: Some(reason.to_string()),
+        admission_permitted: Some(true),
+        admission_rules: vec!["proof.unconditional".to_string()],
+        assumptions: Vec::new(),
+        assumption_details: Vec::new(),
+        error_preservation: Some(kumosql_prover::ErrorPreservation {
+            preserved: true,
+            reason: IDENTICAL_ERRORS_REASON.to_string(),
+        }),
+        reconciliation_sql: None,
+        assumption_sql: Vec::new(),
+        unknown: Vec::new(),
+        unknown_reason: None,
+        congruence: request.congruence.then(|| ParityCongruence {
+            applied: false,
+            fallback_reason: Some(IDENTICAL_CONGRUENCE_NOTE.to_string()),
+            subtrees: Vec::new(),
+            shared_nondeterminism: Vec::new(),
+        }),
+        known_differences: None,
+        left: None,
+        right: None,
+    })
+}
+
+/// Whether two parsed queries are equal once the case of every unqualified function name is set
+/// aside (`sum(x)` and `SUM(x)` name the same function). A qualified name (`NET.HOST`,
+/// `project.dataset.routine`) keeps its spelling: its parts can name case-sensitive objects.
+fn same_after_function_case(a: &Query, b: &Query) -> bool {
+    fn folded(query: &Query) -> Query {
+        let mut query = query.clone();
+        walk_query_exprs_mut(&mut query, &mut |e| {
+            if let Expr::Function(f) = e {
+                if let [part] = f.name.0.as_mut_slice() {
+                    part.value.make_ascii_uppercase();
+                }
+            }
+        });
+        query
+    }
+    folded(a) == folded(b)
+}
+
 // ================================================================================ parsing & target building
 
 fn trim_sql(sql: &str) -> &str {
@@ -1774,13 +1952,19 @@ fn expand_wildcard(
     Ok(items)
 }
 
+/// `single_parsed` is the already parsed and expanded query of a [`ParityTarget::Single`], when
+/// the caller has it; it is read instead of parsing the target again.
 fn build_target_model(
     target: &ParityTarget,
     schema: Option<&ProverSchema>,
+    single_parsed: Option<(Query, String)>,
 ) -> Result<TargetModel, Unmodeled> {
     match target {
         ParityTarget::Single { name, sql } => {
-            let (q, trimmed) = parse_and_expand(sql, schema)?;
+            let (q, trimmed) = match single_parsed {
+                Some(parsed) => parsed,
+                None => parse_and_expand(sql, schema)?,
+            };
             let trimmed = trimmed.as_str();
             let select = outer_select(&q).ok_or_else(|| {
                 Unmodeled::unsupported(
@@ -4966,6 +5150,250 @@ mod tests {
             .location
             .scope
             .starts_with("replacement target"));
+    }
+
+    // ------------------------------------------------------------------ identical inputs
+
+    fn is_identical_verdict(report: &ParityReport) -> bool {
+        report
+            .proof_reason
+            .as_deref()
+            .is_some_and(|r| r.starts_with("the two sources are identical"))
+    }
+
+    const IDENTICAL_SQL: &str =
+        "SELECT order_id, SUM(amount) AS total FROM orders GROUP BY order_id";
+
+    #[test]
+    fn identical_text_is_equivalent_without_derivation() {
+        let r = check_semantic_parity(&req(IDENTICAL_SQL, single("orders_mart", IDENTICAL_SQL)));
+        assert_all_generated_sql_readonly(&r);
+        assert_eq!(r.status, ParityStatus::Equivalent, "{r:#?}");
+        assert_eq!(r.proof_status.as_deref(), Some("proven"));
+        assert_eq!(r.proof_reason.as_deref(), Some(IDENTICAL_TEXT_REASON));
+        assert_eq!(r.admission_permitted, Some(true));
+        assert_eq!(r.admission_rules, ["proof.unconditional"]);
+        assert_eq!(
+            r.derivation_sql.as_deref(),
+            Some("SELECT order_id, total FROM orders_mart")
+        );
+        assert_eq!(r.masked_columns, ["order_id", "total"]);
+        assert!(r.ignored_columns.is_empty());
+        assert_eq!(r.derivations.len(), 2);
+        assert!(r.breaks.is_empty());
+        assert!(r.assumptions.is_empty() && r.assumption_details.is_empty());
+        assert!(r.assumption_sql.is_empty());
+        assert!(r.unknown.is_empty() && r.unknown_reason.is_none());
+        assert!(r.reconciliation_sql.is_none());
+        assert!(r.error_preservation.as_ref().unwrap().preserved);
+        // Deterministic: the same request gives the same report.
+        assert_eq!(
+            r,
+            check_semantic_parity(&req(IDENTICAL_SQL, single("orders_mart", IDENTICAL_SQL)))
+        );
+    }
+
+    #[test]
+    fn trimmed_and_terminated_text_is_identical() {
+        let r = check_semantic_parity(&req(
+            &format!("  {IDENTICAL_SQL} ;\n"),
+            single("orders_mart", IDENTICAL_SQL),
+        ));
+        assert_eq!(r.status, ParityStatus::Equivalent, "{r:#?}");
+        assert_eq!(r.proof_reason.as_deref(), Some(IDENTICAL_TEXT_REASON));
+    }
+
+    #[test]
+    fn layout_comment_and_keyword_case_differences_are_identical_after_parsing() {
+        let target = "select order_id,\n       sum(amount) -- the total\n         as total\n  /* grain */ from orders\n group  by order_id";
+        let r = check_semantic_parity(&req(
+            "SELECT order_id, SUM(amount) AS total FROM orders GROUP BY order_id",
+            single("orders_mart", target),
+        ));
+        assert_all_generated_sql_readonly(&r);
+        assert_eq!(r.status, ParityStatus::Equivalent, "{r:#?}");
+        assert_eq!(r.proof_reason.as_deref(), Some(IDENTICAL_AST_REASON));
+        assert!(is_identical_verdict(&r));
+        assert_eq!(
+            r.derivation_sql.as_deref(),
+            Some("SELECT order_id, total FROM orders_mart")
+        );
+    }
+
+    #[test]
+    fn identical_pair_applies_the_column_mask() {
+        let mut request = req(IDENTICAL_SQL, single("orders_mart", IDENTICAL_SQL));
+        request.column_mask = Some(vec!["Total".into()]);
+        let r = check_semantic_parity(&request);
+        assert_eq!(r.status, ParityStatus::Equivalent, "{r:#?}");
+        assert!(is_identical_verdict(&r));
+        assert_eq!(r.masked_columns, ["total"]);
+        assert_eq!(r.ignored_columns, ["order_id"]);
+        assert_eq!(
+            r.derivation_sql.as_deref(),
+            Some("SELECT total FROM orders_mart")
+        );
+        assert_eq!(r.derivations.len(), 1);
+        assert!(r.unknown.is_empty());
+
+        // The mask reports exactly what the full path reports for the same mask.
+        let full = check_semantic_parity(&{
+            let mut request = req(
+                IDENTICAL_SQL,
+                single(
+                    "orders_mart",
+                    "SELECT order_id, SUM(amount) AS total, SUM(amount) AS total2 FROM orders GROUP BY order_id",
+                ),
+            );
+            request.column_mask = Some(vec!["total".into()]);
+            request
+        });
+        assert!(!is_identical_verdict(&full));
+        assert_eq!(full.masked_columns, r.masked_columns);
+        assert_eq!(full.ignored_columns, r.ignored_columns);
+    }
+
+    #[test]
+    fn identical_pair_with_a_bad_column_mask_keeps_the_full_path_diagnostics() {
+        let mut none_selected = req(IDENTICAL_SQL, single("m", IDENTICAL_SQL));
+        none_selected.column_mask = Some(vec!["missing".into()]);
+        let r = check_semantic_parity(&none_selected);
+        assert_eq!(r.status, ParityStatus::Unknown, "{r:#?}");
+        assert!(!is_identical_verdict(&r));
+
+        let mut partly_missing = req(IDENTICAL_SQL, single("m", IDENTICAL_SQL));
+        partly_missing.column_mask = Some(vec!["total".into(), "missing".into()]);
+        let r = check_semantic_parity(&partly_missing);
+        assert!(!is_identical_verdict(&r));
+        assert!(r.unknown.iter().any(|u| u.contains("missing")), "{r:#?}");
+    }
+
+    #[test]
+    fn identical_pair_reports_congruence_shape_when_requested() {
+        let mut request = req(IDENTICAL_SQL, single("orders_mart", IDENTICAL_SQL));
+        assert!(check_semantic_parity(&request).congruence.is_none());
+        request.congruence = true;
+        let r = check_semantic_parity(&request);
+        assert_eq!(r.status, ParityStatus::Equivalent);
+        let c = r.congruence.expect("congruence section was requested");
+        assert!(!c.applied && c.subtrees.is_empty() && c.shared_nondeterminism.is_empty());
+        assert_eq!(
+            c.fallback_reason.as_deref(),
+            Some(IDENTICAL_CONGRUENCE_NOTE)
+        );
+    }
+
+    #[test]
+    fn identical_wildcards_compare_after_expansion() {
+        // With a schema both sides expand to the same columns.
+        let r = check_semantic_parity(&with_schema(req(
+            "SELECT * EXCEPT (secret) FROM orders",
+            single("orders_mart", "select * except (secret) from orders"),
+        )));
+        assert_eq!(r.status, ParityStatus::Equivalent, "{r:#?}");
+        assert!(is_identical_verdict(&r));
+        assert_eq!(
+            r.masked_columns,
+            ["order_id", "customer_id", "amount"],
+            "the expanded column list"
+        );
+        assert_eq!(
+            r.derivation_sql.as_deref(),
+            Some("SELECT order_id, customer_id, amount FROM orders_mart")
+        );
+
+        // Without a schema the columns of `*` are not known: the report cannot name them, so the
+        // full path says which schema is missing (unchanged behavior).
+        let r = check_semantic_parity(&req(
+            "SELECT * FROM orders",
+            single("orders_mart", "SELECT * FROM orders"),
+        ));
+        assert_eq!(r.status, ParityStatus::Unknown, "{r:#?}");
+        assert_eq!(
+            r.unknown_reason.as_ref().map(|u| u.code),
+            Some(UnknownReasonCode::MissingSchema)
+        );
+    }
+
+    #[test]
+    fn identical_queries_that_are_not_fixed_by_their_inputs_take_the_full_path() {
+        for sql in [
+            "SELECT order_id, RAND() AS r FROM orders",
+            "SELECT order_id, GENERATE_UUID() AS id FROM orders",
+            "SELECT order_id, CURRENT_TIMESTAMP() AS at FROM orders",
+            "SELECT ANY_VALUE(order_id) AS some_order FROM orders",
+            "SELECT order_id, ROW_NUMBER() OVER (ORDER BY amount) AS n FROM orders",
+            "SELECT my_udf(amount) AS v FROM orders",
+        ] {
+            let r = check_semantic_parity(&req(sql, single("orders_mart", sql)));
+            assert!(
+                !is_identical_verdict(&r),
+                "the shortcut must not decide {sql}: {r:#?}"
+            );
+        }
+        // The same call, on the same pair, is decided by the prover exactly as before.
+        let sql = "SELECT order_id, RAND() AS r FROM orders";
+        let r = check_semantic_parity(&req(sql, single("orders_mart", sql)));
+        assert_ne!(r.status, ParityStatus::Equivalent, "{r:#?}");
+    }
+
+    #[test]
+    fn identical_queries_the_full_path_declines_are_not_decided_by_the_shortcut() {
+        for sql in [
+            "SELECT order_id FROM orders UNION ALL SELECT order_id FROM orders",
+            "SELECT order_id FROM orders LIMIT 5",
+            "SELECT order_id, amount + 1 FROM orders",
+        ] {
+            let r = check_semantic_parity(&req(sql, single("m", sql)));
+            assert!(!is_identical_verdict(&r), "{sql}: {r:#?}");
+        }
+    }
+
+    #[test]
+    fn non_identical_inputs_take_the_full_path() {
+        let r = check_semantic_parity(&req(
+            "SELECT order_id, amount AS net_sales FROM orders",
+            single(
+                "orders_mart",
+                "SELECT order_id, amount AS gross_sales FROM orders",
+            ),
+        ));
+        assert!(!is_identical_verdict(&r));
+        assert_eq!(r.status, ParityStatus::Equivalent, "{r:#?}");
+        assert!(r
+            .derivation_sql
+            .as_deref()
+            .unwrap()
+            .contains("gross_sales AS net_sales"));
+
+        // A different literal is a different query.
+        let r = check_semantic_parity(&req(
+            "SELECT order_id FROM orders WHERE amount > 10",
+            single("m", "SELECT order_id FROM orders WHERE amount > 11"),
+        ));
+        assert!(!is_identical_verdict(&r));
+        assert_ne!(r.status, ParityStatus::Equivalent, "{r:#?}");
+    }
+
+    #[test]
+    fn star_targets_are_never_decided_by_the_shortcut() {
+        let sql = "SELECT order_id, amount FROM orders";
+        let r = check_semantic_parity(&req(
+            sql,
+            ParityTarget::Star {
+                fact_name: "orders_fact".into(),
+                fact_sql: sql.into(),
+                dimensions: Vec::new(),
+            },
+        ));
+        assert!(!is_identical_verdict(&r), "{r:#?}");
+    }
+
+    #[test]
+    fn identical_pair_with_unparseable_target_keeps_its_error() {
+        let r = check_semantic_parity(&req(IDENTICAL_SQL, single("m", "SELECT FROM WHERE")));
+        assert_eq!(r.status, ParityStatus::Unknown);
+        assert_eq!(reason_code(&r), UnknownReasonCode::ParseError);
     }
 
     #[test]

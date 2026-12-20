@@ -1819,7 +1819,15 @@ pub(crate) fn project_checks_with_schema(
         schema,
         ..Default::default()
     };
-    let all = kumosql_pipeline::project_checks::findings_with(&pipeline, &facts);
+    let mut all = kumosql_pipeline::project_checks::findings_with(&pipeline, &facts);
+    for finding in &mut all {
+        if finding.file.is_none() {
+            finding.file = pipeline
+                .models
+                .get(&finding.table)
+                .and_then(|m| m.path.clone());
+        }
+    }
     let summary = summarize_findings(&all, check);
     let findings = match check {
         Some(wanted) => all.into_iter().filter(|f| f.check == wanted).collect(),

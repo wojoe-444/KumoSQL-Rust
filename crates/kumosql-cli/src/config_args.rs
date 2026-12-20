@@ -79,7 +79,8 @@ const COST_COMMANDS: [&str; 3] = ["untangle", "change-report", "cube-plan"];
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
     match command {
-        "actions" | "transforms" | "untangle" | "reduce" => Some("compiled"),
+        "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" => Some("compiled"),
+        "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
         _ => None,
     }
@@ -204,7 +205,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         if top
             && matches!(
                 name.as_str(),
-                "untangle" | "reduce" | "change-report" | "impact"
+                "untangle" | "reduce" | "change-report" | "impact" | "verify" | "apply-plan"
             )
             && id == "usage"
             && !settings.usage.is_empty()

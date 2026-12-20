@@ -954,6 +954,7 @@ pub fn join_key_findings(pipeline: &Pipeline, schema: Option<&SchemaFile>) -> Ve
                 table: key.clone(),
                 line: clip(&message(&detail), 300),
                 related: related.into_iter().collect(),
+                file: detail.file.clone(),
                 join_key: Some(detail),
             });
         }

@@ -31,7 +31,9 @@ use crate::pipeline_equivalence::{
 use crate::sqltools::{alias_of, cte_names, print, single_query, volatile, ReplaceError};
 
 mod compose;
+mod exclusions;
 mod search_state;
+pub use exclusions::move_id;
 
 pub use compose::Provenance;
 pub use search_state::{Branch, SearchState};
@@ -189,6 +191,10 @@ pub struct TableMinimization {
     pub work_units: u64,
     /// Where the search stopped: enough to continue it (see [`MinimizeOptions::resume`]).
     pub search: SearchState,
+    /// Every move in `moves` with its stable id: `{id, move}` (see [`move_id`]).
+    pub move_ids: Vec<Value>,
+    /// What became of each move the caller excluded: `{id, move, status}`.
+    pub excluded_moves: Vec<Value>,
 }
 
 impl TableMinimization {
@@ -266,6 +272,9 @@ pub struct MinimizeOptions {
     /// With `congruence`: state [`kumosql_prover::SHARED_CHOICE_ASSUMPTION`]. A proof resting on
     /// it is reported but refused by every admission policy.
     pub shared_choice: bool,
+    /// Moves the search must not take, by id (see [`move_id`]) or by the exact text of the move.
+    /// The search goes on from the state before such a move and takes the best remaining one.
+    pub exclude_moves: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------- setup
@@ -2323,6 +2332,7 @@ pub fn minimize_tables(
     let max_steps = options.max_steps.unwrap_or(200);
     let start = setup.original.clone();
     let problem = search_state::problem_digest(&setup, options);
+    let exclusions = exclusions::Exclusions::new(&options.exclude_moves);
     let mut tried = 0usize;
     let mut rejected = 0usize;
     let mut rejected_moves: Vec<Value> = Vec::new();
@@ -2413,6 +2423,9 @@ pub fn minimize_tables(
             let mut seen: BTreeSet<Vec<(String, String)>> = BTreeSet::new();
             let mut candidates: Vec<((f64, usize), String, BTreeMap<String, String>)> = Vec::new();
             for (label, candidate) in moves(&setup, &state, &columns) {
+                if !exclusions.is_empty() && exclusions.skips(&setup.label(&label)) {
+                    continue;
+                }
                 let signature: Vec<(String, String)> = candidate
                     .iter()
                     .map(|(k, v)| (k.clone(), v.clone()))
@@ -2495,7 +2508,9 @@ pub fn minimize_tables(
     if phase == "fold" && stop.is_empty() {
         if attempts_used(tried) {
             stop = "attempt limit".into();
-        } else if let Some((label, folded)) = fold_all(&setup, &start) {
+        } else if let Some((label, folded)) = fold_all(&setup, &start)
+            .filter(|(label, _)| exclusions.is_empty() || !exclusions.skips(&setup.label(label)))
+        {
             tried += 1;
             let (ok, _, _, _) = check(&setup, &folded, None);
             if ok {
@@ -2626,6 +2641,14 @@ pub fn minimize_tables(
         timed_out_proofs: setup.timed_out.get(),
         work_units,
         search,
+        move_ids: moves_taken
+            .iter()
+            .map(|m| {
+                let text = setup.label(m);
+                json!({"id": move_id(&text), "move": text})
+            })
+            .collect(),
+        excluded_moves: exclusions.report(),
     })
 }
 

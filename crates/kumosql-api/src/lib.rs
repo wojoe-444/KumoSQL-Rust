@@ -143,10 +143,17 @@ pub use semantic_parity::{
 };
 mod parity_core;
 pub use parity_core::*;
+mod ci_render;
 mod parity_analysis;
+pub use ci_render::{OutputFormat, RenderedRequest};
 mod reduce_keep;
+mod stack;
 pub use parity_analysis::*;
 pub use reduce_keep::ReduceKeepArgs;
+pub use stack::{
+    apply_plan, verify, ApplyPlanOutput, PlanInput, StackArgs, VerifyOutput, MAX_PLAN_BYTES,
+    PLAN_REQUEST_SCHEMA,
+};
 
 /// The version written in every document's `kumosql_version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -234,6 +241,8 @@ pub enum Command {
     MetricAcknowledge,
     DuplicateDrift,
     JobLineageCompare,
+    Verify,
+    ApplyPlan,
     Config,
     Assertions,
     Usage,
@@ -246,7 +255,7 @@ pub enum Command {
 
 impl Command {
     /// Every document kind, in the order the help lists them.
-    pub const ALL: [Command; 74] = [
+    pub const ALL: [Command; 76] = [
         Command::Actions,
         Command::Malloy,
         Command::MalloyResolve,
@@ -313,6 +322,8 @@ impl Command {
         Command::MetricAcknowledge,
         Command::DuplicateDrift,
         Command::JobLineageCompare,
+        Command::Verify,
+        Command::ApplyPlan,
         Command::Config,
         Command::Assertions,
         Command::Usage,
@@ -392,6 +403,8 @@ impl Command {
             Command::MetricAcknowledge => "metric-acknowledge",
             Command::DuplicateDrift => "duplicate-drift",
             Command::JobLineageCompare => "job-lineage-compare",
+            Command::Verify => "verify",
+            Command::ApplyPlan => "apply-plan",
             Command::Config => "config",
             Command::Assertions => "assertions",
             Command::Usage => "usage",
@@ -477,6 +490,8 @@ impl Command {
             Command::MetricAcknowledge => "kumosql/metric-acknowledge/v1",
             Command::DuplicateDrift => "kumosql/duplicate-drift/v1",
             Command::JobLineageCompare => "kumosql/job-lineage-compare/v1",
+            Command::Verify => "kumosql/verify/v1",
+            Command::ApplyPlan => "kumosql/apply-plan/v1",
             Command::Config => "kumosql/config/v1",
             Command::Assertions => "kumosql/assertions/v1",
             Command::Usage => "kumosql/usage/v1",
@@ -573,6 +588,8 @@ impl Command {
             Command::JobLineageCompare => {
                 include_str!("../schemas/v1/job-lineage-compare.schema.json")
             }
+            Command::Verify => include_str!("../schemas/v1/verify.schema.json"),
+            Command::ApplyPlan => include_str!("../schemas/v1/apply-plan.schema.json"),
             Command::Config => include_str!("../schemas/v1/config.schema.json"),
             Command::Assertions => include_str!("../schemas/v1/assertions.schema.json"),
             Command::Usage => include_str!("../schemas/v1/usage.schema.json"),
@@ -1653,6 +1670,9 @@ pub enum Request {
     },
     /// Offline parity batch A requests.
     ParityCore(ParityCoreRequest),
+    /// `change-report`, `untangle` or `project-checks` printed as Markdown or SARIF
+    /// (`--format`): the request runs as usual and its document is rendered.
+    Rendered(Box<RenderedRequest>),
     TableProfile {
         project_dir: Option<PathBuf>,
         sql: Option<String>,
@@ -1927,6 +1947,25 @@ pub enum Request {
         examples: Option<usize>,
         schema: Option<PathBuf>,
     },
+    /// `kumosql verify`: re-prove every kept output of `head` against `base` (each a project folder
+    /// or a git revision). Reads only; writes nothing.
+    Verify {
+        base: PathBuf,
+        head: PathBuf,
+        args: StackArgs,
+        schema: Option<PathBuf>,
+    },
+    /// `kumosql apply-plan`: apply the steps of a plan to the project in memory and prove the final
+    /// state against the original. With `write` (a folder only) the proven final state is written
+    /// into the folder; nothing is written otherwise.
+    ApplyPlan {
+        project: PathBuf,
+        plan: PlanInput,
+        args: StackArgs,
+        max_seconds: Option<FloatArg>,
+        write: bool,
+        schema: Option<PathBuf>,
+    },
     /// `kumosql config`: the resolved settings (the loaded file, if any, and flag overrides).
     Config {
         config: Option<LoadedConfig>,
@@ -2056,6 +2095,9 @@ pub fn run_with_options(
 }
 
 fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
+    if let Request::Rendered(rendered) = request {
+        return ci_render::run(rendered, pretty, text, run_inner);
+    }
     let path = match request {
         Request::MalloyText { schema, .. }
         | Request::ServeSql { schema, .. }
@@ -2104,7 +2146,13 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         | Request::MetricConsistency { schema, .. }
         | Request::MetricAcknowledge { schema, .. }
         | Request::DuplicateDrift { schema, .. }
+        | Request::Verify { schema, .. }
+        | Request::ApplyPlan { schema, .. }
         | Request::JobLineageCompare { schema, .. } => schema.as_deref(),
+        // handled above: the inner request runs through this function
+        Request::Rendered(_) => {
+            return Output::error(&CliError::internal("unrendered request"), pretty)
+        }
         Request::ParityCore(inner) => {
             let (schema, accepts) = inner.schema_path();
             if !accepts && text.is_some() {
@@ -2506,6 +2554,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             pretty,
         ),
         Request::ParityCore(inner) => inner.run(schema, pretty),
+        Request::Rendered(_) => Output::error(&CliError::internal("unrendered request"), pretty),
         Request::TableProfile {
             project_dir,
             sql,
@@ -3043,6 +3092,20 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
                 *examples,
                 schema,
             ),
+            pretty,
+        ),
+        Request::Verify {
+            base, head, args, ..
+        } => Output::document(stack::verify_with_schema(base, head, args, schema), pretty),
+        Request::ApplyPlan {
+            project,
+            plan,
+            args,
+            max_seconds,
+            write,
+            ..
+        } => Output::document(
+            stack::apply_plan_with_schema(project, plan, args, *max_seconds, *write, schema),
             pretty,
         ),
         Request::Config {

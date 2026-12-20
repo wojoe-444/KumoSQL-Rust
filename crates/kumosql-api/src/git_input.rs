@@ -57,7 +57,7 @@ pub struct SnapshotSource {
 }
 
 impl SnapshotSource {
-    fn folder() -> Self {
+    pub(crate) fn folder() -> Self {
         SnapshotSource {
             kind: "folder",
             revision: None,

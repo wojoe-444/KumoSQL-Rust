@@ -300,6 +300,8 @@
       "additionalProperties": false,
       "properties": {
         "model": { "type": "string" },
+        "file": { "description": "The project-relative file of the model (head for added and modified models, base for removed), forward slashes.", "type": "string", "minLength": 1 },
+        "line": { "description": "The 1-based line of that file where the head text first differs from the base text (line 1 for an added model). Only when both files could be read: never a line of compiled SQL.", "type": "integer", "minimum": 1 },
         "kind": { "enum": ["added", "removed", "modified"] },
         "verification": {
           "type": "object",

@@ -81,7 +81,7 @@ impl SearchState {
 /// A digest of everything that shapes the search except its budgets.
 pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String {
     let sources: BTreeMap<&String, &Value> = options.sources.iter().collect();
-    let description = json!({
+    let mut description = json!({
         "version": SEARCH_STATE_VERSION,
         "original": setup.original,
         "protected": setup.protected,
@@ -97,6 +97,11 @@ pub(super) fn problem_digest(setup: &Setup, options: &MinimizeOptions) -> String
         "congruence": options.congruence,
         "shared_choice": options.shared_choice,
     });
+    // only with exclusions, so a state saved without any stays valid
+    let excluded = super::exclusions::Exclusions::new(&options.exclude_moves).ids();
+    if !excluded.is_empty() {
+        description["exclude_moves"] = json!(excluded);
+    }
     let mut hasher = Sha256::new();
     hasher.update(description.to_string().as_bytes());
     hex::encode(hasher.finalize())

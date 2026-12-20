@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/verify.schema.json",
+  "title": "kumosql verify",
+  "description": "Every kept output of an edited project state (head) re-proved against its base: one verdict per output. Reads the two states and writes nothing.",
+  "type": "object",
+  "required": [
+    "schema",
+    "kumosql_version",
+    "base",
+    "head",
+    "keep",
+    "verified",
+    "verdict",
+    "outputs",
+    "assumptions",
+    "diagnostics",
+    "actions",
+    "files",
+    "changed_files",
+    "diff",
+    "evidence"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": "kumosql/verify/v1" },
+    "kumosql_version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+" },
+    "project": { "$ref": "#/$defs/projectLocation" },
+    "projects": { "description": "Several project folders were read (a comparison): one entry per folder, in load order.", "type": "array", "minItems": 2, "items": { "$ref": "#/$defs/projectLocation" } },
+    "config": { "type": "object", "required": ["path", "sha256"], "additionalProperties": false, "properties": { "path": { "type": "string", "minLength": 1 }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } } },
+    "base": { "$ref": "#/$defs/snapshot_source" },
+    "head": { "$ref": "#/$defs/snapshot_source" },
+    "keep": { "description": "The outputs proved, as project keys (what auto and a keep file expanded to).", "$ref": "#/$defs/strings" },
+    "verified": { "description": "True unless some verdict is unknown or missing.", "type": "boolean" },
+    "verdict": { "description": "The weakest verdict of the outputs.", "enum": ["proven", "proven_with_assumptions", "unknown"] },
+    "outputs": { "type": "array", "items": { "$ref": "#/$defs/output" } },
+    "assumptions": { "$ref": "#/$defs/strings" },
+    "diagnostics": { "description": "Why nothing could be proved (for instance the head does not load).", "$ref": "#/$defs/strings" },
+    "actions": {
+      "type": "object",
+      "required": ["base", "head"],
+      "additionalProperties": false,
+      "properties": {
+        "base": { "type": "integer", "minimum": 0 },
+        "head": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "files": { "description": "What turns the base into the head.", "type": "array", "items": { "$ref": "#/$defs/file_action" } },
+    "changed_files": { "$ref": "#/$defs/strings" },
+    "diff": { "description": "The base to head change as one unified diff.", "type": "string" },
+    "timed_out": { "description": "Some proof attempt reached --timeout-seconds and counted as not proved.", "type": "boolean" },
+    "evidence": { "type": "string" }
+  },
+  "$defs": {
+    "projectLocation": {"description":"Where a project folder was found under the folder the command was given, and the folders skipped on the way.","type":"object","required":["folder","ignored"],"additionalProperties":false,"properties":{"folder":{"description":"The project folder relative to the given folder, forward slashes; '.' is the given folder itself.","type":"string","minLength":1},"ignored":{"type":"object","required":["count","folders"],"additionalProperties":false,"properties":{"count":{"type":"integer","minimum":0},"folders":{"description":"Folders left out (node_modules, hidden folders, ignore globs, unreadable folders), sorted by path.","type":"array","items":{"type":"object","required":["path","reason"],"additionalProperties":false,"properties":{"path":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1}}}}}}}},
+    "strings": { "type": "array", "items": { "type": "string" } },
+    "snapshot_source": {
+      "description": "Where one side was read from.",
+      "type": "object",
+      "required": ["kind", "working_tree_ignored"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["folder", "git"] },
+        "ref": { "description": "The git revision as given (kind git).", "type": "string", "minLength": 1 },
+        "commit": { "description": "The full commit id the revision resolved to (kind git).", "type": "string", "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$" },
+        "working_tree_ignored": { "description": "True when only committed files were read (kind git).", "type": "boolean" }
+      }
+    },
+    "output": {
+      "description": "The verdict of one output.",
+      "type": "object",
+      "required": ["model", "role", "label", "reason", "assumptions"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "role": { "description": "kept: a requested output. checked: a surviving table with assertions. read_as_written: a table an action kept as written reads (listed only when it fails). retained_assertion: an assertion that guards a kept input (listed only when the head lacks it).", "enum": ["kept", "checked", "read_as_written", "retained_assertion"] },
+        "label": { "description": "proven: proved equal to the base. proven_with_assumptions: proved, resting on the assumptions listed. unchanged: its SQL and everything it reads are as in the base. unknown: nothing is claimed, see reason. missing: the head has no such action.", "enum": ["proven", "proven_with_assumptions", "unchanged", "unknown", "missing"] },
+        "reason": { "type": "string" },
+        "assumptions": { "$ref": "#/$defs/strings" },
+        "proof": { "description": "How a proved output was proved: direct (one proof against the base) or composed (local proofs of each edited model joined by congruence, see chain).", "enum": ["direct", "composed"] },
+        "chain": {
+          "description": "With proof composed: the local proofs it rests on, upstream first.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["model", "link", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "model": { "type": "string" },
+              "link": { "enum": ["local_proof", "unchanged_query_over_equal_inputs"] },
+              "reason": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "file_action": {
+      "type": "object",
+      "required": ["path", "action"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string" },
+        "action": { "enum": ["add", "modify", "delete"] }
+      }
+    }
+  }
+}
