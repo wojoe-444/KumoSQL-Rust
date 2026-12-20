@@ -24,7 +24,7 @@ use kumosql_analysis::cube_plan::{
     JoinKey, JoinShortcut, ShortcutKeyMatching, SkippedJoinShortcut,
 };
 use kumosql_analysis::cube_semantic::{
-    parse_output_spec, translate_output_spec, MAX_OUTPUT_SPEC_BYTES,
+    parse_output_spec, translate_output_spec_with_schema, MAX_OUTPUT_SPEC_BYTES,
 };
 use kumosql_contracts::{ContractSet, ProverBridge, ProverFact, Support};
 use kumosql_facts::{AdmissionContext, Fact, FactId, Matching, PolicyKind};
@@ -793,7 +793,24 @@ pub fn cube_plan_outputs_with_options(
         None => None,
     };
     let model = kumosql_pipeline::malloy_model::read_malloy_dir(model_dir);
-    cube_plan_outputs_text(&text, &model, base, contracts, policy, cost, existing)
+    let schema = match existing
+        .emit_sqlx
+        .as_ref()
+        .and_then(|e| e.schema.as_deref())
+    {
+        Some(path) => crate::load_schema(Some(path))?,
+        None => None,
+    };
+    cube_plan_outputs_text_with_schema(
+        &text,
+        &model,
+        schema.as_ref(),
+        base,
+        contracts,
+        policy,
+        cost,
+        existing,
+    )
 }
 
 /// [`cube_plan_outputs_with_options`] on texts and a model in hand.
@@ -806,8 +823,25 @@ pub fn cube_plan_outputs_text(
     cost: &crate::CostOptions,
     existing: &ExistingCubeOptions,
 ) -> Result<Envelope<CubePlan>, CliError> {
+    cube_plan_outputs_text_with_schema(spec, model, None, base, contracts, policy, cost, existing)
+}
+
+/// Like [`cube_plan_outputs_text`], additionally consulting `schema` to disambiguate nested
+/// BigQuery `STRUCT.field` column paths from Malloy join aliases.
+#[allow(clippy::too_many_arguments)]
+pub fn cube_plan_outputs_text_with_schema(
+    spec: &str,
+    model: &kumosql_pipeline::malloy_model::MalloyModel,
+    schema: Option<&kumosql_pipeline::schema_file::SchemaFile>,
+    base: Option<CubePlanRequest>,
+    contracts: Option<&Path>,
+    policy: Option<ContractPolicy>,
+    cost: &crate::CostOptions,
+    existing: &ExistingCubeOptions,
+) -> Result<Envelope<CubePlan>, CliError> {
     let spec = parse_output_spec(spec).map_err(|e| bad_input(e.0))?;
-    let translation = translate_output_spec(model, &spec).map_err(|e| bad_input(e.0))?;
+    let translation =
+        translate_output_spec_with_schema(model, &spec, schema).map_err(|e| bad_input(e.0))?;
     let mut request = match base {
         Some(r) => r,
         None => serde_json::from_value(serde_json::json!({

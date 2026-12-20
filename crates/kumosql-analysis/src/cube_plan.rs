@@ -826,7 +826,11 @@ pub fn apply_stats(
 fn spec_reads(spec: &CubeSpec) -> Vec<QueryRead> {
     let mut bounds: BTreeMap<String, DayRange> = BTreeMap::new();
     for filter in &spec.filters {
-        let Some((table, column)) = split_col(&filter.column) else {
+        let Some((table, column)) = split_col_in(
+            &filter.column,
+            &spec.fact,
+            spec.joins.iter().map(|j| j.dim.as_str()),
+        ) else {
             continue;
         };
         if table != spec.fact {
@@ -1122,6 +1126,38 @@ fn split_col(col: &str) -> Option<(&str, &str)> {
     (!t.is_empty() && !c.is_empty()).then_some((t, c))
 }
 
+/// Split `TABLE.COLUMN` (including nested BigQuery `TABLE.struct.field` paths) against a known
+/// `fact` table and set of dimension names. Falls back to `split_col` when no prefix matches.
+fn split_col_in<'a>(
+    col: &'a str,
+    fact: &'a str,
+    dims: impl IntoIterator<Item = &'a str>,
+) -> Option<(&'a str, &'a str)> {
+    let mut best: Option<(&'a str, &'a str)> = None;
+    let try_prefix = |table: &'a str, best: &mut Option<(&'a str, &'a str)>| {
+        if let Some(rest) = col.strip_prefix(table).and_then(|s| s.strip_prefix('.')) {
+            if !rest.is_empty() && best.is_none_or(|(b, _)| table.len() > b.len()) {
+                *best = Some((table, rest));
+            }
+        }
+    };
+    try_prefix(fact, &mut best);
+    for dim in dims {
+        try_prefix(dim, &mut best);
+    }
+    best.or_else(|| split_col(col))
+}
+
+/// Format a column name or nested `struct.field` path for SQL, quoting each segment only when
+/// needed so `billing.address.city` emits `billing.address.city` instead of `` `billing.address.city` ``.
+fn col_expr(s: &str) -> String {
+    if s.contains('.') && !s.starts_with('`') {
+        s.split('.').map(ident).collect::<Vec<_>>().join(".")
+    } else {
+        ident(s)
+    }
+}
+
 fn validate_spec(spec: &CubeSpec, at: &str) -> Result<(), String> {
     if spec.id.is_empty() {
         return Err(format!("{at}.id: empty"));
@@ -1150,7 +1186,7 @@ fn validate_spec(spec: &CubeSpec, at: &str) -> Result<(), String> {
             ));
         }
     }
-    let known = |col: &str| match split_col(col) {
+    let known = |col: &str| match split_col_in(col, &spec.fact, dims.iter().copied()) {
         Some((t, _)) => t == spec.fact || dims.contains(t),
         None => false,
     };
@@ -1724,7 +1760,9 @@ impl Planner {
         }
         out.joins = kept_joins;
         let rewrite_col = |col: &str| -> String {
-            let Some((t, c)) = split_col(col) else {
+            let Some((t, c)) =
+                split_col_in(col, &spec.fact, spec.joins.iter().map(|j| j.dim.as_str()))
+            else {
                 return col.to_string();
             };
             if let Some(fact_col) = rewrites.get(&(norm_ident(t), norm_ident(c))) {
@@ -1872,13 +1910,17 @@ impl Planner {
                 .all(|k| node.grain.contains(&format!("{}.{}", join.dim, k)));
             if keyed && fact_keys {
                 for col in &node.grain {
-                    if split_col(col).is_some_and(|(t, _)| t == join.dim) {
+                    if split_col_in(col, &node.fact, node.joins.keys().map(String::as_str))
+                        .is_some_and(|(t, _)| t == join.dim)
+                    {
                         determined.insert(col.clone());
                     }
                 }
             } else if !key.is_empty() && dim_keys {
                 for col in &node.grain {
-                    if split_col(col).is_some_and(|(t, c)| t == join.dim && !key.contains(c)) {
+                    if split_col_in(col, &node.fact, node.joins.keys().map(String::as_str))
+                        .is_some_and(|(t, c)| t == join.dim && !key.contains(c))
+                    {
                         determined.insert(col.clone());
                     }
                 }
@@ -1887,7 +1929,7 @@ impl Planner {
         let mut product = 1.0f64;
         let mut defaulted = Vec::new();
         for col in node.grain.difference(&determined) {
-            let declared = split_col(col)
+            let declared = split_col_in(col, &node.fact, node.joins.keys().map(String::as_str))
                 .and_then(|(t, c)| {
                     self.tables
                         .get(t)
@@ -1909,9 +1951,13 @@ impl Planner {
     // ---------------------------------------------------------------- derivation
 
     fn resolve(&self, col: &str, s: &Node, late: &BTreeSet<String>) -> Option<String> {
-        let (table, column) = split_col(col)?;
+        let (table, column) = split_col_in(
+            col,
+            &s.fact,
+            s.joins.keys().chain(late.iter()).map(String::as_str),
+        )?;
         if late.contains(table) {
-            return Some(format!("{}.{}", dim_alias(table), ident(column)));
+            return Some(format!("{}.{}", dim_alias(table), col_expr(column)));
         }
         if (table == s.fact || s.joins.contains_key(table)) && s.grain.contains(col) {
             return Some(format!("a.{}", ident(&cube_col(col))));
@@ -1972,7 +2018,9 @@ impl Planner {
         for (dim, join) in &t.joins {
             let same = s.joins.get(dim) == Some(join);
             let missing = referenced.iter().any(|c| {
-                split_col(c).is_some_and(|(table, _)| table == dim) && !s.grain.contains(*c)
+                split_col_in(c, &t.fact, t.joins.keys().map(String::as_str))
+                    .is_some_and(|(table, _)| table == dim)
+                    && !s.grain.contains(*c)
             });
             if same && (!missing || !unique_join(join, &self.tables)) {
                 // Joining a non-unique dimension again would repeat the source's rows.
@@ -2138,10 +2186,10 @@ impl Planner {
     // ---------------------------------------------------------------- SQL
 
     fn base_col(&self, node: &Node, col: &str) -> String {
-        match split_col(col) {
-            Some((t, c)) if t == node.fact => format!("f.{}", ident(c)),
-            Some((t, c)) => format!("{}.{}", dim_alias(t), ident(c)),
-            None => ident(col),
+        match split_col_in(col, &node.fact, node.joins.keys().map(String::as_str)) {
+            Some((t, c)) if t == node.fact => format!("f.{}", col_expr(c)),
+            Some((t, c)) => format!("{}.{}", dim_alias(t), col_expr(c)),
+            None => col_expr(col),
         }
     }
 
@@ -2196,7 +2244,7 @@ impl Planner {
         );
         for join in node.joins.values() {
             sql.push_str(&join_sql(join, &dim_alias(&join.dim), |k| {
-                format!("f.{}", ident(k))
+                format!("f.{}", col_expr(k))
             }));
         }
         let filters: Vec<String> = node
@@ -2342,7 +2390,9 @@ impl Planner {
                 if def.agg == Agg::CountDistinct {
                     continue;
                 }
-                if let Some((t, _)) = def.column.as_deref().and_then(split_col) {
+                if let Some((t, _)) = def.column.as_deref().and_then(|c| {
+                    split_col_in(c, &node.fact, node.joins.keys().map(String::as_str))
+                }) {
                     if t != fact {
                         need_inside.insert(t);
                     }
@@ -2371,7 +2421,11 @@ impl Planner {
             }
         }
         let mut grain = BTreeSet::new();
-        let add = |col: &str, grain: &mut BTreeSet<String>| match split_col(col) {
+        let add = |col: &str, grain: &mut BTreeSet<String>| match split_col_in(
+            col,
+            &fact,
+            variants.keys().copied(),
+        ) {
             Some((t, _)) if late_keys.contains_key(t) => {
                 grain.extend(late_keys[t].iter().cloned());
             }
@@ -2379,8 +2433,10 @@ impl Planner {
                 grain.insert(col.to_string());
             }
         };
-        let evaluable =
-            |col: &str| split_col(col).is_some_and(|(t, _)| t == fact || joins.contains_key(t));
+        let evaluable = |col: &str| {
+            split_col_in(col, &fact, variants.keys().copied())
+                .is_some_and(|(t, _)| t == fact || joins.contains_key(t))
+        };
         common.retain(|k| {
             let col = &self.filters[k].column;
             evaluable(col)
@@ -3354,7 +3410,7 @@ fn join_sql(join: &JoinSpec, alias: &str, fact_col: impl Fn(&str) -> String) -> 
     let on: Vec<String> = join
         .on
         .iter()
-        .map(|k| format!("{} = {alias}.{}", fact_col(&k.fact), ident(&k.dim)))
+        .map(|k| format!("{} = {alias}.{}", fact_col(&k.fact), col_expr(&k.dim)))
         .collect();
     format!(
         "\n{kind} {} AS {alias} ON {}",
@@ -3366,7 +3422,9 @@ fn join_sql(join: &JoinSpec, alias: &str, fact_col: impl Fn(&str) -> String) -> 
 fn collect_dim_columns(spec: &CubeSpec, dim_norm: &str) -> BTreeSet<String> {
     let mut cols = BTreeSet::new();
     let mut record = |col: &str| {
-        if let Some((t, c)) = split_col(col) {
+        if let Some((t, c)) =
+            split_col_in(col, &spec.fact, spec.joins.iter().map(|j| j.dim.as_str()))
+        {
             if norm_ident(t) == dim_norm {
                 cols.insert(norm_ident(c));
             }

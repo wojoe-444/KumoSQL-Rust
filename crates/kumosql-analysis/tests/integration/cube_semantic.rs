@@ -310,7 +310,7 @@ outputs:
       - bare
       - self_ref
       - missing_measure
-      - {name: gold, expression: "amount.sum() { where: tier = 'gold' or tier = 'silver' }"}
+      - {name: gold, expression: "amount.sum() { where: tier = 'gold' or amount > 100 }"}
       - {name: poly, expression: "items.price.sum() + items.skus.price.sum()"}
   - id: q
     source: nowhere
@@ -785,4 +785,562 @@ outputs:
         find(&t, "o", "mean_amount").additivity,
         Some(Additivity::Decomposable)
     );
+}
+
+#[test]
+fn nullif_zero_ratio_denominators_decompose_and_emit_guarded_formula() {
+    let malloy = r#"
+source: orders is bigquery.table('shop.orders') extend {
+  primary_key: order_id
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+  measure: safe_avg is revenue / nullif(order_count, 0)
+  measure: safe_avg_float is revenue / nullif(order_count, 0.0)
+  measure: safe_avg_upper is revenue / NULLIF(order_count, 0)
+  measure: safe_compound is revenue / nullif(order_count + refunds.sum(), 0)
+  measure: avg_of_safe is safe_avg.avg()
+  measure: bad_nonzero is revenue / nullif(order_count, 1)
+  measure: bad_neg is revenue / nullif(order_count, -1)
+  measure: bad_arity is revenue / nullif(order_count)
+  measure: bad_standalone is nullif(amount.sum(), 0)
+}
+"#;
+    let model = read_malloy_files(&[("shop.malloy".to_string(), malloy.to_string())]);
+    let spec = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: by_day
+    source: orders
+    group_by: [order_date]
+    measures:
+      - safe_avg
+      - safe_avg_float
+      - safe_avg_upper
+      - safe_compound
+      - avg_of_safe
+      - bad_nonzero
+      - bad_neg
+      - bad_arity
+      - bad_standalone
+  - id: total
+    source: orders
+    measures: [safe_avg]
+"#,
+    )
+    .unwrap();
+    let t = translate_output_spec(&model, &spec).unwrap();
+
+    for name in ["safe_avg", "safe_avg_float", "safe_avg_upper"] {
+        let m = find(&t, "by_day", name);
+        assert!(m.covered, "{name}: {m:?}");
+        assert_eq!(m.additivity, Some(Additivity::Ratio));
+        assert_eq!(m.numerator.len(), 1);
+        assert_eq!(m.denominator.len(), 1);
+        let formula = m.formula.as_deref().unwrap();
+        assert_eq!(
+            formula,
+            format!("{} / NULLIF({}, 0)", m.numerator[0], m.denominator[0])
+        );
+    }
+    let comp = find(&t, "by_day", "safe_compound");
+    assert!(comp.covered, "{comp:?}");
+    assert_eq!(comp.additivity, Some(Additivity::Ratio));
+    assert_eq!(comp.denominator.len(), 2);
+    assert!(
+        comp.formula.as_deref().unwrap().contains("NULLIF("),
+        "{:?}",
+        comp.formula
+    );
+
+    // Negative checks
+    assert_eq!(
+        reason(&t, "by_day", "avg_of_safe"),
+        ReasonCode::AverageOfRatio
+    );
+    assert_eq!(
+        reason(&t, "by_day", "bad_nonzero"),
+        ReasonCode::UnsupportedExpression
+    );
+    assert_eq!(
+        reason(&t, "by_day", "bad_neg"),
+        ReasonCode::UnsupportedExpression
+    );
+    assert_eq!(
+        reason(&t, "by_day", "bad_arity"),
+        ReasonCode::UnsupportedExpression
+    );
+    assert_eq!(
+        reason(&t, "by_day", "bad_standalone"),
+        ReasonCode::UnsupportedExpression
+    );
+
+    // Roll-up still decomposes into SUM/COUNT without AVG
+    let plan = plan_cubes(&request(&t)).unwrap();
+    let total = plan.outputs.iter().find(|o| o.id == "total").unwrap();
+    assert_eq!(total.source, "by_day", "{plan:#?}");
+    assert!(total.sql.contains("SUM(") && !total.sql.contains("AVG("));
+}
+
+#[test]
+fn schema_file_disambiguates_struct_field_paths_from_join_aliases() {
+    use kumosql_analysis::cube_semantic::translate_output_spec_with_schema;
+    use kumosql_pipeline::schema_file::SchemaFile;
+
+    let schema = SchemaFile::parse(
+        r#"{
+          "shop.orders": {
+            "fields": [
+              {"name": "order_id", "type": "INT64"},
+              {"name": "amount", "type": "FLOAT64"},
+              {"name": "meta", "type": "RECORD", "fields": [
+                {"name": "customer_id", "type": "INT64"},
+                {"name": "channel", "type": "STRING"}
+              ]},
+              {"name": "billing", "type": "RECORD", "fields": [
+                {"name": "tax", "type": "FLOAT64"},
+                {"name": "address", "type": "RECORD", "fields": [
+                  {"name": "city", "type": "STRING"},
+                  {"name": "country", "type": "STRING"}
+                ]}
+              ]},
+              {"name": "tags", "type": "RECORD", "mode": "REPEATED", "fields": [
+                {"name": "label", "type": "STRING"}
+              ]}
+            ]
+          },
+          "shop.customers": {
+            "fields": [
+              {"name": "info", "type": "RECORD", "fields": [
+                {"name": "id", "type": "INT64"},
+                {"name": "segment", "type": "STRING"}
+              ]}
+            ]
+          },
+          "shop.order_items": {
+            "fields": [
+              {"name": "order_id", "type": "INT64"},
+              {"name": "meta", "type": "RECORD", "fields": [
+                {"name": "price", "type": "FLOAT64"}
+              ]}
+            ]
+          }
+        }"#,
+        "schema.json",
+    )
+    .unwrap();
+
+    let malloy = r#"
+source: customers is bigquery.table('shop.customers') extend {
+  primary_key: customer_id
+}
+source: order_items is bigquery.table('shop.order_items')
+source: orders is bigquery.table('shop.orders') extend {
+  primary_key: order_id
+  join_one: customers on meta.customer_id = customers.info.id
+  join_many: items is order_items on order_id = items.order_id
+  measure: tax_total is billing.tax.sum()
+  measure: cities is count(billing.address.city)
+  measure: us_tax is billing.tax.sum() { where: billing.address.country = 'US' }
+  measure: item_meta_price is items.meta.price.sum()
+  measure: bare_struct is billing.tax
+  measure: unknown_prefix is ghost.amount.sum()
+  measure: repeated_field is tags.label.sum()
+  measure: non_record is amount.sub.sum()
+}
+"#;
+    let model = read_malloy_files(&[("shop.malloy".to_string(), malloy.to_string())]);
+    let spec = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: by_city
+    source: orders
+    group_by: [billing.address.city, customers.info.segment]
+    where:
+      - {column: meta.channel, op: "=", value: web}
+    measures:
+      - tax_total
+      - cities
+      - us_tax
+      - item_meta_price
+      - bare_struct
+      - unknown_prefix
+      - repeated_field
+      - non_record
+"#,
+    )
+    .unwrap();
+
+    // With SchemaFile: valid STRUCT paths resolve and emit clean SQL without bogus backticks.
+    let t = translate_output_spec_with_schema(&model, &spec, Some(&schema)).unwrap();
+    assert!(find(&t, "by_city", "tax_total").covered);
+    assert!(find(&t, "by_city", "cities").covered);
+    assert!(find(&t, "by_city", "us_tax").covered);
+    assert!(find(&t, "by_city", "item_meta_price").covered);
+    assert_eq!(
+        reason(&t, "by_city", "bare_struct"),
+        ReasonCode::BareColumnInMeasure
+    );
+    assert_eq!(
+        reason(&t, "by_city", "unknown_prefix"),
+        ReasonCode::UnknownJoin
+    );
+    assert_eq!(
+        reason(&t, "by_city", "repeated_field"),
+        ReasonCode::UnknownJoin
+    );
+    assert_eq!(reason(&t, "by_city", "non_record"), ReasonCode::UnknownJoin);
+
+    let plan = plan_cubes(&request(&t)).unwrap();
+    let main_out = plan.outputs.iter().find(|o| o.id == "by_city").unwrap();
+    assert!(
+        main_out.sql.contains("f.billing.address.city"),
+        "{}",
+        main_out.sql
+    );
+    assert!(
+        main_out.sql.contains("f.meta.customer_id = "),
+        "{}",
+        main_out.sql
+    );
+    assert!(main_out.sql.contains(".info.id"), "{}", main_out.sql);
+    assert!(
+        main_out.sql.contains("f.billing.address.country = 'US'"),
+        "{}",
+        main_out.sql
+    );
+    assert!(
+        !main_out.sql.contains("`billing.address.city`"),
+        "{}",
+        main_out.sql
+    );
+
+    // Without SchemaFile: STRUCT paths remain refused.
+    let t_no_schema = translate_output_spec(&model, &spec).unwrap();
+    assert_eq!(
+        reason(&t_no_schema, "by_city", "tax_total"),
+        ReasonCode::UnknownJoin
+    );
+    let join_only_spec = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: by_cust
+    source: orders
+    group_by: [customers.segment]
+    measures: [tax_total]
+"#,
+    )
+    .unwrap();
+    let t_join_no_schema = translate_output_spec(&model, &join_only_spec).unwrap();
+    assert_eq!(
+        reason(&t_join_no_schema, "by_cust", "tax_total"),
+        ReasonCode::JoinConditionUnreadable
+    );
+}
+
+#[test]
+fn richer_where_filters_and_filtered_measure_references() {
+    let malloy = r#"
+source: orders is bigquery.table('shop.orders') extend {
+  primary_key: order_id
+  dimension: is_paid_or_shipped is status = 'paid' or status = 'shipped'
+  dimension: is_valid is is_paid_or_shipped and is_active and not is_cancelled
+  dimension: cyc_a is cyc_b
+  dimension: cyc_b is cyc_a
+  dimension: bad_dim is upper(status)
+  dimension: is_void is status = 'void' or status = 'test'
+  measure: revenue is amount.sum()
+  measure: order_count is count()
+  measure: avg_order is revenue / nullif(order_count, 0)
+  measure: paid_rev is amount.sum() { where: status = 'paid' or status = 'shipped' }
+  measure: active_rev is amount.sum() { where: is_active and not is_cancelled }
+  measure: null_shipped is count() { where: shipped_at is null }
+  measure: nonnull_shipped is count() { where: shipped_at is not null }
+  measure: combo is amount.sum() { where: (status = 'paid' or status = 'shipped') and is_active }
+  measure: not_void is amount.sum() { where: not is_void }
+  measure: dim_inlined is amount.sum() { where: is_valid }
+  measure: ref_filtered is paid_rev { where: is_active }
+  measure: ratio_filtered is avg_order { where: status = 'paid' }
+  measure: bad_cross_or is amount.sum() { where: status = 'paid' or is_active }
+  measure: bad_null_or is amount.sum() { where: status = 'paid' or status is null }
+  measure: bad_cyc_dim is amount.sum() { where: cyc_a }
+  measure: bad_expr_dim is amount.sum() { where: bad_dim }
+  measure: bad_cyc_meas is bad_cyc_meas { where: is_active }
+  measure: bad_empty_where is amount.sum() { where: }
+  measure: bad_block is revenue { other: 1 }
+}
+"#;
+    let model = read_malloy_files(&[("shop.malloy".to_string(), malloy.to_string())]);
+    let spec = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: o
+    source: orders
+    group_by: [order_date]
+    measures:
+      - paid_rev
+      - active_rev
+      - null_shipped
+      - nonnull_shipped
+      - combo
+      - not_void
+      - dim_inlined
+      - ref_filtered
+      - ratio_filtered
+      - bad_cross_or
+      - bad_null_or
+      - bad_cyc_dim
+      - bad_expr_dim
+      - bad_cyc_meas
+      - bad_empty_where
+      - bad_block
+"#,
+    )
+    .unwrap();
+    let t = translate_output_spec(&model, &spec).unwrap();
+    for name in [
+        "paid_rev",
+        "active_rev",
+        "null_shipped",
+        "nonnull_shipped",
+        "combo",
+        "not_void",
+        "dim_inlined",
+        "ref_filtered",
+        "ratio_filtered",
+    ] {
+        assert!(
+            find(&t, "o", name).covered,
+            "{name}: {:?}",
+            find(&t, "o", name)
+        );
+    }
+
+    let cube = &t.outputs[0];
+    let mf = |n: &str| {
+        let comp = find(&t, "o", n).components[0].name.clone();
+        &cube
+            .measures
+            .iter()
+            .find(|m| m.name == comp)
+            .unwrap()
+            .filters
+    };
+    let raw_mf = |comp: &str| {
+        &cube
+            .measures
+            .iter()
+            .find(|m| m.name == comp)
+            .unwrap()
+            .filters
+    };
+    assert_eq!(
+        mf("paid_rev")[0].op,
+        kumosql_analysis::cube_plan::FilterOp::In
+    );
+    assert_eq!(
+        mf("not_void")[0].op,
+        kumosql_analysis::cube_plan::FilterOp::NotIn
+    );
+    assert_eq!(
+        mf("null_shipped")[0].op,
+        kumosql_analysis::cube_plan::FilterOp::IsNull
+    );
+    assert_eq!(
+        mf("nonnull_shipped")[0].op,
+        kumosql_analysis::cube_plan::FilterOp::IsNotNull
+    );
+    assert_eq!(mf("combo").len(), 2);
+    assert_eq!(mf("dim_inlined").len(), 3);
+    // Filtered measure ref combines inner OR-as-IN with outer is_active via AND
+    assert_eq!(mf("ref_filtered").len(), 2);
+    // Filtered ratio preserves Ratio additivity and applies filter to both numerator & denominator
+    let rf = find(&t, "o", "ratio_filtered");
+    assert_eq!(rf.additivity, Some(Additivity::Ratio));
+    assert!(rf.formula.as_deref().unwrap().contains("NULLIF("));
+    assert_eq!(raw_mf(&rf.numerator[0]).len(), 1);
+    assert_eq!(raw_mf(&rf.denominator[0]).len(), 1);
+
+    // Negative checks
+    for bad in [
+        "bad_cross_or",
+        "bad_null_or",
+        "bad_cyc_dim",
+        "bad_expr_dim",
+        "bad_empty_where",
+    ] {
+        assert_eq!(
+            reason(&t, "o", bad),
+            ReasonCode::FilterNotRepresentable,
+            "{bad}"
+        );
+    }
+    assert_eq!(reason(&t, "o", "bad_cyc_meas"), ReasonCode::CyclicMeasure);
+    assert_eq!(
+        reason(&t, "o", "bad_block"),
+        ReasonCode::UnsupportedExpression
+    );
+
+    plan_cubes(&request(&t)).unwrap();
+}
+
+#[test]
+fn synthetic_concat_primary_keys_unpack_for_grain_and_join_checks() {
+    let malloy = r#"
+source: events is bigquery.table('shop.events')
+source: daily_good is bigquery.table('shop.daily_good') extend {
+  dimension: pk is concat(shop_id, '|', day)
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id and day = events.day
+  measure: total is events.amount.sum()
+}
+source: daily_cast is bigquery.table('shop.daily_cast') extend {
+  dimension: pk is concat(coalesce(cast(shop_id as string), ''), '-', coalesce(safe_cast(day as string), ''))
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id and day = events.day
+  measure: total is events.amount.sum()
+}
+source: daily_no_sep is bigquery.table('shop.daily_no_sep') extend {
+  dimension: pk is concat(shop_id, day)
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id and day = events.day
+  measure: total is events.amount.sum()
+}
+source: daily_empty_sep is bigquery.table('shop.daily_empty_sep') extend {
+  dimension: pk is concat(shop_id, '', day)
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id and day = events.day
+  measure: total is events.amount.sum()
+}
+source: daily_opaque is bigquery.table('shop.daily_opaque') extend {
+  dimension: pk is concat(shop_id, '|', upper(day))
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id and day = events.day
+  measure: total is events.amount.sum()
+}
+source: daily_hash is bigquery.table('shop.daily_hash') extend {
+  dimension: pk is md5(shop_id)
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id
+  measure: total is events.amount.sum()
+}
+source: daily_const is bigquery.table('shop.daily_const') extend {
+  dimension: pk is concat('a', '|', 'b')
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id
+  measure: total is events.amount.sum()
+}
+source: daily_partial_join is bigquery.table('shop.daily_partial_join') extend {
+  dimension: pk is concat(shop_id, '|', day)
+  primary_key: pk
+  join_many: events on shop_id = events.shop_id
+  measure: total is events.amount.sum()
+}
+source: ref_good is bigquery.table('shop.ref_good') extend {
+  join_one: daily_good on shop_id = daily_good.shop_id and day = daily_good.day
+  measure: n is count()
+}
+source: ref_with is bigquery.table('shop.ref_with') extend {
+  join_one: daily_good with pk
+  measure: n is count()
+}
+"#;
+    let model = read_malloy_files(&[("shop.malloy".to_string(), malloy.to_string())]);
+    let spec = parse_output_spec(
+        r#"
+spec: kumosql/output-spec/v1
+outputs:
+  - id: good
+    source: daily_good
+    group_by: [shop_id, day]
+    measures: [total]
+  - id: cast_pk
+    source: daily_cast
+    group_by: [shop_id, day]
+    measures: [total]
+  - id: partial
+    source: daily_good
+    group_by: [shop_id]
+    measures: [total]
+  - id: ref_declared
+    source: ref_good
+    group_by: [daily_good.label]
+    measures: [n]
+  - id: ref_bad_with
+    source: ref_with
+    group_by: [daily_good.label]
+    measures: [n]
+  - id: partial_join
+    source: daily_partial_join
+    group_by: [shop_id]
+    measures: [total]
+  - id: no_sep
+    source: daily_no_sep
+    group_by: [shop_id, day]
+    measures: [total]
+  - id: empty_sep
+    source: daily_empty_sep
+    group_by: [shop_id, day]
+    measures: [total]
+  - id: opaque
+    source: daily_opaque
+    group_by: [shop_id, day]
+    measures: [total]
+  - id: hash
+    source: daily_hash
+    group_by: [shop_id]
+    measures: [total]
+  - id: const_only
+    source: daily_const
+    group_by: [shop_id]
+    measures: [total]
+"#,
+    )
+    .unwrap();
+    let t = translate_output_spec(&model, &spec).unwrap();
+    assert!(find(&t, "good", "total").covered);
+    assert!(find(&t, "cast_pk", "total").covered);
+    assert!(find(&t, "partial", "total").covered);
+    let good_tbl = t
+        .tables
+        .iter()
+        .find(|tb| tb.name == "shop.daily_good")
+        .unwrap();
+    assert_eq!(good_tbl.key, ["shop_id", "day"]);
+    let cast_tbl = t
+        .tables
+        .iter()
+        .find(|tb| tb.name == "shop.daily_cast")
+        .unwrap();
+    assert_eq!(cast_tbl.key, ["shop_id", "day"]);
+    assert!(find(&t, "ref_declared", "n").covered);
+    let ref_plan = t
+        .report
+        .join_plans
+        .iter()
+        .find(|p| p.cube == "ref_declared")
+        .unwrap();
+    assert_eq!(ref_plan.joins[0].steps[0].evidence, "declared_key");
+    assert_eq!(reason(&t, "ref_bad_with", "n"), ReasonCode::JoinKeyComputed);
+
+    // Negative checks
+    for bad in [
+        "partial_join",
+        "no_sep",
+        "empty_sep",
+        "opaque",
+        "hash",
+        "const_only",
+    ] {
+        assert_eq!(
+            reason(&t, bad, "total"),
+            ReasonCode::ReverseKeyUnknown,
+            "{bad}"
+        );
+    }
+
+    plan_cubes(&request(&t)).unwrap();
 }

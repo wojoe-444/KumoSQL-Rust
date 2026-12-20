@@ -45,6 +45,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use kumosql_pipeline::malloy_model::{MalloyJoinRecord, MalloyModel, MalloySourceRecord};
+use kumosql_pipeline::schema_file::SchemaFile;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -675,6 +676,7 @@ enum Node {
     Atom(usize),
     Num(String),
     Neg(Box<Node>),
+    NullIfZero(Box<Node>),
     Bin(char, Box<Node>, Box<Node>),
     Pick {
         arms: Vec<(Node, Vec<Tok>)>,
@@ -692,8 +694,10 @@ struct AtomDef {
     agg: Agg,
     /// A column of `fact`; absent for `COUNT(*)`.
     column: Option<String>,
-    /// The tokens of the `{ where: ... }` filter, if any.
-    filter: Vec<Tok>,
+    /// The `{ where: ... }` filter blocks applied to this atom, each paired with the origin
+    /// where its paths resolve (`Origin::Fact` for the atom's own fact, `Origin::Base` for an
+    /// outer filter applied from the base source across a `join_many`).
+    filters: Vec<(Origin, Vec<Tok>)>,
 }
 
 struct Parser<'a> {
@@ -731,14 +735,37 @@ impl Parser<'_> {
 
     /// Parse the whole of `text` as one expression of source `ctx`.
     fn text(&mut self, text: &str, ctx: usize, route: &Option<String>, depth: usize) -> R<Node> {
+        self.text_with_denom(text, ctx, route, depth, false)
+    }
+
+    fn text_with_denom(
+        &mut self,
+        text: &str,
+        ctx: usize,
+        route: &Option<String>,
+        depth: usize,
+        in_denom: bool,
+    ) -> R<Node> {
         if depth > MAX_DEPTH {
             return Err(ReasonCode::CyclicMeasure.at("measures nest too deeply"));
         }
         let toks = lex(text).map_err(|()| unreadable("an unterminated string or name"))?;
+        let node = self.parse_toks(toks, ctx, route, depth, in_denom)?;
+        Ok(node)
+    }
+
+    fn parse_toks(
+        &mut self,
+        toks: Vec<Tok>,
+        ctx: usize,
+        route: &Option<String>,
+        depth: usize,
+        in_denom: bool,
+    ) -> R<Node> {
         let saved = (std::mem::take(&mut self.toks), self.pos);
         self.toks = toks;
         self.pos = 0;
-        let node = self.expr(ctx, route, depth);
+        let node = self.expr(ctx, route, depth, in_denom);
         let done = self.pos >= self.toks.len();
         self.toks = saved.0;
         self.pos = saved.1;
@@ -749,18 +776,30 @@ impl Parser<'_> {
         Ok(node)
     }
 
-    fn expr(&mut self, ctx: usize, route: &Option<String>, depth: usize) -> R<Node> {
+    fn expr(
+        &mut self,
+        ctx: usize,
+        route: &Option<String>,
+        depth: usize,
+        in_denom: bool,
+    ) -> R<Node> {
         if self.peek().is_some_and(|t| t.is_id("pick")) {
-            return self.pick(ctx, route, depth);
+            return self.pick(ctx, route, depth, in_denom);
         }
-        self.add(ctx, route, depth)
+        self.add(ctx, route, depth, in_denom)
     }
 
-    fn pick(&mut self, ctx: usize, route: &Option<String>, depth: usize) -> R<Node> {
+    fn pick(
+        &mut self,
+        ctx: usize,
+        route: &Option<String>,
+        depth: usize,
+        in_denom: bool,
+    ) -> R<Node> {
         let mut arms = Vec::new();
         while self.peek().is_some_and(|t| t.is_id("pick")) {
             self.pos += 1;
-            let value = self.add(ctx, route, depth)?;
+            let value = self.add(ctx, route, depth, in_denom)?;
             if !self.peek().is_some_and(|t| t.is_id("when")) {
                 return Err(unreadable("pick without when"));
             }
@@ -784,15 +823,15 @@ impl Parser<'_> {
         }
         let other = if self.peek().is_some_and(|t| t.is_id("else")) {
             self.pos += 1;
-            Some(Box::new(self.add(ctx, route, depth)?))
+            Some(Box::new(self.add(ctx, route, depth, in_denom)?))
         } else {
             None
         };
         Ok(Node::Pick { arms, other })
     }
 
-    fn add(&mut self, ctx: usize, route: &Option<String>, depth: usize) -> R<Node> {
-        let mut left = self.mul(ctx, route, depth)?;
+    fn add(&mut self, ctx: usize, route: &Option<String>, depth: usize, in_denom: bool) -> R<Node> {
+        let mut left = self.mul(ctx, route, depth, in_denom)?;
         loop {
             let op = match self.peek() {
                 Some(Tok::P('+')) => '+',
@@ -800,13 +839,13 @@ impl Parser<'_> {
                 _ => return Ok(left),
             };
             self.pos += 1;
-            let right = self.mul(ctx, route, depth)?;
+            let right = self.mul(ctx, route, depth, in_denom)?;
             left = Node::Bin(op, Box::new(left), Box::new(right));
         }
     }
 
-    fn mul(&mut self, ctx: usize, route: &Option<String>, depth: usize) -> R<Node> {
-        let mut left = self.unary(ctx, route, depth)?;
+    fn mul(&mut self, ctx: usize, route: &Option<String>, depth: usize, in_denom: bool) -> R<Node> {
+        let mut left = self.unary(ctx, route, depth, in_denom)?;
         loop {
             let op = match self.peek() {
                 Some(Tok::P('*')) => '*',
@@ -814,19 +853,33 @@ impl Parser<'_> {
                 _ => return Ok(left),
             };
             self.pos += 1;
-            let right = self.unary(ctx, route, depth)?;
+            let right = self.unary(ctx, route, depth, op == '/' || in_denom)?;
             left = Node::Bin(op, Box::new(left), Box::new(right));
         }
     }
 
-    fn unary(&mut self, ctx: usize, route: &Option<String>, depth: usize) -> R<Node> {
+    fn unary(
+        &mut self,
+        ctx: usize,
+        route: &Option<String>,
+        depth: usize,
+        in_denom: bool,
+    ) -> R<Node> {
         if self.eat('-') {
-            return Ok(Node::Neg(Box::new(self.unary(ctx, route, depth)?)));
+            return Ok(Node::Neg(Box::new(
+                self.unary(ctx, route, depth, in_denom)?,
+            )));
         }
-        self.primary(ctx, route, depth)
+        self.primary(ctx, route, depth, in_denom)
     }
 
-    fn primary(&mut self, ctx: usize, route: &Option<String>, depth: usize) -> R<Node> {
+    fn primary(
+        &mut self,
+        ctx: usize,
+        route: &Option<String>,
+        depth: usize,
+        in_denom: bool,
+    ) -> R<Node> {
         match self.peek().cloned() {
             None => Err(unreadable("the expression ends early")),
             Some(Tok::Num(n)) => {
@@ -836,7 +889,7 @@ impl Parser<'_> {
             Some(Tok::Str(_)) => Err(ReasonCode::UnsupportedExpression.at("a string in a measure")),
             Some(Tok::P('(')) => {
                 self.pos += 1;
-                let inner = self.expr(ctx, route, depth)?;
+                let inner = self.expr(ctx, route, depth, in_denom)?;
                 if !self.eat(')') {
                     return Err(unreadable("an unclosed parenthesis"));
                 }
@@ -856,7 +909,7 @@ impl Parser<'_> {
                     }
                 }
                 if self.peek() == Some(&Tok::P('(')) {
-                    self.call(ctx, route, path, depth)
+                    self.call(ctx, route, path, depth, in_denom)
                 } else {
                     self.reference(ctx, route, &path, depth)
                 }
@@ -902,11 +955,35 @@ impl Parser<'_> {
         ctx: usize,
         route: &Option<String>,
         mut path: Vec<String>,
-        _depth: usize,
+        depth: usize,
+        in_denom: bool,
     ) -> R<Node> {
         let name = path.pop().expect("a name").to_lowercase();
         let recv = path;
         let args = self.args()?;
+        if name == "nullif" {
+            if !recv.is_empty() {
+                return Err(unreadable("a call on a path with arguments"));
+            }
+            if !in_denom {
+                return Err(ReasonCode::UnsupportedExpression
+                    .at("nullif is only supported in the denominator of a ratio"));
+            }
+            if args.len() != 2 {
+                return Err(
+                    ReasonCode::UnsupportedExpression.at("nullif expects exactly two arguments")
+                );
+            }
+            if !is_zero_literal(&args[1]) {
+                return Err(ReasonCode::UnsupportedExpression
+                    .at("nullif is only supported with a zero literal second argument"));
+            }
+            if args[0].is_empty() {
+                return Err(unreadable("nullif with an empty first argument"));
+            }
+            let inner = self.parse_toks(args[0].clone(), ctx, route, depth, false)?;
+            return Ok(Node::NullIfZero(Box::new(inner)));
+        }
         let agg = match name.as_str() {
             "sum" => Agg::Sum,
             "avg" => Agg::Avg,
@@ -944,7 +1021,7 @@ impl Parser<'_> {
             fact: ctx,
             agg,
             column: None,
-            filter: Vec::new(),
+            filters: Vec::new(),
         };
         match arg {
             None => {
@@ -969,16 +1046,30 @@ impl Parser<'_> {
                 }
                 let column = if rest.is_empty() {
                     self.eng.dim_column(ctx, head, true)?
+                } else if self.eng.join_of(ctx, head).is_none() {
+                    if let Some(struct_col) = self.eng.schema_struct_path(ctx, &parts) {
+                        struct_col
+                    } else {
+                        return Err(ReasonCode::UnknownJoin.at(format!(
+                            "{head} is not a join or schema-known STRUCT column of {}",
+                            self.eng.src(ctx).name
+                        )));
+                    }
                 } else {
                     self.cross(ctx, route, head, &mut out)?;
                     if rest.len() > 1 {
-                        return Err(ReasonCode::NestedAggregatePath
-                            .at(format!("{} reaches through several joins", parts.join("."))));
+                        if let Some(struct_col) = self.eng.schema_struct_path(out.fact, rest) {
+                            struct_col
+                        } else {
+                            return Err(ReasonCode::NestedAggregatePath
+                                .at(format!("{} reaches through several joins", parts.join("."))));
+                        }
+                    } else {
+                        if let Some(measure) = self.eng.measure_of(out.fact, &rest[0]) {
+                            return Err(self.eng.of_measure(out.fact, &measure, &name));
+                        }
+                        self.eng.dim_column(out.fact, &rest[0], true)?
                     }
-                    if let Some(measure) = self.eng.measure_of(out.fact, &rest[0]) {
-                        return Err(self.eng.of_measure(out.fact, &measure, &name));
-                    }
-                    self.eng.dim_column(out.fact, &rest[0], true)?
                 };
                 // `count(x)` counts distinct values of x
                 if agg == Agg::Count {
@@ -1020,35 +1111,41 @@ impl Parser<'_> {
         Ok(())
     }
 
-    fn finish_atom(&mut self, _ctx: usize, mut atom: AtomDef) -> R<Node> {
-        // an optional `{ where: condition }` or `{ ? condition }`
-        if self.peek() == Some(&Tok::P('{')) {
+    /// Parse an optional `{ where: condition }` or `{ ? condition }` block.
+    fn parse_filter_block(&mut self) -> R<Option<Vec<Tok>>> {
+        if self.peek() != Some(&Tok::P('{')) {
+            return Ok(None);
+        }
+        self.pos += 1;
+        let start = self.pos;
+        while self.peek().is_some() && self.peek() != Some(&Tok::P('}')) {
             self.pos += 1;
-            let start = self.pos;
-            while self.peek().is_some() && self.peek() != Some(&Tok::P('}')) {
-                self.pos += 1;
-            }
-            if !self.eat('}') {
-                return Err(unreadable("an unclosed filter block"));
-            }
-            let mut inner = self.toks[start..self.pos - 1].to_vec();
-            if inner.first().is_some_and(|t| t.is_id("where")) && inner.get(1) == Some(&Tok::P(':'))
-            {
-                inner.drain(..2);
-            } else if inner.first() == Some(&Tok::P('?')) {
-                inner.remove(0);
-            } else {
-                return Err(ReasonCode::UnsupportedExpression
-                    .at("a block other than a where: filter after an aggregate"));
-            }
-            atom.filter = inner;
+        }
+        if !self.eat('}') {
+            return Err(unreadable("an unclosed filter block"));
+        }
+        let mut inner = self.toks[start..self.pos - 1].to_vec();
+        if inner.first().is_some_and(|t| t.is_id("where")) && inner.get(1) == Some(&Tok::P(':')) {
+            inner.drain(..2);
+        } else if inner.first() == Some(&Tok::P('?')) {
+            inner.remove(0);
+        } else {
+            return Err(ReasonCode::UnsupportedExpression
+                .at("a block other than a where: filter after an aggregate or measure"));
+        }
+        Ok(Some(inner))
+    }
+
+    fn finish_atom(&mut self, _ctx: usize, mut atom: AtomDef) -> R<Node> {
+        if let Some(inner) = self.parse_filter_block()? {
+            atom.filters.push((Origin::Fact, inner));
         }
         self.atoms.push(atom);
         Ok(Node::Atom(self.atoms.len() - 1))
     }
 
     /// A name that is not a call: another measure of the source, or `alias.measure` of a joined
-    /// source.
+    /// source, optionally followed by `{ where: ... }`.
     fn reference(
         &mut self,
         ctx: usize,
@@ -1056,13 +1153,10 @@ impl Parser<'_> {
         path: &[String],
         depth: usize,
     ) -> R<Node> {
-        if self.peek() == Some(&Tok::P('{')) {
-            return Err(
-                ReasonCode::UnsupportedExpression.at("a filter block on a reference to a measure")
-            );
-        }
+        let outer_filter = self.parse_filter_block()?;
         let (head, rest) = path.split_first().expect("a part");
-        if rest.is_empty() {
+        let atom_start = self.atoms.len();
+        let node = if rest.is_empty() {
             let Some(measure) = self.eng.measure_of(ctx, head) else {
                 return Err(if self.eng.join_of(ctx, head).is_some() {
                     ReasonCode::UnsupportedExpression.at(format!("{head} is a join, not a measure"))
@@ -1076,29 +1170,50 @@ impl Parser<'_> {
                     ))
                 });
             };
-            return self.expand(ctx, route, &measure, depth);
-        }
-        // `alias.measure`: a measure of a joined many-side source
-        let mut shell = AtomDef {
-            route: route.clone(),
-            fact: ctx,
-            agg: Agg::Count,
-            column: None,
-            filter: Vec::new(),
-        };
-        if rest.len() > 1 {
-            return Err(ReasonCode::NestedAggregatePath
-                .at(format!("{} reaches through several joins", path.join("."))));
-        }
-        self.cross(ctx, route, head, &mut shell)?;
-        let Some(measure) = self.eng.measure_of(shell.fact, &rest[0]) else {
-            return Err(ReasonCode::UnknownMeasure.at(format!(
-                "{} is not a measure of {}",
-                rest[0],
-                self.eng.src(shell.fact).name
+            self.expand(ctx, route, &measure, depth)?
+        } else if self.eng.join_of(ctx, head).is_none() {
+            if self.eng.schema_struct_path(ctx, path).is_some() {
+                return Err(ReasonCode::BareColumnInMeasure
+                    .at(format!("{} is read outside an aggregate", path.join("."))));
+            }
+            return Err(ReasonCode::UnknownJoin.at(format!(
+                "{head} is not a join or schema-known STRUCT column of {}",
+                self.eng.src(ctx).name
             )));
+        } else {
+            // `alias.measure`: a measure of a joined many-side source
+            let mut shell = AtomDef {
+                route: route.clone(),
+                fact: ctx,
+                agg: Agg::Count,
+                column: None,
+                filters: Vec::new(),
+            };
+            if rest.len() > 1 {
+                return Err(ReasonCode::NestedAggregatePath
+                    .at(format!("{} reaches through several joins", path.join("."))));
+            }
+            self.cross(ctx, route, head, &mut shell)?;
+            let Some(measure) = self.eng.measure_of(shell.fact, &rest[0]) else {
+                return Err(ReasonCode::UnknownMeasure.at(format!(
+                    "{} is not a measure of {}",
+                    rest[0],
+                    self.eng.src(shell.fact).name
+                )));
+            };
+            self.expand(shell.fact, &shell.route, &measure, depth)?
         };
-        self.expand(shell.fact, &shell.route, &measure, depth)
+        if let Some(toks) = outer_filter {
+            for atom in &mut self.atoms[atom_start..] {
+                let origin = if atom.route.is_some() && atom.fact != ctx {
+                    Origin::Base
+                } else {
+                    Origin::Fact
+                };
+                atom.filters.push((origin, toks.clone()));
+            }
+        }
+        Ok(node)
     }
 
     fn expand(
@@ -1119,6 +1234,15 @@ impl Parser<'_> {
     }
 }
 
+fn is_zero_literal(toks: &[Tok]) -> bool {
+    let num = match toks {
+        [Tok::Num(n)] => n.as_str(),
+        [Tok::P('+' | '-'), Tok::Num(n)] => n.as_str(),
+        _ => return false,
+    };
+    num.parse::<f64>().is_ok_and(|v| v == 0.0)
+}
+
 fn is_ratio(node: &Node) -> bool {
     matches!(node, Node::Bin('/', _, _))
 }
@@ -1127,7 +1251,7 @@ fn atoms_of(node: &Node, out: &mut Vec<usize>) {
     match node {
         Node::Atom(i) => out.push(*i),
         Node::Num(_) => {}
-        Node::Neg(n) => atoms_of(n, out),
+        Node::Neg(n) | Node::NullIfZero(n) => atoms_of(n, out),
         Node::Bin(_, a, b) => {
             atoms_of(a, out);
             atoms_of(b, out);
@@ -1148,6 +1272,7 @@ fn linear(node: &Node, atoms: &[AtomDef]) -> bool {
         Node::Atom(i) => matches!(atoms[*i].agg, Agg::Sum | Agg::Count),
         Node::Num(_) => true,
         Node::Neg(n) => linear(n, atoms),
+        Node::NullIfZero(_) => false,
         Node::Bin('+' | '-', a, b) => linear(a, atoms) && linear(b, atoms),
         Node::Bin('*', a, b) => {
             (matches!(**a, Node::Num(_)) && linear(b, atoms))
@@ -1198,6 +1323,7 @@ struct Walked {
 struct Engine<'a> {
     model: &'a MalloyModel,
     tables: &'a [SpecTable],
+    schema: Option<&'a SchemaFile>,
 }
 
 impl<'a> Engine<'a> {
@@ -1235,13 +1361,190 @@ impl<'a> Engine<'a> {
             .find(|t| t.source.eq_ignore_ascii_case(name))
     }
 
+    fn schema_struct_path_for_table(&self, table: &str, parts: &[String]) -> Option<String> {
+        if parts.len() < 2 {
+            return None;
+        }
+        let schema = self.schema?;
+        let fields = schema.fields(table)?;
+        let mut level = fields;
+        let mut resolved = Vec::with_capacity(parts.len());
+        for (idx, part) in parts.iter().enumerate() {
+            let is_last = idx + 1 == parts.len();
+            let field = level
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(part.trim_matches('`')))?;
+            if !is_last {
+                if field.is_repeated() || !field.is_record() || field.fields.is_empty() {
+                    return None;
+                }
+                level = &field.fields;
+            }
+            resolved.push(field.name.clone());
+        }
+        Some(resolved.join("."))
+    }
+
+    fn schema_struct_path(&self, owner: usize, parts: &[String]) -> Option<String> {
+        let table = self.src(owner).table.as_deref()?;
+        self.schema_struct_path_for_table(table, parts)
+    }
+
     fn key_of(&self, i: usize) -> Vec<String> {
         if let Some(t) = self.spec_table(i) {
             if !t.key.is_empty() {
                 return t.key.clone();
             }
         }
-        self.src(i).primary_key.iter().cloned().collect()
+        let Some(pk) = self.src(i).primary_key.as_deref() else {
+            return Vec::new();
+        };
+        let mut visited = BTreeSet::new();
+        self.resolve_pk_columns(i, pk, &mut visited)
+            .unwrap_or_default()
+    }
+
+    /// Resolve a source's declared `primary_key` name into one or more physical columns.
+    /// Plain column names stay as-is; simple alias dimensions follow through; synthetic
+    /// `concat(...)` dimensions unpack into their physical component columns when separated
+    /// by non-empty literal separators. Opaque or ambiguous expressions return `None`.
+    fn resolve_pk_columns(
+        &self,
+        owner: usize,
+        name: &str,
+        visited: &mut BTreeSet<String>,
+    ) -> Option<Vec<String>> {
+        let norm = name.trim().trim_matches('`').to_lowercase();
+        if !visited.insert(norm) {
+            return None;
+        }
+        let Some(dim) = self
+            .src(owner)
+            .dimensions
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(name.trim().trim_matches('`')))
+        else {
+            return Some(vec![name.trim().trim_matches('`').to_string()]);
+        };
+        let expr = dim.expression.trim();
+        let plain = expr.trim_matches('`');
+        if is_name(plain) && (plain.len() + 2 == expr.len() || plain.len() == expr.len()) {
+            return self.resolve_pk_columns(owner, plain, visited);
+        }
+        let toks = lex(expr).ok()?;
+        if let Some(parts) = dotted(&toks) {
+            if let Some(sc) = self.schema_struct_path(owner, &parts) {
+                return Some(vec![sc]);
+            }
+            return None;
+        }
+        self.extract_concat_key(owner, &toks, visited)
+    }
+
+    fn extract_concat_key(
+        &self,
+        owner: usize,
+        toks: &[Tok],
+        visited: &mut BTreeSet<String>,
+    ) -> Option<Vec<String>> {
+        let inner = unwrap_parens(toks);
+        let (fn_name, args) = split_top_call(inner)?;
+        if !fn_name.eq_ignore_ascii_case("concat") || args.is_empty() {
+            return None;
+        }
+        let mut cols: Vec<String> = Vec::new();
+        let mut saw_col = false;
+        let mut sep_since_last_col = false;
+        for arg in args {
+            let trimmed = unwrap_parens(&arg);
+            if trimmed.is_empty() {
+                return None;
+            }
+            if let [Tok::Str(s)] = trimmed {
+                if !s.is_empty() {
+                    sep_since_last_col = true;
+                }
+                continue;
+            }
+            let arg_cols = self.extract_pk_component(owner, trimmed, visited)?;
+            if saw_col && !sep_since_last_col {
+                // Adjacent column components without a non-empty literal separator are ambiguous.
+                return None;
+            }
+            for c in arg_cols {
+                if !cols
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&c))
+                {
+                    cols.push(c);
+                }
+            }
+            saw_col = true;
+            sep_since_last_col = false;
+        }
+        (!cols.is_empty()).then_some(cols)
+    }
+
+    fn extract_pk_component(
+        &self,
+        owner: usize,
+        toks: &[Tok],
+        visited: &mut BTreeSet<String>,
+    ) -> Option<Vec<String>> {
+        let inner = unwrap_parens(toks);
+        if let Some(parts) = dotted(inner) {
+            if parts.len() == 1 {
+                let col = &parts[0];
+                if let Some(dim) = self
+                    .src(owner)
+                    .dimensions
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case(col))
+                {
+                    let mut branch = visited.clone();
+                    if !branch.insert(dim.name.to_lowercase()) {
+                        return None;
+                    }
+                    let expr = dim.expression.trim();
+                    let plain = expr.trim_matches('`');
+                    if is_name(plain)
+                        && (plain.len() + 2 == expr.len() || plain.len() == expr.len())
+                    {
+                        return self.resolve_pk_columns(owner, plain, &mut branch);
+                    }
+                    let sub_toks = lex(expr).ok()?;
+                    return self.extract_pk_component(owner, &sub_toks, &mut branch);
+                }
+                return Some(vec![col.clone()]);
+            }
+            return self.schema_struct_path(owner, &parts).map(|sc| vec![sc]);
+        }
+        let (fn_name, args) = split_top_call(inner)?;
+        match fn_name.to_lowercase().as_str() {
+            "cast" | "safe_cast" => {
+                if args.len() != 1 {
+                    return None;
+                }
+                let a = unwrap_parens(&args[0]);
+                // Expect `<expr> AS STRING`
+                let as_pos = a.iter().position(|t| t.is_id("as"))?;
+                let ty = a.get(as_pos + 1..)?;
+                if !matches!(ty, [Tok::Id(t)] if t.eq_ignore_ascii_case("string")) {
+                    return None;
+                }
+                self.extract_pk_component(owner, &a[..as_pos], visited)
+            }
+            "coalesce" | "ifnull" => {
+                if args.is_empty() || args.len() > 2 {
+                    return None;
+                }
+                if args.len() == 2 && !is_scalar_literal(unwrap_parens(&args[1])) {
+                    return None;
+                }
+                self.extract_pk_component(owner, &args[0], visited)
+            }
+            _ => None,
+        }
     }
 
     fn decl_of(&self, i: usize, label: &str) -> TableDecl {
@@ -1444,11 +1747,7 @@ impl<'a> Engine<'a> {
             let Some(parts) = dotted(&toks) else {
                 return Err(unreadable());
             };
-            let col = match parts.as_slice() {
-                [c] => c.clone(),
-                [s, c] if s.eq_ignore_ascii_case(&self.src(owner).name) => c.clone(),
-                _ => return Err(unreadable()),
-            };
+            let col = self.owner_join_col(owner, &parts).ok_or_else(unreadable)?;
             let Some(t) = target else {
                 return Err(ReasonCode::JoinKeyUnknown.at(format!(
                     "join {} is to a table with no primary_key",
@@ -1462,8 +1761,31 @@ impl<'a> Engine<'a> {
                     join.alias
                 )));
             };
+            let resolved_pk = self.key_of(t);
+            let pk_is_computed_dim = self
+                .src(t)
+                .dimensions
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(&pk))
+                .is_some_and(|d| {
+                    let e = d.expression.trim();
+                    let plain = e.trim_matches('`');
+                    !(is_name(plain) && (plain.len() + 2 == e.len() || plain.len() == e.len()))
+                });
+            if pk_is_computed_dim {
+                if resolved_pk.len() == 1 {
+                    let from = self
+                        .dim_column(owner, &col, false)
+                        .map_err(|r| ReasonCode::JoinKeyComputed.at(r.detail))?;
+                    return Ok((vec![(from, resolved_pk[0].clone())], "with_primary_key"));
+                }
+                return Err(ReasonCode::JoinKeyComputed.at(format!(
+                    "the primary_key {pk} of {} is computed and cannot be joined with a single column",
+                    self.src(t).name
+                )));
+            }
             let from = self
-                .dim_column(owner, &col, false)
+                .owner_dim_or_struct(owner, &col)
                 .map_err(|r| ReasonCode::JoinKeyComputed.at(r.detail))?;
             return Ok((vec![(from, pk)], "with_primary_key"));
         }
@@ -1481,25 +1803,26 @@ impl<'a> Engine<'a> {
             let (Some(l), Some(r)) = (dotted(&group[..*at]), dotted(&group[*at + 1..])) else {
                 return Err(unreadable());
             };
-            let is_target = |p: &[String]| p.len() == 2 && p[0].eq_ignore_ascii_case(&join.alias);
+            let is_target = |p: &[String]| p.len() >= 2 && p[0].eq_ignore_ascii_case(&join.alias);
             let (own, theirs) = match (is_target(&l), is_target(&r)) {
                 (false, true) => (l, r),
                 (true, false) => (r, l),
                 _ => return Err(unreadable()),
             };
-            let own_col = match own.as_slice() {
-                [c] => c.clone(),
-                [s, c] if s.eq_ignore_ascii_case(&self.src(owner).name) => c.clone(),
-                _ => return Err(unreadable()),
-            };
+            let own_col = self.owner_join_col(owner, &own).ok_or_else(unreadable)?;
             let from = self
-                .dim_column(owner, &own_col, false)
+                .owner_dim_or_struct(owner, &own_col)
                 .map_err(|r| ReasonCode::JoinKeyComputed.at(r.detail))?;
-            let to = match target {
-                Some(t) => self
-                    .dim_column(t, &theirs[1], false)
+            let their_parts = &theirs[1..];
+            let to = match (target, their_parts) {
+                (Some(t), [single]) => self
+                    .dim_column(t, single, false)
                     .map_err(|r| ReasonCode::JoinKeyComputed.at(r.detail))?,
-                None => theirs[1].clone(),
+                (None, [single]) => single.clone(),
+                (Some(t), multi) => self.schema_struct_path(t, multi).ok_or_else(unreadable)?,
+                (None, multi) => self
+                    .schema_struct_path_for_table(&join.target, multi)
+                    .ok_or_else(unreadable)?,
             };
             pairs.push((from, to));
         }
@@ -1509,22 +1832,53 @@ impl<'a> Engine<'a> {
         Ok((pairs, "join_one_declaration"))
     }
 
-    /// Walk a path from `start` through `join_one` hops to a column.
+    fn owner_join_col(&self, owner: usize, parts: &[String]) -> Option<String> {
+        match parts {
+            [c] => Some(c.clone()),
+            [s, c] if s.eq_ignore_ascii_case(&self.src(owner).name) => Some(c.clone()),
+            [s, rest @ ..] if rest.len() >= 2 && s.eq_ignore_ascii_case(&self.src(owner).name) => {
+                self.schema_struct_path(owner, rest)
+            }
+            multi if multi.len() >= 2 => self.schema_struct_path(owner, multi),
+            _ => None,
+        }
+    }
+
+    fn owner_dim_or_struct(&self, owner: usize, name: &str) -> R<String> {
+        if name.contains('.') {
+            Ok(name.to_string())
+        } else {
+            self.dim_column(owner, name, false)
+        }
+    }
+
+    /// Walk a path from `start` through `join_one` hops to a column (or schema-known `STRUCT`
+    /// field path).
     fn walk(&self, start: usize, parts: &[String]) -> R<Walked> {
         if parts.is_empty() || parts.iter().any(String::is_empty) {
             return Err(unreadable("an empty path"));
         }
         let mut cur = Some(start);
+        let mut last_table: Option<String> = None;
         let mut hops: Vec<Hop> = Vec::new();
         for (i, part) in parts.iter().enumerate() {
             let last = i + 1 == parts.len();
             let Some(here) = cur else {
-                // past a join to a table: only its column remains
+                // past a join to a table: its column or a schema-known STRUCT path remains
                 if last {
                     return Ok(Walked {
                         hops,
                         column: part.clone(),
                     });
+                }
+                if let Some(table) = &last_table {
+                    if let Some(struct_col) = self.schema_struct_path_for_table(table, &parts[i..])
+                    {
+                        return Ok(Walked {
+                            hops,
+                            column: struct_col,
+                        });
+                    }
                 }
                 return Err(ReasonCode::JoinTargetUnknown
                     .at("a path continues past a joined table".to_string()));
@@ -1550,6 +1904,14 @@ impl<'a> Engine<'a> {
                 let column = self.dim_column(here, part, false)?;
                 return Ok(Walked { hops, column });
             }
+            if self.join_of(here, part).is_none() {
+                if let Some(struct_col) = self.schema_struct_path(here, &parts[i..]) {
+                    return Ok(Walked {
+                        hops,
+                        column: struct_col,
+                    });
+                }
+            }
             let hop = self.hop(here, part)?;
             match hop.kind.as_str() {
                 "one" => {}
@@ -1574,10 +1936,81 @@ impl<'a> Engine<'a> {
                     hop.alias
                 )));
             }
+            last_table = Some(hop.label.clone());
             cur = hop.target;
             hops.push(hop);
         }
         Err(unreadable("an empty path"))
+    }
+}
+
+fn unwrap_parens(mut toks: &[Tok]) -> &[Tok] {
+    while toks.len() >= 2 && toks.first() == Some(&Tok::P('(')) && toks.last() == Some(&Tok::P(')'))
+    {
+        let mut level = 0usize;
+        let mut wraps_all = true;
+        for (i, t) in toks.iter().enumerate() {
+            match t {
+                Tok::P('(') => level += 1,
+                Tok::P(')') => {
+                    level -= 1;
+                    if level == 0 && i + 1 < toks.len() {
+                        wraps_all = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if wraps_all {
+            toks = &toks[1..toks.len() - 1];
+        } else {
+            break;
+        }
+    }
+    toks
+}
+
+fn split_top_call(toks: &[Tok]) -> Option<(String, Vec<Vec<Tok>>)> {
+    let Tok::Id(name) = toks.first()? else {
+        return None;
+    };
+    if toks.get(1) != Some(&Tok::P('(')) || toks.last() != Some(&Tok::P(')')) {
+        return None;
+    }
+    let mut args = vec![Vec::new()];
+    let mut level = 0usize;
+    for (i, t) in toks[2..].iter().enumerate() {
+        match t {
+            Tok::P('(') => {
+                level += 1;
+                args.last_mut().expect("one").push(t.clone());
+            }
+            Tok::P(')') if level == 0 => {
+                if 2 + i + 1 != toks.len() {
+                    return None;
+                }
+                break;
+            }
+            Tok::P(')') => {
+                level -= 1;
+                args.last_mut().expect("one").push(t.clone());
+            }
+            Tok::P(',') if level == 0 => args.push(Vec::new()),
+            other => args.last_mut().expect("one").push(other.clone()),
+        }
+    }
+    if args.len() == 1 && args[0].is_empty() {
+        args.clear();
+    }
+    Some((name.clone(), args))
+}
+
+fn is_scalar_literal(toks: &[Tok]) -> bool {
+    match toks {
+        [Tok::Str(_)] | [Tok::Num(_)] | [Tok::P('-'), Tok::Num(_)] => true,
+        [Tok::Id(w)] => w.eq_ignore_ascii_case("true") || w.eq_ignore_ascii_case("false"),
+        _ => false,
     }
 }
 
@@ -1626,7 +2059,7 @@ struct Family {
     tables: Vec<TableDecl>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Origin {
     Fact,
     Base,
@@ -1765,69 +2198,142 @@ impl Engine<'_> {
 
     /// Row filters read from the text of a Malloy `where:`.
     fn filters_of(&self, fam: &mut Family, origin: Origin, toks: &[Tok]) -> R<Vec<Filter>> {
-        let not_representable = |why: &str| ReasonCode::FilterNotRepresentable.at(why.to_string());
+        if toks.is_empty() {
+            return Err(ReasonCode::FilterNotRepresentable.at("an empty filter"));
+        }
+        let owner = match origin {
+            Origin::Fact => fam.fact,
+            Origin::Base => fam.via.as_ref().expect("a via family").base,
+        };
+        let mut dim_stack = BTreeSet::new();
+        let mut bp = BoolParser {
+            eng: self,
+            owner,
+            toks,
+            pos: 0,
+            dim_stack: &mut dim_stack,
+        };
+        let expr = bp.parse_all()?;
+        let nnf = push_not(expr, false);
+        let mut conjuncts = Vec::new();
+        flatten_and(nnf, &mut conjuncts);
         let mut out = Vec::new();
-        for group in toks.split(|t| t.is_id("and")) {
-            let mut at = None;
-            for (i, t) in group.iter().enumerate() {
-                if matches!(t, Tok::P('=' | '!' | '<' | '>')) {
-                    at = Some(i);
-                    break;
+        let mut ne_groups: BTreeMap<String, (Vec<String>, Vec<Value>)> = BTreeMap::new();
+        let mut ne_order: Vec<String> = Vec::new();
+        for c in conjuncts {
+            match c {
+                BoolExpr::Pred { path, op, value } => {
+                    if op == FilterOp::Ne
+                        && matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
+                    {
+                        let key = path.join(".").to_lowercase();
+                        let entry = ne_groups.entry(key.clone()).or_insert_with(|| {
+                            ne_order.push(key);
+                            (path, Vec::new())
+                        });
+                        if !entry.1.contains(&value) {
+                            entry.1.push(value);
+                        }
+                    } else {
+                        let column = self.col_in(fam, origin, &path)?;
+                        let f = Filter {
+                            column,
+                            op,
+                            value,
+                            selectivity: None,
+                        };
+                        if !out.contains(&f) {
+                            out.push(f);
+                        }
+                    }
                 }
+                BoolExpr::Or(a, b) => {
+                    let mut disjuncts = Vec::new();
+                    flatten_or(BoolExpr::Or(a, b), &mut disjuncts);
+                    // Collapse same-column `=` disjunctions into a lossless `IN (...)` filter.
+                    let mut target_path: Option<(String, Vec<String>)> = None;
+                    let mut values = Vec::new();
+                    let mut ok = true;
+                    for d in disjuncts {
+                        match d {
+                            BoolExpr::Pred {
+                                path,
+                                op: FilterOp::Eq,
+                                value,
+                            } if matches!(
+                                value,
+                                Value::String(_) | Value::Number(_) | Value::Bool(_)
+                            ) =>
+                            {
+                                let key = path.join(".").to_lowercase();
+                                match &target_path {
+                                    None => target_path = Some((key, path)),
+                                    Some((k, _)) if *k == key => {}
+                                    Some(_) => {
+                                        ok = false;
+                                        break;
+                                    }
+                                }
+                                if !values.contains(&value) {
+                                    values.push(value);
+                                }
+                            }
+                            _ => {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !ok {
+                        return Err(ReasonCode::FilterNotRepresentable.at(
+                            "an or condition that cannot be collapsed to an IN filter on one column",
+                        ));
+                    }
+                    let (_, path) = target_path.expect("at least two disjuncts");
+                    let column = self.col_in(fam, origin, &path)?;
+                    let f = if values.len() == 1 {
+                        Filter {
+                            column,
+                            op: FilterOp::Eq,
+                            value: values.remove(0),
+                            selectivity: None,
+                        }
+                    } else {
+                        Filter {
+                            column,
+                            op: FilterOp::In,
+                            value: Value::Array(values),
+                            selectivity: None,
+                        }
+                    };
+                    if !out.contains(&f) {
+                        out.push(f);
+                    }
+                }
+                BoolExpr::And(_, _) | BoolExpr::Not(_) => unreachable!("flattened NNF"),
             }
-            let Some(i) = at else {
-                return Err(not_representable(
-                    "a condition that is not a comparison with a literal",
-                ));
-            };
-            let Some(path) = dotted(&group[..i]) else {
-                return Err(not_representable("a comparison of something but a path"));
-            };
-            let mut j = i;
-            let first = &group[j];
-            j += 1;
-            let op = match (first, group.get(j)) {
-                (Tok::P('!'), Some(Tok::P('='))) => {
-                    j += 1;
-                    FilterOp::Ne
-                }
-                (Tok::P('<'), Some(Tok::P('='))) => {
-                    j += 1;
-                    FilterOp::Le
-                }
-                (Tok::P('>'), Some(Tok::P('='))) => {
-                    j += 1;
-                    FilterOp::Ge
-                }
-                (Tok::P('='), _) => FilterOp::Eq,
-                (Tok::P('<'), _) => FilterOp::Lt,
-                (Tok::P('>'), _) => FilterOp::Gt,
-                _ => return Err(not_representable("an unreadable comparison")),
-            };
-            let (op, value) = match group.get(j..) {
-                Some([Tok::Str(s)]) => (op, Value::String(s.clone())),
-                Some([Tok::Num(n)]) => (op, number(n)),
-                Some([Tok::P('-'), Tok::Num(n)]) => (op, number(&format!("-{n}"))),
-                Some([Tok::Id(w)]) if w.eq_ignore_ascii_case("true") => (op, Value::Bool(true)),
-                Some([Tok::Id(w)]) if w.eq_ignore_ascii_case("false") => (op, Value::Bool(false)),
-                Some([Tok::Id(w)]) if w.eq_ignore_ascii_case("null") => match op {
-                    FilterOp::Eq => (FilterOp::IsNull, Value::Null),
-                    FilterOp::Ne => (FilterOp::IsNotNull, Value::Null),
-                    _ => return Err(not_representable("an ordering against null")),
-                },
-                _ => {
-                    return Err(not_representable(
-                        "a comparison with something but a literal",
-                    ))
-                }
-            };
+        }
+        for key in ne_order {
+            let (path, mut vals) = ne_groups.remove(&key).expect("present");
             let column = self.col_in(fam, origin, &path)?;
-            out.push(Filter {
-                column,
-                op,
-                value,
-                selectivity: None,
-            });
+            let f = if vals.len() == 1 {
+                Filter {
+                    column,
+                    op: FilterOp::Ne,
+                    value: vals.remove(0),
+                    selectivity: None,
+                }
+            } else {
+                Filter {
+                    column,
+                    op: FilterOp::NotIn,
+                    value: Value::Array(vals),
+                    selectivity: None,
+                }
+            };
+            if !out.contains(&f) {
+                out.push(f);
+            }
         }
         Ok(out)
     }
@@ -1935,6 +2441,395 @@ impl Engine<'_> {
     }
 }
 
+#[derive(Debug, Clone)]
+enum BoolExpr {
+    Pred {
+        path: Vec<String>,
+        op: FilterOp,
+        value: Value,
+    },
+    Not(Box<BoolExpr>),
+    And(Box<BoolExpr>, Box<BoolExpr>),
+    Or(Box<BoolExpr>, Box<BoolExpr>),
+}
+
+struct BoolParser<'a> {
+    eng: &'a Engine<'a>,
+    owner: usize,
+    toks: &'a [Tok],
+    pos: usize,
+    dim_stack: &'a mut BTreeSet<(usize, String)>,
+}
+
+impl BoolParser<'_> {
+    fn peek(&self) -> Option<&Tok> {
+        self.toks.get(self.pos)
+    }
+
+    fn parse_all(&mut self) -> R<BoolExpr> {
+        let expr = self.parse_or()?;
+        if self.pos < self.toks.len() {
+            return Err(
+                ReasonCode::FilterNotRepresentable.at("unexpected tokens in a filter expression")
+            );
+        }
+        Ok(expr)
+    }
+
+    fn parse_or(&mut self) -> R<BoolExpr> {
+        let mut left = self.parse_and()?;
+        while self.peek().is_some_and(|t| t.is_id("or")) {
+            self.pos += 1;
+            let right = self.parse_and()?;
+            left = BoolExpr::Or(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_and(&mut self) -> R<BoolExpr> {
+        let mut left = self.parse_not()?;
+        while self.peek().is_some_and(|t| t.is_id("and")) {
+            self.pos += 1;
+            let right = self.parse_not()?;
+            left = BoolExpr::And(Box::new(left), Box::new(right));
+        }
+        Ok(left)
+    }
+
+    fn parse_not(&mut self) -> R<BoolExpr> {
+        if self.peek().is_some_and(|t| t.is_id("not")) {
+            self.pos += 1;
+            let inner = self.parse_not()?;
+            return Ok(BoolExpr::Not(Box::new(inner)));
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> R<BoolExpr> {
+        if self.peek() == Some(&Tok::P('(')) {
+            self.pos += 1;
+            let inner = self.parse_or()?;
+            if self.peek() != Some(&Tok::P(')')) {
+                return Err(ReasonCode::FilterNotRepresentable
+                    .at("an unclosed parenthesis in a filter expression"));
+            }
+            self.pos += 1;
+            return Ok(inner);
+        }
+        let path = self.parse_path()?;
+        if self.peek().is_some_and(|t| t.is_id("is")) {
+            self.pos += 1;
+            let negated = if self.peek().is_some_and(|t| t.is_id("not")) {
+                self.pos += 1;
+                true
+            } else {
+                false
+            };
+            if !self.peek().is_some_and(|t| t.is_id("null")) {
+                return Err(ReasonCode::FilterNotRepresentable
+                    .at("an IS check other than IS NULL or IS NOT NULL"));
+            }
+            self.pos += 1;
+            let op = if negated {
+                FilterOp::IsNotNull
+            } else {
+                FilterOp::IsNull
+            };
+            return self.resolve_pred(path, op, Value::Null);
+        }
+        if matches!(self.peek(), Some(Tok::P('=' | '!' | '<' | '>'))) {
+            let op = self.parse_cmp_op()?;
+            let (op, value) = self.parse_literal(op)?;
+            return self.resolve_pred(path, op, value);
+        }
+        // Bare boolean column or inlined boolean dimension.
+        self.resolve_bare(path)
+    }
+
+    fn parse_path(&mut self) -> R<Vec<String>> {
+        let Some(Tok::Id(first)) = self.peek().cloned() else {
+            return Err(ReasonCode::FilterNotRepresentable
+                .at("a condition that is not a comparison with a literal"));
+        };
+        let reserved = [
+            "and", "or", "not", "is", "null", "true", "false", "when", "else",
+        ]
+        .iter()
+        .any(|k| first.eq_ignore_ascii_case(k));
+        if reserved {
+            return Err(ReasonCode::FilterNotRepresentable
+                .at("a condition that is not a comparison with a literal"));
+        }
+        self.pos += 1;
+        let mut parts = vec![first];
+        while self.peek() == Some(&Tok::P('.')) {
+            match self.toks.get(self.pos + 1).cloned() {
+                Some(Tok::Id(next)) => {
+                    parts.push(next);
+                    self.pos += 2;
+                }
+                _ => {
+                    return Err(ReasonCode::FilterNotRepresentable.at("a filter path ends in a dot"))
+                }
+            }
+        }
+        if self.peek() == Some(&Tok::P('(')) {
+            return Err(
+                ReasonCode::FilterNotRepresentable.at("a function call inside a filter expression")
+            );
+        }
+        Ok(parts)
+    }
+
+    fn parse_cmp_op(&mut self) -> R<FilterOp> {
+        let first = self.peek().cloned();
+        self.pos += 1;
+        let second = self.peek().cloned();
+        match (first, second) {
+            (Some(Tok::P('!')), Some(Tok::P('='))) => {
+                self.pos += 1;
+                Ok(FilterOp::Ne)
+            }
+            (Some(Tok::P('<')), Some(Tok::P('>'))) => {
+                self.pos += 1;
+                Ok(FilterOp::Ne)
+            }
+            (Some(Tok::P('<')), Some(Tok::P('='))) => {
+                self.pos += 1;
+                Ok(FilterOp::Le)
+            }
+            (Some(Tok::P('>')), Some(Tok::P('='))) => {
+                self.pos += 1;
+                Ok(FilterOp::Ge)
+            }
+            (Some(Tok::P('=')), _) => Ok(FilterOp::Eq),
+            (Some(Tok::P('<')), _) => Ok(FilterOp::Lt),
+            (Some(Tok::P('>')), _) => Ok(FilterOp::Gt),
+            _ => Err(ReasonCode::FilterNotRepresentable.at("an unreadable comparison")),
+        }
+    }
+
+    fn parse_literal(&mut self, op: FilterOp) -> R<(FilterOp, Value)> {
+        match (self.peek().cloned(), self.toks.get(self.pos + 1).cloned()) {
+            (Some(Tok::Str(s)), _) => {
+                self.pos += 1;
+                Ok((op, Value::String(s)))
+            }
+            (Some(Tok::Num(n)), _) => {
+                self.pos += 1;
+                Ok((op, number(&n)))
+            }
+            (Some(Tok::P('-')), Some(Tok::Num(n))) => {
+                self.pos += 2;
+                Ok((op, number(&format!("-{n}"))))
+            }
+            (Some(Tok::Id(w)), _) if w.eq_ignore_ascii_case("true") => {
+                self.pos += 1;
+                Ok((op, Value::Bool(true)))
+            }
+            (Some(Tok::Id(w)), _) if w.eq_ignore_ascii_case("false") => {
+                self.pos += 1;
+                Ok((op, Value::Bool(false)))
+            }
+            (Some(Tok::Id(w)), _) if w.eq_ignore_ascii_case("null") => {
+                self.pos += 1;
+                match op {
+                    FilterOp::Eq => Ok((FilterOp::IsNull, Value::Null)),
+                    FilterOp::Ne => Ok((FilterOp::IsNotNull, Value::Null)),
+                    _ => Err(ReasonCode::FilterNotRepresentable.at("an ordering against null")),
+                }
+            }
+            _ => {
+                Err(ReasonCode::FilterNotRepresentable
+                    .at("a comparison with something but a literal"))
+            }
+        }
+    }
+
+    fn is_dim_name(&self, name: &str) -> bool {
+        self.eng.join_of(self.owner, name).is_none()
+            && self
+                .eng
+                .src(self.owner)
+                .dimensions
+                .iter()
+                .any(|d| d.name.eq_ignore_ascii_case(name))
+    }
+
+    fn resolve_bare(&mut self, path: Vec<String>) -> R<BoolExpr> {
+        if path.len() == 1 && self.eng.join_of(self.owner, &path[0]).is_none() {
+            if let Some(dim) = self
+                .eng
+                .src(self.owner)
+                .dimensions
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(&path[0]))
+            {
+                let expr = dim.expression.trim();
+                let plain = expr.trim_matches('`');
+                if is_name(plain) && (plain.len() + 2 == expr.len() || plain.len() == expr.len()) {
+                    if self.is_dim_name(plain) {
+                        return self.inline_bool_dim(&dim.name, expr);
+                    }
+                    return Ok(BoolExpr::Pred {
+                        path: vec![plain.to_string()],
+                        op: FilterOp::Eq,
+                        value: Value::Bool(true),
+                    });
+                }
+                return self.inline_bool_dim(&dim.name, expr);
+            }
+        }
+        Ok(BoolExpr::Pred {
+            path,
+            op: FilterOp::Eq,
+            value: Value::Bool(true),
+        })
+    }
+
+    fn resolve_pred(&mut self, path: Vec<String>, op: FilterOp, value: Value) -> R<BoolExpr> {
+        if path.len() == 1 && self.eng.join_of(self.owner, &path[0]).is_none() {
+            if let Some(dim) = self
+                .eng
+                .src(self.owner)
+                .dimensions
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case(&path[0]))
+            {
+                let expr = dim.expression.trim();
+                let plain = expr.trim_matches('`');
+                if is_name(plain) && (plain.len() + 2 == expr.len() || plain.len() == expr.len()) {
+                    if self.is_dim_name(plain) {
+                        let key = (self.owner, dim.name.to_lowercase());
+                        if self.dim_stack.contains(&key) {
+                            return Err(ReasonCode::FilterNotRepresentable.at(format!(
+                                "cyclic boolean dimension reference {} in filter",
+                                dim.name
+                            )));
+                        }
+                        if self.dim_stack.len() >= MAX_DEPTH {
+                            return Err(ReasonCode::FilterNotRepresentable
+                                .at("boolean dimension references nest too deeply in filter"));
+                        }
+                        self.dim_stack.insert(key.clone());
+                        let res = self.resolve_pred(vec![plain.to_string()], op, value);
+                        self.dim_stack.remove(&key);
+                        return res;
+                    }
+                    return Ok(BoolExpr::Pred {
+                        path: vec![plain.to_string()],
+                        op,
+                        value,
+                    });
+                }
+                match (op, &value) {
+                    (FilterOp::Eq, Value::Bool(true)) | (FilterOp::Ne, Value::Bool(false)) => {
+                        return self.inline_bool_dim(&dim.name, expr);
+                    }
+                    (FilterOp::Eq, Value::Bool(false)) | (FilterOp::Ne, Value::Bool(true)) => {
+                        let inner = self.inline_bool_dim(&dim.name, expr)?;
+                        return Ok(BoolExpr::Not(Box::new(inner)));
+                    }
+                    _ => {
+                        return Err(ReasonCode::FilterNotRepresentable.at(format!(
+                            "{} of {} is an expression",
+                            dim.name,
+                            self.eng.src(self.owner).name
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(BoolExpr::Pred { path, op, value })
+    }
+
+    fn inline_bool_dim(&mut self, name: &str, expr: &str) -> R<BoolExpr> {
+        let key = (self.owner, name.to_lowercase());
+        if self.dim_stack.contains(&key) {
+            return Err(ReasonCode::FilterNotRepresentable.at(format!(
+                "cyclic boolean dimension reference {name} in filter"
+            )));
+        }
+        if self.dim_stack.len() >= MAX_DEPTH {
+            return Err(ReasonCode::FilterNotRepresentable
+                .at("boolean dimension references nest too deeply in filter"));
+        }
+        let toks = lex(expr).map_err(|()| {
+            ReasonCode::FilterNotRepresentable
+                .at(format!("dimension {name} could not be read as a filter"))
+        })?;
+        self.dim_stack.insert(key.clone());
+        let mut sub = BoolParser {
+            eng: self.eng,
+            owner: self.owner,
+            toks: &toks,
+            pos: 0,
+            dim_stack: self.dim_stack,
+        };
+        let res = sub.parse_all();
+        self.dim_stack.remove(&key);
+        res
+    }
+}
+
+fn push_not(expr: BoolExpr, negated: bool) -> BoolExpr {
+    match (expr, negated) {
+        (BoolExpr::Not(inner), n) => push_not(*inner, !n),
+        (BoolExpr::And(a, b), false) => {
+            BoolExpr::And(Box::new(push_not(*a, false)), Box::new(push_not(*b, false)))
+        }
+        (BoolExpr::And(a, b), true) => {
+            BoolExpr::Or(Box::new(push_not(*a, true)), Box::new(push_not(*b, true)))
+        }
+        (BoolExpr::Or(a, b), false) => {
+            BoolExpr::Or(Box::new(push_not(*a, false)), Box::new(push_not(*b, false)))
+        }
+        (BoolExpr::Or(a, b), true) => {
+            BoolExpr::And(Box::new(push_not(*a, true)), Box::new(push_not(*b, true)))
+        }
+        (BoolExpr::Pred { path, op, value }, false) => BoolExpr::Pred { path, op, value },
+        (BoolExpr::Pred { path, op, value }, true) => {
+            let flipped = match op {
+                FilterOp::Eq => FilterOp::Ne,
+                FilterOp::Ne => FilterOp::Eq,
+                FilterOp::Lt => FilterOp::Ge,
+                FilterOp::Le => FilterOp::Gt,
+                FilterOp::Gt => FilterOp::Le,
+                FilterOp::Ge => FilterOp::Lt,
+                FilterOp::In => FilterOp::NotIn,
+                FilterOp::NotIn => FilterOp::In,
+                FilterOp::IsNull => FilterOp::IsNotNull,
+                FilterOp::IsNotNull => FilterOp::IsNull,
+            };
+            BoolExpr::Pred {
+                path,
+                op: flipped,
+                value,
+            }
+        }
+    }
+}
+
+fn flatten_and(expr: BoolExpr, out: &mut Vec<BoolExpr>) {
+    match expr {
+        BoolExpr::And(a, b) => {
+            flatten_and(*a, out);
+            flatten_and(*b, out);
+        }
+        other => out.push(other),
+    }
+}
+
+fn flatten_or(expr: BoolExpr, out: &mut Vec<BoolExpr>) {
+    match expr {
+        BoolExpr::Or(a, b) => {
+            flatten_or(*a, out);
+            flatten_or(*b, out);
+        }
+        other => out.push(other),
+    }
+}
+
 fn number(text: &str) -> Value {
     if let Ok(i) = text.parse::<i64>() {
         return Value::from(i);
@@ -1998,6 +2893,11 @@ fn render(node: &Node, names: &[String], out: &mut String) {
             out.push('-');
             render(n, names, out);
         }
+        Node::NullIfZero(n) => {
+            out.push_str("NULLIF(");
+            render(n, names, out);
+            out.push_str(", 0)");
+        }
         Node::Bin(op, a, b) => {
             out.push('(');
             render(a, names, out);
@@ -2032,7 +2932,7 @@ fn collect_roles(node: &Node, role: &str, out: &mut Vec<(usize, String)>) {
     match node {
         Node::Atom(i) => out.push((*i, role.to_string())),
         Node::Num(_) => {}
-        Node::Neg(n) => collect_roles(n, role, out),
+        Node::Neg(n) | Node::NullIfZero(n) => collect_roles(n, role, out),
         Node::Bin('/', a, b) if role == "part" => {
             collect_roles(a, "numerator", out);
             collect_roles(b, "denominator", out);
@@ -2112,11 +3012,14 @@ impl Engine<'_> {
                 .column
                 .as_ref()
                 .map(|c| format!("{}.{c}", fam.fact_label));
-            let filters = if atom.filter.is_empty() {
-                Vec::new()
-            } else {
-                self.filters_of(fam, Origin::Fact, &atom.filter)?
-            };
+            let mut filters = Vec::new();
+            for (origin, toks) in &atom.filters {
+                for f in self.filters_of(fam, *origin, toks)? {
+                    if !filters.contains(&f) {
+                        filters.push(f);
+                    }
+                }
+            }
             let sig = format!("{:?}|{:?}|{:?}", atom.agg, column, filters);
             let cube_name = match fam.atoms.iter().find(|(s, _)| *s == sig) {
                 Some((_, n)) => n.clone(),
@@ -2183,7 +3086,7 @@ fn unparen(node: &Node, names: &[String]) -> String {
 fn check_picks(node: &Node, grain: &[String]) -> R<()> {
     match node {
         Node::Atom(_) | Node::Num(_) => Ok(()),
-        Node::Neg(n) => check_picks(n, grain),
+        Node::Neg(n) | Node::NullIfZero(n) => check_picks(n, grain),
         Node::Bin(_, a, b) => {
             check_picks(a, grain)?;
             check_picks(b, grain)
@@ -2525,10 +3428,21 @@ pub fn translate_output_spec(
     model: &MalloyModel,
     spec: &OutputSpec,
 ) -> Result<Translation, SemanticError> {
+    translate_output_spec_with_schema(model, spec, None)
+}
+
+/// Like [`translate_output_spec`], additionally consulting `schema` to disambiguate nested
+/// BigQuery `STRUCT.field` column paths from Malloy join aliases.
+pub fn translate_output_spec_with_schema(
+    model: &MalloyModel,
+    spec: &OutputSpec,
+    schema: Option<&SchemaFile>,
+) -> Result<Translation, SemanticError> {
     validate_spec(spec)?;
     let eng = Engine {
         model,
         tables: &spec.tables,
+        schema,
     };
     let mut acc = Accumulator {
         outputs: Vec::new(),
