@@ -54,6 +54,8 @@ jobs:
         with:
           key: stable
       - uses: taiki-e/install-action@nextest
+      - name: Validate changelog fragments
+        run: python3 scripts/assemble-changelog.py --check
       - run: cargo nextest run --locked --workspace --all-features --no-fail-fast
       - run: cargo test --locked --workspace --all-features --doc
       - name: Exercise the language server over stdio
