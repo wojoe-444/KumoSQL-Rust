@@ -148,6 +148,10 @@ pub struct ProjectReduction {
     /// The cap on one table's SQL the rewrite search and the final proof ran under, in bytes (see
     /// [`ReduceOptions::max_sql_bytes`]).
     pub max_sql_bytes: usize,
+    /// How many tables the search read without rewriting had their columns declared, taken from
+    /// the compiled graph, inferred from the project's SQL, or not known (see
+    /// [`crate::column_origins`]).
+    pub column_sources: crate::column_origins::ColumnSources,
     pub score_before: f64,
     pub score_after: f64,
     pub actions_before: usize,
@@ -341,6 +345,7 @@ impl ProjectReduction {
             "assertion_mode": self.assertion_mode, "moves": self.moves,
             "rejected_moves": self.rejected_moves, "tried": self.tried, "rejected": self.rejected,
             "rejections": self.rejections, "max_sql_bytes": self.max_sql_bytes,
+            "column_sources": self.column_sources.to_json(),
             "files": self.files.iter().map(|f| json!({"path": f.path, "action": f.action})).collect::<Vec<_>>(),
             "changed_files": self.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
             "diff": self.patch(), "stopped": self.stopped, "seconds": crate::util::round_to(self.seconds, 2),
@@ -1674,9 +1679,11 @@ fn same_table(specs: &Map<String, Value>, key: &str) -> Option<String> {
     kumosql_core::names::find(specs.keys().map(String::as_str), key).map(str::to_string)
 }
 
+/// The output columns the analysis knows for a model, when it knows every one (a `*` it could
+/// not expand leaves the list unknown rather than naming a column `*`).
 fn columns_of(project: &Project, key: &str) -> Option<Vec<String>> {
     let columns = project.pipeline.output_columns(key);
-    (!columns.is_empty()).then_some(columns)
+    (!columns.is_empty() && !columns.iter().any(|c| c == "*")).then_some(columns)
 }
 
 // ---------------------------------------------------------------------------------- the reduction
@@ -1813,6 +1820,8 @@ struct Plan {
     checked: Vec<String>,
     keep_columns: BTreeMap<String, Vec<String>>,
     sources: Map<String, Value>,
+    /// Where the columns of the tables the search reads without rewriting came from.
+    column_sources: crate::column_origins::ColumnSources,
     admission: kumosql_prover::admission::AdmissionPolicy,
     cache: Option<std::sync::Arc<kumosql_prover::ProofCache>>,
     /// The cap on one table's SQL, in bytes.
@@ -1940,6 +1949,14 @@ fn run_reduction(
         ));
     }
     let mut notes = Vec::new();
+    let named = plan.column_sources.compiled + plan.column_sources.inferred;
+    if named > 0 {
+        notes.push(format!(
+            "{named} table(s) the search reads had no declared columns: their column names came \
+             from the compiled graph or the project's SQL (names only: no key or NOT NULL column \
+             was taken from them), and the proofs assume each list is complete"
+        ));
+    }
     let mut minimized: Option<TableMinimization> = None;
     let saved = match &options.resume {
         Some(path) if options.rewrite => resume::load(path)?,
@@ -2171,6 +2188,26 @@ fn plan(
         .filter(|(_, spec)| spec.get("key").is_some() || spec.get("not_null").is_some())
         .map(|(k, _)| k.to_lowercase())
         .collect();
+    // Tables the search reads without rewriting get the columns the project knows when no schema
+    // declares them: names only, never keys or NOT NULL (see `column_origins`). Added after the
+    // facts above, so a name list can never supply one.
+    let mut column_sources = {
+        let known = crate::column_origins::known_columns(&project.pipeline, false);
+        let table_reads = project.pipeline.table_reads();
+        let mut read_tables: BTreeSet<String> = BTreeSet::new();
+        for key in &needed {
+            for table in table_reads.get(key).into_iter().flatten() {
+                let table = project
+                    .pipeline
+                    .resolve(table)
+                    .unwrap_or_else(|| table.clone());
+                if !project.pipeline.models.contains_key(&table) {
+                    read_tables.insert(table);
+                }
+            }
+        }
+        crate::column_origins::complete_sources(&mut sources, &read_tables, &known)
+    };
     let set = assertions::read_set(&needed, &is_assertion, &reads_of);
     let mut dropped_assertions = Vec::new();
     let mut retained_assertions = Vec::new();
@@ -2319,7 +2356,15 @@ fn plan(
     for key in &needed {
         tables.push((key.clone(), project.sql[key].clone()));
         if fixed_why.contains_key(key) {
-            fixed.insert(key.clone(), columns_of(project, key));
+            let columns = columns_of(project, key);
+            column_sources.note(columns.as_ref().map(|_| {
+                if project.pipeline.compiled_keys.contains(key) {
+                    crate::column_origins::ColumnOrigin::Compiled
+                } else {
+                    crate::column_origins::ColumnOrigin::Inferred
+                }
+            }));
+            fixed.insert(key.clone(), columns);
             continue;
         }
         let config = config_block(project.texts.get(key).map(String::as_str).unwrap_or(""));
@@ -2358,6 +2403,7 @@ fn plan(
         checked,
         keep_columns,
         sources,
+        column_sources,
         admission: options.admission,
         cache: options.proof_cache.clone(),
         max_sql_bytes,
@@ -2486,7 +2532,7 @@ fn removal_reasons(moves: &[String]) -> BTreeMap<String, String> {
     static R: OnceLock<Regex> = OnceLock::new();
     let pattern = re(
         &R,
-        r"^(fold|merge|drop) (\S+)(?: into (.+?))?(?: \(unsimplified\))?$",
+        r"^(fold|merge|drop) (\S+)(?: into (.+?))?(?: \((?:unsimplified|shared WITH)\))?$",
     );
     let mut out = BTreeMap::new();
     for m in moves {
@@ -2538,6 +2584,7 @@ fn build_with_state(
         actions_before: models.len(),
         resolution: project.pipeline.input_resolution(),
         max_sql_bytes: plan.max_sql_bytes,
+        column_sources: plan.column_sources,
         ..ProjectReduction::default()
     };
     if let Some(m) = minimized {

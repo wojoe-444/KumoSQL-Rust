@@ -1601,6 +1601,9 @@ pub enum Request {
     Minimize {
         tables: Option<PathBuf>,
         tables_json: Option<String>,
+        /// A compiled Dataform graph: the columns it resolves for the tables the given tables
+        /// read (and do not define) are used when `schema` does not list them. Names only.
+        compiled: Option<PathBuf>,
         protect: Vec<String>,
         factor: bool,
         lower_score_only: bool,
@@ -2723,6 +2726,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
         Request::Minimize {
             tables,
             tables_json,
+            compiled,
             protect,
             factor,
             lower_score_only,
@@ -2737,6 +2741,7 @@ fn run_inner(request: &Request, pretty: bool, text: Option<&str>) -> Output {
             parity_analysis::minimize_with_schema(
                 tables.as_deref(),
                 tables_json.as_deref(),
+                compiled.as_deref(),
                 protect,
                 *factor,
                 *lower_score_only,

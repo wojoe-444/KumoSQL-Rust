@@ -389,11 +389,24 @@ fn source_facts(
     };
     match spec {
         Value::Null => Ok((Vec::new(), Vec::new(), Vec::new())),
-        Value::Object(map) if map.contains_key("columns") => Ok((
-            typed(&map["columns"]),
-            names(map.get("key")),
-            names(map.get("not_null")),
-        )),
+        // names the project worked out (compiled or inferred, see `column_origins`) are never
+        // unique keys or NOT NULL columns, whatever the spec holds
+        Value::Object(map) if map.contains_key("columns") => {
+            let facts = crate::column_origins::ColumnOrigin::of_spec(spec).states_facts();
+            Ok((
+                typed(&map["columns"]),
+                if facts {
+                    names(map.get("key"))
+                } else {
+                    Vec::new()
+                },
+                if facts {
+                    names(map.get("not_null"))
+                } else {
+                    Vec::new()
+                },
+            ))
+        }
         Value::Object(_) | Value::Array(_) => Ok((typed(spec), Vec::new(), Vec::new())),
         _ => Err(err("a source is described by its columns")),
     }
@@ -1730,6 +1743,8 @@ fn moves(
         if setup.fixed.contains(*key) || users.iter().any(|u| setup.fixed.contains(u)) {
             continue;
         }
+        // a copy of the body at every read (the fold as it always was), and the same fold with
+        // one shared WITH table where a reader reads the table more than once
         let raw: Result<BTreeMap<String, String>, _> = users
             .iter()
             .map(|u| {
@@ -1740,6 +1755,15 @@ fn moves(
         let Ok(raw) = raw else {
             continue;
         };
+        let shared: Option<BTreeMap<String, String>> = users
+            .iter()
+            .map(|u| {
+                crate::sqltools::inline_shared(&state[u], key, &state[*key], &resolve)
+                    .map(|s| (u.clone(), s))
+                    .ok()
+            })
+            .collect();
+        let shared = shared.filter(|with| *with != raw);
         let mut rest = state.clone();
         rest.remove(*key);
         let users_text = users.iter().cloned().collect::<Vec<_>>().join(", ");
@@ -1747,7 +1771,7 @@ fn moves(
         for (u, sql) in &raw {
             simple.insert(u.clone(), best(setup, sql, columns).remove(0));
         }
-        let mut plain = rest;
+        let mut plain = rest.clone();
         plain.extend(raw);
         let differs = plain != simple;
         out.push((format!("fold {key} into {users_text}"), simple));
@@ -1755,6 +1779,16 @@ fn moves(
             out.push((
                 format!("fold {key} into {users_text} (unsimplified)"),
                 plain,
+            ));
+        }
+        if let Some(with) = shared {
+            let mut sharing = rest;
+            for (u, sql) in &with {
+                sharing.insert(u.clone(), best(setup, sql, columns).remove(0));
+            }
+            out.push((
+                format!("fold {key} into {users_text}{SHARED_WITH}"),
+                sharing,
             ));
         }
     }
@@ -2227,6 +2261,12 @@ fn factor_moves(
 
 /// The state after each move of `path`, found by taking the same moves again (no proofs: the
 /// search already proved them). `None` when a move does not come up, which must not happen.
+const FOLD_ALL: &str = "fold every unprotected table into its readers";
+
+/// Ends the label of a fold that gives a reader reading the folded table more than once a shared
+/// WITH table. The same fold with a copy of the body at every read has the label without it.
+const SHARED_WITH: &str = " (shared WITH)";
+
 fn replay(
     setup: &Setup,
     start: &BTreeMap<String, String>,
@@ -2241,8 +2281,10 @@ fn replay(
             .find(|(l, _)| l == label)
             .map(|(_, candidate)| candidate)
             .or_else(|| {
-                fold_all(setup, &state)
-                    .filter(|(l, _)| index == 0 && l == label)
+                [true, false]
+                    .into_iter()
+                    .filter_map(|shared| fold_all(setup, &state, shared))
+                    .find(|(l, _)| index == 0 && l == label)
                     .map(|(_, folded)| folded)
             })?;
         states.push(next.clone());
@@ -2251,9 +2293,12 @@ fn replay(
     Some(states)
 }
 
+/// Every unprotected table folded into its readers. With `shared`, a reader that reads a folded
+/// table more than once gets one WITH table for it; without, a copy of its body at every read.
 fn fold_all(
     setup: &Setup,
     state: &BTreeMap<String, String>,
+    shared: bool,
 ) -> Option<(String, BTreeMap<String, String>)> {
     let protected: BTreeSet<&String> = setup.protected.iter().chain(setup.pinned.iter()).collect();
     let mut current = state.clone();
@@ -2289,8 +2334,12 @@ fn fold_all(
             continue;
         }
         for user in &users {
-            let sql = crate::sqltools::inline_into(&current[user], &key, &current[&key], &resolve)
-                .ok()?;
+            let sql = if shared {
+                crate::sqltools::inline_shared(&current[user], &key, &current[&key], &resolve)
+            } else {
+                crate::sqltools::inline_into(&current[user], &key, &current[&key], &resolve)
+            }
+            .ok()?;
             current.insert(user.clone(), sql);
         }
         current.remove(&key);
@@ -2305,7 +2354,11 @@ fn fold_all(
     }
     (current != *state).then(|| {
         (
-            "fold every unprotected table into its readers".to_string(),
+            if shared {
+                format!("{FOLD_ALL}{SHARED_WITH}")
+            } else {
+                FOLD_ALL.to_string()
+            },
             current,
         )
     })
@@ -2638,7 +2691,7 @@ pub fn minimize_tables(
             let mut seen: BTreeSet<Vec<(String, String)>> = BTreeSet::new();
             let mut candidates: Vec<((f64, usize), String, BTreeMap<String, String>)> = Vec::new();
             for (label, candidate) in moves(&setup, &state, &columns) {
-                if !exclusions.is_empty() && exclusions.skips(&setup.label(&label)) {
+                if !exclusions.is_empty() && exclusions.skips_variant(&setup.label(&label)) {
                     continue;
                 }
                 let signature: Vec<(String, String)> = candidate
@@ -2726,27 +2779,44 @@ pub fn minimize_tables(
     if phase == "fold" && stop.is_empty() {
         if attempts_used(tried) {
             stop = "attempt limit".into();
-        } else if let Some((label, folded)) = fold_all(&setup, &start)
-            .filter(|(label, _)| exclusions.is_empty() || !exclusions.skips(&setup.label(label)))
-            .filter(|(label, folded)| !refuses_move(&start, label, folded))
-        {
-            tried += 1;
-            let (ok, assumptions, _, _) = check(&setup, &folded, None);
-            if ok {
-                assumed.borrow_mut().insert(label.clone(), assumptions);
-                folded_branch = Some(Branch {
-                    tables: folded,
-                    moves: vec![label],
-                });
-                phase = "folded".into();
-                skip = 0;
-            } else {
-                rejected += 1;
-                count_rejection(setup.rejection.take());
-                phase = "done".into();
-            }
         } else {
-            phase = "done".into();
+            // the shared-WITH form first, then (when it differs) the copy-at-every-read form
+            let copied = fold_all(&setup, &start, false);
+            let shared_form = fold_all(&setup, &start, true)
+                .filter(|(_, tables)| copied.as_ref().is_none_or(|(_, c)| c != tables));
+            let mut folded_state: Option<(String, BTreeMap<String, String>)> = None;
+            for (label, folded) in shared_form.into_iter().chain(copied) {
+                if !exclusions.is_empty() && exclusions.skips_variant(&setup.label(&label)) {
+                    continue;
+                }
+                if refuses_move(&start, &label, &folded) {
+                    continue;
+                }
+                // both forms count as one step of the fold phase for the attempt limit
+                if folded_state.is_some() {
+                    break;
+                }
+                tried += 1;
+                let (ok, assumptions, _, _) = check(&setup, &folded, None);
+                if ok {
+                    assumed.borrow_mut().insert(label.clone(), assumptions);
+                    folded_state = Some((label, folded));
+                } else {
+                    rejected += 1;
+                    count_rejection(setup.rejection.take());
+                }
+            }
+            match folded_state {
+                Some((label, folded)) => {
+                    folded_branch = Some(Branch {
+                        tables: folded,
+                        moves: vec![label],
+                    });
+                    phase = "folded".into();
+                    skip = 0;
+                }
+                None => phase = "done".into(),
+            }
         }
     }
     if phase == "folded" && stop.is_empty() {

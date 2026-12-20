@@ -60,6 +60,7 @@ fn minimize_request(max_sql_bytes: Option<usize>) -> Request {
     Request::Minimize {
         tables: None,
         tables_json: Some(tables()),
+        compiled: None,
         protect: vec!["report".into()],
         factor: false,
         lower_score_only: false,

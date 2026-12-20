@@ -276,6 +276,118 @@ pub fn inline_into(
     Ok(print(&reader))
 }
 
+/// Every identifier-like word of `text`, folded for comparison.
+fn words_of(text: &str) -> BTreeSet<String> {
+    static WORD: OnceLock<Regex> = OnceLock::new();
+    WORD.get_or_init(|| Regex::new(r"[A-Za-z_][A-Za-z0-9_]*").expect("regex"))
+        .find_iter(text)
+        .map(|m| kumosql_core::names::fold(m.as_str()))
+        .collect()
+}
+
+/// A WITH table name built from `hint` that no word of `avoid` spells, ignoring case.
+fn free_cte_name(hint: &str, avoid: &BTreeSet<String>) -> String {
+    let mut base: String = hint
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if base.is_empty() || base.starts_with(|c: char| c.is_ascii_digit()) {
+        base = format!("t_{base}");
+    }
+    let mut name = base.clone();
+    let mut n = 1;
+    while avoid.contains(&kumosql_core::names::fold(&name)) {
+        n += 1;
+        name = format!("{base}_{n}");
+    }
+    name
+}
+
+/// [`inline_into`] that gives a reader reading `target` more than once one shared
+/// `WITH <name> AS (<body>)` table instead of a copy of the body at every read. The new table is
+/// put first in the reader's own WITH clause (the body reads only tables, never a WITH table of
+/// the reader, so that order keeps every definition before its use), under a name no word of the
+/// reader or the body spells in any case. A reader that reads `target` once, or that has a
+/// recursive WITH, gets the derived table [`inline_into`] gives.
+pub fn inline_shared(
+    reader_sql: &str,
+    target: &str,
+    body_sql: &str,
+    resolve: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, ReplaceError> {
+    let body = query_or_error(body_sql).map_err(ReplaceError::Parse)?;
+    let mut reader = query_or_error(reader_sql).map_err(ReplaceError::Parse)?;
+    let captured: Vec<String> = cte_names(&reader)
+        .intersection(&bare_reads(&body))
+        .cloned()
+        .collect();
+    // a first pass with a stand-in name: how many reads there are, and what else the reader says
+    let stand_in = "kumosql_shared_read";
+    let mut probe = reader.clone();
+    let mut reads = 0usize;
+    let mut count = |_: &ObjectName, alias: Option<&Ident>, key: &str| {
+        if key != target {
+            return Ok(None);
+        }
+        if let Some(name) = captured.first() {
+            return Err(ReplaceError::Captured(name.clone()));
+        }
+        reads += 1;
+        // an unaliased read is known by the table's own name, which the shared table takes over
+        Ok(Some(match alias {
+            Some(alias) => table_for(stand_in, &alias.value),
+            None => TableFactor::table(object_name(stand_in), None),
+        }))
+    };
+    replace_in_query(&mut probe, resolve, &mut count)?;
+    if reads < 2 || reader.with.as_ref().is_some_and(|w| w.recursive) {
+        return inline_into(reader_sql, target, body_sql, resolve);
+    }
+    let mut avoid = words_of(&print(&probe));
+    avoid.extend(words_of(&print(&body)));
+    avoid.extend(captured.iter().map(|n| kumosql_core::names::fold(n)));
+    avoid.remove(stand_in);
+    let name = free_cte_name(target.rsplit('.').next().unwrap_or(target), &avoid);
+    let mut swap = |_: &ObjectName, alias: Option<&Ident>, key: &str| {
+        if key != target {
+            return Ok(None);
+        }
+        Ok(Some(match alias {
+            Some(alias) => table_for(&name, &alias.value),
+            None => {
+                // read as `<name> AS <the table's last part>` unless the names agree
+                let own = alias_of(None, key);
+                if kumosql_core::names::same(&own, &name) {
+                    TableFactor::table(object_name(&name), None)
+                } else {
+                    table_for(&name, &own)
+                }
+            }
+        }))
+    };
+    replace_in_query(&mut reader, resolve, &mut swap)?;
+    let cte = Cte {
+        name: Ident::new(&name),
+        query: Box::new(body),
+    };
+    match reader.with.as_mut() {
+        Some(with) => with.ctes.insert(0, cte),
+        None => {
+            reader.with = Some(With {
+                recursive: false,
+                ctes: vec![cte],
+            })
+        }
+    }
+    Ok(print(&reader))
+}
+
 /// `reader_sql` with every read of `old` pointed at table `new` (same alias).
 pub fn redirect(
     reader_sql: &str,
@@ -390,6 +502,87 @@ mod tests {
         let sql = redirect("SELECT x FROM d.a", "d.a", "d.c", &resolve).unwrap();
         let flat = sql.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(flat, "SELECT x FROM d.c AS a");
+    }
+
+    fn flat(sql: &str) -> String {
+        sql.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn several_reads_share_one_with_table_and_one_read_keeps_the_derived_table() {
+        let resolve = resolver(&["d.a", "d.b", "d.c"]);
+        let twice = inline_shared(
+            "SELECT x.id, y.id FROM d.b AS x JOIN d.b AS y ON x.id = y.id JOIN d.a ON a.id = x.id",
+            "d.b",
+            "SELECT id FROM d.c GROUP BY id",
+            &resolve,
+        )
+        .unwrap();
+        assert_eq!(
+            flat(&twice),
+            "WITH b AS ( SELECT id FROM d.c GROUP BY id ) SELECT x.id, y.id FROM b AS x JOIN b AS y ON x.id = y.id JOIN d.a ON a.id = x.id"
+        );
+        let once = inline_shared(
+            "SELECT x.id FROM d.b AS x",
+            "d.b",
+            "SELECT id FROM d.c GROUP BY id",
+            &resolve,
+        )
+        .unwrap();
+        assert_eq!(
+            flat(&once),
+            "SELECT x.id FROM ( SELECT id FROM d.c GROUP BY id ) AS x"
+        );
+    }
+
+    #[test]
+    fn the_shared_name_is_free_in_every_case_and_goes_first_in_an_existing_with() {
+        let resolve = resolver(&["d.a", "d.b", "d.c"]);
+        let sql = inline_shared(
+            "WITH first AS (SELECT 1 AS id FROM d.b), B_2 AS (SELECT 2 AS id) SELECT x.id AS B, y.id FROM d.b AS x JOIN first AS y ON x.id = y.id JOIN d.b AS z ON z.id = x.id",
+            "d.b",
+            "SELECT id FROM d.c WHERE id > 0",
+            &resolve,
+        )
+        .unwrap();
+        // `b` is spelled by an alias and `b_2` by a WITH table (`B_2`): the name is the next free one
+        assert!(
+            flat(&sql).starts_with("WITH b_3 AS ( SELECT id FROM d.c WHERE id > 0 ), first AS"),
+            "{sql}"
+        );
+        assert_eq!(sql.matches("d.c").count(), 1, "{sql}");
+        // a read inside the reader's own WITH table is the shared one too
+        assert!(
+            flat(&sql).contains("first AS ( SELECT 1 AS id FROM b_3 AS b )"),
+            "{sql}"
+        );
+    }
+
+    #[test]
+    fn a_recursive_with_gets_the_copies() {
+        let resolve = resolver(&["d.a", "d.b", "d.c"]);
+        let sql = inline_shared(
+            "WITH RECURSIVE r AS (SELECT 1 AS id UNION ALL SELECT id + 1 FROM r WHERE id < 3) SELECT x.id FROM d.b AS x JOIN d.b AS y ON x.id = y.id JOIN r ON r.id = x.id",
+            "d.b",
+            "SELECT id FROM d.c",
+            &resolve,
+        )
+        .unwrap();
+        assert_eq!(sql.matches("d.c").count(), 2, "{sql}");
+        assert_eq!(sql.matches("WITH").count(), 1, "{sql}");
+    }
+
+    #[test]
+    fn a_shared_table_still_refuses_a_captured_name() {
+        let resolve = resolver(&["d.a", "c"]);
+        let error = inline_shared(
+            "WITH c AS (SELECT 1 AS x) SELECT * FROM d.a AS p, d.a AS q, c",
+            "d.a",
+            "SELECT * FROM c",
+            &resolve,
+        )
+        .unwrap_err();
+        assert!(matches!(error, ReplaceError::Captured(_)));
     }
 
     #[test]

@@ -38,6 +38,7 @@ fn minimize(work_budget: Option<u64>, proof_cache: Option<PathBuf>) -> Value {
         &Request::Minimize {
             tables: None,
             tables_json: Some(tables()),
+            compiled: None,
             protect: vec!["report".into(), "big".into()],
             factor: false,
             lower_score_only: false,
@@ -113,6 +114,7 @@ fn a_cache_folder_that_is_a_file_is_refused() {
         &Request::Minimize {
             tables: None,
             tables_json: Some(tables()),
+            compiled: None,
             protect: vec!["report".into()],
             factor: false,
             lower_score_only: false,

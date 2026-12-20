@@ -1104,3 +1104,58 @@ fn the_max_sql_bytes_config_key_sets_the_cap_and_a_flag_overrides_it() {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[test]
+fn minimize_takes_a_compiled_graph_and_counts_where_the_columns_came_from() {
+    let dir = std::env::temp_dir().join(format!(
+        "kumosql_cli_minimize_compiled_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = |schema: &str, name: &str| serde_json::json!({"database": "acme", "schema": schema, "name": name});
+    let graph = serde_json::json!({
+        "tables": [{
+            "type": "view",
+            "target": target("core", "stage"),
+            "fileName": "definitions/stage.sqlx",
+            "query": "SELECT id, amount FROM `acme.raw.orders`",
+            "dependencyTargets": [target("raw", "orders")]
+        }],
+        "declarations": [{"target": target("raw", "orders"), "fileName": "definitions/orders.sqlx"}]
+    });
+    let graph_path = dir.join("graph.json");
+    std::fs::write(&graph_path, graph.to_string()).unwrap();
+    let tables_path = dir.join("tables.json");
+    std::fs::write(
+        &tables_path,
+        serde_json::json!({
+            "mid": "SELECT * FROM acme.core.stage WHERE amount > 0",
+            "report": "SELECT * FROM mid",
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let (t, g) = (tables_path.to_str().unwrap(), graph_path.to_str().unwrap());
+    let (out, err, code) = cli(&["minimize", t, "--protect", "report"]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let without = assert_valid(Command::Minimize, &out);
+    assert_eq!(without["moves"], serde_json::json!([]));
+    assert_eq!(without["column_sources"]["unknown"], 1);
+    let (out, err, code) = cli(&["minimize", t, "--protect", "report", "--compiled", g]);
+    assert_eq!(code, Some(0), "{err}\n{out}");
+    let with = assert_valid(Command::Minimize, &out);
+    assert_eq!(with["moves"], serde_json::json!(["fold mid into report"]));
+    assert_eq!(
+        with["column_sources"],
+        serde_json::json!({"declared": 0, "compiled": 1, "inferred": 0, "unknown": 0})
+    );
+    // the same flag under its other name
+    let (out, _, code) = cli(&["minimize", t, "--protect", "report", "--compiled-graph", g]);
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        assert_valid(Command::Minimize, &out)["column_sources"]["compiled"],
+        1
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

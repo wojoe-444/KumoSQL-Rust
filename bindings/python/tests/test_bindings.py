@@ -1908,3 +1908,48 @@ def test_sql_size_cap_out_of_range_is_a_typed_input_error(bad: int) -> None:
         assert "--max-sql-bytes" in caught.value.message
     with pytest.raises(TypeError):
         kumosql.minimize(PARITY_TABLES, ["sales_daily"], max_sql_bytes="10")  # type: ignore[arg-type]
+
+
+def test_minimize_takes_a_compiled_graph_and_matches_the_binary(
+    kumosql_bin: Path, tmp_path: Path
+) -> None:
+    def target(schema: str, name: str) -> dict[str, str]:
+        return {"database": "acme", "schema": schema, "name": name}
+
+    graph = {
+        "tables": [
+            {
+                "type": "view",
+                "target": target("core", "stage"),
+                "fileName": "definitions/stage.sqlx",
+                "query": "SELECT id, amount FROM `acme.raw.orders`",
+                "dependencyTargets": [target("raw", "orders")],
+            }
+        ],
+        "declarations": [{"target": target("raw", "orders"), "fileName": "definitions/orders.sqlx"}],
+    }
+    graph_path = tmp_path / "graph.json"
+    graph_path.write_text(json.dumps(graph), encoding="utf-8")
+    tables = {
+        "mid": "SELECT * FROM acme.core.stage WHERE amount > 0",
+        "report": "SELECT * FROM mid",
+    }
+    tables_path = tmp_path / "tables.json"
+    tables_path.write_text(json.dumps(tables), encoding="utf-8")
+
+    without = kumosql.minimize(tables, ["report"])
+    assert without["moves"] == []
+    assert without["column_sources"] == {"declared": 0, "compiled": 0, "inferred": 0, "unknown": 1}
+    with_graph = kumosql.minimize(tables, ["report"], compiled=graph_path)
+    assert with_graph["moves"] == ["fold mid into report"]
+    assert with_graph["column_sources"] == {
+        "declared": 0,
+        "compiled": 1,
+        "inferred": 0,
+        "unknown": 0,
+    }
+    out = run_cli(
+        kumosql_bin, ["minimize", tables_path, "--protect", "report", "--compiled", graph_path]
+    )
+    assert out.returncode == 0, out.stderr
+    assert_same_document(with_graph, out.stdout)
