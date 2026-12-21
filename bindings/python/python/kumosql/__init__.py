@@ -1720,10 +1720,23 @@ def consolidate(
     data: str | None = None,
     contracts: StrPath | None = None,
     assume_assertions: bool = True,
+    migrate_assertions: bool = False,
+    usage: Sequence[StrPath] | None = None,
+    allow_delete: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    """Dry-run consolidation proposal folding ``tables`` into ``target`` (never writes files)."""
+    """Dry-run consolidation proposal folding ``tables`` into ``target`` (never writes files).
+
+    ``admit`` takes ``universal``, ``data`` and ``execution`` (comma-separated).
+    ``migrate_assertions=True`` settles the inline assertions of the folded tables and rewrites
+    the standalone assertions that read them, as proposals. A folded table that one of the
+    ``usage`` exports names is refused unless ``allow_delete`` names it.
+    """
     if isinstance(tables, str):
         raise TypeError("tables must be a sequence of strings")
+    if isinstance(usage, (str, os.PathLike)):
+        raise TypeError("usage must be a sequence of paths")
+    if isinstance(allow_delete, str):
+        raise TypeError("allow_delete must be a sequence of strings")
     return _document(
         _native.consolidate(
             project_dir,
@@ -1738,6 +1751,9 @@ def consolidate(
             data=data,
             contracts=contracts,
             assume_assertions=bool(assume_assertions),
+            migrate_assertions=bool(migrate_assertions),
+            usage=[os.fspath(p) for p in usage or ()],
+            allow_delete=list(allow_delete or ()),
         )
     )
 

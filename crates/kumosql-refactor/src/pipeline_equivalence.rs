@@ -459,6 +459,10 @@ pub struct ProveModelsOptions {
     pub congruence: bool,
     /// See [`Authority::shared_choice`].
     pub shared_choice: bool,
+    /// Admit execution assumptions (see [`Authority::admit_execution`]): a proof that rests on
+    /// stable-per-query calls or float aggregation order is admitted and lists the premise as an
+    /// `authorized_premise` reason. Off by default.
+    pub admit_execution: bool,
 }
 
 impl ProveModelsOptions {
@@ -469,7 +473,7 @@ impl ProveModelsOptions {
             congruence: self.congruence,
             shared_choice: self.shared_choice,
             conditional: self.conditional,
-            admit_execution: false,
+            admit_execution: self.admit_execution,
         }
     }
 }

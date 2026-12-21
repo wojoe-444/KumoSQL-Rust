@@ -49,9 +49,111 @@
     "unlockers": { "$ref": "#/$defs/unlockers" },
     "timed_out": { "type": "boolean" },
     "unread": { "type": "array", "items": { "$ref": "#/$defs/unread" } },
-    "record": { "description": "With status equivalent: what produced the proof, with the fingerprints of original_sql and sql (see output_record).", "$ref": "#/$defs/output_record" }
+    "record": { "description": "With status equivalent: what produced the proof, with the fingerprints of original_sql and sql (see output_record).", "$ref": "#/$defs/output_record" },
+    "migrate_assertions": { "description": "Whether --migrate-assertions was in effect. Left out when it was not.", "const": true },
+    "assertion_readers": {
+      "description": "Each standalone assertion (type: \"assertion\") that reads a folded table. An assertion checks a table rather than building on it, so it never blocks the fold: it is migrated (--migrate-assertions: rewritten to read what the folded tables read, proved to return the rows it returned) or dropped. Left out when none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/assertion_reader" }
+    },
+    "migrated_assertions": {
+      "description": "--migrate-assertions: one entry per check of the inline config assertions (uniqueKey, nonNull, rowConditions) of a folded table that is settled, as reduce reports it: subsumed (the target is proved to return the same rows on the columns the check reads and already states it) or migrated (into the target's config, or into a proposed standalone assertion over the folded table's own query, listed in assertion_files). Left out when none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/migrated_assertion" }
+    },
+    "dropped_assertions": {
+      "description": "One entry per check of the inline config assertions of a folded table that goes with it: every check without --migrate-assertions, and those it could not settle with it. Left out when none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/dropped_assertion" }
+    },
+    "assertion_files": {
+      "description": "--migrate-assertions: the standalone assertion files proposed for checks no table that stays carries. Nothing is written; tables are named by key in text. Left out when none.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/assertion_file" }
+    },
+    "externally_consumed": {
+      "description": "Each folded table that a usage export (--usage) names and --allow-delete lets go. Without --allow-delete such a fold is refused (externally_consumed). Left out when none.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["model", "usage_exports"],
+        "additionalProperties": false,
+        "properties": {
+          "model": { "type": "string" },
+          "usage_exports": { "description": "The file names of the usage exports that name it.", "$ref": "#/$defs/strings" }
+        }
+      }
+    }
   },
   "$defs": {
+    "assertion_check": {
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": { "enum": ["uniqueKey", "nonNull", "rowConditions"] },
+        "columns": { "$ref": "#/$defs/strings" },
+        "column": { "type": "string" },
+        "condition": { "type": "string" }
+      }
+    },
+    "assertion_reader": {
+      "type": "object",
+      "required": ["model", "path", "reads", "status", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "path": { "type": ["string", "null"] },
+        "reads": { "description": "The folded tables it reads.", "$ref": "#/$defs/strings" },
+        "status": { "enum": ["migrated", "dropped"] },
+        "why": { "type": "string" },
+        "sql": { "description": "With status migrated: the assertion's query with the folded tables it reads inlined as WITH tables.", "type": "string" }
+      }
+    },
+    "migrated_assertion": {
+      "type": "object",
+      "required": ["model", "path", "check", "status", "target", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "description": "The folded table whose config stated the check.", "type": "string" },
+        "path": { "type": ["string", "null"] },
+        "check": { "$ref": "#/$defs/assertion_check" },
+        "status": { "enum": ["subsumed", "migrated"] },
+        "target": {
+          "type": "object",
+          "required": ["kind", "model", "path"],
+          "additionalProperties": false,
+          "properties": {
+            "kind": { "description": "config: the config assertions of the target. standalone: a proposed type: \"assertion\" file (assertion_files).", "enum": ["config", "standalone"] },
+            "model": { "type": "string" },
+            "path": { "type": ["string", "null"] }
+          }
+        },
+        "why": { "type": "string" }
+      }
+    },
+    "dropped_assertion": {
+      "type": "object",
+      "required": ["model", "path", "check", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "description": "The folded table whose config stated the check.", "type": "string" },
+        "path": { "type": ["string", "null"] },
+        "check": { "$ref": "#/$defs/assertion_check" },
+        "why": { "type": "string" }
+      }
+    },
+    "assertion_file": {
+      "type": "object",
+      "required": ["model", "path", "migrated_from", "text"],
+      "additionalProperties": false,
+      "properties": {
+        "model": { "description": "The assertion's action name (its file name).", "type": "string" },
+        "path": { "description": "Beside the folded table's file; null when the table has no file.", "type": ["string", "null"] },
+        "migrated_from": { "type": "string" },
+        "text": { "description": "The proposed .sqlx text. Its query names tables by key; nothing is written.", "type": "string" }
+      }
+    },
     "fact_admission": {
       "description": "What the run let proofs rest on. By default the enabled, retained assertions of the project are assumed to pass (assume_assertions): a declared key or NOT NULL column one of them states is admitted, the proof is conditional, and each fact relied on is listed. Nothing admitted this way is reported as verified.",
       "type": "object",

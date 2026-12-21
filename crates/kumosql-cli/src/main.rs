@@ -128,8 +128,9 @@ pub(crate) struct RefactorAdmissionArgs {
 }
 
 impl RefactorAdmissionArgs {
-    /// The policy; `admit` is the `--admit` of consolidate and model-reuse (reduce, verify and
-    /// apply-plan pass theirs through their keep arguments).
+    /// The policy; `admit` is the `--admit` of consolidate (universal, data, execution) and
+    /// model-reuse (universal, data); reduce, verify and apply-plan pass theirs through their
+    /// keep arguments.
     pub(crate) fn admission(self, admit: Option<String>) -> kumosql_cli::RefactorAdmission {
         kumosql_cli::RefactorAdmission {
             assume_assertions: self.assume_assertions || !self.strict_admission,

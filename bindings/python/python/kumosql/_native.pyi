@@ -504,6 +504,9 @@ def consolidate(
     data: str | None = None,
     contracts: _Path | None = None,
     assume_assertions: bool = True,
+    migrate_assertions: bool = False,
+    usage: list[_Path] = ...,
+    allow_delete: list[str] = ...,
 ) -> tuple[int, str]: ...
 def shared_models(
     project_dir: _Path,

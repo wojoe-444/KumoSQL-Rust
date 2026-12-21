@@ -394,6 +394,9 @@ fn consolidate(project: PathBuf, admission: RefactorAdmission) -> Value {
         include_generated: false,
         timeout_seconds: None,
         admission,
+        migrate_assertions: false,
+        usage: Vec::new(),
+        allow_delete: Vec::new(),
         schema: None,
     })
 }
@@ -496,7 +499,217 @@ fn contradictory_refactor_flags_are_bad_arguments() {
             data: Some("authorize".into()),
             ..RefactorAdmission::strict()
         },
+        migrate_assertions: false,
+        usage: Vec::new(),
+        allow_delete: Vec::new(),
         schema: None,
     };
     assert_eq!(error_kind(&request), "bad_arguments");
+}
+
+// ------------------------------------------------- consolidate: execution, assertions, usage
+
+/// `stg_orders` states three inline checks and a standalone assertion reads it; `report` reads
+/// it and passes its rows through; `dated` stamps them with `CURRENT_DATE()`.
+fn orders_project(s: &Scratch) -> PathBuf {
+    s.write(
+        "workflow_settings.yaml",
+        "defaultProject: p\ndefaultDataset: shop\n",
+    );
+    s.write(
+        "definitions/orders.sqlx",
+        "config { type: \"declaration\", database: \"p\", schema: \"raw\", name: \"orders\" }\n",
+    );
+    s.write(
+        "definitions/stg_orders.sqlx",
+        "config {\n  type: \"view\",\n  assertions: {\n    uniqueKey: [\"order_id\"],\n    nonNull: [\"order_id\"],\n    rowConditions: [\"amount >= 0\"]\n  }\n}\nSELECT order_id, customer_id, amount FROM ${ref(\"orders\")} WHERE status = 'paid'\n",
+    );
+    s.write(
+        "definitions/report.sqlx",
+        "config { type: \"table\" }\nSELECT order_id, customer_id, amount FROM ${ref(\"stg_orders\")}\n",
+    );
+    s.write(
+        "definitions/paid_positive.sqlx",
+        "config { type: \"assertion\" }\nSELECT order_id FROM ${ref(\"stg_orders\")} WHERE amount < 0\n",
+    );
+    s.write(
+        "definitions/stg_dates.sqlx",
+        "config { type: \"view\" }\nSELECT order_id, amount FROM ${ref(\"orders\")} WHERE status = 'paid'\n",
+    );
+    s.write(
+        "definitions/dated.sqlx",
+        "config { type: \"table\" }\nSELECT order_id, amount, CURRENT_DATE() AS as_of FROM ${ref(\"stg_dates\")}\n",
+    );
+    s.0.clone()
+}
+
+fn fold_request(
+    project: &std::path::Path,
+    table: &str,
+    target: &str,
+    admit: Option<&str>,
+    migrate_assertions: bool,
+    usage: Vec<PathBuf>,
+    allow_delete: Vec<String>,
+) -> Request {
+    Request::Consolidate {
+        project_dir: project.to_path_buf(),
+        compiled: None,
+        tables: vec![table.into()],
+        target: target.into(),
+        stable_selection: false,
+        include_generated: false,
+        timeout_seconds: None,
+        admission: RefactorAdmission {
+            admit: admit.map(str::to_string),
+            ..RefactorAdmission::default()
+        },
+        migrate_assertions,
+        usage,
+        allow_delete,
+        schema: None,
+    }
+}
+
+#[test]
+fn consolidate_admits_execution_premises_with_admit_execution() {
+    let s = Scratch::new();
+    let project = orders_project(&s);
+    let plain = |admit| {
+        document(&fold_request(
+            &project,
+            "stg_dates",
+            "dated",
+            admit,
+            false,
+            Vec::new(),
+            Vec::new(),
+        ))
+    };
+    let refused = plain(Some("universal"));
+    assert_eq!(refused["status"], "unknown", "{refused:#}");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .unwrap()
+            .contains("requires execution admission"),
+        "{refused:#}"
+    );
+    let admitted = plain(Some("universal,execution"));
+    assert_eq!(admitted["status"], "equivalent", "{admitted:#}");
+    let premise = kumosql_prover::volatile::STABLE_QUERY_ASSUMPTION;
+    assert!(
+        admitted["assumptions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a == premise),
+        "{admitted:#}"
+    );
+    assert!(
+        admitted["admission"]["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["code"] == "authorized_premise" && r["detail"] == premise),
+        "{admitted:#}"
+    );
+    // `user` still never applies to a refactor
+    let user = fold_request(
+        &project,
+        "stg_dates",
+        "dated",
+        Some("user"),
+        false,
+        Vec::new(),
+        Vec::new(),
+    );
+    assert_eq!(error_kind(&user), "bad_arguments");
+}
+
+#[test]
+fn consolidate_lists_and_migrates_the_assertions_on_a_folded_table() {
+    let s = Scratch::new();
+    let project = orders_project(&s);
+    let run_fold = |migrate| {
+        document(&fold_request(
+            &project,
+            "stg_orders",
+            "report",
+            Some("universal"),
+            migrate,
+            Vec::new(),
+            Vec::new(),
+        ))
+    };
+    // the standalone assertion does not block the fold
+    let plain = run_fold(false);
+    assert_eq!(plain["folded"], serde_json::json!(["p.shop.stg_orders"]));
+    assert_eq!(
+        plain["assertion_readers"][0]["status"], "dropped",
+        "{plain:#}"
+    );
+    assert_eq!(plain["dropped_assertions"].as_array().unwrap().len(), 3);
+    assert!(plain.get("migrate_assertions").is_none());
+    assert!(plain.get("migrated_assertions").is_none());
+
+    let migrated = run_fold(true);
+    assert_eq!(migrated["migrate_assertions"], true);
+    assert_eq!(
+        migrated["assertion_readers"][0]["status"], "migrated",
+        "{migrated:#}"
+    );
+    let entries = migrated["migrated_assertions"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{migrated:#}");
+    assert!(entries
+        .iter()
+        .all(|e| e["status"] == "migrated" && e["target"]["kind"] == "config"));
+    assert!(migrated.get("dropped_assertions").is_none(), "{migrated:#}");
+}
+
+#[test]
+fn consolidate_refuses_a_table_a_usage_export_names_unless_allowed() {
+    let s = Scratch::new();
+    let project = orders_project(&s);
+    let usage = s.write(
+        "usage.csv",
+        "consumer,consumer_type,table,columns,last_seen,frequency\nWeekly board,bi_workbook,shop.stg_orders,amount,2026-11-12,42\n",
+    );
+    let out = run(
+        &fold_request(
+            &project,
+            "stg_orders",
+            "report",
+            Some("universal"),
+            false,
+            vec![usage.clone()],
+            Vec::new(),
+        ),
+        false,
+    );
+    assert_ne!(out.exit_code, 0, "{}", out.stdout);
+    let doc: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(doc["error"]["kind"], "bad_input", "{doc:#}");
+    let message = doc["error"]["message"].as_str().unwrap();
+    assert!(message.contains("externally_consumed"), "{message}");
+    assert!(
+        message.contains("p.shop.stg_orders is named by usage export usage.csv"),
+        "{message}"
+    );
+    // the export's full path never appears
+    assert!(!message.contains(&s.0.display().to_string()), "{message}");
+
+    let allowed = document(&fold_request(
+        &project,
+        "stg_orders",
+        "report",
+        Some("universal"),
+        false,
+        vec![usage],
+        vec!["stg_orders".into()],
+    ));
+    assert_eq!(
+        allowed["externally_consumed"],
+        serde_json::json!([{"model": "p.shop.stg_orders", "usage_exports": ["usage.csv"]}])
+    );
 }

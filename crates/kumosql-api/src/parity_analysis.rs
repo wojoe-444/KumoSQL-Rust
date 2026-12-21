@@ -2275,6 +2275,46 @@ pub struct ConsolidateOutput {
     /// How many actions were resolved from a compiled graph (`--compiled`) and how many from raw
     /// SQLX, SQL or JavaScript files.
     pub resolution: InputResolution,
+    /// `--migrate-assertions` was in effect (left out otherwise).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub migrate_assertions: bool,
+    /// Each standalone assertion that reads a folded table: `{model, path, reads, status, why,
+    /// sql?}`, `status` `migrated` (with `--migrate-assertions`, rewritten and proved) or
+    /// `dropped`. Such an assertion never blocks the fold.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assertion_readers: Vec<Value>,
+    /// Each settled check of a folded table's inline assertions (`--migrate-assertions`), in
+    /// `reduce`'s shape: `{model, path, check, status, target, why}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub migrated_assertions: Vec<Value>,
+    /// Each check of a folded table's inline assertions that goes with it: `{model, path, check,
+    /// why}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dropped_assertions: Vec<Value>,
+    /// The standalone assertion files `--migrate-assertions` proposes: `{model, path,
+    /// migrated_from, text}`. Nothing is written.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub assertion_files: Vec<Value>,
+    /// Each folded table a usage export names that `--allow-delete` let go: `{model,
+    /// usage_exports}`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub externally_consumed: Vec<Value>,
+}
+
+/// What a fold does beyond the proof (see [`consolidate_with`]): the assertions on the folded
+/// tables, and the usage exports that guard them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConsolidateFollowUpArgs {
+    /// `--migrate-assertions`: settle the inline assertions of each folded table as `reduce`
+    /// does (subsumed by the target, moved to its config, or to a proposed standalone assertion)
+    /// and rewrite each standalone assertion that reads a folded table. Every move is proved;
+    /// nothing is written.
+    pub migrate_assertions: bool,
+    /// `--usage`: usage exports, read as `reduce --usage` reads them. A folded table one of them
+    /// names is refused unless `allow_delete` names it.
+    pub usage: Vec<std::path::PathBuf>,
+    /// `--allow-delete`: folded tables that may go although a usage export names them.
+    pub allow_delete: Vec<String>,
 }
 
 /// Dry-run consolidation proposal folding `tables` into `target`. Never writes files.
@@ -2294,6 +2334,35 @@ pub fn consolidate(
         timeout_seconds,
         schema,
         &crate::RefactorAdmission::default(),
+    )
+}
+
+/// [`consolidate_admitting`] with the assertion and usage options of [`ConsolidateFollowUpArgs`].
+/// `admission.admit` takes `universal`, `data` and `execution`. Reads the usage exports given;
+/// never writes files.
+#[allow(clippy::too_many_arguments)]
+pub fn consolidate_with(
+    project_dir: &Path,
+    tables: &[String],
+    target: &str,
+    stable_selection: bool,
+    timeout_seconds: Option<f64>,
+    schema: Option<&Path>,
+    admission: &crate::RefactorAdmission,
+    follow_up: &ConsolidateFollowUpArgs,
+) -> Result<Envelope<ConsolidateOutput>, CliError> {
+    let timeout = timeout_seconds.map(FloatArg::from_f64).transpose()?;
+    consolidate_with_schema(
+        project_dir,
+        None,
+        tables,
+        target,
+        stable_selection,
+        false,
+        timeout,
+        load_schema(schema)?.as_ref(),
+        admission,
+        follow_up,
     )
 }
 
@@ -2318,6 +2387,7 @@ pub fn consolidate_admitting(
         timeout,
         load_schema(schema)?.as_ref(),
         admission,
+        &ConsolidateFollowUpArgs::default(),
     )
 }
 
@@ -2332,6 +2402,7 @@ pub(crate) fn consolidate_with_schema(
     timeout_seconds: Option<FloatArg>,
     schema: Option<&SchemaFile>,
     admission: &crate::RefactorAdmission,
+    follow_up: &ConsolidateFollowUpArgs,
 ) -> Result<Envelope<ConsolidateOutput>, CliError> {
     if tables.is_empty() {
         return Err(bad_args("give at least one --table to fold"));
@@ -2339,8 +2410,15 @@ pub(crate) fn consolidate_with_schema(
     if target.trim().is_empty() {
         return Err(bad_args("--target must not be empty"));
     }
+    if follow_up.allow_delete.iter().any(|t| t.trim().is_empty()) {
+        return Err(bad_args("--allow-delete must not be empty"));
+    }
     let timeout = parse_timeout(timeout_seconds, "--timeout-seconds")?;
-    let admission = admission.resolve()?;
+    let admission = admission.resolve_admitting_execution()?;
+    let mut usage = Vec::new();
+    for path in &follow_up.usage {
+        usage.extend(crate::reduce_keep::usage_refs(path)?);
+    }
     let pipeline = load_project_with(project_dir, schema, compiled)?;
     let mut facts = prover_schema(&pipeline);
     // the folded tables go, and their assertions with them: nothing they state is assumed
@@ -2367,16 +2445,23 @@ pub(crate) fn consolidate_with_schema(
         include_generated,
         timeout,
         admission: assumed.admission,
+        admit_execution: admission.execution,
+        migrate_assertions: follow_up.migrate_assertions,
+        usage,
+        allow_delete: follow_up.allow_delete.clone(),
     };
     let result = consolidate_tables(&pipeline, tables, target, &options).map_err(|error| {
         if error.generated {
             // names only the table and the spec path, never SQL
             bad_input(error.message)
-        } else if error.kind
-            == kumosql_refactor::consolidate::ConsolidationErrorKind::StillReadOutside
-        {
+        } else if matches!(
+            error.kind,
+            kumosql_refactor::consolidate::ConsolidationErrorKind::StillReadOutside
+                | kumosql_refactor::consolidate::ConsolidationErrorKind::ExternallyConsumed
+        ) {
             // the message names the blocking readers by their model keys
-            // (`consolidate::blocking_readers`), never SQL
+            // (`consolidate::blocking_readers`), or the folded tables and the file names of the
+            // usage exports that name them, never SQL
             bad_input(format!(
                 "could not build a consolidation proposal ({}): {}: {}",
                 error.kind.code(),
@@ -2438,6 +2523,12 @@ pub(crate) fn consolidate_with_schema(
             unread: read_gaps(&pipeline),
             record,
             resolution: pipeline.input_resolution(),
+            migrate_assertions: result.follow_up.migrate_assertions,
+            assertion_readers: result.follow_up.assertion_readers,
+            migrated_assertions: result.follow_up.migrated_assertions,
+            dropped_assertions: result.follow_up.dropped_assertions,
+            assertion_files: result.follow_up.assertion_files,
+            externally_consumed: result.follow_up.externally_consumed,
         },
     ))
 }

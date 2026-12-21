@@ -7,20 +7,29 @@
 //! the new target returns the rows the original target did; anything else is `unknown` and nothing
 //! is claimed. No file is ever written.
 //!
-//! A folded table that something outside the set still reads is never folded: the call is refused
+//! A folded table that a model outside the set still reads is never folded: the call is refused
 //! naming every such reader ([`ConsolidationError::readers`], [`blocking_readers`]), because
-//! dropping the table would break it.
+//! dropping the table would break it. A standalone assertion is not such a reader: it checks the
+//! table rather than building on it, so it is reported in [`FoldFollowUp::assertion_readers`]
+//! instead, and with [`ConsolidateOptions::migrate_assertions`] rewritten to read what the folded
+//! tables read. The inline `assertions` of a folded table are listed in
+//! [`FoldFollowUp::dropped_assertions`], or settled like `reduce` settles them
+//! ([`FoldFollowUp::migrated_assertions`]). A folded table that a usage export names
+//! ([`ConsolidateOptions::usage`]) is refused unless [`ConsolidateOptions::allow_delete`] names it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_pipeline::{ModelKind, Pipeline};
+use kumosql_pipeline::{Model, ModelKind, Pipeline, Target};
 use kumosql_prover::{ProverSchema, Resolution, ResolutionKind, UnknownReasonCode, VerdictReason};
 use kumosql_sql::ast::*;
 use serde_json::{json, Value};
 
 use crate::pipeline_equivalence::{
-    opaque, resolve_model, Admission, AdmissionCode, AdmissionPolicy, AdmissionReason, Authority,
+    opaque, prove_models, resolve_model, Admission, AdmissionCode, AdmissionPolicy,
+    AdmissionReason, Authority, ProveModelsOptions,
 };
+use crate::project_reduction::keep_set::{usage_matches, UsageRef};
+use crate::project_reduction::migration::{self, Check, Decision, Destination, Probe};
 use crate::proof_tiers::{
     self, normalize_unlockers, ProvedBy, Tier, Unlocker, FLAG_STABLE_SELECTION,
 };
@@ -41,6 +50,7 @@ pub enum ConsolidationErrorKind {
     OpaqueQuery,
     HasOperations,
     StillReadOutside,
+    ExternallyConsumed,
     UnreferencedTable,
     UnsupportedQueryShape,
     RewriteFailed,
@@ -58,6 +68,7 @@ impl ConsolidationErrorKind {
             Self::OpaqueQuery => "opaque_query",
             Self::HasOperations => "has_operations",
             Self::StillReadOutside => "still_read_outside",
+            Self::ExternallyConsumed => "externally_consumed",
             Self::UnreferencedTable => "unreferenced_table",
             Self::UnsupportedQueryShape => "unsupported_query_shape",
             Self::RewriteFailed => "rewrite_failed",
@@ -81,6 +92,9 @@ impl ConsolidationErrorKind {
             Self::OpaqueQuery => "a model could not be read as a plain SQL query",
             Self::HasOperations => "a model runs pre or post operations that folding would drop",
             Self::StillReadOutside => "a table to fold is still read by a model outside the fold",
+            Self::ExternallyConsumed => {
+                "a table to fold is named by a usage export, so a reader outside the project still reads it"
+            }
             Self::UnreferencedTable => {
                 "nothing reads one of the tables to fold, so there is nothing to fold it into"
             }
@@ -181,6 +195,57 @@ pub struct ConsolidationResult {
     pub unknown_reason: Option<VerdictReason>,
     /// For a conditional fold: everything that would settle it, cheapest first. All are needed.
     pub unlockers: Vec<Unlocker>,
+    /// What else the fold touches: assertions on the folded tables, and folded tables a usage
+    /// export names.
+    pub follow_up: FoldFollowUp,
+}
+
+/// What a fold does to the assertions on the tables it folds away, and which of those tables a
+/// usage export names. Every list is empty when nothing applies. Model keys and check text only:
+/// the SQL given is the proposal's own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct FoldFollowUp {
+    /// [`ConsolidateOptions::migrate_assertions`] was in effect.
+    pub migrate_assertions: bool,
+    /// Each standalone assertion (`type: "assertion"`) that reads a folded table:
+    /// `{model, path, reads, status, why, sql?}`. `status` is `migrated` (`sql` is the assertion's
+    /// query with the folded tables it reads inlined as WITH tables, proved to return the rows it
+    /// returned) or `dropped` (it would read a table that is gone).
+    pub assertion_readers: Vec<Value>,
+    /// Each check of a folded table's inline `assertions` that is settled, as `reduce` reports it:
+    /// `{model, path, check, status, target, why}`, `status` being `subsumed` (the target is proved
+    /// to return the same rows on the columns the check reads and already states it) or
+    /// `migrated` (to the target's config, or to a new standalone assertion over the folded
+    /// table's own query, listed in [`Self::assertion_files`]).
+    pub migrated_assertions: Vec<Value>,
+    /// Each check of a folded table's inline `assertions` that goes with it: `{model, path, check,
+    /// why}`.
+    pub dropped_assertions: Vec<Value>,
+    /// The standalone assertion files the migration proposes: `{model, path, migrated_from,
+    /// text}`. Nothing is written; tables are named by key in `text`.
+    pub assertion_files: Vec<Value>,
+    /// Each folded table that a usage export names and [`ConsolidateOptions::allow_delete`]
+    /// allowed: `{model, usage_exports}`.
+    pub externally_consumed: Vec<Value>,
+}
+
+impl FoldFollowUp {
+    fn extend_json(&self, out: &mut Value) {
+        if self.migrate_assertions {
+            out["migrate_assertions"] = json!(true);
+        }
+        for (name, list) in [
+            ("assertion_readers", &self.assertion_readers),
+            ("migrated_assertions", &self.migrated_assertions),
+            ("dropped_assertions", &self.dropped_assertions),
+            ("assertion_files", &self.assertion_files),
+            ("externally_consumed", &self.externally_consumed),
+        ] {
+            if !list.is_empty() {
+                out[name] = json!(list);
+            }
+        }
+    }
 }
 
 impl ConsolidationResult {
@@ -206,15 +271,19 @@ impl ConsolidationResult {
         if !self.unlockers.is_empty() {
             out["unlockers"] = json!(self.unlockers);
         }
+        self.follow_up.extend_json(&mut out);
         out
     }
 }
 
+/// Check the fold's models. Returns, for each standalone assertion that reads a folded table,
+/// the folded tables it reads: an assertion checks a table rather than building on it, so it never
+/// blocks the fold.
 fn check_models(
     pipeline: &Pipeline,
     members: &[String],
     target: &str,
-) -> Result<(), ConsolidationError> {
+) -> Result<BTreeMap<String, Vec<String>>, ConsolidationError> {
     for key in members
         .iter()
         .map(String::as_str)
@@ -244,7 +313,14 @@ fn check_models(
         }
     }
     let readers = pipeline.downstream();
+    let is_assertion = |key: &str| {
+        pipeline
+            .models
+            .get(key)
+            .is_some_and(|m| m.kind == ModelKind::Assertion)
+    };
     let mut outside: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut assertions: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for key in members {
         let found: Vec<String> = readers
             .get(key)
@@ -253,8 +329,13 @@ fn check_models(
             .filter(|r| r.as_str() != target && !members.contains(r))
             .cloned()
             .collect();
-        if !found.is_empty() {
-            outside.insert(key.clone(), found);
+        let (checks, models): (Vec<String>, Vec<String>) =
+            found.into_iter().partition(|r| is_assertion(r));
+        for assertion in checks {
+            assertions.entry(assertion).or_default().push(key.clone());
+        }
+        if !models.is_empty() {
+            outside.insert(key.clone(), models);
         }
     }
     if !outside.is_empty() {
@@ -274,14 +355,18 @@ fn check_models(
         });
     }
     for key in members {
-        if readers.get(key).is_none_or(BTreeSet::is_empty) {
+        // an assertion that checks it is not something to fold it into
+        if !readers
+            .get(key)
+            .is_some_and(|found| found.iter().any(|r| !is_assertion(r)))
+        {
             return Err(ConsolidationError::new(
                 ConsolidationErrorKind::UnreferencedTable,
                 format!("nothing reads {key}, so there is nothing to fold it into"),
             ));
         }
     }
-    Ok(())
+    Ok(assertions)
 }
 
 fn unique(base: &str, taken: &mut BTreeSet<String>) -> String {
@@ -419,6 +504,24 @@ pub struct ConsolidateOptions {
     /// What the fold may rest on beyond an unconditional proof (the default admits only an
     /// unconditional proof; see [`crate::pipeline_equivalence::ProveModelsOptions::admission`]).
     pub admission: AdmissionPolicy,
+    /// Admit execution assumptions (`--admit execution`), as `reduce` and `minimize` do (see
+    /// [`Authority::admit_execution`]): a fold whose proof rests on stable-per-query calls
+    /// (`CURRENT_DATE()`, `CURRENT_TIMESTAMP()`, ...) or on float aggregation order is admitted,
+    /// and the premise is listed in `assumptions` and as an `authorized_premise` reason of
+    /// `admission`. Off by default.
+    pub admit_execution: bool,
+    /// Settle the inline `assertions` (`uniqueKey`, `nonNull`, `rowConditions`) of each folded
+    /// table as `reduce --migrate-assertions` does, and rewrite each standalone assertion that
+    /// reads a folded table to read what the folded tables read. Every move is proved; what cannot
+    /// be settled is listed as dropped. Nothing is written: the result proposes it (see
+    /// [`FoldFollowUp`]). Off by default: the inline checks are listed as dropped.
+    pub migrate_assertions: bool,
+    /// Tables named by usage exports (`--usage`): a folded table one of them names is read by
+    /// something outside the project, so the fold is refused unless
+    /// [`allow_delete`](Self::allow_delete) names it.
+    pub usage: Vec<UsageRef>,
+    /// Folded tables that may go although a usage export names them (`--allow-delete`).
+    pub allow_delete: Vec<String>,
 }
 
 fn selection_assumption(text: &str) -> bool {
@@ -482,7 +585,8 @@ pub fn consolidate_tables(
             }
         }
     }
-    check_models(pipeline, &members, &target_key)?;
+    let externally_consumed = consumed_check(pipeline, &members, options)?;
+    let assertion_readers = check_models(pipeline, &members, &target_key)?;
     let members: Vec<String> = pipeline
         .topological_order()
         .iter()
@@ -498,14 +602,20 @@ pub fn consolidate_tables(
     }
     let original = pipeline.models[&target_key].sql.clone();
     let mut notes = Vec::new();
-    for key in &members {
-        let model = &pipeline.models[key];
-        if !model.non_null.is_empty() || !model.unique_keys.is_empty() {
-            notes.push(format!(
-                "{key} declared assertions that are dropped with it"
-            ));
-        }
-    }
+    let mut follow_up = FoldFollowUp {
+        migrate_assertions: options.migrate_assertions,
+        externally_consumed,
+        ..FoldFollowUp::default()
+    };
+    settle_assertions(
+        pipeline,
+        &members,
+        &target_key,
+        &assertion_readers,
+        options,
+        &mut follow_up,
+        &mut notes,
+    );
     // the cheap route: the same query once the tables are inlined and aliases renamed
     if congruent_fold(pipeline, &members, &target_key, &sql) {
         return Ok(ConsolidationResult {
@@ -526,6 +636,7 @@ pub fn consolidate_tables(
             proved_by: Some(ProvedBy::Congruence),
             unknown_reason: None,
             unlockers: Vec::new(),
+            follow_up,
         });
     }
     let mut candidate: BTreeMap<String, String> = pipeline
@@ -549,6 +660,7 @@ pub fn consolidate_tables(
             policy: options.admission,
             stable_selection: options.stable_selection,
             conditional: true,
+            admit_execution: options.admit_execution,
             ..Authority::default()
         },
     );
@@ -585,6 +697,7 @@ pub fn consolidate_tables(
                     proved_by: Some(ProvedBy::Prover),
                     unknown_reason: None,
                     unlockers: vec![Unlocker::flag(FLAG_STABLE_SELECTION)],
+                    follow_up,
                 });
             }
             notes.push("accepted on your stable-selection contract: a LIMIT picks the same rows from a stored or a recomputed table".into());
@@ -604,6 +717,7 @@ pub fn consolidate_tables(
             unknown_reason: None,
             unlockers: Vec::new(),
             admission,
+            follow_up,
         });
     }
     let timed_out = kumosql_prover::deadline::is_timeout_reason(&why);
@@ -705,6 +819,7 @@ pub fn consolidate_tables(
         proved_by: None,
         unknown_reason,
         unlockers,
+        follow_up,
     })
 }
 
@@ -764,4 +879,377 @@ fn star_without_columns<'a>(
         }
     }
     found
+}
+
+/// The folded tables a usage export names: refused unless [`ConsolidateOptions::allow_delete`]
+/// names them, and then listed (`{model, usage_exports}`).
+fn consumed_check(
+    pipeline: &Pipeline,
+    members: &[String],
+    options: &ConsolidateOptions,
+) -> Result<Vec<Value>, ConsolidationError> {
+    if options.usage.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut allowed: Vec<String> = Vec::new();
+    for name in &options.allow_delete {
+        let key = resolve_model(pipeline, name)
+            .map_err(|e| ConsolidationError::new(ConsolidationErrorKind::UnresolvedTable, e))?;
+        allowed.push(key);
+    }
+    let mut named: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for reference in &options.usage {
+        for key in usage_matches(pipeline, &reference.table) {
+            if members.contains(&key) {
+                let exports = named.entry(key).or_default();
+                if !exports.contains(&reference.source) {
+                    exports.push(reference.source.clone());
+                }
+            }
+        }
+    }
+    let (allow, refuse): (Vec<_>, Vec<_>) = named
+        .into_iter()
+        .partition(|(key, _)| allowed.contains(key));
+    if !refuse.is_empty() {
+        let line = refuse
+            .iter()
+            .map(|(key, exports)| format!("{key} is named by usage export {}", exports.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(ConsolidationError::new(
+            ConsolidationErrorKind::ExternallyConsumed,
+            format!(
+                "{line}, so a reader outside the project still reads it and folding it away would break that reader; allow it with allow_delete (--allow-delete)"
+            ),
+        ));
+    }
+    Ok(allow
+        .into_iter()
+        .map(|(model, exports)| json!({"model": model, "usage_exports": exports}))
+        .collect())
+}
+
+/// The checks of `model`'s inline `assertions` and whether they are all known (none is when the
+/// model is switched off).
+fn inline_checks(model: &Model) -> (Vec<Check>, bool) {
+    if let Some(checks) = migration::checks_of(model) {
+        return (checks, true);
+    }
+    if model.disabled {
+        return (Vec::new(), true);
+    }
+    let mut out: Vec<Check> = model
+        .assertion_unique_keys
+        .iter()
+        .filter(|k| !k.is_empty())
+        .cloned()
+        .map(Check::UniqueKey)
+        .collect();
+    out.extend(model.non_null.iter().cloned().map(Check::NonNull));
+    out.extend(
+        model
+            .row_conditions
+            .iter()
+            .cloned()
+            .map(Check::RowCondition),
+    );
+    out.dedup();
+    (out, false)
+}
+
+/// The folded tables `key` reads, directly or through other folded tables, in fold order.
+fn members_upstream(pipeline: &Pipeline, members: &[String], key: &str) -> Vec<String> {
+    let upstream = pipeline.upstream();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut todo: Vec<String> = upstream.get(key).into_iter().flatten().cloned().collect();
+    while let Some(next) = todo.pop() {
+        if members.contains(&next) && seen.insert(next.clone()) {
+            todo.extend(upstream.get(&next).into_iter().flatten().cloned());
+        }
+    }
+    members
+        .iter()
+        .filter(|m| seen.contains(*m))
+        .cloned()
+        .collect()
+}
+
+/// Prove that `after` returns the rows `before` does, both read against the original project,
+/// under the fold's own options. `Err` carries why not.
+fn probe_holds(
+    pipeline: &Pipeline,
+    before: &str,
+    after: &str,
+    options: &ConsolidateOptions,
+) -> Result<(), String> {
+    let mut probe = pipeline.clone();
+    let mut keys: Vec<String> = Vec::new();
+    for (name, sql) in [
+        ("kumosql_probe.fold_rows_before", before),
+        ("kumosql_probe.fold_rows_after", after),
+    ] {
+        let model = Model::new(Target::from_key(name), ModelKind::Sql, sql);
+        keys.push(model.key());
+        probe.models.insert(model.key(), model);
+    }
+    probe.invalidate();
+    let result = prove_models(
+        &probe,
+        &keys[0],
+        &keys[1],
+        &ProveModelsOptions {
+            schema: options.schema.clone(),
+            timeout: options.timeout,
+            admission: options.admission,
+            stable_selection: options.stable_selection,
+            admit_execution: options.admit_execution,
+            ..ProveModelsOptions::default()
+        },
+    )?;
+    if result.admitted() {
+        Ok(())
+    } else {
+        Err(result.reason)
+    }
+}
+
+/// Where the inline checks of the folded table `source` can go, as `reduce` settles them: the
+/// target, when it is proved to return `source`'s rows on the columns the checks read and its
+/// config states them or can take them, else a standalone assertion over `source`'s own query
+/// (the folded tables it reads inlined), proved to return those rows. `None` when neither is
+/// proved.
+fn settle_member(
+    pipeline: &Pipeline,
+    members: &[String],
+    target: &str,
+    source: &str,
+    checks: &[Check],
+    options: &ConsolidateOptions,
+) -> Option<Decision> {
+    let source_columns: Option<BTreeSet<String>> =
+        crate::sqltools::select_names(&pipeline.models[source].sql).map(|c| migration::lower(&c));
+    let has_conditions = checks.iter().any(|c| matches!(c, Check::RowCondition(_)));
+    let target_model = &pipeline.models[target];
+    if let Some(target_columns) =
+        crate::sqltools::select_names(&target_model.sql).map(|c| migration::lower(&c))
+    {
+        let mut known = target_columns.clone();
+        known.extend(source_columns.iter().flatten().cloned());
+        let read: BTreeSet<String> = checks.iter().flat_map(|c| c.reads(&known)).collect();
+        let fits = (source_columns.is_some() || !has_conditions)
+            && read.is_subset(&target_columns)
+            && source_columns
+                .as_ref()
+                .is_none_or(|columns| read.is_subset(columns));
+        if fits {
+            let existing = migration::checks_of(target_model).unwrap_or_default();
+            let marked: Vec<(Check, bool)> = checks
+                .iter()
+                .map(|c| (c.clone(), c.covered_by(&existing)))
+                .collect();
+            let add: Vec<Check> = marked
+                .iter()
+                .filter(|(_, covered)| !covered)
+                .map(|(c, _)| c.clone())
+                .collect();
+            let editable = add.is_empty()
+                || (target_model.path.is_some()
+                    && migration::checks_of(target_model).is_some()
+                    && migration::add_config_assertions(&target_model.raw_text, &existing, &add)
+                        .is_some());
+            if editable {
+                let cols = migration::projection(&read);
+                let probe = Probe {
+                    name: migration::probe_name(source),
+                    original: format!("SELECT {cols} FROM {}", migration::table_sql(source)),
+                    candidate: format!("SELECT {cols} FROM {}", migration::table_sql(target)),
+                };
+                if probe_holds(pipeline, &probe.original, &probe.candidate, options).is_ok() {
+                    return Some(Decision {
+                        source: source.to_string(),
+                        checks: marked,
+                        destination: Destination::Table {
+                            model: target.to_string(),
+                            add,
+                        },
+                        probe,
+                    });
+                }
+            }
+        }
+    }
+    // a standalone assertion over the source's own query, the folded tables it reads inlined
+    let upstream = members_upstream(pipeline, members, source);
+    let expanded = if upstream.is_empty() {
+        pipeline.models[source].sql.clone()
+    } else {
+        fold_sql(pipeline, &upstream, source).ok()?
+    };
+    let read: BTreeSet<String> = match &source_columns {
+        Some(columns) => checks.iter().flat_map(|c| c.reads(columns)).collect(),
+        None if !has_conditions => checks
+            .iter()
+            .flat_map(|c| c.reads(&BTreeSet::new()))
+            .collect(),
+        None => return None,
+    };
+    let files =
+        migration::standalone_queries(&pipeline.models[source].target.name, checks, &expanded)?;
+    let cols = migration::projection(&read);
+    let probe = Probe {
+        name: migration::probe_name(source),
+        original: format!("SELECT {cols} FROM {}", migration::table_sql(source)),
+        candidate: format!("SELECT {cols} FROM ({expanded}) AS {}", migration::ROWS),
+    };
+    probe_holds(pipeline, &probe.original, &probe.candidate, options).ok()?;
+    Some(Decision {
+        source: source.to_string(),
+        checks: checks.iter().map(|c| (c.clone(), false)).collect(),
+        destination: Destination::Standalone { files },
+        probe,
+    })
+}
+
+fn dropped(model: &str, path: Option<&str>, checks: &[Check], why: &str) -> Vec<Value> {
+    checks
+        .iter()
+        .map(|check| json!({"model": model, "path": path, "check": check.to_json(), "why": why}))
+        .collect()
+}
+
+/// What the fold does to the assertions on the folded tables (see [`FoldFollowUp`]).
+fn settle_assertions(
+    pipeline: &Pipeline,
+    members: &[String],
+    target: &str,
+    readers: &BTreeMap<String, Vec<String>>,
+    options: &ConsolidateOptions,
+    follow_up: &mut FoldFollowUp,
+    notes: &mut Vec<String>,
+) {
+    let mut taken: BTreeSet<String> = pipeline
+        .models
+        .values()
+        .map(|m| m.target.name.to_lowercase())
+        .collect();
+    let mut paths: BTreeSet<String> = pipeline
+        .models
+        .values()
+        .filter_map(|m| m.path.clone())
+        .collect();
+    for key in members {
+        let model = &pipeline.models[key];
+        let path = model.path.as_deref();
+        let (checks, complete) = inline_checks(model);
+        if !options.migrate_assertions {
+            if !model.non_null.is_empty() || !model.unique_keys.is_empty() {
+                notes.push(format!(
+                    "{key} declared assertions that are dropped with it"
+                ));
+            }
+            follow_up.dropped_assertions.extend(dropped(
+                key,
+                path,
+                &checks,
+                "it goes with the folded table (--migrate-assertions moves it to the target's config or to a standalone assertion)",
+            ));
+            continue;
+        }
+        if checks.is_empty() {
+            continue;
+        }
+        let decision = if complete {
+            settle_member(pipeline, members, target, key, &checks, options)
+        } else {
+            None
+        };
+        let Some(decision) = decision else {
+            notes.push(format!(
+                "{key} declared assertions that are dropped with it"
+            ));
+            follow_up.dropped_assertions.extend(dropped(
+                key,
+                path,
+                &checks,
+                if complete {
+                    "neither the target nor a standalone assertion over the folded table's own query is proved to return its rows on the columns the check reads"
+                } else {
+                    "part of the table's assertions is computed, so they cannot be moved"
+                },
+            ));
+            continue;
+        };
+        let mut written: Vec<(String, String)> = Vec::new();
+        if let Destination::Standalone { files } = &decision.destination {
+            let directory = path
+                .and_then(|p| p.rsplit_once('/'))
+                .map(|(d, _)| format!("{d}/"))
+                .unwrap_or_default();
+            for (stem, sql) in files {
+                let mut name = stem.clone();
+                let mut n = 2;
+                while taken.contains(&name.to_lowercase())
+                    || paths.contains(&format!("{directory}{name}.sqlx"))
+                {
+                    name = format!("{stem}_{n}");
+                    n += 1;
+                }
+                taken.insert(name.to_lowercase());
+                let file = path.map(|_| format!("{directory}{name}.sqlx"));
+                if let Some(file) = &file {
+                    paths.insert(file.clone());
+                }
+                follow_up.assertion_files.push(json!({
+                    "model": name, "path": file, "migrated_from": key,
+                    "text": migration::standalone_file_for(
+                        &model.target.name, &model.tags, sql, "the consolidation",
+                    ),
+                }));
+                written.push((name, file.unwrap_or_default()));
+            }
+        }
+        follow_up.migrated_assertions.extend(migration::entries(
+            &decision,
+            path,
+            pipeline.models[target].path.as_deref(),
+            &written,
+        ));
+    }
+    for (assertion, reads) in readers {
+        let model = &pipeline.models[assertion];
+        let outcome: Result<String, String> = if !options.migrate_assertions {
+            Err("it reads a table the fold removes, so it would stop running (--migrate-assertions rewrites it to read what the folded tables read)".into())
+        } else if opaque(model) {
+            Err("its query could not be read as a plain query, so it cannot be rewritten".into())
+        } else {
+            match fold_sql(pipeline, &members_upstream(pipeline, members, assertion), assertion) {
+                Err(e) => Err(format!("its query could not be rewritten ({})", e.kind.code())),
+                Ok(sql) => probe_holds(pipeline, &model.sql, &sql, options)
+                    .map(|()| sql)
+                    .map_err(|why| {
+                        format!(
+                            "the rewritten query is not proved to return the rows it returned ({why})"
+                        )
+                    }),
+            }
+        };
+        let mut entry = json!({"model": assertion, "path": model.path, "reads": reads});
+        match outcome {
+            Ok(sql) => {
+                entry["status"] = json!("migrated");
+                entry["why"] = json!("rewritten to read what the folded tables read, with them inlined as WITH tables; proved to return the rows it returned");
+                entry["sql"] = json!(sql);
+            }
+            Err(why) => {
+                notes.push(format!(
+                    "the assertion {assertion} reads {} and is dropped with the fold",
+                    reads.join(", ")
+                ));
+                entry["status"] = json!("dropped");
+                entry["why"] = json!(why);
+            }
+        }
+        follow_up.assertion_readers.push(entry);
+    }
 }

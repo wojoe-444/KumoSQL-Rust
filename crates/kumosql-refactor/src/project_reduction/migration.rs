@@ -41,7 +41,7 @@ use crate::sqltools::{inline_into, physical_reads, query_or_error, select_names}
 use crate::table_minimizer::{verify_tables, MinimizeOptions, ProtectedProof};
 
 /// The name of the WITH table that holds the migrated rows in a standalone assertion.
-const ROWS: &str = "kumosql_migrated_rows";
+pub(crate) const ROWS: &str = "kumosql_migrated_rows";
 
 /// One check of a table's inline `assertions`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -66,7 +66,7 @@ fn squash(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-fn lower(columns: &[String]) -> BTreeSet<String> {
+pub(crate) fn lower(columns: &[String]) -> BTreeSet<String> {
     columns.iter().map(|c| c.to_lowercase()).collect()
 }
 
@@ -106,7 +106,7 @@ impl Check {
     }
 
     /// The columns (lower-case) the check reads, given every column name it could mean.
-    fn reads(&self, columns: &BTreeSet<String>) -> BTreeSet<String> {
+    pub(crate) fn reads(&self, columns: &BTreeSet<String>) -> BTreeSet<String> {
         match self {
             Check::UniqueKey(key) => lower(key),
             Check::NonNull(column) => BTreeSet::from([column.to_lowercase()]),
@@ -197,14 +197,14 @@ fn quote_ident(name: &str) -> String {
     format!("`{}`", name.replace('`', ""))
 }
 
-fn table_sql(key: &str) -> String {
+pub(crate) fn table_sql(key: &str) -> String {
     key.split('.')
         .map(quote_ident)
         .collect::<Vec<_>>()
         .join(".")
 }
 
-fn projection(columns: &BTreeSet<String>) -> String {
+pub(crate) fn projection(columns: &BTreeSet<String>) -> String {
     if columns.is_empty() {
         // a check that reads no column still depends on how many rows there are
         "1 AS kumosql_row".to_string()
@@ -217,7 +217,7 @@ fn projection(columns: &BTreeSet<String>) -> String {
     }
 }
 
-fn probe_name(source: &str) -> String {
+pub(crate) fn probe_name(source: &str) -> String {
     format!("{source}__kumosql_assertion_rows")
 }
 
@@ -245,7 +245,7 @@ fn probe_options(
 
 /// Prove every probe against the patched tables `after` in one call: the probe's original reads
 /// the original tables, its candidate the patched ones.
-pub(crate) fn prove(
+pub(super) fn prove(
     plan: &Plan,
     after: &[(String, String)],
     probes: &[&Probe],
@@ -278,7 +278,7 @@ pub(crate) fn prove(
 
 /// The candidates' checks that the search's result leaves to settle, and how each settles.
 /// `after` is every table of the result (added ones included), `moves` the moves taken.
-pub(crate) fn settle(
+pub(super) fn settle(
     project: &Project,
     plan: &Plan,
     after: &[(String, String)],
@@ -426,7 +426,11 @@ fn settle_one(
             .collect(),
         None => return None,
     };
-    let files = standalone_queries(project, source, checks, &expanded)?;
+    let files = standalone_queries(
+        &project.pipeline.models[source].target.name,
+        checks,
+        &expanded,
+    )?;
     let cols = projection(&read);
     let probe = Probe {
         name: probe_name(source),
@@ -449,7 +453,7 @@ fn settle_one(
 /// that the result removes or rewrites inlined as originally written, so it reads only tables the
 /// result keeps as they were. Refused when the query holds an expression only its own file can
 /// evaluate.
-pub(crate) fn expand(
+pub(super) fn expand(
     project: &Project,
     source: &str,
     final_sql: &BTreeMap<String, String>,
@@ -491,13 +495,11 @@ fn sql_string(text: &str) -> String {
 /// The standalone assertion queries (table keys, not yet `ref()`s) for `checks` over `expanded`:
 /// one per unique key and one for the NOT NULL columns and row conditions together, as Dataform
 /// generates them for a table's inline assertions.
-fn standalone_queries(
-    project: &Project,
-    source: &str,
+pub(crate) fn standalone_queries(
+    name: &str,
     checks: &[Check],
     expanded: &str,
 ) -> Option<Vec<(String, String)>> {
-    let name = project.pipeline.models[source].target.name.clone();
     let with = format!("WITH {ROWS} AS ({expanded})");
     let mut out = Vec::new();
     // (what the failing row names, the predicate)
@@ -556,7 +558,7 @@ fn standalone_queries(
 /// is proved to return `source`'s rows on the columns they read, or the head has a standalone
 /// assertion for each (named as the reduction names them) that is proved to return the rows the
 /// check would have failed on. Returns how, or why not.
-pub(crate) fn head_carries(
+pub(super) fn head_carries(
     project: &Project,
     plan: &Plan,
     source: &str,
@@ -607,8 +609,7 @@ pub(crate) fn head_carries(
     }
     // standalone assertions, one per query the reduction writes
     let expected = standalone_queries(
-        project,
-        source,
+        &project.pipeline.models[source].target.name,
         checks,
         &format!("SELECT * FROM {}", table_sql(source)),
     )
@@ -746,6 +747,17 @@ pub(crate) fn add_config_assertions(
 
 /// The text of a standalone assertion file with `body` (its query with `ref()`s).
 pub(crate) fn standalone_file(source_name: &str, tags: &[String], body: &str) -> String {
+    standalone_file_for(source_name, tags, body, "the reduction")
+}
+
+/// [`standalone_file`] naming `by` (`the reduction`, `the consolidation`) as what folded the
+/// table away.
+pub(crate) fn standalone_file_for(
+    source_name: &str,
+    tags: &[String],
+    body: &str,
+    by: &str,
+) -> String {
     let mut lines = vec!["  type: \"assertion\"".to_string()];
     if !tags.is_empty() {
         lines.push(format!("  tags: {}", string_list(tags)));
@@ -753,9 +765,7 @@ pub(crate) fn standalone_file(source_name: &str, tags: &[String], body: &str) ->
     lines.push(format!(
         "  description: {}",
         js_string(
-            &format!(
-                "The inline assertions of {source_name}, moved here when the reduction folded it away"
-            ),
+            &format!("The inline assertions of {source_name}, moved here when {by} folded it away"),
             "\""
         )
     ));

@@ -520,7 +520,7 @@ fn entry(command: Command) -> Option<Entry> {
             "consolidate",
             "consolidate",
             "kumosql_refactor::consolidate",
-            &["dataform-project", "table-schema"],
+            &["dataform-project", "table-schema", "usage-export"],
         ),
         Command::SharedModels => e(
             "shared-models",

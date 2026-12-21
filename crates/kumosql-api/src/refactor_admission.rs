@@ -30,9 +30,11 @@ pub struct RefactorAdmission {
     /// such assertions state (the default). `false` is the strict policy.
     pub assume_assertions: bool,
     /// Assumption categories admitted wholesale (`--admit`): `universal` accepts a proof scoped to
-    /// inputs on which both sides succeed, `data` authorizes every declared fact. `reduce`,
-    /// `verify` and `apply-plan` take theirs from [`crate::ReduceKeepArgs::admit`] instead, which also
-    /// admits `execution`; `user` never applies to a refactor.
+    /// inputs on which both sides succeed, `data` authorizes every declared fact, and for
+    /// `consolidate` `execution` admits stable-per-query calls and float aggregation order.
+    /// `reduce`, `verify` and `apply-plan` take theirs from [`crate::ReduceKeepArgs::admit`]
+    /// instead, which also admits `execution`; `model-reuse` refuses `execution`, and `user` never
+    /// applies to a refactor.
     pub admit: Option<String>,
     /// What to do with declared facts (`--data`): `refuse` (assume nothing), `authorize` (every
     /// declared fact), or `require_check_sql` (assume nothing, and give the read-only check of
@@ -91,22 +93,38 @@ impl RefactorAdmission {
         }
     }
 
+    /// The policy of `model-reuse`: `--admit` takes `universal` and `data`.
     pub(crate) fn resolve(&self) -> Result<ResolvedAdmission, CliError> {
-        self.resolve_with(None)
+        self.resolve_inner(None, false)
+    }
+
+    /// The policy of `consolidate`: `--admit` takes `universal`, `data` and `execution`.
+    pub(crate) fn resolve_admitting_execution(&self) -> Result<ResolvedAdmission, CliError> {
+        self.resolve_inner(None, true)
     }
 
     /// [`Self::resolve`] for `reduce`, `verify` and `apply-plan`, whose own `--admit` categories
-    /// (`edit`, see [`crate::project_edit_admission`]) are merged with [`Self::admit`]. Only these
-    /// commands admit `execution`.
+    /// (`edit`, see [`crate::project_edit_admission`]) are merged with [`Self::admit`]. These
+    /// commands and `consolidate` admit `execution`.
     pub(crate) fn resolve_with(
         &self,
         edit: Option<CategorySet>,
     ) -> Result<ResolvedAdmission, CliError> {
+        self.resolve_inner(edit, false)
+    }
+
+    fn resolve_inner(
+        &self,
+        edit: Option<CategorySet>,
+        execution: bool,
+    ) -> Result<ResolvedAdmission, CliError> {
         let mut policy = crate::admission_policy(self.admit.as_deref(), self.data.as_deref())?;
-        if policy.admit.user || (policy.admit.execution && edit.is_none()) {
-            return Err(bad_args(
-                "--admit for consolidate and model-reuse takes only `universal` and `data`",
-            ));
+        if policy.admit.user || (policy.admit.execution && edit.is_none() && !execution) {
+            return Err(bad_args(if execution {
+                "--admit for consolidate takes `universal`, `data` and `execution`, not `user`"
+            } else {
+                "--admit for model-reuse takes only `universal` and `data`"
+            }));
         }
         if let Some(edit) = edit {
             policy.admit.universal |= edit.universal;
@@ -155,7 +173,8 @@ pub(crate) struct ResolvedAdmission {
     pub assume: bool,
     /// The admission policy before any assertion is assumed.
     pub policy: AdmissionPolicy,
-    /// Admit execution assumptions (`--admit execution` of reduce, verify and apply-plan).
+    /// Admit execution assumptions (`--admit execution` of reduce, verify, apply-plan and
+    /// consolidate).
     pub execution: bool,
     /// Give the check SQL of the declared facts a proof would need.
     pub check_sql: bool,
@@ -264,6 +283,26 @@ mod tests {
             }))
             .unwrap();
         assert!(r.assume && r.execution && r.policy.accept_error_scope);
+        // consolidate admits execution, never user
+        let execution = RefactorAdmission {
+            admit: Some("execution,universal".into()),
+            ..RefactorAdmission::default()
+        };
+        let r = execution.resolve_admitting_execution().unwrap();
+        assert!(r.execution && r.policy.accept_error_scope && r.assume);
+        assert!(
+            !RefactorAdmission::default()
+                .resolve_admitting_execution()
+                .unwrap()
+                .execution
+        );
+        let e = RefactorAdmission {
+            admit: Some("user".into()),
+            ..RefactorAdmission::default()
+        }
+        .resolve_admitting_execution()
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::BadArguments);
         assert!(RefactorAdmission::from_config(Some("loose")).is_err());
         assert_eq!(
             RefactorAdmission::from_config(Some("strict")).unwrap(),

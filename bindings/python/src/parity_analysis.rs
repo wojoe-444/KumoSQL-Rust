@@ -428,7 +428,7 @@ fn ci_check(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false, compiled=None, admit=None, data=None, contracts=None, assume_assertions=true))]
+#[pyo3(signature = (project_dir, tables, target, stable_selection=false, timeout_seconds=None, schema=None, schema_text=None, include_generated=false, compiled=None, admit=None, data=None, contracts=None, assume_assertions=true, migrate_assertions=false, usage=vec![], allow_delete=vec![]))]
 #[allow(clippy::too_many_arguments)]
 fn consolidate(
     py: Python<'_>,
@@ -445,6 +445,9 @@ fn consolidate(
     data: Option<String>,
     contracts: Option<PathBuf>,
     assume_assertions: bool,
+    migrate_assertions: bool,
+    usage: Vec<PathBuf>,
+    allow_delete: Vec<String>,
 ) -> (i32, String) {
     let timeout_seconds = match opt_float_arg(timeout_seconds) {
         Ok(v) => v,
@@ -461,6 +464,9 @@ fn consolidate(
             include_generated,
             timeout_seconds,
             admission: refactor_admission(assume_assertions, admit, data, contracts),
+            migrate_assertions,
+            usage,
+            allow_delete,
             schema,
         },
         schema_text,
