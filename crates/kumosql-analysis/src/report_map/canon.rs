@@ -315,12 +315,71 @@ fn lower_scalar(
 
 /// Words that need backticks as Malloy names.
 const RESERVED: &[&str] = &[
-    "all", "and", "as", "avg", "boolean", "by", "case", "cast", "count", "date", "day", "dimension",
-    "else", "end", "exclude", "export", "extend", "false", "for", "from", "having", "hour", "import",
-    "in", "index", "is", "join", "like", "limit", "max", "measure", "min", "minute", "month", "nest",
-    "not", "now", "null", "number", "on", "or", "order_by", "pick", "primary_key", "quarter",
-    "query", "run", "second", "select", "source", "string", "sum", "table", "then", "timestamp",
-    "timezone", "to", "top", "true", "view", "week", "when", "where", "with", "year",
+    "all",
+    "and",
+    "as",
+    "avg",
+    "boolean",
+    "by",
+    "case",
+    "cast",
+    "count",
+    "date",
+    "day",
+    "dimension",
+    "else",
+    "end",
+    "exclude",
+    "export",
+    "extend",
+    "false",
+    "for",
+    "from",
+    "having",
+    "hour",
+    "import",
+    "in",
+    "index",
+    "is",
+    "join",
+    "like",
+    "limit",
+    "max",
+    "measure",
+    "min",
+    "minute",
+    "month",
+    "nest",
+    "not",
+    "now",
+    "null",
+    "number",
+    "on",
+    "or",
+    "order_by",
+    "pick",
+    "primary_key",
+    "quarter",
+    "query",
+    "run",
+    "second",
+    "select",
+    "source",
+    "string",
+    "sum",
+    "table",
+    "then",
+    "timestamp",
+    "timezone",
+    "to",
+    "top",
+    "true",
+    "view",
+    "week",
+    "when",
+    "where",
+    "with",
+    "year",
 ];
 
 /// `name` as written in Malloy.
@@ -372,8 +431,7 @@ impl Writer<'_> {
     /// The right side of a comparison with `left`: a date literal against a date column.
     fn compared(&self, left: &Expr, right: &Expr, depth: usize) -> Option<String> {
         static DATE: OnceLock<Regex> = OnceLock::new();
-        let date =
-            DATE.get_or_init(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("a date pattern"));
+        let date = DATE.get_or_init(|| Regex::new(r"^\d{4}-\d{2}-\d{2}$").expect("a date pattern"));
         if let Expr::Literal(Literal::String(s)) = right.unnested() {
             if date.is_match(&s.value)
                 && self

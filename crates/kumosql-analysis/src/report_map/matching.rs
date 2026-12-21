@@ -76,10 +76,7 @@ pub(super) fn role_of(definition: &MetricDefinition) -> ColumnRole {
         return ColumnRole::Dimension;
     };
     if measure.expression.contains("agg:")
-        || definition
-            .unresolved
-            .iter()
-            .any(|u| u.part == "aggregate")
+        || definition.unresolved.iter().any(|u| u.part == "aggregate")
     {
         ColumnRole::Measure
     } else if measure.sources.is_empty()
@@ -118,7 +115,7 @@ fn joins_accounted(shape: &BranchShape, source: &Source, catalogue_hops: &[&Hop]
 }
 
 /// The hops of every path from the source.
-fn all_hops<'a>(catalogue: &'a Catalogue, source: usize) -> Vec<&'a Hop> {
+fn all_hops(catalogue: &Catalogue, source: usize) -> Vec<&Hop> {
     catalogue
         .fields
         .iter()
@@ -302,10 +299,7 @@ fn expression(definition: &MetricDefinition, types: &Types) -> Option<String> {
 
 fn condition(definition: &MetricDefinition, types: &Types) -> Vec<BTreeSet<String>> {
     canon::clause_sets(
-        definition
-            .conditional
-            .iter()
-            .map(|c| c.predicate.as_str()),
+        definition.conditional.iter().map(|c| c.predicate.as_str()),
         types,
     )
 }
@@ -378,8 +372,7 @@ fn key_count(a: &MetricDefinition, b: &MetricDefinition, source: &Source) -> boo
     };
     x.function == AggregateFunction::Count
         && y.function == AggregateFunction::Count
-        && ((x.distinct && !y.distinct && pair(a, b))
-            || (!x.distinct && y.distinct && pair(b, a)))
+        && ((x.distinct && !y.distinct && pair(a, b)) || (!x.distinct && y.distinct && pair(b, a)))
 }
 
 /// Whether the measure shares enough of the report column's structure to be a likely field.
@@ -599,8 +592,7 @@ fn measure_match(
             .all(|(t, _)| Some(t.as_str()) == source.table.as_deref());
     let same_column = same_column(report, definition, types);
     let same_aggregate = same_aggregate(report, definition);
-    let same_filter =
-        same_condition(report, definition, types) && context.extra_filters.is_empty();
+    let same_filter = same_condition(report, definition, types) && context.extra_filters.is_empty();
     let own_rows = same_table && shares_structure(report, definition, source, types);
     // A column of a joined relation: the definition may miss that side's filters, and its rows
     // are not the source's.

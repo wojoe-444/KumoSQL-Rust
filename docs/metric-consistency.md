@@ -524,7 +524,7 @@ The baseline is a complete list of the divergences of its run, so the gate does 
 
 ### Malloy semantic measures
 
-Library callers can lower parsed Malloy measures (`MalloySources` or `MalloyModel`) into canonical `MetricDefinition`s via `kumosql_analysis::metrics::lower_malloy_measures_for_pipeline` (and `metric_consistency_with_malloy`). Supported forms include method-style and SQL-style `sum`, `count`, `count_distinct`, `avg`, `min`, and `max`, ratio measures (`a / b`, `SAFE_DIVIDE(a, b)`, trailing/leading scale factors such as `* 100`), sibling measure references, measure-level `{ where: ... }` predicates, and source-level `where:` filters normalized against the pipeline's resolved table names. Unrecognized expressions remain visible with an `unresolved` reason.
+Library callers can lower parsed Malloy measures (`MalloySources` or `MalloyModel`) into canonical `MetricDefinition`s via `kumosql_analysis::metrics::lower_malloy_measures_for_pipeline` (and `metric_consistency_with_malloy`). Supported forms include method-style and SQL-style `sum`, `count`, `count_distinct`, `avg`, `min`, and `max`, ratio measures (`a / b`, `SAFE_DIVIDE(a, b)`, trailing/leading scale factors such as `* 100`), sibling measure references (a `{ where: ... }` on a reference adds to the measure's own filters), measure-level `{ where: ... }` predicates, and source-level `where:` filters normalized against the pipeline's resolved table names. As in Malloy, `count(x)` and `x.count()` count distinct values. Filters follow Malloy's NULL handling: `!=` and `not` keep NULL rows. Unrecognized expressions remain visible with an `unresolved` reason.
 
 ### Limits
 

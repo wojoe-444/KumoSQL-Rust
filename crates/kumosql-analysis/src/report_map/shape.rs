@@ -180,12 +180,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Every base table `relation` reads in a `FROM` or a join.
-    fn reads(
-        &mut self,
-        relation: &Relation<'a>,
-        depth: usize,
-        out: &mut BTreeSet<String>,
-    ) {
+    fn reads(&mut self, relation: &Relation<'a>, depth: usize, out: &mut BTreeSet<String>) {
         match relation {
             Relation::Base(table) => {
                 out.insert(table.clone());
@@ -269,9 +264,7 @@ impl<'a> Walker<'a> {
         }
         if let Some(limit) = &query.limit {
             match (limit.count.unnested(), &limit.offset) {
-                (Expr::Literal(Literal::Int(n)), None) => {
-                    self.shape.ending.limit = Some(n.clone())
-                }
+                (Expr::Literal(Literal::Int(n)), None) => self.shape.ending.limit = Some(n.clone()),
                 _ => self.shape.ending.limit_unread = true,
             }
         }
@@ -422,9 +415,10 @@ impl<'a> Walker<'a> {
             return;
         };
         let aggregates = select.group_by.is_some()
-            || select.projection.iter().any(|item| {
-                matches!(item, SelectItem::Expr { expr, .. } if has_aggregate(expr))
-            });
+            || select
+                .projection
+                .iter()
+                .any(|item| matches!(item, SelectItem::Expr { expr, .. } if has_aggregate(expr)));
         if top {
             self.shape.row_level = !aggregates;
             self.shape.distinct = select.distinct;
@@ -498,10 +492,7 @@ impl<'a> Walker<'a> {
             .then(|| self.equalities(&join.constraint, inputs, &alias, &relation))
             .flatten();
         self.shape.trace.push(format!("join {name}"));
-        self.shape.joins.push(ReportJoin {
-            reads,
-            pairs,
-        });
+        self.shape.joins.push(ReportJoin { reads, pairs });
         inputs.push((alias, relation));
     }
 
@@ -519,9 +510,9 @@ impl<'a> Walker<'a> {
                     || select.group_by.is_some()
                     || select.having.is_some()
                     || select.qualify.is_some()
-                    || select.projection.iter().any(|item| {
-                        matches!(item, SelectItem::Expr { expr, .. } if has_aggregate(expr))
-                    })
+                    || select.projection.iter().any(
+                        |item| matches!(item, SelectItem::Expr { expr, .. } if has_aggregate(expr)),
+                    )
                 {
                     return None;
                 }
@@ -546,9 +537,7 @@ impl<'a> Walker<'a> {
         depth: usize,
     ) -> Option<String> {
         match relation {
-            Relation::Base(table) => {
-                Some(format!("col:{table}.{}", column.to_ascii_lowercase()))
-            }
+            Relation::Base(table) => Some(format!("col:{table}.{}", column.to_ascii_lowercase())),
             Relation::Query { query, scope, .. }
                 if depth < MAX_DEPTH && !matches!(query.body, SetExpr::SetOperation { .. }) =>
             {
@@ -573,10 +562,13 @@ impl<'a> Walker<'a> {
                                     [(only, _)] => (only.clone(), name.to_string()),
                                     _ => return None,
                                 },
-                                [alias, name] => (inputs
-                                    .iter()
-                                    .find(|(_, a)| a.eq_ignore_ascii_case(alias))
-                                    .map(|(r, _)| r.clone())?, name.to_string()),
+                                [alias, name] => (
+                                    inputs
+                                        .iter()
+                                        .find(|(_, a)| a.eq_ignore_ascii_case(alias))
+                                        .map(|(r, _)| r.clone())?,
+                                    name.to_string(),
+                                ),
                                 _ => return None,
                             };
                             return self.base_column(&source, &name, depth + 1);
@@ -586,12 +578,12 @@ impl<'a> Walker<'a> {
                 }
                 let starred = select.projection.iter().any(|item| {
                     matches!(item, SelectItem::Wildcard(options)
-                        if !options.except.iter().any(|c| c.value.eq_ignore_ascii_case(column))
-                            && !options.replace.iter().any(|r| {
-                                r.alias
-                                    .as_ref()
-                                    .is_some_and(|a| a.value.eq_ignore_ascii_case(column))
-                            }))
+                    if !options.except.iter().any(|c| c.value.eq_ignore_ascii_case(column))
+                        && !options.replace.iter().any(|r| {
+                            r.alias
+                                .as_ref()
+                                .is_some_and(|a| a.value.eq_ignore_ascii_case(column))
+                        }))
                 });
                 match (starred, inputs.as_slice()) {
                     (true, [(only, _)]) => self.base_column(&only.clone(), column, depth + 1),

@@ -3,9 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kumosql_pipeline::malloy_model::{
-    MalloyJoinRecord, MalloyModel, MalloySourceRecord,
-};
+use kumosql_pipeline::malloy_model::{MalloyJoinRecord, MalloyModel, MalloySourceRecord};
 use kumosql_pipeline::Pipeline;
 use kumosql_sql::ast::{BinaryOperator, Expr};
 
@@ -92,7 +90,12 @@ impl Catalogue {
         for (index, record) in malloy.sources.iter().enumerate() {
             let table = reader.table(record);
             let mut names: BTreeSet<String> = BTreeSet::new();
-            names.extend(record.dimensions.iter().map(|f| f.name.to_ascii_lowercase()));
+            names.extend(
+                record
+                    .dimensions
+                    .iter()
+                    .map(|f| f.name.to_ascii_lowercase()),
+            );
             names.extend(record.measures.iter().map(|f| f.name.to_ascii_lowercase()));
             names.extend(record.joins.iter().map(|j| j.alias.to_ascii_lowercase()));
             names.extend(reader.columns(record));
@@ -206,7 +209,11 @@ impl Reader<'_> {
         out
     }
 
-    fn target(&self, record: &MalloySourceRecord, join: &MalloyJoinRecord) -> Option<&MalloySourceRecord> {
+    fn target(
+        &self,
+        record: &MalloySourceRecord,
+        join: &MalloyJoinRecord,
+    ) -> Option<&MalloySourceRecord> {
         if join.target_type != "source" {
             return None;
         }
@@ -237,7 +244,11 @@ impl Reader<'_> {
         }
         let table = self.table(record)?;
         let joined = self.table(target)?;
-        let key = target.primary_key.as_deref()?.trim_matches('`').to_ascii_lowercase();
+        let key = target
+            .primary_key
+            .as_deref()?
+            .trim_matches('`')
+            .to_ascii_lowercase();
         // A key that is a computed dimension is not a column.
         if target
             .dimensions
@@ -246,7 +257,8 @@ impl Reader<'_> {
         {
             return None;
         }
-        let column = |t: &str, c: &str| format!("col:{t}.{}", c.trim_matches('`').to_ascii_lowercase());
+        let column =
+            |t: &str, c: &str| format!("col:{t}.{}", c.trim_matches('`').to_ascii_lowercase());
         let key_meaning = column(&joined, &key);
         let pairs: BTreeSet<Pair> = if join.condition.with_key {
             let [foreign] = join.on_columns.as_slice() else {
@@ -300,12 +312,7 @@ impl Reader<'_> {
     }
 
     /// The meaning of the dimension or column `written` of `record`.
-    fn meaning(
-        &self,
-        record: &MalloySourceRecord,
-        written: &str,
-        depth: usize,
-    ) -> Option<String> {
+    fn meaning(&self, record: &MalloySourceRecord, written: &str, depth: usize) -> Option<String> {
         if depth > MAX_DEPTH {
             return None;
         }

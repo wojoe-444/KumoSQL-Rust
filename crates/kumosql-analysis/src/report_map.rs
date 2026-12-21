@@ -277,8 +277,21 @@ pub fn map_report(
         .max()
         .unwrap_or(1)
         .max(union_branches);
+    // Branches are matched by position, which nested or unrelated unions break.
+    let uneven = (union_branches > 1 && branches != union_branches)
+        || per_column
+            .iter()
+            .any(|(_, d)| d.len() > 1 && d.len() != branches);
     let shapes: Vec<shape::BranchShape> = (0..branches)
-        .map(|branch| shape::read(pipeline, &key, branch))
+        .map(|branch| {
+            let mut shape = shape::read(pipeline, &key, branch);
+            if uneven {
+                shape
+                    .problems
+                    .push("the UNION branches cannot be told apart".into());
+            }
+            shape
+        })
         .collect();
 
     let types = canon::Types::new(pipeline, options.schema);
@@ -286,7 +299,7 @@ pub fn map_report(
     let catalogue = catalogue::Catalogue::read(pipeline, malloy, &types, &referenced);
 
     let mut mapped: Vec<matching::Mapped> = Vec::new();
-    for branch in 0..branches {
+    for (branch, shape) in shapes.iter().enumerate() {
         for (column, definitions) in &per_column {
             let definition = definitions
                 .get(branch)
@@ -296,7 +309,7 @@ pub fn map_report(
             mapped.push(matching::map_column(
                 &catalogue,
                 &types,
-                &shapes[branch],
+                shape,
                 column,
                 (branches > 1).then_some(branch + 1),
                 definition,
@@ -329,7 +342,11 @@ pub fn map_report(
     let warnings = malloy
         .unknown
         .iter()
-        .map(|u| format!("{} {}: {}", u.file, u.what, u.reason).trim().to_string())
+        .map(|u| {
+            format!("{} {}: {}", u.file, u.what, u.reason)
+                .trim()
+                .to_string()
+        })
         .collect();
     Ok(ReportMap {
         report: key,
@@ -398,4 +415,3 @@ fn visit(definition: &MetricDefinition, add: &mut dyn FnMut(&str)) {
         visit(&r.denominator, add);
     }
 }
-

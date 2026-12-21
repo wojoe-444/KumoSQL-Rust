@@ -80,9 +80,12 @@ fn all_fields(project: &Project) -> Vec<String> {
                 .iter()
                 .find(|s| s.name == name)
                 .expect("a source");
-            let mut names: Vec<String> =
-                record.dimensions.iter().map(|d| d.name.clone()).collect();
-            if let Some(fields) = record.table.as_deref().and_then(|t| project.schema.fields(t)) {
+            let mut names: Vec<String> = record.dimensions.iter().map(|d| d.name.clone()).collect();
+            if let Some(fields) = record
+                .table
+                .as_deref()
+                .and_then(|t| project.schema.fields(t))
+            {
                 names.extend(fields.iter().map(|f| f.name.clone()));
             }
             names
@@ -281,7 +284,10 @@ fn suggestions_checks_and_formulas_are_stated() {
         banked.suggested_malloy.as_ref().expect("a suggestion").text,
         "measure: banked is net_amount.sum() { where: status = 'paid' }"
     );
-    assert!(banked.check.as_deref().is_some_and(|c| c.contains("SELECT")));
+    assert!(banked
+        .check
+        .as_deref()
+        .is_some_and(|c| c.contains("SELECT")));
 
     let turnover = get("turnover");
     assert_eq!(turnover.label, ColumnLabel::Proven);
@@ -320,7 +326,9 @@ fn case(sql: &str, malloy: &str) -> ReportMap {
     let schema = SchemaFile::parse(SCHEMA, "schema.json").expect("schema");
     let files = BTreeMap::from([(
         "definitions/report.sqlx".to_string(),
-        format!("config {{ type: \"table\", database: \"p\", schema: \"m\", name: \"report\" }}\n{sql}"),
+        format!(
+            "config {{ type: \"table\", database: \"p\", schema: \"m\", name: \"report\" }}\n{sql}"
+        ),
     )]);
     let pipeline = load_from_files(&files, Some(schema.to_source_schema())).expect("project");
     let malloy = read_malloy_files(&[("model.malloy".to_string(), malloy.to_string())]);
@@ -546,6 +554,22 @@ fn a_filtered_measure_keeps_the_filter_it_refines() {
 }
 
 #[test]
+fn nested_unions_are_not_proven() {
+    let mapped = case(
+        "SELECT amount FROM (SELECT amount FROM `p.raw.orders` UNION ALL \
+         SELECT amount FROM `p.raw.orders`) UNION ALL SELECT amount FROM `p.raw.orders`",
+        &source("  measure: n is count()"),
+    );
+    assert!(
+        mapped
+            .columns
+            .iter()
+            .all(|c| c.label != ColumnLabel::Proven),
+        "{mapped:#?}"
+    );
+}
+
+#[test]
 fn an_unresolved_column_is_not_proven() {
     let mapped = case(
         "SELECT SUM(amount * my_rate(status)) AS revenue FROM `p.raw.orders`",
@@ -600,9 +624,6 @@ fn unknown_models_and_zero_top_are_errors() {
     let project = project();
     let options = ReportMapOptions::default();
     assert!(map_report(&project.pipeline, "nothing", &project.malloy, &options).is_err());
-    let none = ReportMapOptions {
-        top: 0,
-        ..options
-    };
+    let none = ReportMapOptions { top: 0, ..options };
     assert!(map_report(&project.pipeline, "daily_sales", &project.malloy, &none).is_err());
 }

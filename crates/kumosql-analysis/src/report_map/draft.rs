@@ -59,10 +59,7 @@ pub(super) fn write(
                 )));
                 set_check(
                     &mut mapped[i],
-                    format!(
-                        "read the FROM of the report: {}",
-                        shape.problems.join("; ")
-                    ),
+                    format!("read the FROM of the report: {}", shape.problems.join("; ")),
                 );
             }
             blocks.push(block);
@@ -368,10 +365,7 @@ fn push_once(items: &mut Vec<String>, item: String) {
 
 fn section(out: &mut String, keyword: &str, items: &[String]) {
     if !items.is_empty() {
-        out.push_str(&format!(
-            "  {keyword}:\n    {}\n",
-            items.join(",\n    ")
-        ));
+        out.push_str(&format!("  {keyword}:\n    {}\n", items.join(",\n    ")));
     }
 }
 
@@ -484,7 +478,10 @@ fn run_source(
                 })
                 .max()
                 .unwrap_or(0);
-            ((extra == 0, fits, proven, usize::MAX - source.filters.len()), index)
+            (
+                (extra == 0, fits, proven, usize::MAX - source.filters.len()),
+                index,
+            )
         })
         .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)));
     Some(match best {
@@ -538,16 +535,15 @@ fn suggest(
         .measure
         .as_ref()
         .ok_or("the value could not be read")?;
-    if definition.scale != Default::default() || definition.null_handling.result_default.is_some()
-    {
+    if definition.scale != Default::default() || definition.null_handling.result_default.is_some() {
         return Err("a scaled or defaulted row value is not written".into());
     }
-    canon::to_malloy(
-        &canon::canonical(&measure.expression, types),
-        field,
-        types,
-    )
-    .ok_or_else(|| format!("`{}` has no Malloy form here", readable(&measure.expression)))
+    canon::to_malloy(&canon::canonical(&measure.expression, types), field, types).ok_or_else(|| {
+        format!(
+            "`{}` has no Malloy form here",
+            readable(&measure.expression)
+        )
+    })
 }
 
 fn aggregate_malloy(
@@ -639,7 +635,10 @@ fn single_malloy(
     if let Some(c) = &definition.conditional {
         let condition = canon::to_malloy(&canon::canonical(&c.predicate, types), field, types)
             .ok_or_else(|| {
-                format!("the condition `{}` has no Malloy form here", readable(&c.predicate))
+                format!(
+                    "the condition `{}` has no Malloy form here",
+                    readable(&c.predicate)
+                )
             })?;
         conditions.push(condition);
     }
@@ -763,11 +762,7 @@ fn check_of(
         let source = &catalogue.sources[field.source];
         if field.kind == FieldKind::Measure {
             if let Some(measure) = &field.definition {
-                let filters: Vec<String> = source
-                    .filters
-                    .iter()
-                    .map(|f| canon::clause_text(f))
-                    .collect();
+                let filters: Vec<String> = source.filters.iter().map(canon::clause_text).collect();
                 let sql = sql_of(measure, table, &filters);
                 if let (true, Some(query)) = (
                     candidate.evidence.same_table,
@@ -778,7 +773,11 @@ fn check_of(
                         candidate.field
                     );
                     if let (Some(key), Some(table)) = (&source.primary_key, &source.table) {
-                        if candidate.differences.iter().any(|d| d.contains("primary_key")) {
+                        if candidate
+                            .differences
+                            .iter()
+                            .any(|d| d.contains("primary_key"))
+                        {
                             out.push_str(&format!(
                                 "; and check `{key}` is unique: SELECT {key}, COUNT(*) FROM `{table}` GROUP BY {key} HAVING COUNT(*) > 1"
                             ));
@@ -788,7 +787,11 @@ fn check_of(
                 }
             }
         }
-        if candidate.differences.iter().any(|d| d == matching::JOINED_SIDE) {
+        if candidate
+            .differences
+            .iter()
+            .any(|d| d == matching::JOINED_SIDE)
+        {
             if let (Some(measure), Some(table)) = (&field.definition, &source.table) {
                 if let Some(sql) = sql_of(measure, Some(table), &[]) {
                     return format!(
