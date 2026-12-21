@@ -441,7 +441,7 @@
       "required": ["reason", "description", "count", "items"],
       "additionalProperties": false,
       "properties": {
-        "reason": { "enum": ["no_readers", "only_assertion_readers", "unneeded_by_kept_outputs", "folded", "assertion_dropped", "declaration_unused"] },
+        "reason": { "enum": ["no_readers", "only_assertion_readers", "unneeded_by_kept_outputs", "no_longer_read", "folded", "assertion_dropped", "declaration_unused"] },
         "description": { "type": "string" },
         "count": { "type": "integer", "minimum": 1 },
         "items": { "type": "array", "items": { "$ref": "#/$defs/deletion_item" } }
