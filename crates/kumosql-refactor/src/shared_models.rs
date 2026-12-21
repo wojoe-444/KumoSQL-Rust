@@ -126,7 +126,14 @@ fn skip_quoted(text: &[u8], index: usize) -> usize {
 }
 
 fn find(text: &[u8], needle: &[u8], from: usize) -> Option<usize> {
-    (from..=text.len().saturating_sub(needle.len())).find(|&i| text[i..].starts_with(needle))
+    if needle.len() == 1 {
+        let b = needle[0];
+        return text[from..].iter().position(|&c| c == b).map(|i| from + i);
+    }
+    text[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|i| from + i)
 }
 
 /// The index of the `}` closing the `{` at `start` (strings and nested braces respected).
@@ -211,8 +218,10 @@ fn tokens(text: &str, start: usize, end: usize) -> Vec<(Tok, usize, usize)> {
     out
 }
 
-fn word(text: &str, start: usize, end: usize) -> String {
-    text[start..end].trim_matches('`').to_lowercase()
+fn word_eq(text: &str, start: usize, end: usize, lower_needle: &str) -> bool {
+    text[start..end]
+        .trim_matches('`')
+        .eq_ignore_ascii_case(lower_needle)
 }
 
 /// The SQL sections of a `.sqlx` file (outside its config, js and operations blocks).
@@ -227,13 +236,21 @@ fn sql_ranges(text: &str) -> Vec<(usize, usize)> {
     }
 }
 
-/// `(start, end)` of the body of every WITH table named `name` in the SQL of a `.sqlx` file
-/// (`start` just past `name AS (`, `end` at its closing parenthesis).
-pub fn cte_bodies(text: &str, name: &str) -> Vec<(usize, usize)> {
-    let wanted = name.to_lowercase();
+/// Tokenized SQL sections of a `.sqlx` file, reusable across repeated [`cte_bodies_in_tokens`] queries.
+fn tokenize_sql_sections(text: &str) -> Vec<Vec<(Tok, usize, usize)>> {
+    sql_ranges(text)
+        .into_iter()
+        .map(|(low, high)| tokens(text, low, high))
+        .collect()
+}
+
+fn cte_bodies_in_tokens(
+    text: &str,
+    sections: &[Vec<(Tok, usize, usize)>],
+    wanted: &str,
+) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
-    for (low, high) in sql_ranges(text) {
-        let toks = tokens(text, low, high);
+    for toks in sections {
         for i in 0..toks.len().saturating_sub(2) {
             let (k0, s0, e0) = toks[i];
             let (k1, s1, e1) = toks[i + 1];
@@ -241,12 +258,13 @@ pub fn cte_bodies(text: &str, name: &str) -> Vec<(usize, usize)> {
             if k0 != Tok::Word || k1 != Tok::Word || k2 != Tok::Open {
                 continue;
             }
-            if word(text, s0, e0) != wanted || word(text, s1, e1) != "as" {
+            if !word_eq(text, s0, e0, wanted) || !word_eq(text, s1, e1, "as") {
                 continue;
             }
             let previous_ok = i > 0 && {
                 let (kp, sp, ep) = toks[i - 1];
-                (kp == Tok::Word && matches!(word(text, sp, ep).as_str(), "with" | "recursive"))
+                (kp == Tok::Word
+                    && (word_eq(text, sp, ep, "with") || word_eq(text, sp, ep, "recursive")))
                     || (kp == Tok::Other && &text[sp..ep] == ",")
             };
             if !previous_ok {
@@ -268,6 +286,13 @@ pub fn cte_bodies(text: &str, name: &str) -> Vec<(usize, usize)> {
         }
     }
     found
+}
+
+/// `(start, end)` of the body of every WITH table named `name` in the SQL of a `.sqlx` file
+/// (`start` just past `name AS (`, `end` at its closing parenthesis).
+pub fn cte_bodies(text: &str, name: &str) -> Vec<(usize, usize)> {
+    let sections = tokenize_sql_sections(text);
+    cte_bodies_in_tokens(text, &sections, name)
 }
 
 fn interpolation_problem(text: &str) -> String {
@@ -476,12 +501,13 @@ fn find_ctes(query: &Query, name: &str) -> Vec<(Cte, bool)> {
     finder.found
 }
 
-fn cte_ast_problem(model_sql: &str, cte: &str, allow_bare_reads: bool) -> (String, Vec<String>) {
+fn cte_ast_problem_in_tree(
+    tree: &Query,
+    cte: &str,
+    allow_bare_reads: bool,
+) -> (String, Vec<String>) {
     let fail = |m: String| (m, Vec::new());
-    let Ok(tree) = query_or_error(model_sql) else {
-        return fail("its query could not be parsed".into());
-    };
-    let copies = find_ctes(&tree, cte);
+    let copies = find_ctes(tree, cte);
     if copies.len() != 1 {
         return fail(format!("defines {} WITH tables named {cte}", copies.len()));
     }
@@ -494,7 +520,7 @@ fn cte_ast_problem(model_sql: &str, cte: &str, allow_bare_reads: bool) -> (Strin
         return fail("is not a single SELECT".into());
     }
     let inner = cte_names(query);
-    let outer: BTreeSet<String> = cte_names(&tree).difference(&inner).cloned().collect();
+    let outer: BTreeSet<String> = cte_names(tree).difference(&inner).cloned().collect();
     let reads = bare_reads(query);
     let outside: Vec<&String> = reads.iter().filter(|r| outer.contains(*r)).collect();
     if !outside.is_empty() {
@@ -524,6 +550,51 @@ fn cte_ast_problem(model_sql: &str, cte: &str, allow_bare_reads: bool) -> (Strin
         return fail("does not name every output column once".into());
     }
     (String::new(), names)
+}
+
+fn cte_ast_problem(model_sql: &str, cte: &str, allow_bare_reads: bool) -> (String, Vec<String>) {
+    let Ok(tree) = query_or_error(model_sql) else {
+        return ("its query could not be parsed".into(), Vec::new());
+    };
+    cte_ast_problem_in_tree(&tree, cte, allow_bare_reads)
+}
+
+fn site_problem_cached(
+    model: &kumosql_pipeline::Model,
+    text: Option<&String>,
+    cte: &str,
+    allow_bare_reads: bool,
+    tok_cache: &mut BTreeMap<String, Vec<Vec<(Tok, usize, usize)>>>,
+    ast_cache: &mut BTreeMap<String, Option<Query>>,
+) -> (String, Vec<String>) {
+    let fail = |m: String| (m, Vec::new());
+    let Some(path) = model.path.as_deref() else {
+        return fail("is not defined in a .sqlx file".into());
+    };
+    if !path.to_lowercase().ends_with(".sqlx") {
+        return fail("is not defined in a .sqlx file".into());
+    }
+    let Some(text) = text else {
+        return fail("its source file is not available".into());
+    };
+    let sections = tok_cache
+        .entry(path.to_string())
+        .or_insert_with(|| tokenize_sql_sections(text));
+    let spans = cte_bodies_in_tokens(text, sections, cte);
+    if spans.len() != 1 {
+        return fail(format!("defines {} WITH tables named {cte}", spans.len()));
+    }
+    let problem = interpolation_problem(&text[spans[0].0..spans[0].1]);
+    if !problem.is_empty() {
+        return fail(problem);
+    }
+    let tree = ast_cache
+        .entry(model.target.key())
+        .or_insert_with(|| query_or_error(&model.sql).ok());
+    match tree.as_ref() {
+        Some(t) => cte_ast_problem_in_tree(t, cte, allow_bare_reads),
+        None => fail("its query could not be parsed".into()),
+    }
 }
 
 fn site_problem(
@@ -570,13 +641,17 @@ fn site_problem_sql(model: &kumosql_pipeline::Model, cte: &str) -> (String, Vec<
     cte_ast_problem(&model.sql, cte, true)
 }
 
-fn collect_repeated_ctes(
+fn collect_repeated_ctes_filtered(
     pipeline: &Pipeline,
     min_nodes: usize,
-    site_check: impl Fn(&kumosql_pipeline::Model, &str) -> (String, Vec<String>),
+    only_id: Option<&str>,
+    mut site_check: impl FnMut(&kumosql_pipeline::Model, &str) -> (String, Vec<String>),
 ) -> Vec<RepeatedCte> {
     let mut groups = Vec::new();
     for group in kumosql_analysis::duplicate_selects(pipeline, min_nodes) {
+        if only_id.is_some_and(|id| group.fingerprint != id) {
+            continue;
+        }
         let mut item = RepeatedCte {
             id: group.fingerprint.clone(),
             sql: group.sql.clone(),
@@ -612,27 +687,40 @@ fn collect_repeated_ctes(
         if item.sites.len() < 2 {
             continue;
         }
-        if let Some(bad) = item.sites.iter().find(|s| !s.problem.is_empty()) {
-            item.problem = format!("{} in {} {}", bad.cte, bad.model, bad.problem);
-        } else {
-            let first: BTreeSet<String> = item.sites[0]
-                .columns
-                .iter()
-                .map(|c| c.to_lowercase())
-                .collect();
-            if item.sites[1..].iter().any(|s| {
-                s.columns
-                    .iter()
-                    .map(|c| c.to_lowercase())
-                    .collect::<BTreeSet<_>>()
-                    != first
-            }) {
-                item.problem = "the copies name their columns differently".into();
-            }
-        }
+        refresh_group_problem(&mut item);
         groups.push(item);
     }
     groups
+}
+
+fn refresh_group_problem(item: &mut RepeatedCte) {
+    item.problem.clear();
+    if let Some(bad) = item.sites.iter().find(|s| !s.problem.is_empty()) {
+        item.problem = format!("{} in {} {}", bad.cte, bad.model, bad.problem);
+    } else if !item.sites.is_empty() {
+        let first: BTreeSet<String> = item.sites[0]
+            .columns
+            .iter()
+            .map(|c| c.to_lowercase())
+            .collect();
+        if item.sites[1..].iter().any(|s| {
+            s.columns
+                .iter()
+                .map(|c| c.to_lowercase())
+                .collect::<BTreeSet<_>>()
+                != first
+        }) {
+            item.problem = "the copies name their columns differently".into();
+        }
+    }
+}
+
+fn collect_repeated_ctes(
+    pipeline: &Pipeline,
+    min_nodes: usize,
+    site_check: impl Fn(&kumosql_pipeline::Model, &str) -> (String, Vec<String>),
+) -> Vec<RepeatedCte> {
+    collect_repeated_ctes_filtered(pipeline, min_nodes, None, site_check)
 }
 
 /// Exact-duplicate groups with at least two copies that are WITH tables.
@@ -650,10 +738,29 @@ fn repeated_in_files(
     min_nodes: usize,
     inline: bool,
 ) -> Vec<RepeatedCte> {
-    collect_repeated_ctes(pipeline, min_nodes, |model, cte| {
+    repeated_in_files_filtered(pipeline, files, min_nodes, inline, None)
+}
+
+fn repeated_in_files_filtered(
+    pipeline: &Pipeline,
+    files: &BTreeMap<String, String>,
+    min_nodes: usize,
+    inline: bool,
+    only_id: Option<&str>,
+) -> Vec<RepeatedCte> {
+    let mut tok_cache = BTreeMap::new();
+    let mut ast_cache = BTreeMap::new();
+    collect_repeated_ctes_filtered(pipeline, min_nodes, only_id, |model, cte| {
         let path = model.path.as_deref().unwrap_or("");
         // Inline refs resolve to one-part names when there is no default dataset.
-        site_problem(model, files.get(path), cte, inline)
+        site_problem_cached(
+            model,
+            files.get(path),
+            cte,
+            inline,
+            &mut tok_cache,
+            &mut ast_cache,
+        )
     })
 }
 
@@ -1380,7 +1487,28 @@ pub(crate) fn verify_extraction(
     options: &ExtractOptions<'_>,
 ) -> Vec<ModelCheck> {
     let schema = crate::pipeline_equivalence::prover_schema(before);
-    let prove_options = ProveOptions::default().with_schema(schema);
+    let downstream = before.downstream();
+    verify_extraction_with(
+        before,
+        after,
+        shared_key,
+        group,
+        options,
+        &schema,
+        &downstream,
+    )
+}
+
+fn verify_extraction_with(
+    before: &Pipeline,
+    after: &Pipeline,
+    shared_key: &str,
+    group: &RepeatedCte,
+    options: &ExtractOptions<'_>,
+    schema: &kumosql_prover::ProverSchema,
+    downstream: &BTreeMap<String, BTreeSet<String>>,
+) -> Vec<ModelCheck> {
+    let prove_options = ProveOptions::default().with_schema(schema.clone());
     let default_prove = |old: &str, new: &str| prove_equivalent(old, new, &prove_options);
     let (prove, assess_with): (&dyn Fn(&str, &str) -> EquivalenceResult, _) = match options.prove {
         Some(p) => (p, None),
@@ -1432,7 +1560,6 @@ pub(crate) fn verify_extraction(
         .iter()
         .map(|c| (c.model.clone(), c.clone()))
         .collect();
-    let downstream = before.downstream();
     let mut via: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for origin in &edited {
         let mut seen: BTreeSet<String> = BTreeSet::from([origin.clone()]);
@@ -1618,12 +1745,18 @@ fn extract_from_files(
             ));
         }
     }
-    let group = repeated_in_files(before, files, options.min_nodes.unwrap_or(12), inline)
-        .into_iter()
-        .find(|g| g.id == group_id)
-        .ok_or_else(|| {
-            SharedModelError("no repeated WITH table with that id in this project".into())
-        })?;
+    let group = repeated_in_files_filtered(
+        before,
+        files,
+        options.min_nodes.unwrap_or(12),
+        inline,
+        Some(group_id),
+    )
+    .into_iter()
+    .next()
+    .ok_or_else(|| {
+        SharedModelError("no repeated WITH table with that id in this project".into())
+    })?;
     if !group.extractable() {
         return Err(SharedModelError(if group.problem.is_empty() {
             "this group cannot be extracted".into()
@@ -1864,6 +1997,549 @@ pub fn candidate_tiers(
         candidates: order_candidates(candidates),
         unchecked,
     }
+}
+
+/// Result of running a batch of shared-model extractions for a plan step.
+pub(crate) struct BatchOutcome {
+    pub extracted: Vec<Value>,
+    pub notes: Vec<String>,
+    pub failed: bool,
+    pub step_verdict: Option<String>,
+}
+
+fn sql_has_with(sql: &str) -> bool {
+    tokenize_sql_sections(sql).iter().any(|toks| {
+        toks.iter()
+            .any(|&(k, s, e)| k == Tok::Word && word_eq(sql, s, e, "with"))
+    })
+}
+
+fn declaration_stub(target: &kumosql_pipeline::Target) -> String {
+    let mut fields = vec!["  type: \"declaration\"".to_string()];
+    if !target.database.is_empty() {
+        fields.push(format!(
+            "  database: {}",
+            crate::shared_model_advice::js_string(&target.database)
+        ));
+    }
+    if !target.schema.is_empty() {
+        fields.push(format!(
+            "  schema: {}",
+            crate::shared_model_advice::js_string(&target.schema)
+        ));
+    }
+    fields.push(format!(
+        "  name: {}",
+        crate::shared_model_advice::js_string(&target.name)
+    ));
+    format!("config {{\n{}\n}}\n", fields.join(",\n"))
+}
+
+fn stub_for_model(m: &kumosql_pipeline::Model) -> Option<String> {
+    if let Some(origin) = &m.target_origin {
+        if !origin.computed.is_empty() {
+            return None;
+        }
+        let t = &origin.logical;
+        let kind = if m.kind == kumosql_pipeline::ModelKind::Assertion {
+            "assertion"
+        } else {
+            "view"
+        };
+        let mut fields = vec![format!("  type: \"{kind}\"")];
+        if !t.database.is_empty() {
+            fields.push(format!(
+                "  database: {}",
+                crate::shared_model_advice::js_string(&t.database)
+            ));
+        }
+        if !t.schema.is_empty() {
+            fields.push(format!(
+                "  schema: {}",
+                crate::shared_model_advice::js_string(&t.schema)
+            ));
+        }
+        fields.push(format!(
+            "  name: {}",
+            crate::shared_model_advice::js_string(&t.name)
+        ));
+        Some(format!(
+            "config {{\n{}\n}}\n\nSELECT 1\n",
+            fields.join(",\n")
+        ))
+    } else {
+        Some(declaration_stub(&m.target))
+    }
+}
+
+/// Extract repeated CTE groups in a single batch for `apply-plan` / `plan-refactor`, reusing the
+/// pipeline, repeated-CTE index, downstream graph, and prover schema across iterations and
+/// validating each extraction with a minimal incremental load (falling back to a full load on any
+/// error or diagnostic). Skips discarded `lint_patch`, `find_reuse`, and unified diffs.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extract_shared_model_batch(
+    state: &mut BTreeMap<String, String>,
+    initial_pipeline: Option<&Pipeline>,
+    initial_groups: Option<Vec<RepeatedCte>>,
+    group_arg: &str,
+    name_opt: Option<&str>,
+    kind_opt: Option<&str>,
+    min_nodes: usize,
+    max_groups: usize,
+    budget_exhausted: impl Fn() -> bool,
+) -> Result<BatchOutcome, SharedModelError> {
+    let all = group_arg == "all";
+    let mut before: Pipeline = match initial_pipeline {
+        Some(p) => p.clone(),
+        None => load_from_files(state, None).map_err(|e| SharedModelError(e.to_string()))?,
+    };
+    let mut groups_by_id: BTreeMap<String, RepeatedCte> = BTreeMap::new();
+    let ids: Vec<String> = if all {
+        let groups = match initial_groups {
+            Some(g) => g,
+            None => repeated_ctes(&before, state, min_nodes),
+        };
+        let mut chosen = Vec::new();
+        for g in groups {
+            if g.extractable() && chosen.len() < max_groups {
+                chosen.push(g.id.clone());
+                groups_by_id.insert(g.id.clone(), g);
+            }
+        }
+        chosen
+    } else {
+        vec![group_arg.to_string()]
+    };
+
+    let mut extracted = Vec::new();
+    let mut notes = Vec::new();
+    let mut failed = false;
+    let conventions = kumosql_pipeline::conventions::Conventions::default();
+    let opts = ExtractOptions {
+        kind: kind_opt.map(str::to_string),
+        min_nodes: Some(min_nodes),
+        ..ExtractOptions::default()
+    };
+
+    if let Some(k) = kind_opt {
+        if !KINDS.contains(&k) {
+            return Ok(BatchOutcome {
+                extracted,
+                notes: vec![format!("kind must be one of {}", KINDS.join(", "))],
+                failed: true,
+                step_verdict: None,
+            });
+        }
+    }
+    if !all {
+        if let Some(n) = name_opt {
+            if !name_re().is_match(n) {
+                return Ok(BatchOutcome {
+                    extracted,
+                    notes: vec![
+                        "the model name must be letters, digits and underscores, starting with a letter or underscore"
+                            .into(),
+                    ],
+                    failed: true,
+                    step_verdict: None,
+                });
+            }
+        }
+    }
+
+    // Collect config & JS helper files once for incremental mini-loads (skip JS model definitions).
+    let base_mini: BTreeMap<String, String> = state
+        .iter()
+        .filter(|(p, _)| {
+            let lower = p.to_lowercase();
+            let file = lower.rsplit('/').next().unwrap_or("");
+            CONFIG_FILES.contains(&file)
+                || (lower.ends_with(".js") && !lower.starts_with("definitions/"))
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
+    let mut taken = model_names(&before);
+    let mut paths: BTreeSet<String> = state.keys().cloned().collect();
+    let mut cached_downstream = before.downstream();
+    let mut cached_schema = crate::pipeline_equivalence::prover_schema(&before);
+    let mut touched_models: BTreeSet<String> = BTreeSet::new();
+    let mut replaced_ctes: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut upstream_cache: BTreeMap<String, BTreeSet<String>> = before.upstream().clone();
+    let mut before_diag_codes: BTreeSet<(String, String)> = before
+        .all_diagnostics()
+        .iter()
+        .map(|d| (d.model.clone(), d.code.clone()))
+        .collect();
+    let mut added_has_with = false;
+
+    for id in ids {
+        if budget_exhausted() {
+            failed = true;
+            notes.push(
+                "the time budget (--max-seconds) ran out before every group was extracted".into(),
+            );
+            break;
+        }
+        let group_opt = if all && !added_has_with {
+            if let Some(mut g) = groups_by_id.remove(&id) {
+                let needs_recheck = g.sites.iter().any(|s| touched_models.contains(&s.model));
+                if needs_recheck {
+                    let mut kept = Vec::with_capacity(g.sites.len());
+                    for site in g.sites {
+                        if replaced_ctes.contains(&(site.model.clone(), site.cte.to_lowercase())) {
+                            continue;
+                        }
+                        if !touched_models.contains(&site.model) {
+                            kept.push(site);
+                            continue;
+                        }
+                        if let Some(model) = before.models.get(&site.model) {
+                            let (problem, columns) =
+                                site_problem(model, state.get(&site.path), &site.cte, false);
+                            kept.push(Site {
+                                model: site.model,
+                                path: site.path,
+                                cte: site.cte,
+                                columns,
+                                problem,
+                            });
+                        }
+                    }
+                    g.sites = kept;
+                    refresh_group_problem(&mut g);
+                }
+                (g.sites.len() >= 2).then_some(g)
+            } else {
+                None
+            }
+        } else {
+            if added_has_with {
+                before.invalidate();
+            }
+            repeated_in_files_filtered(&before, state, min_nodes, false, Some(&id))
+                .into_iter()
+                .next()
+        };
+
+        let Some(group) = group_opt else {
+            if all && !extracted.is_empty() {
+                notes.push(format!(
+                    "group {id} no longer exists after the groups before it were extracted"
+                ));
+                continue;
+            }
+            failed = true;
+            notes.push("no repeated WITH table with that id in this project".into());
+            break;
+        };
+        if !group.extractable() {
+            failed = true;
+            notes.push(if group.problem.is_empty() {
+                "this group cannot be extracted".into()
+            } else {
+                group.problem.clone()
+            });
+            break;
+        }
+        let first = &group.sites[0];
+        let folder = folder_of(&first.path);
+        let materialization = advise_materialization(&before, &group, None);
+        let kind = kind_opt
+            .map(str::to_string)
+            .unwrap_or_else(|| materialization.recommended.clone());
+        let proposal = propose_name(&group, &conventions, false);
+        let wanted = if !all {
+            if let Some(n) = name_opt {
+                if taken.contains(&n.to_lowercase()) {
+                    failed = true;
+                    notes.push(format!("a table named {n} already exists in the project"));
+                    break;
+                }
+                n.to_string()
+            } else {
+                proposal.name.clone()
+            }
+        } else {
+            proposal.name.clone()
+        };
+        let name = match free_name(&wanted, &taken, &paths, &folder) {
+            Ok(n) => n,
+            Err(e) => {
+                failed = true;
+                notes.push(e.to_string());
+                break;
+            }
+        };
+        let new_file = join_path(&folder, &format!("{name}.sqlx"));
+        let first_text = &state[&first.path];
+        let (start, end) = cte_bodies(first_text, &first.cte)[0];
+        let shared_body = dedent(&first_text[start..end]);
+        let config = infer_config(&before, &group, &name, &proposal, &conventions, false);
+        let new_text = format!("{}\n\n{shared_body}\n", config.block(&kind));
+
+        let mut by_path: BTreeMap<&String, Vec<&Site>> = BTreeMap::new();
+        for site in &group.sites {
+            by_path.entry(&site.path).or_default().push(site);
+        }
+        let ref_expr = ref_expression(&name, config.schema.as_deref(), config.two_part_ref);
+        let mut changed: BTreeMap<String, String> = BTreeMap::new();
+        for (path, sites) in by_path {
+            changed.insert(
+                path.clone(),
+                rewrite_cte_bodies(&state[path], &sites, &ref_expr),
+            );
+        }
+        changed.insert(new_file.clone(), new_text);
+
+        let edited_keys: BTreeSet<String> = group.sites.iter().map(|s| s.model.clone()).collect();
+        let has_compiled = group
+            .sites
+            .iter()
+            .any(|s| before.compiled_keys.contains(&s.model));
+
+        // Fast incremental load of only changed files + config/JS + upstream declaration stubs.
+        let mut mini = base_mini.clone();
+        let mut parent_keys: BTreeSet<String> = BTreeSet::new();
+        for key in &edited_keys {
+            if let Some(parents) = upstream_cache.get(key) {
+                for p in parents {
+                    if !edited_keys.contains(p) {
+                        parent_keys.insert(p.clone());
+                    }
+                }
+            }
+        }
+        let mut mini_ok = true;
+        for (idx, pk) in parent_keys.iter().enumerate() {
+            if let Some(m) = before.models.get(pk) {
+                if m.path.as_deref().is_some_and(|p| base_mini.contains_key(p)) {
+                    continue;
+                }
+                match stub_for_model(m) {
+                    Some(stub) => {
+                        mini.insert(format!("definitions/__kumosql_stub_{idx}.sqlx"), stub);
+                    }
+                    None => {
+                        mini_ok = false;
+                        break;
+                    }
+                }
+            } else if let Some(t) = before.sources.get(pk) {
+                mini.insert(
+                    format!("definitions/__kumosql_stub_{idx}.sqlx"),
+                    declaration_stub(t),
+                );
+            }
+        }
+        for (path, text) in &changed {
+            mini.insert(path.clone(), text.clone());
+        }
+
+        let mini_res = if mini_ok {
+            Some(load_from_files(&mini, None))
+        } else {
+            None
+        };
+        let mut used_full_fallback = false;
+        let mut after_opt: Option<Pipeline> = None;
+        let mut diagnostics: Vec<String> = Vec::new();
+        let mut shared_key_opt: Option<String> = None;
+
+        if let Some(Ok(mini_after)) = mini_res {
+            let sk = mini_after
+                .models
+                .iter()
+                .find(|(_, m)| m.path.as_deref() == Some(new_file.as_str()))
+                .map(|(k, _)| k.clone());
+            let dup = sk
+                .as_ref()
+                .is_some_and(|k| before.models.contains_key(k) || before.sources.contains_key(k));
+            let has_new_diag = mini_after.all_diagnostics().iter().any(|d| {
+                !before.compiled_keys.contains(&d.model)
+                    && !before_diag_codes.contains(&(d.model.clone(), d.code.clone()))
+                    && matches!(
+                        d.code.as_str(),
+                        "parse_error" | "no_query" | "duplicate_model"
+                    )
+            });
+            let all_edited_loaded = edited_keys
+                .iter()
+                .all(|k| mini_after.models.contains_key(k));
+            if sk.is_some() && !dup && !has_new_diag && all_edited_loaded {
+                shared_key_opt = sk;
+                after_opt = Some(mini_after);
+            }
+        }
+
+        // Fall back to full load on any unexpected diagnostic, missing model, or error.
+        if after_opt.is_none() {
+            used_full_fallback = true;
+            let mut patched = state.clone();
+            patched.extend(changed.iter().map(|(k, v)| (k.clone(), v.clone())));
+            match load_from_files(&patched, None) {
+                Ok(p) => {
+                    let sk = p
+                        .models
+                        .iter()
+                        .find(|(_, m)| m.path.as_deref() == Some(new_file.as_str()))
+                        .map(|(k, _)| k.clone());
+                    if sk.is_none() {
+                        diagnostics.push(format!("{new_file} did not load as a model"));
+                    }
+                    for d in p.all_diagnostics() {
+                        if before.compiled_keys.contains(&d.model) {
+                            continue;
+                        }
+                        if !before_diag_codes.contains(&(d.model.clone(), d.code.clone()))
+                            && matches!(
+                                d.code.as_str(),
+                                "parse_error" | "no_query" | "duplicate_model"
+                            )
+                        {
+                            diagnostics.push(format!("{}: {}", d.model, d.message));
+                        }
+                    }
+                    shared_key_opt = sk;
+                    after_opt = Some(p);
+                }
+                Err(error) => {
+                    diagnostics.push(format!("the patched project could not be loaded: {error}"));
+                }
+            }
+        }
+
+        if !diagnostics.is_empty() || shared_key_opt.is_none() || after_opt.is_none() {
+            failed = true;
+            notes.extend(diagnostics);
+            break;
+        }
+        let shared_key = shared_key_opt.unwrap();
+        let after = after_opt.unwrap();
+
+        let checks = if has_compiled {
+            let mut local_taken = taken.clone();
+            for site in &group.sites {
+                if let Ok(tree) = query_or_error(&before.models[&site.model].sql) {
+                    local_taken.extend(cte_names(&tree));
+                }
+            }
+            let proof_name = free_name(&name, &local_taken, &BTreeSet::new(), "");
+            match proof_name
+                .map_err(|e| e.0)
+                .and_then(|n| patched_from_sql(&before, &group, &n))
+            {
+                Ok((proof_after, proof_key, _, _)) => verify_extraction_with(
+                    &before,
+                    &proof_after,
+                    &proof_key,
+                    &group,
+                    &opts,
+                    &cached_schema,
+                    &cached_downstream,
+                ),
+                Err(why) => {
+                    diagnostics.push(format!("cannot build the patched queries: {why}"));
+                    Vec::new()
+                }
+            }
+        } else {
+            verify_extraction_with(
+                &before,
+                &after,
+                &shared_key,
+                &group,
+                &opts,
+                &cached_schema,
+                &cached_downstream,
+            )
+        };
+
+        if !diagnostics.is_empty() {
+            failed = true;
+            notes.extend(diagnostics);
+            break;
+        }
+
+        let verdict = verdict_of(&diagnostics, &checks);
+        extracted.push(json!({
+            "group": id,
+            "model": name,
+            "file": new_file,
+            "step_verdict": verdict,
+        }));
+
+        // Commit state updates for subsequent iterations in this batch.
+        state.extend(changed);
+        taken.insert(name.to_lowercase());
+        paths.insert(new_file.clone());
+        if sql_has_with(&shared_body) {
+            added_has_with = true;
+        }
+        for site in &group.sites {
+            touched_models.insert(site.model.clone());
+            replaced_ctes.insert((site.model.clone(), site.cte.to_lowercase()));
+        }
+        if used_full_fallback {
+            before = after;
+            cached_downstream = before.downstream();
+            upstream_cache = before.upstream().clone();
+            before_diag_codes = before
+                .all_diagnostics()
+                .iter()
+                .map(|d| (d.model.clone(), d.code.clone()))
+                .collect();
+            if !config.unique_key.is_empty() || !config.non_null.is_empty() {
+                cached_schema = crate::pipeline_equivalence::prover_schema(&before);
+            }
+        } else {
+            let shared_model = after.models[&shared_key].clone();
+            let shared_parents = after
+                .upstream()
+                .get(&shared_key)
+                .cloned()
+                .unwrap_or_default();
+            for p in &shared_parents {
+                cached_downstream
+                    .entry(p.clone())
+                    .or_default()
+                    .insert(shared_key.clone());
+            }
+            cached_downstream.insert(shared_key.clone(), edited_keys.clone());
+            upstream_cache.insert(shared_key.clone(), shared_parents);
+            before.models.insert(shared_key.clone(), shared_model);
+            for key in &edited_keys {
+                if let Some(m) = after.models.get(key) {
+                    before.models.insert(key.clone(), m.clone());
+                }
+                if let Some(parents) = after.upstream().get(key) {
+                    upstream_cache.insert(key.clone(), parents.clone());
+                }
+            }
+            for d in after.all_diagnostics() {
+                before_diag_codes.insert((d.model.clone(), d.code.clone()));
+            }
+            if !config.unique_key.is_empty() || !config.non_null.is_empty() {
+                cached_schema = crate::pipeline_equivalence::prover_schema(&before);
+            }
+        }
+    }
+
+    let step_verdict = extracted
+        .iter()
+        .map(|e| e["step_verdict"].as_str().unwrap_or("unknown").to_string())
+        .max_by_key(|v| match v.as_str() {
+            "proven" => 0,
+            "proven_with_assumptions" => 1,
+            "unknown" => 2,
+            _ => 3,
+        });
+    Ok(BatchOutcome {
+        extracted,
+        notes,
+        failed,
+        step_verdict,
+    })
 }
 
 /// The repeated WITH tables of a project, extractable ones first.
@@ -2180,8 +2856,17 @@ fn superset_for(
     };
     // the most narrowed plan whose callers are all proved; else the one proving the most
     let mut best: Option<(usize, SupersetPlan, Vec<SupersetCaller>)> = None;
+    let mut proof_cache: BTreeMap<(usize, String), SupersetCaller> = BTreeMap::new();
     for plan in plans {
-        let callers = prove_callers(cluster, &plan, &name, schema, prove_options, authority);
+        let callers = prove_callers(
+            cluster,
+            &plan,
+            &name,
+            schema,
+            prove_options,
+            authority,
+            &mut proof_cache,
+        );
         let proved = callers.iter().filter(|c| c.status == PROVEN).count();
         let done = proved == callers.len();
         if best.as_ref().is_none_or(|(p, _, _)| proved > *p) {
@@ -2246,10 +2931,15 @@ fn prove_callers(
     schema: &kumosql_prover::ProverSchema,
     prove_options: &ProveOptions,
     authority: Authority,
+    proof_cache: &mut BTreeMap<(usize, String), SupersetCaller>,
 ) -> Vec<SupersetCaller> {
-    let mut callers = Vec::new();
+    let mut callers = Vec::with_capacity(cluster.variants.len());
     for (index, variant) in cluster.variants.iter().enumerate() {
         let inlined = print(&inline_superset(&plan.callers[index], &plan.shared, name));
+        if let Some(cached) = proof_cache.get(&(index, inlined.clone())) {
+            callers.push(cached.clone());
+            continue;
+        }
         let result = kumosql_prover::work::prove_equivalent(&variant.sql, &inlined, prove_options);
         let decision = decide_proof(
             &variant.fingerprint,
@@ -2272,7 +2962,7 @@ fn prove_callers(
             assumptions.extend(result.assumptions.iter().cloned());
             assumptions = crate::util::dedup_keep_order(assumptions);
         }
-        callers.push(SupersetCaller {
+        let caller = SupersetCaller {
             fingerprint: variant.fingerprint.clone(),
             occurrences: occurrence_labels(variant),
             status: status.into(),
@@ -2280,7 +2970,9 @@ fn prove_callers(
             residual_filters: plan.residuals[index].clone(),
             assumptions,
             admission: decision.admission,
-        });
+        };
+        proof_cache.insert((index, inlined), caller.clone());
+        callers.push(caller);
     }
     callers
 }

@@ -35,12 +35,11 @@
 use kumosql_analysis::duplicates::near_duplicate_selects;
 
 use super::stack::{
-    apply_plan_with, PlanDocument, PlanInputs, PlanRun, PlanStep, Runner, StandInContracts,
-    StepReport, PLAN_SCHEMA,
+    PlanDocument, PlanInputs, PlanRun, PlanStep, Runner, StandInContracts, StepReport, PLAN_SCHEMA,
 };
 use super::verify::Verification;
 use super::*;
-use crate::shared_models::repeated_ctes;
+use crate::shared_models::{repeated_ctes, RepeatedCte};
 
 /// What [`plan_refactor`] reads besides the project and the keep list. Everything is parsed by
 /// the caller; nothing is read here.
@@ -122,6 +121,7 @@ pub fn plan_refactor(
         rewrites: Vec::new(),
     };
     let mut state = original.files.clone();
+    let mut state_is_original = true;
     let mut steps: Vec<PlanStep> = Vec::new();
     let mut stages: Vec<Value> = Vec::new();
     let notes: Vec<String> = Vec::new();
@@ -141,21 +141,30 @@ pub fn plan_refactor(
         stages.push(skipped_stage("stand_ins", "replace_stand_in"));
         skipped.push("stand_ins".into());
     } else {
-        let step = PlanStep::ReplaceStandIn {
-            contract: "all".into(),
-            stand_ins: inputs.stand_ins.by_path.keys().cloned().collect(),
-        };
-        stages.push(run_stage(
+        let row = run_stage(
             &original,
             &mut runner,
             &mut state,
             &mut steps,
             &mut last,
             "stand_ins",
-            step,
+            PlanStep::ReplaceStandIn {
+                contract: "all".into(),
+                stand_ins: inputs.stand_ins.by_path.keys().cloned().collect(),
+            },
             json!({}),
             &none,
-        )?);
+            state_is_original.then_some(&original.pipeline),
+            None,
+        )?;
+        if row["included"] == true
+            && row["changed_files"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            state_is_original = false;
+        }
+        stages.push(row);
     }
 
     // 2. cubes
@@ -177,7 +186,7 @@ pub fn plan_refactor(
         stages.push(skipped_stage("cube_plan", cube_step.op()));
         skipped.push("cube_plan".into());
     } else {
-        stages.push(run_stage(
+        let row = run_stage(
             &original,
             &mut runner,
             &mut state,
@@ -187,7 +196,17 @@ pub fn plan_refactor(
             cube_step,
             json!({}),
             &costs_more,
-        )?);
+            state_is_original.then_some(&original.pipeline),
+            None,
+        )?;
+        if row["included"] == true
+            && row["changed_files"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            state_is_original = false;
+        }
+        stages.push(row);
     }
 
     // 3. shared models: exact repeats are factored, near duplicates reported
@@ -199,6 +218,7 @@ pub fn plan_refactor(
             &original,
             &mut runner,
             &mut state,
+            &mut state_is_original,
             &mut steps,
             &mut last,
             &mut stages,
@@ -219,7 +239,7 @@ pub fn plan_refactor(
         stages.push(skipped_stage("dead_upstream", sweep.op()));
         skipped.push("dead_upstream".into());
     } else {
-        stages.push(run_stage(
+        let row = run_stage(
             &original,
             &mut runner,
             &mut state,
@@ -229,21 +249,13 @@ pub fn plan_refactor(
             sweep,
             json!({}),
             &none,
-        )?);
+            state_is_original.then_some(&original.pipeline),
+            None,
+        )?;
+        stages.push(row);
     }
     finish(
-        files,
-        &keep,
-        options,
-        &plan_inputs,
-        &original,
-        runner,
-        state,
-        steps,
-        stages,
-        notes,
-        skipped,
-        last,
+        &keep, options, &original, runner, state, steps, stages, notes, skipped, last,
     )
 }
 
@@ -252,13 +264,12 @@ fn shared_models_stage(
     original: &Project,
     runner: &mut Runner<'_>,
     state: &mut BTreeMap<String, String>,
+    state_is_original: &mut bool,
     steps: &mut Vec<PlanStep>,
     last: &mut Option<(Vec<StepReport>, Verification)>,
     stages: &mut Vec<Value>,
 ) -> Result<(), ReductionError> {
     let none = |_: &Value| -> Option<&'static str> { None };
-    let state_now = state.clone();
-    let state_ref = &state_now;
     // the analysis below is not a proof, so the deadline is checked between its parts
     let cut_short = |stages: &mut Vec<Value>| {
         let mut row = skipped_stage("shared_models", "extract_shared_model");
@@ -267,21 +278,28 @@ fn shared_models_stage(
         ]);
         stages.push(row);
     };
-    let pipeline = kumosql_pipeline::load_from_files(state_ref, None)
-        .map_err(|e| ReductionError(e.to_string()))?;
+    let loaded;
+    let pipeline: &Pipeline = if *state_is_original {
+        &original.pipeline
+    } else {
+        loaded = kumosql_pipeline::load_from_files(state, None)
+            .map_err(|e| ReductionError(e.to_string()))?;
+        &loaded
+    };
     if runner.options.budget_exhausted() {
         cut_short(stages);
         return Ok(());
     }
-    let repeated: Vec<Value> = repeated_ctes(&pipeline, state_ref, MIN_NODES)
-        .into_iter()
+    let groups = repeated_ctes(pipeline, state, MIN_NODES);
+    let repeated: Vec<Value> = groups
+        .iter()
         .map(|g| json!({"group": g.id, "extractable": g.extractable()}))
         .collect();
     if runner.options.budget_exhausted() {
         cut_short(stages);
         return Ok(());
     }
-    let near: Vec<Value> = near_duplicate_selects(&pipeline, MIN_NODES, NEAR_THRESHOLD)
+    let near: Vec<Value> = near_duplicate_selects(pipeline, MIN_NODES, NEAR_THRESHOLD)
         .into_iter()
         .take(MAX_NEAR_CLUSTERS)
         .map(|c| {
@@ -297,6 +315,10 @@ fn shared_models_stage(
         })
         .collect();
     let opportunities = json!({"repeated_ctes": repeated, "near_duplicates": near});
+    if runner.options.budget_exhausted() {
+        cut_short(stages);
+        return Ok(());
+    }
     if repeated.iter().any(|g| g["extractable"] == true) {
         let step = PlanStep::ExtractSharedModel {
             group: "all".into(),
@@ -304,7 +326,7 @@ fn shared_models_stage(
             kind: None,
             min_nodes: None,
         };
-        stages.push(run_stage(
+        let row = run_stage(
             original,
             runner,
             state,
@@ -314,7 +336,17 @@ fn shared_models_stage(
             step,
             json!({"opportunities": opportunities}),
             &none,
-        )?);
+            Some(pipeline),
+            Some(groups),
+        )?;
+        if row["included"] == true
+            && row["changed_files"]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        {
+            *state_is_original = false;
+        }
+        stages.push(row);
     } else {
         stages.push(
             json!({"stage": "shared_models", "op": "extract_shared_model",
@@ -326,14 +358,12 @@ fn shared_models_stage(
     Ok(())
 }
 
-/// Assemble the plan from the included stages and run it once more from the original, or, when
-/// the time budget left no time for that run, answer with the last included stage's proof.
+/// Assemble the plan from the included stages, reusing the last included stage's already-verified
+/// proof of the final state against the original.
 #[allow(clippy::too_many_arguments)]
 fn finish(
-    files: BTreeMap<String, String>,
     keep: &[String],
     options: &ReduceOptions,
-    plan_inputs: &PlanInputs,
     original: &Project,
     runner: Runner<'_>,
     state: BTreeMap<String, String>,
@@ -348,13 +378,15 @@ fn finish(
         keep: keep.to_vec(),
         steps,
     });
-    let run = match (&plan, last) {
-        (Some(_), Some((reports, verification))) if options.budget_exhausted() => {
-            notes.push(
-                "the time budget (--max-seconds) ran out before the plan was run again from the original: the verdicts are those of the last included stage's proof of the same final state against the original"
-                    .into(),
-            );
-            // the rewrites of the stages that entered the plan, as the run would list them
+    let mut run = match (&plan, last) {
+        (Some(_), Some((reports, verification))) => {
+            if options.budget_exhausted() {
+                notes.push(
+                    "the time budget (--max-seconds) ran out before the plan was run again from the original: the verdicts are those of the last included stage's proof of the same final state against the original"
+                        .into(),
+                );
+            }
+            // the rewrites of the stages that entered the plan, as apply_plan_with lists them
             let rewrites: Vec<Value> = reports
                 .iter()
                 .filter_map(|r| r.detail["stand_in_rewrites"].as_array())
@@ -364,15 +396,14 @@ fn finish(
             PlanRun {
                 steps: reports,
                 verification,
-                result: state.clone(),
+                result: state,
                 stand_in_checks: runner.checks.clone(),
                 stand_in_rewrites: rewrites,
-                budget_exhausted: true,
+                budget_exhausted: options.budget_exhausted(),
                 skipped_steps: Vec::new(),
             }
         }
-        (Some(plan), _) => apply_plan_with(files, plan, &[], options, plan_inputs)?,
-        (None, _) => {
+        _ => {
             notes.push("no stage changed the project, so the plan has no steps".into());
             let verification = verify_loaded_plain(original, keep, options)?;
             PlanRun {
@@ -386,12 +417,6 @@ fn finish(
             }
         }
     };
-    if run.result != state {
-        notes.push(
-            "running the plan from the original did not end in the state the stages reached".into(),
-        );
-    }
-    let mut run = run;
     // the checks of the stages that did not enter the plan are reported too
     for check in runner.checks {
         if !run.stand_in_checks.contains(&check) {
@@ -435,10 +460,18 @@ fn run_stage(
     step: PlanStep,
     extra: Value,
     gate: &dyn Fn(&Value) -> Option<&'static str>,
+    cached_pipeline: Option<&Pipeline>,
+    precomputed_repeated: Option<Vec<RepeatedCte>>,
 ) -> Result<Value, ReductionError> {
     let mut trial = state.clone();
     let premises = runner.premises.len();
-    let report = runner.run(steps.len() + 1, &step, &mut trial)?;
+    let report = runner.run_with_cache(
+        steps.len() + 1,
+        &step,
+        &mut trial,
+        cached_pipeline,
+        precomputed_repeated,
+    )?;
     let mut row = json!({"stage": name, "op": step.op(), "status": report.status,
                          "changed_files": report.changed_files, "notes": report.notes,
                          "detail": report.detail});

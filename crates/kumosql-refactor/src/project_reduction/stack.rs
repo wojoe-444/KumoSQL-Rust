@@ -44,12 +44,14 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::cube_step::{apply_cube_plan, parse_conventions, parse_request, CubeStepInput};
+use super::cube_step::{
+    apply_cube_plan_with_pipeline, parse_conventions, parse_request, CubeStepInput,
+};
 pub use super::stand_ins::{premise_text, StandInContracts};
 use super::stand_ins::{replace_stand_ins, verify_with_premises, Premise};
 use super::verify::{file_changes, verify_loaded, Verification};
 use super::*;
-use crate::shared_models::{extract_shared_model, repeated_ctes, ExtractOptions};
+use crate::shared_models::{extract_shared_model_batch, RepeatedCte};
 
 /// The `schema` member of a plan file.
 pub const PLAN_SCHEMA: &str = "kumosql/plan/v1";
@@ -431,6 +433,7 @@ pub fn apply_plan_with(
         rewrites: Vec::new(),
     };
     let mut state = original.files.clone();
+    let mut state_is_original = true;
     let mut steps = Vec::new();
     let mut skipped_steps = Vec::new();
     for (index, step) in plan.steps.iter().enumerate() {
@@ -440,7 +443,12 @@ pub fn apply_plan_with(
             steps.push(StepReport::skipped(index + 1, step));
             continue;
         }
-        steps.push(runner.run(index + 1, step, &mut state)?);
+        let cached = state_is_original.then_some(&original.pipeline);
+        let report = runner.run_with_cache(index + 1, step, &mut state, cached, None)?;
+        if !report.changed_files.is_empty() {
+            state_is_original = false;
+        }
+        steps.push(report);
     }
     let verification = runner.prove(&original, state.clone())?;
     Ok(PlanRun {
@@ -486,12 +494,15 @@ impl Runner<'_> {
         }
     }
 
-    /// Run one step on `state`. A step that is not applied leaves `state` as it was.
-    pub fn run(
+    /// Run one step on `state`, optionally reusing a preloaded pipeline or precomputed repeated
+    /// CTE groups for `state`. A step that is not applied leaves `state` as it was.
+    pub fn run_with_cache(
         &mut self,
         index: usize,
         step: &PlanStep,
         state: &mut BTreeMap<String, String>,
+        cached_pipeline: Option<&Pipeline>,
+        precomputed_repeated: Option<Vec<RepeatedCte>>,
     ) -> Result<StepReport, ReductionError> {
         let keep = self.keep;
         let options = self.options;
@@ -585,78 +596,26 @@ impl Runner<'_> {
                 kind,
                 min_nodes,
             } => {
-                let mut extracted = Vec::new();
-                let mut failed = false;
-                // `all` is the groups the step starts with, each once: extracting a group
-                // writes a new repeated shape of its own, which is not for this step to chase
-                let all = group == "all";
-                let ids: Vec<String> = if all {
-                    let pipeline = kumosql_pipeline::load_from_files(state, None)
-                        .map_err(|e| ReductionError(e.to_string()))?;
-                    repeated_ctes(&pipeline, state, min_nodes.unwrap_or(12))
-                        .into_iter()
-                        .filter(|g| g.extractable())
-                        .map(|g| g.id)
-                        .take(MAX_GROUPS_PER_STEP)
-                        .collect()
-                } else {
-                    vec![group.clone()]
-                };
-                for id in ids {
-                    if options.budget_exhausted() {
-                        // all or nothing: a step cut short is not what the plan says
-                        failed = true;
-                        report.notes.push(
-                            "the time budget (--max-seconds) ran out before every group was extracted"
-                                .into(),
-                        );
-                        break;
-                    }
-                    let opts = ExtractOptions {
-                        name: if all { None } else { name.clone() },
-                        kind: kind.clone(),
-                        min_nodes: *min_nodes,
-                        ..ExtractOptions::default()
-                    };
-                    match extract_shared_model(state, &id, &opts) {
-                        Ok(patch) if patch.diagnostics.is_empty() => {
-                            extracted.push(json!({"group": id, "model": patch.name,
-                                "file": patch.new_file, "step_verdict": patch.verdict()}));
-                            state.extend(patch.files.clone());
-                        }
-                        Ok(patch) => {
-                            failed = true;
-                            report.notes.extend(patch.diagnostics.clone());
-                            break;
-                        }
-                        // an earlier extraction of the same step used this group up
-                        Err(_) if all && !extracted.is_empty() => {
-                            report.notes.push(format!(
-                                "group {id} no longer exists after the groups before it were extracted"
-                            ));
-                        }
-                        Err(error) => {
-                            failed = true;
-                            report.notes.push(error.to_string());
-                            break;
-                        }
-                    }
-                }
-                report.step_verdict = extracted
-                    .iter()
-                    .map(|e| e["step_verdict"].as_str().unwrap_or("unknown").to_string())
-                    .max_by_key(|v| match v.as_str() {
-                        "proven" => 0,
-                        "proven_with_assumptions" => 1,
-                        "unknown" => 2,
-                        _ => 3,
-                    });
-                report.detail = json!({"extracted": extracted});
-                if failed {
+                let outcome = extract_shared_model_batch(
+                    state,
+                    cached_pipeline,
+                    precomputed_repeated,
+                    group,
+                    name.as_deref(),
+                    kind.as_deref(),
+                    min_nodes.unwrap_or(12),
+                    MAX_GROUPS_PER_STEP,
+                    || options.budget_exhausted(),
+                )
+                .map_err(|e| ReductionError(e.to_string()))?;
+                report.notes.extend(outcome.notes);
+                report.step_verdict = outcome.step_verdict;
+                report.detail = json!({"extracted": outcome.extracted});
+                if outcome.failed {
                     // all or nothing: a half-applied step is not what the plan says
                     *state = before.clone();
                     report.status = "not_applied";
-                } else if extracted.is_empty() {
+                } else if outcome.extracted.is_empty() {
                     report.status = "no_change";
                     report
                         .notes
@@ -684,8 +643,9 @@ impl Runner<'_> {
                 conventions,
                 schedules,
             } => {
-                let outcome = apply_cube_plan(
+                let outcome = apply_cube_plan_with_pipeline(
                     state,
+                    cached_pipeline,
                     &CubeStepInput {
                         request: request.as_ref(),
                         existing: kumosql_analysis::cube_existing::ExistingSelector {

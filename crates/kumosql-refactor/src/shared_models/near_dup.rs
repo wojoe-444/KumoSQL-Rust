@@ -308,11 +308,253 @@ fn widened(residuals: &[Vec<Expr>], widen: Widen) -> Option<Expr> {
     }))
 }
 
+/// Shared precomputed state for building superset plans across different [`Widen`] modes.
+struct PlanContext<'a> {
+    first: &'a Select,
+    shared_filters: Vec<Expr>,
+    residuals: Vec<Vec<Expr>>,
+    items: Vec<(String, String, SelectItem)>,
+    columns: Vec<String>,
+    callers: Vec<Query>,
+    residual_texts: Vec<Vec<String>>,
+}
+
+impl<'a> PlanContext<'a> {
+    fn new(variants: &'a [Query], target: &ObjectName) -> Result<Self, PlanRefusal> {
+        if variants.len() < 2 {
+            return Err(PlanRefusal::TooFew);
+        }
+        let selects: Vec<&Select> = variants
+            .iter()
+            .map(plain_select)
+            .collect::<Result<_, _>>()?;
+        for s in &selects {
+            if s.distinct
+                || s.select_as.is_some()
+                || s.having.is_some()
+                || s.qualify.is_some()
+                || !s.window.is_empty()
+                || s.projection.iter().any(|i| match i {
+                    SelectItem::Expr { expr, .. } => windowed(expr),
+                    _ => false,
+                })
+            {
+                return Err(PlanRefusal::NotFilterable);
+            }
+            if s.from.is_empty() {
+                return Err(PlanRefusal::DifferentSources);
+            }
+        }
+        let first_from = from_text(selects[0]);
+        if selects[1..].iter().any(|s| from_text(s) != first_from) {
+            return Err(PlanRefusal::DifferentSources);
+        }
+        let grouped = selects[0].group_by.is_some()
+            || selects.iter().any(|s| {
+                s.projection.iter().any(|i| match i {
+                    SelectItem::Expr { expr, .. } => kumosql_pipeline::sqlutil::has_aggregate(expr),
+                    _ => false,
+                })
+            });
+        // conjuncts with precomputed printed text (avoids re-printing the same expr 3 times)
+        let conjuncts: Vec<Vec<(Expr, String)>> = selects
+            .iter()
+            .map(|s| {
+                s.where_clause
+                    .as_ref()
+                    .map(|w| {
+                        w.split_conjuncts()
+                            .into_iter()
+                            .map(|c| {
+                                let t = text(c);
+                                (c.clone(), t)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut common: BTreeSet<&str> = conjuncts[0].iter().map(|(_, t)| t.as_str()).collect();
+        for c in &conjuncts[1..] {
+            let next: BTreeSet<&str> = c.iter().map(|(_, t)| t.as_str()).collect();
+            common.retain(|k| next.contains(k));
+        }
+        let shared_filters: Vec<Expr> = conjuncts[0]
+            .iter()
+            .filter(|(_, t)| common.contains(t.as_str()))
+            .map(|(e, _)| e.clone())
+            .collect();
+        let residuals: Vec<Vec<Expr>> = conjuncts
+            .iter()
+            .map(|c| {
+                let mut seen: BTreeSet<&str> = BTreeSet::new();
+                c.iter()
+                    .filter(|(_, t)| !common.contains(t.as_str()) && seen.insert(t.as_str()))
+                    .map(|(e, _)| e.clone())
+                    .collect()
+            })
+            .collect();
+        if grouped && residuals.iter().any(|r| !r.is_empty()) {
+            return Err(PlanRefusal::GroupedFilters);
+        }
+        // the union of the columns, keyed by lower-case name
+        let mut items: Vec<(String, String, SelectItem)> = Vec::new();
+        let mut outputs: Vec<Vec<String>> = Vec::new();
+        for s in &selects {
+            let mut mine: Vec<String> = Vec::new();
+            let mut mine_lower: BTreeSet<String> = BTreeSet::new();
+            for item in &s.projection {
+                let SelectItem::Expr { expr, .. } = item else {
+                    return Err(PlanRefusal::UnnamedColumn);
+                };
+                let Some(name) = item.output_name().filter(|n| !n.is_empty()) else {
+                    return Err(PlanRefusal::UnnamedColumn);
+                };
+                let lower = name.to_lowercase();
+                if !mine_lower.insert(lower.clone()) {
+                    return Err(PlanRefusal::UnnamedColumn);
+                }
+                let printed = text(expr);
+                match items.iter().find(|(n, _, _)| *n == lower) {
+                    Some((_, existing, _)) if *existing != printed => {
+                        return Err(PlanRefusal::ConflictingColumn)
+                    }
+                    Some(_) => {}
+                    None => items.push((lower, printed, item.clone())),
+                }
+                mine.push(name);
+            }
+            outputs.push(mine);
+        }
+        // the columns each residual filter reads, named in the shared model
+        let aliases = bound_aliases(selects[0]);
+        let mut names: BTreeMap<String, String> = BTreeMap::new();
+        for (index, residual) in residuals.iter().enumerate() {
+            if residual.is_empty() {
+                continue;
+            }
+            let own_aliases = bound_aliases(selects[index]);
+            for filter in residual {
+                if has_subquery(filter) || windowed(filter) {
+                    return Err(PlanRefusal::UnsupportedFilter);
+                }
+                for (printed, column) in column_refs(filter, &own_aliases)? {
+                    if names.contains_key(&printed) {
+                        continue;
+                    }
+                    let lower = column.to_lowercase();
+                    let reuse = items
+                        .iter()
+                        .find(|(n, p, _)| *n == lower && *p == printed)
+                        .map(|(n, _, _)| n.clone());
+                    let name = match reuse {
+                        Some(n) => n,
+                        None => {
+                            let mut candidate = lower.clone();
+                            let mut n = 1;
+                            while items.iter().any(|(x, _, _)| *x == candidate) {
+                                n += 1;
+                                candidate = format!("{lower}_{n}");
+                            }
+                            let source = parse_ref(&printed, &aliases)?;
+                            items.push((
+                                candidate.clone(),
+                                printed.clone(),
+                                SelectItem::Expr {
+                                    expr: source,
+                                    alias: (candidate != lower || column != lower)
+                                        .then(|| Ident::new(candidate.clone())),
+                                },
+                            ));
+                            candidate
+                        }
+                    };
+                    names.insert(printed, name);
+                }
+            }
+        }
+        if residuals.iter().all(Vec::is_empty) && outputs.iter().collect::<BTreeSet<_>>().len() == 1
+        {
+            return Err(PlanRefusal::Identical);
+        }
+        let columns: Vec<String> = items.iter().map(|(n, _, _)| n.clone()).collect();
+        // the callers (identical across all Widen modes)
+        let mut callers = Vec::with_capacity(residuals.len());
+        let mut residual_texts = Vec::with_capacity(residuals.len());
+        for (index, residual) in residuals.iter().enumerate() {
+            let projection = outputs[index]
+                .iter()
+                .map(|name| SelectItem::Expr {
+                    expr: Expr::Identifier(Ident::new(name.clone())),
+                    alias: None,
+                })
+                .collect();
+            let mut select = Select::new(projection);
+            select.from = vec![TableWithJoins {
+                relation: TableFactor::table(target.clone(), None),
+                joins: Vec::new(),
+            }];
+            let rewritten: Vec<Expr> = residual
+                .iter()
+                .map(|f| {
+                    let mut f = f.clone();
+                    let _ = visit_expr_mut_top_down::<()>(&mut f, false, &mut |x| {
+                        if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+                            if let Some(n) = names.get(&text(x)) {
+                                *x = Expr::Identifier(Ident::new(n.clone()));
+                            }
+                            return TopDown::Skip;
+                        }
+                        TopDown::Descend
+                    });
+                    f
+                })
+                .collect();
+            residual_texts.push(rewritten.iter().map(text).collect());
+            select.where_clause = Expr::and_all(rewritten);
+            callers.push(Query::from_select(select));
+        }
+        Ok(PlanContext {
+            first: selects[0],
+            shared_filters,
+            residuals,
+            items,
+            columns,
+            callers,
+            residual_texts,
+        })
+    }
+
+    fn build(&self, widen: Widen) -> SupersetPlan {
+        let widen = widened(&self.residuals, widen);
+        let mut shared = self.first.clone();
+        shared.projection = self.items.iter().map(|(_, _, item)| item.clone()).collect();
+        let mut filters = self.shared_filters.clone();
+        if let Some(w) = &widen {
+            filters.push(w.clone());
+        }
+        shared.where_clause = Expr::and_all(filters);
+        SupersetPlan {
+            shared: Query::from_select(shared),
+            columns: self.columns.clone(),
+            callers: self.callers.clone(),
+            residuals: self.residual_texts.clone(),
+            widened: widen.as_ref().map(text),
+        }
+    }
+}
+
 /// Every distinct plan ([`plan_with`]), most narrowed first: the IN list, the disjunction, then none.
 pub fn plans(variants: &[Query], target: &ObjectName) -> Result<Vec<SupersetPlan>, PlanRefusal> {
+    let ctx = PlanContext::new(variants, target)?;
     let mut out: Vec<SupersetPlan> = Vec::new();
-    for widen in [Widen::InList, Widen::Disjunction, Widen::Off] {
-        let plan = plan_with(variants, target, widen)?;
+    let widers: &[Widen] = if ctx.residuals.iter().any(Vec::is_empty) {
+        &[Widen::Off]
+    } else {
+        &[Widen::InList, Widen::Disjunction, Widen::Off]
+    };
+    for &widen in widers {
+        let plan = ctx.build(widen);
         if !out.contains(&plan) {
             out.push(plan);
         }
@@ -322,210 +564,13 @@ pub fn plans(variants: &[Query], target: &ObjectName) -> Result<Vec<SupersetPlan
 
 /// The superset of `variants` and one thin caller per variant reading it as `target`, keeping
 /// the variants' own filters in the shared model as `widen` says.
+#[cfg(test)]
 pub fn plan_with(
     variants: &[Query],
     target: &ObjectName,
     widen: Widen,
 ) -> Result<SupersetPlan, PlanRefusal> {
-    if variants.len() < 2 {
-        return Err(PlanRefusal::TooFew);
-    }
-    let selects: Vec<&Select> = variants
-        .iter()
-        .map(plain_select)
-        .collect::<Result<_, _>>()?;
-    for s in &selects {
-        if s.distinct
-            || s.select_as.is_some()
-            || s.having.is_some()
-            || s.qualify.is_some()
-            || !s.window.is_empty()
-            || s.projection.iter().any(|i| match i {
-                SelectItem::Expr { expr, .. } => windowed(expr),
-                _ => false,
-            })
-        {
-            return Err(PlanRefusal::NotFilterable);
-        }
-        if s.from.is_empty() {
-            return Err(PlanRefusal::DifferentSources);
-        }
-    }
-    let sources: BTreeSet<String> = selects.iter().map(|s| from_text(s)).collect();
-    if sources.len() != 1 {
-        return Err(PlanRefusal::DifferentSources);
-    }
-    let grouped = selects[0].group_by.is_some()
-        || selects.iter().any(|s| {
-            s.projection.iter().any(|i| match i {
-                SelectItem::Expr { expr, .. } => kumosql_pipeline::sqlutil::has_aggregate(expr),
-                _ => false,
-            })
-        });
-    // conjuncts by printed text
-    let conjuncts: Vec<Vec<Expr>> = selects
-        .iter()
-        .map(|s| {
-            s.where_clause
-                .as_ref()
-                .map(|w| w.split_conjuncts().into_iter().cloned().collect())
-                .unwrap_or_default()
-        })
-        .collect();
-    let keys: Vec<BTreeSet<String>> = conjuncts
-        .iter()
-        .map(|c| c.iter().map(text).collect())
-        .collect();
-    let mut common: BTreeSet<String> = keys[0].clone();
-    for k in &keys[1..] {
-        common = common.intersection(k).cloned().collect();
-    }
-    let shared_filters: Vec<Expr> = conjuncts[0]
-        .iter()
-        .filter(|c| common.contains(&text(c)))
-        .cloned()
-        .collect();
-    let residuals: Vec<Vec<Expr>> = conjuncts
-        .iter()
-        .map(|c| {
-            let mut seen = BTreeSet::new();
-            c.iter()
-                .filter(|x| !common.contains(&text(x)) && seen.insert(text(x)))
-                .cloned()
-                .collect()
-        })
-        .collect();
-    if grouped && residuals.iter().any(|r| !r.is_empty()) {
-        return Err(PlanRefusal::GroupedFilters);
-    }
-    // the union of the columns, keyed by lower-case name
-    let mut items: Vec<(String, String, SelectItem)> = Vec::new();
-    let mut outputs: Vec<Vec<String>> = Vec::new();
-    for s in &selects {
-        let mut mine = Vec::new();
-        for item in &s.projection {
-            let SelectItem::Expr { expr, .. } = item else {
-                return Err(PlanRefusal::UnnamedColumn);
-            };
-            let Some(name) = item.output_name().filter(|n| !n.is_empty()) else {
-                return Err(PlanRefusal::UnnamedColumn);
-            };
-            let lower = name.to_lowercase();
-            if mine.iter().any(|m: &String| m.to_lowercase() == lower) {
-                return Err(PlanRefusal::UnnamedColumn);
-            }
-            let printed = text(expr);
-            match items.iter().find(|(n, _, _)| *n == lower) {
-                Some((_, existing, _)) if *existing != printed => {
-                    return Err(PlanRefusal::ConflictingColumn)
-                }
-                Some(_) => {}
-                None => items.push((lower.clone(), printed, item.clone())),
-            }
-            mine.push(name);
-        }
-        outputs.push(mine);
-    }
-    // the columns each residual filter reads, named in the shared model
-    let aliases = bound_aliases(selects[0]);
-    let mut names: BTreeMap<String, String> = BTreeMap::new();
-    for (index, residual) in residuals.iter().enumerate() {
-        let own_aliases = bound_aliases(selects[index]);
-        for filter in residual {
-            if has_subquery(filter) || windowed(filter) {
-                return Err(PlanRefusal::UnsupportedFilter);
-            }
-            for (printed, column) in column_refs(filter, &own_aliases)? {
-                if names.contains_key(&printed) {
-                    continue;
-                }
-                let lower = column.to_lowercase();
-                let reuse = items
-                    .iter()
-                    .find(|(n, p, _)| *n == lower && *p == printed)
-                    .map(|(n, _, _)| n.clone());
-                let name = match reuse {
-                    Some(n) => n,
-                    None => {
-                        let mut candidate = lower.clone();
-                        let mut n = 1;
-                        while items.iter().any(|(x, _, _)| *x == candidate) {
-                            n += 1;
-                            candidate = format!("{lower}_{n}");
-                        }
-                        let source = parse_ref(&printed, &aliases)?;
-                        items.push((
-                            candidate.clone(),
-                            printed.clone(),
-                            SelectItem::Expr {
-                                expr: source,
-                                alias: (candidate != lower || column != lower)
-                                    .then(|| Ident::new(candidate.clone())),
-                            },
-                        ));
-                        candidate
-                    }
-                };
-                names.insert(printed, name);
-            }
-        }
-    }
-    let widen = widened(&residuals, widen);
-    if residuals.iter().all(Vec::is_empty) && outputs.iter().collect::<BTreeSet<_>>().len() == 1 {
-        return Err(PlanRefusal::Identical);
-    }
-    // the shared model
-    let mut shared = selects[0].clone();
-    shared.projection = items.iter().map(|(_, _, item)| item.clone()).collect();
-    let mut filters = shared_filters;
-    if let Some(w) = &widen {
-        filters.push(w.clone());
-    }
-    shared.where_clause = Expr::and_all(filters);
-    let columns: Vec<String> = items.iter().map(|(n, _, _)| n.clone()).collect();
-    // the callers
-    let mut callers = Vec::new();
-    let mut residual_texts = Vec::new();
-    for (index, residual) in residuals.iter().enumerate() {
-        let projection = outputs[index]
-            .iter()
-            .map(|name| SelectItem::Expr {
-                expr: Expr::Identifier(Ident::new(name.clone())),
-                alias: None,
-            })
-            .collect();
-        let mut select = Select::new(projection);
-        select.from = vec![TableWithJoins {
-            relation: TableFactor::table(target.clone(), None),
-            joins: Vec::new(),
-        }];
-        let rewritten: Vec<Expr> = residual
-            .iter()
-            .map(|f| {
-                let mut f = f.clone();
-                let _ = visit_expr_mut_top_down::<()>(&mut f, false, &mut |x| {
-                    if matches!(x, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-                        if let Some(n) = names.get(&text(x)) {
-                            *x = Expr::Identifier(Ident::new(n.clone()));
-                        }
-                        return TopDown::Skip;
-                    }
-                    TopDown::Descend
-                });
-                f
-            })
-            .collect();
-        residual_texts.push(rewritten.iter().map(text).collect());
-        select.where_clause = Expr::and_all(rewritten);
-        callers.push(Query::from_select(select));
-    }
-    Ok(SupersetPlan {
-        shared: Query::from_select(shared),
-        columns,
-        callers,
-        residuals: residual_texts,
-        widened: widen.as_ref().map(text),
-    })
+    Ok(PlanContext::new(variants, target)?.build(widen))
 }
 
 fn parse_ref(printed: &str, _aliases: &BTreeSet<String>) -> Result<Expr, PlanRefusal> {
