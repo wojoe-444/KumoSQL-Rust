@@ -351,7 +351,8 @@ fn unsupported_constructs_make_only_their_run_unknown() {
         "{}",
         reason(3)
     );
-    assert!(reason(4).contains("`?`"), "{}", reason(4));
+    // `?` compiles now; this entry is unnamed
+    assert!(reason(4).contains("an unnamed expression"), "{}", reason(4));
     assert!(reason(5).contains("multi-stage pipeline"), "{}", reason(5));
     assert!(
         reason(6).contains("an unnamed expression") || reason(6).contains("across a join"),
@@ -366,7 +367,7 @@ fn unsupported_constructs_make_only_their_run_unknown() {
 }
 
 #[test]
-fn sums_across_a_join_and_join_many_are_unknown() {
+fn sums_across_a_join_are_keyed_and_join_many_needs_a_key() {
     let r = check(
         "run: orders -> { group_by: status; aggregate: region_ids is regions.id.sum() }\n\
          run: orders -> { group_by: status; aggregate: regions_seen is count(regions.id), top is regions.id.max() }",
@@ -375,12 +376,20 @@ fn sums_across_a_join_and_join_many_are_unknown() {
         None,
         ServingOptions::default(),
     );
-    assert_eq!(r.runs[0].status, RunStatus::Unknown);
-    assert!(r.runs[0]
-        .reason
-        .as_deref()
-        .unwrap()
-        .contains("across a join"));
+    // a join_one row repeats under many orders: Malloy sums each region once, keyed on its key
+    assert_eq!(
+        r.runs[0].status,
+        RunStatus::Compiled,
+        "{:?}",
+        r.runs[0].reason
+    );
+    let sql = r.runs[0].compiled_sql.as_deref().unwrap();
+    assert!(
+        sql.contains(
+            "SUM(DISTINCT CAST(FARM_FINGERPRINT(CAST(regions.id AS STRING)) AS BIGNUMERIC)"
+        ),
+        "{sql}"
+    );
     // distinct counts and min/max are the same at any grain
     assert_eq!(
         r.runs[1].status,
@@ -388,9 +397,14 @@ fn sums_across_a_join_and_join_many_are_unknown() {
         "{:?}",
         r.runs[1].reason
     );
+    // the source has no primary_key: its rows repeated by the join_many cannot be counted once
     let many = "source: o2 is bigquery.table('proj.raw.orders') extend {\n  join_many: lines is bigquery.table('proj.raw.lines') on id = lines.order_id\n}\nrun: o2 -> { group_by: lines.sku; aggregate: n is count() }";
     let r = check(many, "summary", None, None, ServingOptions::default());
-    assert!(r.runs[0].reason.as_deref().unwrap().contains("join_many"));
+    let reason = r.runs[0].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("join_many") && reason.contains("primary_key"),
+        "{reason}"
+    );
 }
 
 #[test]
@@ -620,11 +634,9 @@ fn count_forms_having_and_order_with_limit() {
     assert!(sql.ends_with("ORDER BY revenue DESC\nLIMIT 3"), "{sql}");
     assert_eq!(column(run, "ids").additivity, Some(Additivity::NonAdditive));
     assert_eq!(column(run, "rows").additivity, Some(Additivity::Additive));
-    assert!(r.runs[1]
-        .reason
-        .as_deref()
-        .unwrap()
-        .contains("counts rows of a join"));
+    // `regions.count()` counts the joined regions once each
+    let sql = r.runs[1].compiled_sql.as_deref().unwrap();
+    assert!(sql.contains("COUNT(DISTINCT regions.id) AS n"), "{sql}");
 }
 
 fn check_alone(text: &str) -> ServingReport {
