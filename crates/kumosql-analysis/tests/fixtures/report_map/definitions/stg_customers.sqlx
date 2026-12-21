@@ -1,0 +1,2 @@
+config { type: "view", database: "acme-shop", schema: "staging", name: "stg_customers" }
+SELECT customer_id AS buyer_id, region AS area FROM `acme-shop.raw.customers`

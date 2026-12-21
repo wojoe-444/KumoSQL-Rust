@@ -35,6 +35,9 @@
 //!   [`join_sql`] and [`key_check`] (is this a key, and how far does a proposed join fan out, in
 //!   one grouped query), and [`audit_columns`] (load timestamps proposed from snapshots,
 //!   fingerprint comparisons and reconcile counts; never applied).
+//! * **Report mapping**: [`report_map`] (a SQL report's columns onto an existing Malloy model:
+//!   ranked fields with evidence, proven only when the definitions are equal, and a draft
+//!   `.malloy` file).
 //! * **The crosswalk**: [`equivalences`] (saved `equal` declarations in `equivalences.json`,
 //!   `differs` and `missing` records apart in `crosswalk.json`, and lookups) and [`crosswalk`]
 //!   (pairs suggested from column meanings, never saved), read by reconcile as `--map saved`.
@@ -86,6 +89,7 @@ pub mod overlap;
 pub mod reconcile;
 pub mod reconcile_rules;
 pub mod repeated_work;
+pub mod report_map;
 pub mod rollups;
 pub mod semantic_contracts;
 pub mod semantic_coverage;
