@@ -415,3 +415,27 @@ gaps:
     assert_eq!(bad_out.exit_code, 2, "{}", bad_out.stdout);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_output_spec_folder_picks_up_flat_specs_and_their_products() {
+    let flat = docs().join("cube-plan-flat");
+    let folder = flat.join("output_specs");
+    let files = kumosql_api::output_spec_files(std::slice::from_ref(&folder)).unwrap();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert!(files[0].ends_with("sales_summary.yaml"));
+    // the folder plans like the file, products included
+    let envelope = kumosql_api::cube_plan_output_specs_with_options(
+        None,
+        &[folder],
+        Some(&flat.join("models")),
+        &[],
+        None,
+        None,
+        &CostOptions::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let doc = serde_json::to_value(&envelope.report).unwrap();
+    assert_eq!(doc["semantic"]["products"][0]["product"], "sales_summary");
+    assert_eq!(doc["semantic"]["measures_covered"], 4);
+}

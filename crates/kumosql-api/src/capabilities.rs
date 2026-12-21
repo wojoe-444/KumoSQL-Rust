@@ -119,7 +119,7 @@ pub const INPUT_FORMATS: [InputFormat; 28] = [
     },
     InputFormat {
         id: "output-spec",
-        description: "An output spec (YAML or JSON, kumosql/output-spec/v1): the outputs a report needs, each a Malloy source with group-by paths, row filters and measures, or merged families; read over a Malloy model folder",
+        description: "An output spec (YAML or JSON, kumosql/output-spec/v1): the outputs a report needs, each a Malloy source with group-by paths, row filters and measures, or merged families; or, flat, a product's conformed dimensions and measures inheriting their row family, dimensions and roles from their source (spec_defaults or a semantic.yaml catalog); read over a Malloy model folder",
     },
     InputFormat {
         id: "reduction-plan",

@@ -1,0 +1,6 @@
+metric: revenue
+kind: atomic
+source: orders
+measure: revenue
+type: NUMERIC
+aggregation: additive

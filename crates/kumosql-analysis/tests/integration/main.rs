@@ -10,6 +10,7 @@ mod crosswalk;
 mod cube_delta;
 mod cube_plan;
 mod cube_semantic;
+mod cube_semantic_flat;
 mod data_profile;
 mod duckdb;
 mod duplicates;

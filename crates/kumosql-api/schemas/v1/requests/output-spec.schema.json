@@ -2,27 +2,224 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/wojoe-444/KumoSQL-Rust/schemas/v1/requests/output-spec.schema.json",
   "title": "kumosql output spec",
-  "description": "The outputs a report needs, read by `kumosql cube-plan --outputs` over a Malloy model (`--model`). Each output names a Malloy source (the base), group-by paths, row filters and measures; or several families merged by `merge`. Written as YAML or JSON. Unknown fields are rejected.",
+  "description": "The outputs a report needs, read by `kumosql cube-plan --outputs` over a Malloy model (`--model`). Two shapes. Classic: each output names a Malloy source (the base), group-by paths, row filters and measures; or several families merged by `merge`. Flat: a product lists its conformed `dimensions` and its `measures` (`SOURCE.MEASURE`, a metric, or a KPI over other measures), and every measure inherits its row family, row filter, dimension mapping and roles from its source (`spec_defaults`, or the catalog of a `semantic.yaml` next to the spec). A document is flat when it has a key only the flat shape has (`version`, `measures`, `dimensions`, `spec_defaults`, `metrics`, `reads`, `planned`, `layout`). Written as YAML or JSON. Unknown fields are rejected.",
   "type": "object",
-  "required": ["spec"],
-  "anyOf": [{"required": ["outputs"]}, {"required": ["include_outputs"]}],
+  "oneOf": [
+    {
+      "description": "The classic shape.",
+      "required": ["spec"],
+      "anyOf": [{"required": ["outputs"]}, {"required": ["include_outputs"]}],
+      "not": {
+        "anyOf": [
+          {"required": ["version"]},
+          {"required": ["measures"]},
+          {"required": ["dimensions"]},
+          {"required": ["spec_defaults"]},
+          {"required": ["metrics"]},
+          {"required": ["reads"]},
+          {"required": ["planned"]},
+          {"required": ["layout"]}
+        ]
+      },
+      "properties": {
+        "product": {"$ref": "#/$defs/product"},
+        "description": false,
+        "row_family_column": false,
+        "outputs": {"items": {"$ref": "#/$defs/output"}},
+        "invariants": {"items": {"$ref": "#/$defs/invariant"}}
+      }
+    },
+    {
+      "description": "The flat shape.",
+      "required": ["measures"],
+      "anyOf": [{"required": ["spec"]}, {"required": ["version"]}],
+      "properties": {
+        "product": {"description": "The product's name; the default output table.", "type": "string", "minLength": 1},
+        "outputs": {"items": {"$ref": "#/$defs/flat_target"}},
+        "invariants": {"items": {"$ref": "#/$defs/flat_invariant"}},
+        "include_outputs": false,
+        "gaps": false
+      }
+    }
+  ],
   "additionalProperties": false,
   "properties": {
     "spec": {"const": "kumosql/output-spec/v1"},
-    "product": {"$ref": "#/$defs/product"},
+    "version": {"description": "Flat shape: may stand in for `spec`.", "const": 1},
+    "product": {"description": "Classic shape: shared product metadata. Flat shape: the product's name.", "type": ["object", "string"]},
+    "description": {"description": "Flat shape.", "type": "string"},
+    "layout": {"$ref": "#/$defs/layout"},
+    "row_family_column": {"description": "Flat shape: the column naming each row's row family in a stacked product (default `row_family`).", "type": "string", "minLength": 1},
+    "spec_defaults": {
+      "description": "Flat shape: per-source defaults by Malloy source name; they win over the catalog's.",
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/source_defaults"}
+    },
+    "metrics": {
+      "description": "Flat shape: metrics by name; they win over the catalog's.",
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/metric"}
+    },
+    "dimensions": {"description": "Flat shape: the product's conformed dimensions, in column order.", "type": "array", "items": {"$ref": "#/$defs/flat_dimension"}},
+    "measures": {"description": "Flat shape: the product's measures, in column order.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/flat_measure"}},
+    "reads": {
+      "description": "Flat shape: per-product overrides applied wherever a metric or measure name is read, KPI components included.",
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/read_override"}
+    },
+    "planned": {"description": "Flat shape: known gaps, reported and never emitted.", "type": "array", "items": {"$ref": "#/$defs/exclusion"}},
     "tables": {"type": "array", "items": {"$ref": "#/$defs/table"}},
-    "outputs": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/output"}},
+    "outputs": {"description": "Classic shape: the outputs. Flat shape: the tables the product is written to.", "type": "array", "maxItems": 128},
     "include_outputs": {
       "description": "Relative YAML or JSON paths to split per-family output files, loaded relative to the spec directory with path-traversal containment checks.",
       "type": "array",
       "maxItems": 64,
       "items": {"type": "string", "minLength": 1}
     },
-    "invariants": {"type": "array", "items": {"$ref": "#/$defs/invariant"}},
+    "invariants": {"type": "array"},
     "non_semantic": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}},
     "gaps": {"type": "array", "items": {"$ref": "#/$defs/exclusion"}}
   },
   "$defs": {
+    "layout": {
+      "description": "Flat shape: `stacked` (default) puts each row family's rows one after the other with a column naming the family and typed NULLs where a family has no value; `joined` gives one row per key with every row family's measures side by side.",
+      "enum": ["stacked", "joined"]
+    },
+    "aggregation": {
+      "description": "How a measure may be rolled up (default `additive`).",
+      "enum": ["additive", "semi_additive", "distinct_within_row", "ratio", "non_additive"]
+    },
+    "roles": {
+      "description": "Role family (`date`, `department`, ...) to the role to bind; it must be one the source allows.",
+      "type": "object",
+      "additionalProperties": {"type": "string", "minLength": 1}
+    },
+    "flat_target": {
+      "type": "object",
+      "required": ["table"],
+      "additionalProperties": false,
+      "properties": {
+        "table": {"type": "string", "minLength": 1},
+        "layout": {"$ref": "#/$defs/layout"},
+        "row_family_column": {"type": "string", "minLength": 1},
+        "cluster_by": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "tags": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "filters": {"description": "Read-only SQL predicates over the product's columns.", "type": "array", "items": {"type": "string", "minLength": 1}},
+        "description": {"type": "string"}
+      }
+    },
+    "source_defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "row_family": {"description": "The row family the source's measures land in (default: the source name in upper case).", "type": "string", "minLength": 1},
+        "where": {"description": "A row filter (Malloy filter syntax) applied to every branch of the source.", "type": "string", "minLength": 1},
+        "dimensions": {"description": "Conformed dimension name to its path on the source.", "type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+        "roles": {
+          "description": "The allowlisted role-playing bindings by role family.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["default", "allowed"],
+            "additionalProperties": false,
+            "properties": {
+              "default": {"type": "string", "minLength": 1},
+              "allowed": {
+                "description": "Role name to its bindings: conformed dimension name to path.",
+                "type": "object",
+                "additionalProperties": {"type": "object", "additionalProperties": {"type": "string"}}
+              }
+            }
+          }
+        }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "required": ["measure"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["atomic", "kpi"]},
+        "source": {"type": "string", "minLength": 1},
+        "measure": {"description": "The Malloy measure of `source` (atomic) or the SQL expression over `components` (kpi).", "type": "string", "minLength": 1},
+        "where": {"description": "A measure filter: the measure counts only matching rows.", "type": "string", "minLength": 1},
+        "row_where": {"description": "A row filter: the measure lands in a row family of only the matching rows.", "type": "string", "minLength": 1},
+        "roles": {"$ref": "#/$defs/roles"},
+        "type": {"type": "string", "minLength": 1},
+        "aggregation": {"$ref": "#/$defs/aggregation"},
+        "components": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "nullable": {"type": "boolean"},
+        "description": {"type": "string"}
+      }
+    },
+    "read_override": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "roles": {"$ref": "#/$defs/roles"},
+        "where": {"type": "string", "minLength": 1},
+        "row_where": {"type": "string", "minLength": 1}
+      }
+    },
+    "flat_dimension": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "required": ["dimension"],
+          "additionalProperties": false,
+          "properties": {
+            "dimension": {"type": "string", "minLength": 1},
+            "as": {"type": "string", "minLength": 1},
+            "outputs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "type": {"description": "The column's SQL type, for typed NULLs.", "type": "string", "minLength": 1}
+          }
+        }
+      ]
+    },
+    "flat_measure": {
+      "description": "`SOURCE.MEASURE`, a metric name, or an entry.",
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "measure": {"description": "`SOURCE.MEASURE` or a metric name; for an inline KPI, its SQL expression.", "type": "string", "minLength": 1},
+            "metric": {"description": "Same as `measure`.", "type": "string", "minLength": 1},
+            "as": {"description": "The output column.", "type": "string", "minLength": 1},
+            "column": {"description": "Same as `as`.", "type": "string", "minLength": 1},
+            "kind": {"enum": ["atomic", "kpi"]},
+            "source": {"description": "For a KPI: the source of components given as bare measure names.", "type": "string", "minLength": 1},
+            "components": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "roles": {"$ref": "#/$defs/roles"},
+            "row_where": {"type": "string", "minLength": 1},
+            "where": {"type": "string", "minLength": 1},
+            "outputs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "nullable": {"type": "boolean"},
+            "aggregation": {"$ref": "#/$defs/aggregation"},
+            "type": {"type": "string", "minLength": 1},
+            "description": {"type": "string"}
+          }
+        }
+      ]
+    },
+    "flat_invariant": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "required": ["condition"],
+          "additionalProperties": false,
+          "properties": {
+            "condition": {"type": "string", "minLength": 1},
+            "name": {"type": "string", "minLength": 1},
+            "outputs": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "description": {"type": "string"}
+          }
+        }
+      ]
+    },
     "product": {
       "description": "Shared product-level metadata for multi-output specs.",
       "type": "object",

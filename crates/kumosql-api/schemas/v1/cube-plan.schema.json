@@ -110,6 +110,11 @@
         "cubes": {"type": "array", "items": {"$ref": "#/$defs/sqlx_cube"}},
         "consumers": {"type": "array", "items": {"$ref": "#/$defs/sqlx_consumer"}},
         "late_joins": {"type": "array", "items": {"$ref": "#/$defs/sqlx_late_join"}},
+        "products": {
+          "description": "One model per output product of a flat output spec, built from the cubes. Omitted when the spec has none.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/sqlx_product"}
+        },
         "build_order": {
           "type": "object",
           "required": ["basis", "steps", "notes"],
@@ -128,6 +133,21 @@
       "required": ["code", "detail"],
       "additionalProperties": false,
       "properties": {"code": {"type": "string", "minLength": 1}, "detail": {"type": "string"}}
+    },
+    "sqlx_product": {
+      "type": "object",
+      "required": ["product", "model", "reference", "type", "config"],
+      "additionalProperties": false,
+      "properties": {
+        "product": {"type": "string"},
+        "model": {"type": "string"},
+        "schema": {"type": "string"},
+        "path": {"type": "string"},
+        "reference": {"type": "string"},
+        "type": {"const": "table"},
+        "config": {"$ref": "#/$defs/sqlx_cube/properties/config"},
+        "skipped": {"$ref": "#/$defs/sqlx_reason"}
+      }
     },
     "sqlx_cube": {
       "type": "object",
@@ -461,6 +481,11 @@
         "measures": {"type": "array", "items": {"$ref": "#/$defs/semantic_measure"}},
         "join_plans": {"type": "array", "items": {"$ref": "#/$defs/semantic_join_plan"}},
         "merges": {"type": "array", "items": {"$ref": "#/$defs/semantic_merge"}},
+        "products": {
+          "description": "The output products of a flat output spec: each one's layout, columns, branches (row families) and KPIs, the checks that it is sound, its structural assertions, and its SQL over the planned outputs. Omitted for a classic spec.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/semantic_product"}
+        },
         "product": {
           "type": "object",
           "additionalProperties": false,
@@ -517,6 +542,128 @@
         "gaps": {"type": "array", "items": {"$ref": "#/$defs/semantic_exclusion"}}
       }
     },
+    "semantic_product": {
+      "type": "object",
+      "required": ["product", "layout", "columns", "branches", "verification"],
+      "additionalProperties": false,
+      "properties": {
+        "product": {"type": "string"},
+        "table": {"type": "string"},
+        "description": {"type": "string"},
+        "layout": {"enum": ["stacked", "joined"]},
+        "row_family_column": {"description": "The column naming each row's row family; present when a stacked product has more than one.", "type": "string"},
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "kind", "populated_by"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "kind": {"enum": ["row_family", "dimension", "measure", "kpi"]},
+              "type": {"type": "string"},
+              "nullable": {"type": "boolean"},
+              "aggregation": {"$ref": "#/$defs/semantic_aggregation"},
+              "reads": {"description": "The metric or SOURCE.MEASURE the column reads.", "type": "string"},
+              "populated_by": {"description": "The row families that give the column a value.", "type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "kind", "dimensions"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "kind": {"enum": ["measures", "kpi"]},
+              "output": {"description": "The planned output of a measures branch.", "type": "string"},
+              "source": {"type": "string"},
+              "roles": {"type": "object", "additionalProperties": {"type": "string"}},
+              "row_where": {"type": "array", "items": {"type": "string"}},
+              "dimensions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["name"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "name": {"type": "string"},
+                    "path": {"type": "string"},
+                    "column": {"type": "string"},
+                    "merge": {"enum": ["key", "attribute"]},
+                    "rolled_up_from": {"description": "For a time-truncated dimension: the path the branch is planned at before it is rolled up.", "type": "string"},
+                    "truncate": {"type": "string"}
+                  }
+                }
+              },
+              "measures": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["column", "measure"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "column": {"type": "string"},
+                    "hidden": {"type": "boolean"},
+                    "measure": {"type": "string"},
+                    "filtered": {"type": "boolean"},
+                    "type": {"type": "string"},
+                    "expr": {"type": "string"},
+                    "additivity": {"$ref": "#/$defs/semantic_measure/properties/additivity"},
+                    "reason": {"$ref": "#/$defs/semantic_measure/properties/reason"}
+                  }
+                }
+              },
+              "kpis": {"type": "array", "items": {"type": "string"}},
+              "merges": {"type": "array", "items": {"type": "string"}}
+            }
+          }
+        },
+        "join_keys": {"type": "array", "items": {"type": "string"}},
+        "kpis": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "expression", "components", "branches", "placement", "covered"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string"},
+              "expression": {"type": "string"},
+              "components": {"type": "array", "items": {"type": "string"}},
+              "branches": {"type": "array", "items": {"type": "string"}},
+              "placement": {"enum": ["branch", "derived", "joined"]},
+              "covered": {"type": "boolean"}
+            }
+          }
+        },
+        "verification": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["check", "status", "branches", "detail"],
+            "additionalProperties": false,
+            "properties": {
+              "check": {"enum": ["disjoint_measures", "join_keys", "aggregation"]},
+              "status": {"enum": ["proved", "overlap", "unproven", "mismatch"]},
+              "branches": {"type": "array", "items": {"type": "string"}},
+              "detail": {"type": "string"}
+            }
+          }
+        },
+        "assertions": {"description": "Generated structural row conditions: which columns are NULL on which row family.", "type": "array", "items": {"type": "string"}},
+        "invariants": {"$ref": "#/$defs/semantic/properties/invariants"},
+        "planned": {"type": "array", "items": {"$ref": "#/$defs/semantic_exclusion"}},
+        "non_semantic": {"type": "array", "items": {"$ref": "#/$defs/semantic_exclusion"}},
+        "cluster_by": {"type": "array", "items": {"type": "string"}},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "filters": {"type": "array", "items": {"type": "string"}},
+        "sql": {"description": "The product as one query over the branches' planned outputs. Never run.", "type": "string"},
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "semantic_aggregation": {"enum": ["additive", "semi_additive", "distinct_within_row", "ratio", "non_additive"]},
     "semantic_derived_column": {
       "type": "object",
       "required": ["name", "expr"],

@@ -535,3 +535,124 @@ gaps:
     assert!(sqlx_text.contains("NULL AS channel"), "{sqlx_text}");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn a_flat_output_spec_plans_its_product_and_matches_both_schemas() {
+    let spec = docs_path("cube-plan-flat/output_specs/sales_summary.yaml");
+    let model = docs_path("cube-plan-flat/models");
+    let (from_cli, code) = cli(
+        &[
+            "cube-plan",
+            "--outputs",
+            spec.to_str().unwrap(),
+            "--model",
+            model.to_str().unwrap(),
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{from_cli}");
+    let api = run(
+        &Request::CubePlanOutputs {
+            request: None,
+            outputs: spec.clone(),
+            model: Some(model.clone()),
+            contracts: None,
+            policy: None,
+            cost: Default::default(),
+            existing: Default::default(),
+        },
+        false,
+    );
+    assert_eq!(
+        from_cli.replace("\r\n", "\n"),
+        api.stdout.replace("\r\n", "\n")
+    );
+    let doc: Value = serde_json::from_str(&from_cli).unwrap();
+    let errors: Vec<String> = validator(Command::CubePlan.json_schema())
+        .iter_errors(&doc)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(doc["semantic"]["share_covered"], 1.0);
+    let product = &doc["semantic"]["products"][0];
+    assert_eq!(product["layout"], "stacked");
+    assert_eq!(product["row_family_column"], "row_family");
+    assert!(product["sql"].as_str().unwrap().contains("UNION ALL"));
+    assert_eq!(product["kpis"][0]["placement"], "derived");
+
+    // the flat document matches its schema as read; a classic-only key breaks it
+    let text = std::fs::read_to_string(&spec).unwrap();
+    let as_json =
+        serde_json::to_value(kumosql_analysis::cube_semantic::parse_flat_document(&text).unwrap())
+            .unwrap();
+    let schema = validator(kumosql_cli::OUTPUT_SPEC_SCHEMA);
+    let errors: Vec<String> = schema
+        .iter_errors(&as_json)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let mut broken = as_json.clone();
+    broken["gaps"] = json!([{"name": "x", "reason": "y"}]);
+    assert!(!schema.is_valid(&broken));
+    let mut broken = as_json.clone();
+    broken["layout"] = json!("side_by_side");
+    assert!(!schema.is_valid(&broken));
+
+    // --emit-sqlx writes the product as a model built from the cubes
+    let base = temp_dir("flat_sqlx");
+    let proj = base.join("project");
+    std::fs::create_dir_all(proj.join("definitions/sources")).unwrap();
+    std::fs::write(
+        proj.join("workflow_settings.yaml"),
+        "defaultProject: acme\ndefaultDataset: analytics\n",
+    )
+    .unwrap();
+    for t in ["orders", "refunds", "customers", "regions"] {
+        std::fs::write(
+            proj.join(format!("definitions/sources/{t}.sqlx")),
+            format!("config {{ type: \"declaration\", schema: \"shop\", name: \"{t}\" }}\n"),
+        )
+        .unwrap();
+    }
+    let (out, code) = cli(
+        &[
+            "cube-plan",
+            "--outputs",
+            spec.to_str().unwrap(),
+            "--model",
+            model.to_str().unwrap(),
+            "--project",
+            proj.to_str().unwrap(),
+            "--emit-sqlx",
+        ],
+        b"",
+    );
+    assert_eq!(code, Some(0), "{out}");
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let errors: Vec<String> = validator(Command::CubePlan.json_schema())
+        .iter_errors(&doc)
+        .map(|e| e.to_string())
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    let emitted = &doc["sqlx"]["products"][0];
+    assert_eq!(emitted["model"], "sales_summary", "{doc:#}");
+    assert_eq!(emitted["schema"], "reporting");
+    let path = emitted["path"].as_str().unwrap();
+    let file = doc["sqlx"]["patch"]["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap();
+    let text = file["contents"].as_str().unwrap();
+    assert!(text.contains("name: \"sales_summary\""), "{text}");
+    assert!(text.contains("clusterBy: [\"region\"]"), "{text}");
+    assert!(text.contains("rowConditions:"), "{text}");
+    assert!(text.contains("row_family IN ("), "{text}");
+    assert!(
+        text.contains("-- planned, not built here: gross_margin"),
+        "{text}"
+    );
+    assert!(text.contains("'ORDERS' AS row_family"), "{text}");
+    let _ = std::fs::remove_dir_all(&base);
+}

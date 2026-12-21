@@ -1,0 +1,14 @@
+source: orders
+row_family: ORDERS
+# Conformed dimension -> path on the source.
+dimensions:
+  region: customers.regions.region_name
+# Role-playing bindings: a measure picks one role per family; the default applies otherwise.
+roles:
+  date:
+    default: ordered
+    allowed:
+      ordered:
+        month: order_date.month
+      shipped:
+        month: shipped_date.month

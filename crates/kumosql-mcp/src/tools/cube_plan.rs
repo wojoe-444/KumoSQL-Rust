@@ -27,13 +27,15 @@ pub fn tool() -> Tool {
         title: "Plan shared cubes for output specs",
         description: "Plans shared intermediate cubes for the outputs of kumosql/output-spec/v1 specs over a \
 Malloy model, as `kumosql cube-plan --outputs` does: which cube each output rolls up from, the share of \
-the specs' measures planned, and a typed reason for each measure that is not. Output specs and the models \
+the specs' measures planned, and a typed reason for each measure that is not. A flat spec (measures that \
+inherit their row family, dimensions and roles from their source) also gets its products: layout, row \
+families, KPIs, checks, assertions and SQL. Output specs and the models \
 folder default to the configured semantic.output_specs and semantic.models. Paths are relative to the \
 project folder (or inside a configured semantic path). Reads local files only; nothing is run or written.",
         properties: vec![
             (
                 "outputs",
-                strings("Output-spec files or folders (default: the configured semantic.output_specs). In a folder, files that do not declare `spec: kumosql/output-spec/v1` are skipped."),
+                strings("Output-spec files or folders (default: the configured semantic.output_specs). In a folder, files that declare neither `spec: kumosql/output-spec/v1` nor `version: 1` with `measures` are skipped."),
             ),
             (
                 "model",

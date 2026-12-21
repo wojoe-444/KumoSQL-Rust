@@ -681,6 +681,7 @@ fn product_invariants_nullable_measures_omitted_grain_and_derived_columns_emit_v
         }],
         join_plans: vec![],
         merges: vec![],
+        products: vec![],
         product: Some(ProductSpec {
             name: Some("daily_sales_summary".into()),
             description: None,

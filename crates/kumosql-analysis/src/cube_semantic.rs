@@ -58,6 +58,17 @@ use crate::cube_plan::{
     Agg, CubeSpec, Filter, FilterOp, JoinKey, JoinKind, JoinSpec, Measure, TableDecl,
 };
 
+mod flat;
+
+pub use flat::{
+    attach_product_sql, find_semantic_catalog, flat_output_spec, is_flat_output_spec,
+    load_semantic_catalog, parse_flat_document, Aggregation, BranchDimension, BranchMeasure,
+    FlatDimension, FlatDimensionEntry, FlatInvariant, FlatInvariantEntry, FlatLowered, FlatMeasure,
+    FlatMeasureEntry, FlatOutputSpec, FlatTarget, Layout, MeasureKind, MetricDef, ProductBranch,
+    ProductCheck, ProductColumn, ProductKpi, ProductReport, ReadOverride, RoleFamily,
+    SemanticCatalog, SourceDefaults, DEFAULT_ROW_FAMILY_COLUMN,
+};
+
 /// The `spec` value of every v1 output spec.
 pub const OUTPUT_SPEC: &str = "kumosql/output-spec/v1";
 /// The largest output spec, in UTF-8 bytes.
@@ -101,6 +112,10 @@ pub struct OutputSpec {
     /// Explicit known planning gaps at the product level.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<ExclusionSpec>,
+    /// Set when the document was written in the flat shape (see [`flat_output_spec`]): the
+    /// products its `outputs` (one per branch) are assembled into. Never read from a document.
+    #[serde(skip)]
+    pub flat: Option<Box<FlatLowered>>,
 }
 
 /// Shared product-level metadata for a multi-output spec.
@@ -403,6 +418,11 @@ fn check_include_path(raw: &str, at: &str) -> Result<(), SemanticError> {
 /// Local files only; nothing is executed or written.
 pub fn load_output_spec(path: &Path) -> Result<OutputSpec, SemanticError> {
     let text = read_bounded_spec_file(path, "output spec")?;
+    if is_flat_output_spec(&text) {
+        let spec = flat::parse_flat(&text, Some(path))?;
+        validate_spec_inner(&spec, true)?;
+        return Ok(spec);
+    }
     let mut spec = parse_output_spec(&text)?;
     if !spec.include_outputs.is_empty() {
         let base_dir = path
@@ -491,6 +511,10 @@ fn parse_included_outputs(text: &str, at: &str) -> Result<Vec<SpecOutput>, Seman
 }
 
 /// Parse a JSON or YAML output spec. A syntax or shape error reports its line and column only.
+///
+/// A flat document ([`is_flat_output_spec`]) is lowered with [`flat_output_spec`] using only its
+/// own `spec_defaults` and `metrics`; [`load_output_spec`] also reads the catalog of the semantic
+/// repository the file belongs to.
 pub fn parse_output_spec(text: &str) -> Result<OutputSpec, SemanticError> {
     if text.len() > MAX_OUTPUT_SPEC_BYTES {
         return Err(bad(format!(
@@ -498,6 +522,11 @@ pub fn parse_output_spec(text: &str) -> Result<OutputSpec, SemanticError> {
         )));
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if is_flat_output_spec(text) {
+        let spec = flat::parse_flat(text, None)?;
+        validate_spec_inner(&spec, false)?;
+        return Ok(spec);
+    }
     let spec: OutputSpec = if text.trim_start().starts_with('{') {
         serde_json::from_str(text).map_err(|e| {
             bad(format!(
@@ -916,6 +945,9 @@ pub struct SemanticReport {
     /// Product-level explicit known gaps.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<ExclusionSpec>,
+    /// The output products of a flat spec: layout, columns, branches, KPIs, checks and SQL.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub products: Vec<ProductReport>,
 }
 
 /// One measure of the spec.
@@ -2531,6 +2563,8 @@ struct Family {
     measures: Vec<Measure>,
     atoms: Vec<(String, String)>,
     tables: Vec<TableDecl>,
+    /// The column of each group-by path of the block, in order.
+    path_cols: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2544,6 +2578,8 @@ struct Block<'a> {
     base: usize,
     group: Vec<Vec<String>>,
     filters: &'a [Filter],
+    /// Row filters in Malloy filter syntax, on the base.
+    wheres: &'a [String],
 }
 
 fn step_of(h: &Hop) -> JoinStep {
@@ -2579,6 +2615,7 @@ impl Engine<'_> {
             measures: Vec::new(),
             atoms: Vec::new(),
             tables,
+            path_cols: Vec::new(),
         })
     }
 
@@ -2905,8 +2942,17 @@ impl Engine<'_> {
                 ..f.clone()
             });
         }
+        for text in blk.wheres {
+            let toks = lex(text).map_err(|()| unreadable("a row filter"))?;
+            for f in self.filters_of(&mut fam, origin, &toks)? {
+                if !fam.filters.contains(&f) {
+                    fam.filters.push(f);
+                }
+            }
+        }
         for parts in &blk.group {
             let col = self.col_in(&mut fam, origin, parts)?;
+            fam.path_cols.push(col.clone());
             if !fam.group_by.contains(&col) {
                 fam.group_by.push(col);
             }
@@ -3707,6 +3753,8 @@ struct Accumulator {
 /// One family (or a plain output) of the spec, planned.
 struct BlockResult {
     cubes: Vec<(String, String)>,
+    /// The cube column of each group-by path, in order (empty when the block failed).
+    path_cols: Vec<String>,
 }
 
 impl Engine<'_> {
@@ -3722,6 +3770,7 @@ impl Engine<'_> {
         filters: &[Filter],
         measures: &[SpecMeasure],
         taken: &mut BTreeSet<String>,
+        wheres: &[String],
     ) -> BlockResult {
         let fail_all = |acc: &mut Accumulator, reason: Reason, grain: Vec<String>| {
             for m in measures {
@@ -3749,7 +3798,10 @@ impl Engine<'_> {
             Ok(b) => b,
             Err(r) => {
                 fail_all(acc, r, Vec::new());
-                return BlockResult { cubes: Vec::new() };
+                return BlockResult {
+                    cubes: Vec::new(),
+                    path_cols: Vec::new(),
+                };
             }
         };
         let mut group = Vec::new();
@@ -3759,7 +3811,10 @@ impl Engine<'_> {
                 None => {
                     let r = unreadable(&format!("group_by[{i}] is not a path"));
                     fail_all(acc, r, Vec::new());
-                    return BlockResult { cubes: Vec::new() };
+                    return BlockResult {
+                        cubes: Vec::new(),
+                        path_cols: Vec::new(),
+                    };
                 }
             }
         }
@@ -3768,6 +3823,7 @@ impl Engine<'_> {
             base,
             group,
             filters,
+            wheres,
         };
         let mut fams: BTreeMap<Option<String>, Family> = BTreeMap::new();
         let base_family = match self.family(&blk, None) {
@@ -3778,10 +3834,14 @@ impl Engine<'_> {
                     detail: r.detail,
                 };
                 fail_all(acc, detail, Vec::new());
-                return BlockResult { cubes: Vec::new() };
+                return BlockResult {
+                    cubes: Vec::new(),
+                    path_cols: Vec::new(),
+                };
             }
         };
         let grain = base_family.group_by.clone();
+        let path_cols = base_family.path_cols.clone();
         fams.insert(None, base_family);
         for m in measures {
             let (name, text, nullable) = match measure_text(m) {
@@ -3939,7 +3999,7 @@ impl Engine<'_> {
                 note: "the base source's groups are the rows; each joined family is left-joined on the keys, NULL where it has no row",
             });
         }
-        BlockResult { cubes }
+        BlockResult { cubes, path_cols }
     }
 }
 
@@ -4005,7 +4065,16 @@ pub fn translate_output_spec_with_schema(
         .map(|p| p.grain.as_slice())
         .unwrap_or(&[]);
     let mut output_specs = Vec::new();
-    for o in &spec.outputs {
+    let products = match &spec.flat {
+        Some(flat) => flat::translate_flat(&eng, &mut acc, spec, flat),
+        None => Vec::new(),
+    };
+    let classic: &[SpecOutput] = if spec.flat.is_some() {
+        &[]
+    } else {
+        &spec.outputs
+    };
+    for o in classic {
         if let Some(meta) = build_output_meta(o, shared_grain) {
             output_specs.push(meta);
         }
@@ -4021,6 +4090,7 @@ pub fn translate_output_spec_with_schema(
                 &o.filters,
                 &o.measures,
                 &mut taken,
+                &[],
             );
             continue;
         }
@@ -4066,6 +4136,7 @@ pub fn translate_output_spec_with_schema(
                 } else {
                     &mut taken
                 },
+                &[],
             );
             for (name, cube) in result.cubes {
                 members.push(MergeCube {
@@ -4131,6 +4202,7 @@ pub fn translate_output_spec_with_schema(
             invariants: spec.invariants.clone(),
             non_semantic: spec.non_semantic.clone(),
             gaps: spec.gaps.clone(),
+            products,
         },
     })
 }
