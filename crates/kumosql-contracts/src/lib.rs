@@ -19,6 +19,8 @@
 //! * [`stand_in`]: typed stand-in equivalence/consistency contracts (`kumosql/stand-in/v1`): renamed
 //!   keys, expression column maps, one-sided scopes, grouped sides, pivots and function stand-ins, with
 //!   read-only BigQuery reconciliation SQL and Dataform assertion SQLX emission.
+//! * [`premise_assertion`]: Dataform assertions (one row per violation) for the data premises a
+//!   conditional proof rests on: unique keys, NOT NULL and not-NaN columns, foreign keys.
 //! * [`withdrawal`]: [`compare_withdrawal`] proves a bounded list of caller-supplied query pairs
 //!   with and without one contract under the same policy, and reports which verdicts change.
 //!
@@ -33,6 +35,7 @@ pub mod contract_files;
 pub mod fd;
 pub mod join_shortcut;
 pub mod manifest;
+pub mod premise_assertion;
 mod sql_emit;
 pub mod stand_in;
 pub mod withdrawal;
@@ -61,6 +64,7 @@ pub use manifest::{
     Contract, ContractError, ContractSet, ManifestError, MANIFEST_SCHEMA, MAX_CONTRACTS,
     MAX_MANIFEST_BYTES,
 };
+pub use premise_assertion::PremiseAssertionError;
 pub use sql_emit::{
     ContractAssertion, MAX_CONTRACT_DOCUMENT_BYTES, MAX_CONTRACT_ID_CHARS, MAX_DESCRIPTION_CHARS,
     MAX_OWNER_CHARS, MAX_PREDICATE_BYTES,

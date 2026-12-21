@@ -525,6 +525,11 @@ pub struct PlanRefactorArgs {
     /// each reduction's search, as before. Without it each reduction's search has 300 seconds and
     /// the run has no overall deadline.
     pub max_seconds: Option<FloatArg>,
+    /// Also rank the read-only checks that would unlock more refactors of the original project
+    /// (`--suggest-tests`), in the time the stages leave. The run's own project, compiled graph,
+    /// stand-in contracts and deadline are used; `repo`, `compiled`, `stand_ins`, `request` and
+    /// `max_seconds` of these arguments are ignored. `None` is off.
+    pub suggest_tests: Option<crate::SuggestTestsArgs>,
 }
 
 /// The result of `kumosql plan-refactor`.
@@ -566,6 +571,10 @@ pub struct PlanRefactorOutput {
     /// The stages the budget left no time to start, in order. Left out when none was skipped.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skipped_stages: Vec<String>,
+    /// `--suggest-tests`: the body of a `kumosql/suggest-tests/v1` document for the original
+    /// project, without its envelope and source. Left out without the flag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggested_tests: Option<Value>,
     pub evidence: String,
 }
 
@@ -637,9 +646,27 @@ pub(crate) fn plan_refactor_with_schema(
         conventions,
         schedules: args.schedules.clone(),
     };
+    let original = args.suggest_tests.as_ref().map(|_| state.files.clone());
     let planned = run_plan_refactor(state.files, &stack.keep, &options, &inputs)
         .map_err(|e| input_error(e, "plan a refactoring"))?;
     let run = &planned.run;
+    let suggested_tests = match (&args.suggest_tests, original) {
+        (Some(suggest), Some(files)) => {
+            let mut suggest = suggest.clone();
+            if suggest.usage.is_empty() {
+                suggest.usage = args.stack.keep_args.usage.clone();
+            }
+            Some(crate::suggest_tests::for_plan(
+                files,
+                &suggest,
+                &inputs.stand_ins,
+                &run.stand_in_checks,
+                &options,
+                schema,
+            )?)
+        }
+        _ => None,
+    };
     let verification = &run.verification;
     let mut usage_exports: Vec<String> = Vec::new();
     for usage in &options.keep_policy.usage {
@@ -681,6 +708,7 @@ pub(crate) fn plan_refactor_with_schema(
             timed_out: verification.timed_out,
             budget_exhausted: planned.budget_exhausted,
             skipped_stages: planned.skipped_stages.clone(),
+            suggested_tests,
             evidence: EVIDENCE.to_string(),
         },
     ))

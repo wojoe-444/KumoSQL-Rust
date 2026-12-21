@@ -12,6 +12,7 @@ mod protocol;
 mod semantic_contracts;
 mod semantic_paths;
 mod site_data;
+mod suggest_tests;
 mod sync;
 mod tools;
 mod warm;

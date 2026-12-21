@@ -41,3 +41,4 @@ mod stacking;
 mod stand_in_moves;
 mod stand_in_shapes;
 mod static_advice;
+mod suggest_tests;

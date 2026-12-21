@@ -2594,6 +2594,9 @@ pub struct NearSupersetOptions {
     /// Admit execution assumptions (stable-per-query calls such as `CURRENT_DATE`), as
     /// [`Authority::admit_execution`] does; without it such variants are not planned.
     pub admit_execution: bool,
+    /// Also ask the prover for the facts an unproved caller would hold under
+    /// ([`SupersetCaller::conditions`]). It never changes a caller's status. Off by default.
+    pub conditional: bool,
 }
 
 impl Default for NearSupersetOptions {
@@ -2603,6 +2606,7 @@ impl Default for NearSupersetOptions {
             threshold: 0.7,
             admission: AdmissionPolicy::default(),
             admit_execution: false,
+            conditional: false,
         }
     }
 }
@@ -2622,6 +2626,12 @@ pub struct SupersetCaller {
     pub residual_filters: Vec<String>,
     pub assumptions: Vec<String>,
     pub admission: Admission,
+    /// What would settle a caller that is not `proven` (all of it is needed), as
+    /// [`crate::proof_tiers::unlockers_from_decisions`] reads its proof. Not serialized.
+    pub unlockers: Vec<Unlocker>,
+    /// The typed facts an unproved caller holds under, with
+    /// [`NearSupersetOptions::conditional`]. Not serialized.
+    pub conditions: Vec<kumosql_prover::smt::Condition>,
 }
 
 /// A shared superset model for one near-duplicate cluster, with its thin callers.
@@ -2760,7 +2770,8 @@ pub fn near_duplicate_supersets(
     );
     let taken: BTreeSet<String> = model_names(pipeline);
     let schema = crate::pipeline_equivalence::prover_schema(pipeline);
-    let prove_options = crate::pipeline_equivalence::pair_options(&schema, false, None);
+    let prove_options =
+        crate::pipeline_equivalence::pair_options(&schema, options.conditional, None);
     let authority = Authority {
         admit_execution: options.admit_execution,
         ..Authority::from(options.admission)
@@ -2829,6 +2840,8 @@ fn superset_for(
                 residual_filters: Vec::new(),
                 assumptions: Vec::new(),
                 admission: Admission::refuse(AdmissionReason::new(AdmissionCode::Refused, reason)),
+                unlockers: Vec::new(),
+                conditions: Vec::new(),
             })
             .collect(),
     };
@@ -2970,6 +2983,13 @@ fn prove_callers(
             assumptions.extend(result.assumptions.iter().cloned());
             assumptions = crate::util::dedup_keep_order(assumptions);
         }
+        let unlockers = if status == PROVEN || status == DIFFERS {
+            Vec::new()
+        } else {
+            normalize_unlockers(proof_tiers::unlockers_from_decisions(std::slice::from_ref(
+                &decision,
+            )))
+        };
         let caller = SupersetCaller {
             fingerprint: variant.fingerprint.clone(),
             occurrences: occurrence_labels(variant),
@@ -2977,7 +2997,9 @@ fn prove_callers(
             sql: Some(print(&plan.callers[index])),
             residual_filters: plan.residuals[index].clone(),
             assumptions,
+            conditions: decision.missing.clone(),
             admission: decision.admission,
+            unlockers,
         };
         proof_cache.insert((index, inlined), caller.clone());
         callers.push(caller);

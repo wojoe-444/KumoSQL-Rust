@@ -59,7 +59,7 @@ pub fn load(explicit: Option<&Path>, none: bool) -> Result<Option<LoadedConfig>,
 }
 
 /// Subcommands whose `--schema` the file's `schema` key fills in.
-const SCHEMA_COMMANDS: [&str; 8] = [
+const SCHEMA_COMMANDS: [&str; 9] = [
     "actions",
     "transforms",
     "untangle",
@@ -68,6 +68,7 @@ const SCHEMA_COMMANDS: [&str; 8] = [
     "serve",
     "rewrite",
     "cube-plan",
+    "suggest-tests",
 ];
 
 /// Subcommands whose `--strict-admission` the file's `refactor_admission: strict` turns on.
@@ -84,15 +85,21 @@ const KNOWN_DIFFERENCES_COMMANDS: [&str; 2] = ["semantic-parity", "reconcile-sql
 
 /// Subcommands whose `--slot-ms-per-gb`, `--usd-per-tb` and `--usd-per-slot-hour` the file's
 /// `cost_rates` key fills in.
-const COST_COMMANDS: [&str; 4] = ["untangle", "change-report", "cube-plan", "reduce"];
+const COST_COMMANDS: [&str; 5] = [
+    "untangle",
+    "change-report",
+    "cube-plan",
+    "reduce",
+    "suggest-tests",
+];
 
 /// The argument of each project command that takes the compiled graph (`change-report` takes the
 /// head project's). A flag beats the file's `compiled` key.
 fn compiled_arg(command: &str) -> Option<&'static str> {
     match command {
         "actions" | "transforms" | "untangle" | "reduce" | "apply-plan" | "plan-refactor"
-        | "shared-models" | "overlap" | "rollups" | "consolidate" | "view-candidates"
-        | "repeated-work" | "advisor" | "table-profile" | "duplicate-drift"
+        | "suggest-tests" | "shared-models" | "overlap" | "rollups" | "consolidate"
+        | "view-candidates" | "repeated-work" | "advisor" | "table-profile" | "duplicate-drift"
         | "metric-candidates" | "metric-diff" | "incremental" => Some("compiled"),
         "verify" => Some("base_compiled"),
         "change-report" => Some("head_compiled"),
@@ -299,7 +306,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
         if top
             && matches!(
                 name.as_str(),
-                "reduce" | "verify" | "apply-plan" | "plan-refactor"
+                "reduce" | "verify" | "apply-plan" | "plan-refactor" | "suggest-tests"
             )
             && id == "stand_ins"
         {
@@ -334,6 +341,7 @@ fn walk(command: Command, config: &LoadedConfig, depth: usize) -> Command {
                     | "verify"
                     | "apply-plan"
                     | "plan-refactor"
+                    | "suggest-tests"
                     | "consolidate"
             )
             && id == "usage"

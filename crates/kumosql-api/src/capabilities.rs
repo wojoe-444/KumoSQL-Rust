@@ -656,6 +656,22 @@ fn entry(command: Command) -> Option<Entry> {
                 "request-json",
             ],
         ),
+        Command::SuggestTests => e(
+            "suggest-tests",
+            "suggest_tests",
+            "kumosql_refactor::test_advice",
+            &[
+                "dataform-project",
+                "git-revision",
+                "compiled-graph-json",
+                "table-schema",
+                "usage-export",
+                "cost-stats",
+                "dry-run-bytes",
+                "stand-in-contracts",
+                "request-json",
+            ],
+        ),
         Command::Config => e("config", "config_report", "kumosql_api", &[]),
         Command::Assertions => e(
             "assertions",

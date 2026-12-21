@@ -61,6 +61,7 @@ fn tools_are_listed_in_order() {
             "check_fd_contracts",
             "check_stand_ins",
             "semantic_coverage",
+            "suggest_tests",
             "cube_plan",
         ]
     );

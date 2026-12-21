@@ -1087,7 +1087,7 @@ fn apply_plan(
 }
 
 #[pyfunction]
-#[pyo3(signature = (project, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, schema=None, schema_text=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None, logical_tables=None))]
+#[pyo3(signature = (project, keep, keep_file=None, usage=None, strict_assertions=false, repo=None, compiled=None, timeout_seconds=None, max_seconds=None, schema=None, schema_text=None, admit=None, stand_ins=None, cube_request=None, existing_schemas=None, existing_names=None, existing_tags=None, conventions=None, schedules=None, logical_tables=None, suggest_tests=false, suggest_tests_top=None))]
 #[allow(clippy::too_many_arguments)]
 fn plan_refactor(
     py: Python<'_>,
@@ -1111,6 +1111,8 @@ fn plan_refactor(
     conventions: Option<PathBuf>,
     schedules: Option<std::collections::BTreeMap<String, String>>,
     logical_tables: Option<Vec<PathBuf>>,
+    suggest_tests: bool,
+    suggest_tests_top: Option<usize>,
 ) -> (i32, String) {
     let admit = match edit_admission(admit.as_deref()) {
         Ok(v) => v,
@@ -1155,6 +1157,93 @@ fn plan_refactor(
                 conventions,
                 schedules: schedules.unwrap_or_default(),
                 max_seconds,
+                suggest_tests: suggest_tests.then(|| kumosql_api::SuggestTestsArgs {
+                    top: Some(suggest_tests_top.unwrap_or(10)),
+                    ..Default::default()
+                }),
+            },
+            schema,
+        },
+        schema_text,
+    )
+}
+
+#[pyfunction]
+#[pyo3(signature = (project, schema=None, schema_text=None, repo=None, compiled=None, usage=None, stats=None, dry_run_bytes=None, slot_ms_per_gb=None, usd_per_tb=None, usd_per_slot_hour=None, stand_ins=None, request=None, top=None, kinds=None, min_confidence=None, discover_stand_ins=None, max_seconds=None, timeout_seconds=None, min_nodes=None, collectors=None))]
+#[allow(clippy::too_many_arguments)]
+fn suggest_tests(
+    py: Python<'_>,
+    project: PathBuf,
+    schema: Option<PathBuf>,
+    schema_text: Option<String>,
+    repo: Option<PathBuf>,
+    compiled: Option<PathBuf>,
+    usage: Option<Vec<PathBuf>>,
+    stats: Option<Vec<PathBuf>>,
+    dry_run_bytes: Option<PathBuf>,
+    slot_ms_per_gb: Option<f64>,
+    usd_per_tb: Option<f64>,
+    usd_per_slot_hour: Option<f64>,
+    stand_ins: Option<Vec<PathBuf>>,
+    request: Option<PathBuf>,
+    top: Option<usize>,
+    kinds: Option<Vec<String>>,
+    min_confidence: Option<f64>,
+    discover_stand_ins: Option<bool>,
+    max_seconds: Option<f64>,
+    timeout_seconds: Option<f64>,
+    min_nodes: Option<usize>,
+    collectors: Option<Vec<String>>,
+) -> (i32, String) {
+    let slot_ms_per_gb = match opt_float_arg(slot_ms_per_gb) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let usd_per_tb = match opt_float_arg(usd_per_tb) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let usd_per_slot_hour = match opt_float_arg(usd_per_slot_hour) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let min_confidence = match opt_float_arg(min_confidence) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let max_seconds = match opt_float_arg(max_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    let timeout_seconds = match opt_float_arg(timeout_seconds) {
+        Ok(v) => v,
+        Err(doc) => return doc,
+    };
+    run(
+        py,
+        Request::SuggestTests {
+            project,
+            args: kumosql_api::SuggestTestsArgs {
+                repo,
+                compiled,
+                usage: usage.unwrap_or_default(),
+                cost: kumosql_api::CostOptions {
+                    stats: stats.unwrap_or_default(),
+                    dry_run_bytes,
+                    slot_ms_per_gb,
+                    usd_per_tb,
+                    usd_per_slot_hour,
+                },
+                stand_ins: stand_ins.unwrap_or_default(),
+                request,
+                top,
+                kinds: kinds.unwrap_or_default(),
+                min_confidence,
+                discover_stand_ins,
+                max_seconds,
+                timeout_seconds,
+                min_nodes,
+                collectors: collectors.unwrap_or_default(),
             },
             schema,
         },
@@ -1224,5 +1313,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(verify, m)?)?;
     m.add_function(wrap_pyfunction!(apply_plan, m)?)?;
     m.add_function(wrap_pyfunction!(plan_refactor, m)?)?;
+    m.add_function(wrap_pyfunction!(suggest_tests, m)?)?;
     Ok(())
 }
