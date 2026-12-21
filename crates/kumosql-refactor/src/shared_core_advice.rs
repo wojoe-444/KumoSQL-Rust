@@ -15,13 +15,22 @@ use kumosql_analysis::shared_core::{
 };
 use kumosql_analysis::stand_in_discovery::{discover_stand_ins, DiscoveryOptions};
 use kumosql_contracts::stand_in::StandInContract;
+use kumosql_core::parallel::par_map_balanced;
 use kumosql_pipeline::{Pipeline, SchemaFile};
+use kumosql_prover::admission::AdmissionPolicy;
+use kumosql_prover::{prove_equivalent, ProveOptions};
 use serde::Serialize;
 
+use crate::pipeline_equivalence::{prover_schema, Authority};
+use crate::shared_models::{check, inline, DIFFERS, PROVEN, PROVEN_WITH_ASSUMPTIONS};
 use crate::test_advice::Budget;
 
 /// The confidence a discovered stand-in needs before two tables are read as one.
 const STAND_IN_HINT_CONFIDENCE: f64 = 0.8;
+/// The limit of one proof, unless the caller sets one.
+const PROOF_SECONDS: u64 = 2;
+/// Rewrites tried with the prover, best cluster first.
+const MAX_PROOFS: usize = 60;
 
 /// Options of [`suggest_shared_cores`].
 #[derive(Debug, Clone)]
@@ -34,7 +43,7 @@ pub struct SharedCoresOptions<'a> {
     pub stand_ins: &'a [StandInContract],
     /// Also use confident discovered stand-ins as hints (default true).
     pub discover_stand_ins: bool,
-    /// A limit for each proof.
+    /// A limit for each proof (default 2 seconds).
     pub timeout: Option<Duration>,
     pub budget: Budget,
     pub schema: Option<&'a SchemaFile>,
@@ -117,6 +126,7 @@ pub fn suggest_shared_cores(pipeline: &Pipeline, options: &SharedCoresOptions<'_
     let total = report.clusters.len();
     let mut clusters = report.clusters;
     clusters.truncate(options.top);
+    partial |= prove_rewrites(pipeline, &mut clusters, options);
     if partial {
         notes.push("the time budget ran out: the result is partial".into());
     }
@@ -130,4 +140,76 @@ pub fn suggest_shared_cores(pipeline: &Pipeline, options: &SharedCoresOptions<'_
         partial,
         notes,
     }
+}
+
+/// Mark the consumers whose rewrite the prover shows equal to their own old query, with the
+/// base's query read in place of the base. Returns whether time ran out first.
+fn prove_rewrites(
+    pipeline: &Pipeline,
+    clusters: &mut [SharedCoreCluster],
+    options: &SharedCoresOptions<'_>,
+) -> bool {
+    let mut jobs: Vec<(usize, usize, String)> = Vec::new();
+    for (c, cluster) in clusters.iter().enumerate() {
+        let Some(core) = &cluster.base.sql else {
+            continue;
+        };
+        for (n, consumer) in cluster.consumers.iter().enumerate() {
+            // no check means the old query has parts that could not be read
+            if let (Some(sql), Some(_)) = (&consumer.rewrite_sql, &consumer.check_sql) {
+                if let Ok(after) = inline(sql, &cluster.base.table, core) {
+                    jobs.push((c, n, after));
+                }
+            }
+        }
+    }
+    jobs.truncate(MAX_PROOFS);
+    if jobs.is_empty() {
+        return false;
+    }
+    let per_call = options
+        .timeout
+        .unwrap_or(Duration::from_secs(PROOF_SECONDS));
+    let schema = prover_schema(pipeline);
+    let proven = par_map_balanced(&jobs, 1, |(c, n, after)| {
+        if options.budget.expired() {
+            return None;
+        }
+        let _scope = options.budget.scope();
+        let model = &clusters[*c].consumers[*n].model;
+        let mut prove = ProveOptions::default().with_schema(schema.clone());
+        prove.timeout = options.budget.prover_timeout(Some(per_call));
+        let result = check(
+            &|a, b| prove_equivalent(a, b, &prove),
+            model,
+            &pipeline.models[model].sql,
+            after,
+            Some(&prove),
+            Authority::from(AdmissionPolicy::default()),
+        );
+        Some(result)
+    });
+    for ((c, n, _), ok) in jobs.iter().zip(&proven) {
+        let (consumer, Some(result)) = (&mut clusters[*c].consumers[*n], ok) else {
+            continue;
+        };
+        match result.label.as_str() {
+            PROVEN => consumer.status = PROVEN,
+            PROVEN_WITH_ASSUMPTIONS => {
+                consumer.notes.push(format!(
+                    "the prover shows the rewrite equal, but only assuming: {}",
+                    result.assumptions.join("; ")
+                ));
+            }
+            DIFFERS => {
+                consumer.rewrite_sql = None;
+                consumer.check_sql = None;
+                consumer
+                    .notes
+                    .push("no rewrite: the prover found a difference from the old query".into());
+            }
+            _ => {}
+        }
+    }
+    proven.iter().any(Option::is_none)
 }

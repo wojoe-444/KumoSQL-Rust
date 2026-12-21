@@ -46,6 +46,18 @@ pub(super) struct Node {
     pub filters: Vec<Expr>,
     pub qualify: Vec<Expr>,
     pub step: Option<Step>,
+    /// The query it stands for, when it is a rollup or a ranking rather than a table.
+    pub derived: Option<Rc<Derived>>,
+}
+
+/// A joined subquery that keeps its own `SELECT`.
+#[derive(Debug, PartialEq)]
+pub(super) struct Derived {
+    pub query: Query,
+    /// The output columns that identify a row, when it is a rollup.
+    pub unique: Option<BTreeSet<String>>,
+    /// Output columns that are a base table's column: `(table, table.column)`.
+    origins: BTreeMap<String, (String, String)>,
 }
 
 /// Columns of a node that pass through a star.
@@ -144,6 +156,7 @@ impl Rel {
                             .collect(),
                         extra: all(&s.extra),
                     }),
+                    derived: n.derived.clone(),
                 })
                 .collect(),
             filters: all(&self.filters),
@@ -210,6 +223,8 @@ impl Rel {
 pub(super) struct Own {
     /// `(tables, equality)` of each join, on base columns.
     pub joins: BTreeSet<([String; 2], String)>,
+    /// Joins to a rollup of a table, as if to the table: alike, but not the same logic.
+    pub near_joins: BTreeSet<([String; 2], String)>,
     /// Canonical text of each derived expression.
     pub expressions: BTreeMap<String, OwnExpr>,
     /// `(cte, source)`.
@@ -505,6 +520,7 @@ impl<'a> Tracer<'a> {
                 filters: Vec::new(),
                 qualify: Vec::new(),
                 step: None,
+                derived: None,
             }],
             open: vec![Open {
                 node: 0,
@@ -558,6 +574,48 @@ impl<'a> Tracer<'a> {
         let rel = self.models.get(&key)?;
         let names = rel.columns.iter().map(|(n, _)| n.clone()).collect();
         Some(self.leaf(&key, names))
+    }
+
+    /// A rollup, a ranking or an inner-joined subquery as one table of its output columns.
+    fn derive(&self, rel: &Rel) -> Option<Rel> {
+        let query = super::plan::relation_query(rel)?;
+        let kind = if rel.group.is_some() {
+            "grouped"
+        } else if rel.windowed() {
+            "ranked"
+        } else {
+            "filtered"
+        };
+        let sql = kumosql_sql::query_to_sql(&query);
+        let digest = kumosql_pipeline::sqlutil::digest(&sql, 8);
+        let name = format!("{}#{kind}_{digest}", rel.nodes.first()?.table);
+        let unique = rel.group.as_ref().and_then(|keys| {
+            keys.iter()
+                .filter(|k| !nodes_of(k).is_empty())
+                .map(|k| {
+                    let named = rel.columns.iter().find(|(_, e)| e == k);
+                    named.map(|(n, _)| n.clone())
+                })
+                .collect()
+        });
+        let origins = rel
+            .columns
+            .iter()
+            .filter_map(|(n, e)| {
+                let (node, _) = column_of(e)?;
+                let table = rel.nodes[node].table.clone();
+                Some((n.clone(), (table, plain_text(e, &rel.nodes))))
+            })
+            .collect();
+        let names = rel.columns.iter().map(|(n, _)| n.clone()).collect();
+        let mut leaf = self.leaf(&name, names);
+        leaf.nodes[0].table = name;
+        leaf.nodes[0].derived = Some(Rc::new(Derived {
+            query,
+            unique,
+            origins,
+        }));
+        Some(leaf)
     }
 
     /// Something that is not rows of a table we can follow.
@@ -656,20 +714,15 @@ impl<'a> Tracer<'a> {
     ) {
         let first = acc.nodes.is_empty();
         let outer = matches!(kind, JoinKind::Left | JoinKind::Full);
-        if !rel.seal(outer) {
-            if rel.group.is_some() {
+        if !rel.seal(outer) || (outer && !rel.outer_joined_only()) {
+            if let Some(leaf) = self.derive(&rel) {
+                rel = leaf;
+            } else if rel.group.is_some() {
                 acc.blockers.insert("aggregates before joining".into());
-            } else if rel.limited || rel.windowed() {
+            } else {
                 acc.blockers
-                    .insert("ranks or limits rows before joining".into());
-            } else if outer && !rel.filters.is_empty() {
-                acc.blockers
-                    .insert("filters a joined subquery under an outer join".into());
+                    .insert("filters, ranks or limits a subquery before joining it".into());
             }
-        }
-        if outer && !rel.outer_joined_only() {
-            acc.blockers
-                .insert("outer joins an inner-joined subquery".into());
         }
         if matches!(kind, JoinKind::Full | JoinKind::Right) {
             acc.blockers.insert("uses a full or right join".into());
@@ -751,6 +804,8 @@ impl<'a> Tracer<'a> {
     /// Record the equalities of one node's own step.
     fn record_joins(&mut self, acc: &Rel, node: usize) {
         self.own.joins.extend(joins_of(&acc.nodes, node));
+        let near = joins_through(&acc.nodes, node, true);
+        self.own.near_joins.extend(near);
     }
 
     /// A row condition: an equality between two nodes joins them, anything else filters.
@@ -1263,29 +1318,47 @@ pub(super) fn equality(e: &Expr) -> Option<(Expr, Expr)> {
 
 /// The joins one node's step makes, as `(tables, equality)`, one per table it is joined to.
 pub(super) fn joins_of(nodes: &[Node], node: usize) -> Vec<([String; 2], String)> {
+    joins_through(nodes, node, false)
+}
+
+/// [`joins_of`]; `through` keeps only joins to a rollup, written on the table rolled up.
+fn joins_through(nodes: &[Node], node: usize, through: bool) -> Vec<([String; 2], String)> {
     let Some(step) = &nodes[node].step else {
         return Vec::new();
     };
-    let mut by_other: BTreeMap<usize, BTreeSet<String>> = BTreeMap::new();
-    for (a, b) in &step.on {
-        if let Some(other) = nodes_of(b).into_iter().next() {
-            let (a, b) = (plain_text(a, nodes), plain_text(b, nodes));
-            let text = if a <= b {
-                format!("{a} = {b}")
-            } else {
-                format!("{b} = {a}")
-            };
-            by_other.entry(other).or_default().insert(text);
+    let side = |e: &Expr, at: usize| -> (String, String, bool) {
+        if let (true, Some(d), Some((_, [c]))) = (through, &nodes[at].derived, column_of(e)) {
+            if let Some((table, text)) = d.origins.get(&c.value) {
+                return (table.clone(), text.clone(), true);
+            }
         }
+        (nodes[at].table.clone(), plain_text(e, nodes), false)
+    };
+    let mut by_other: BTreeMap<usize, ([String; 2], BTreeSet<String>)> = BTreeMap::new();
+    for (a, b) in &step.on {
+        let Some(other) = nodes_of(b).into_iter().next() else {
+            continue;
+        };
+        let (a, b) = (side(a, node), side(b, other));
+        if through && !(a.2 || b.2) {
+            continue;
+        }
+        let text = if a.1 <= b.1 {
+            format!("{} = {}", a.1, b.1)
+        } else {
+            format!("{} = {}", b.1, a.1)
+        };
+        let mut tables = [a.0, b.0];
+        tables.sort();
+        let entry = by_other
+            .entry(other)
+            .or_insert_with(|| (tables, BTreeSet::new()));
+        entry.1.insert(text);
     }
     by_other
-        .into_iter()
-        .filter_map(|(other, parts)| {
-            let mut tables = [nodes[node].table.clone(), nodes[other].table.clone()];
-            tables.sort();
-            let text = parts.into_iter().collect::<Vec<_>>().join(" AND ");
-            (!tables.iter().any(|t| t.starts_with('('))).then_some((tables, text))
-        })
+        .into_values()
+        .filter(|(tables, _)| !tables.iter().any(|t| t.starts_with('(')))
+        .map(|(tables, parts)| (tables, parts.into_iter().collect::<Vec<_>>().join(" AND ")))
         .collect()
 }
 
